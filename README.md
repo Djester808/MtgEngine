@@ -10,6 +10,10 @@ changing anything here.
 
 ## Game foundation status
 
+MTGO/Arena gameplay parity is **not yet verified**. The
+[client comparison and acceptance matrix](research/CLIENT_PARITY_ACCEPTANCE.md)
+separates inspected client contracts, documented examples, and outstanding live tests.
+
 The local rules subset now supports registered creature combat and game
 completion through `BasicCombat`, alongside `BasicActions` and `TurnExecution`.
 It covers player-only attacks, multiplayer blocks, simultaneous combat damage,
