@@ -70,13 +70,8 @@ public sealed class BasicCombat(BasicActions actions)
                 throw new InvalidOperationException("Illegal blocker declaration or declaration order.");
             foreach (var block in blocks)
             {
-                var blocker = Creature(state, block.Blocker, actor);
-                if (blocker.Tapped || !combat.Attackers.TryGetValue(block.Attacker, out var target) || target.Player != actor
-                    || !IsCreature(state, block.Attacker, combat.AttackingPlayer))
-                    throw new InvalidOperationException("A blocker must block a current attacker attacking its controller.");
-                if (actions.Has(state.Objects[block.Attacker], BasicKeyword.Flying)
-                    && !actions.Has(blocker, BasicKeyword.Flying) && !actions.Has(blocker, BasicKeyword.Reach))
-                    throw new InvalidOperationException("Flying requires a blocker with flying or reach.");
+                if (!CanBlock(state, actor, block.Blocker, block.Attacker))
+                    throw new InvalidOperationException("Illegal blocker or evasion restriction.");
             }
             if (blocks.GroupBy(b => b.Attacker).Any(g => g.Count() == 1 && actions.Has(state.Objects[g.Key], BasicKeyword.Menace)))
                 throw new InvalidOperationException("Menace requires at least two blockers.");
@@ -118,9 +113,7 @@ public sealed class BasicCombat(BasicActions actions)
             var lifeGain = new Dictionary<PlayerId, int>();
             var deathtouch = new HashSet<ObjectId>();
             var used = new HashSet<ObjectId>();
-            bool Deals(ObjectId id) => state.Turn.Step == Step.FirstStrikeCombatDamage
-                ? combat.FirstStrikeParticipants.Contains(id)
-                : !combat.FirstStrikeParticipants.Contains(id) || actions.Has(state.Objects[id], BasicKeyword.DoubleStrike);
+            bool Deals(ObjectId id) => DealsDamage(state, id);
             void Assign(ObjectId source, ObjectId? creature, PlayerId player, int amount)
             {
                 if (amount <= 0)
@@ -164,9 +157,7 @@ public sealed class BasicCombat(BasicActions actions)
                         || choice.DamageToBlockers.Values.Sum(v => (long)v) + choice.DamageToDefender != power)
                         throw new InvalidOperationException("Assign exactly the attacker's power to legal recipients.");
                     if (choice.DamageToDefender > 0 && blockers.Any(b =>
-                        choice.DamageToBlockers.GetValueOrDefault(b) < Math.Max(0,
-                            Math.Min(actions.Has(state.Objects[id], BasicKeyword.Deathtouch) ? 1 : int.MaxValue,
-                                state.Objects[b].Face.Toughness!.Number!.Value - state.Objects[b].Damage))))
+                        choice.DamageToBlockers.GetValueOrDefault(b) < LethalAssignment(state, id, b)))
                         throw new InvalidOperationException("Trample requires lethal assignment to every current blocker.");
                     used.Add(id);
                     foreach (var (blocker, amount) in choice.DamageToBlockers)
@@ -276,13 +267,28 @@ public sealed class BasicCombat(BasicActions actions)
     private static PlayerId DecisionPlayer(GameState state) => state.Player(state.Turn.ActivePlayer).HasLost
         ? TurnExecution.Next(state, state.Turn.ActivePlayer) : state.Turn.ActivePlayer;
 
-    private static bool IsCreature(GameState state, ObjectId id, PlayerId controller) => !state.Player(controller).HasLost
+    internal static bool IsCreature(GameState state, ObjectId id, PlayerId controller) => !state.Player(controller).HasLost
         && !(state.Combat?.RemovedFromCombat.Contains(id) ?? false)
         && state.Objects.TryGetValue(id, out var obj) && obj.IsPermanent && !obj.PhasedOut && obj.Controller == controller
         && obj.Face.Types.Types.HasFlag(CardType.Creature);
 
     private static GameObject Creature(GameState state, ObjectId id, PlayerId controller) => IsCreature(state, id, controller)
         ? state.Objects[id] : throw new InvalidOperationException("Expected a current creature controlled by the declaring player.");
+
+    internal bool CanBlock(GameState state, PlayerId actor, ObjectId blocker, ObjectId attacker) =>
+        IsCreature(state, blocker, actor) && !state.Objects[blocker].Tapped
+        && state.Combat!.Attackers.TryGetValue(attacker, out var target) && target.Player == actor
+        && IsCreature(state, attacker, state.Combat.AttackingPlayer)
+        && (!actions.Has(state.Objects[attacker], BasicKeyword.Flying)
+            || actions.Has(state.Objects[blocker], BasicKeyword.Flying) || actions.Has(state.Objects[blocker], BasicKeyword.Reach));
+
+    internal bool DealsDamage(GameState state, ObjectId id) => state.Turn.Step == Step.FirstStrikeCombatDamage
+        ? state.Combat!.FirstStrikeParticipants.Contains(id)
+        : !state.Combat!.FirstStrikeParticipants.Contains(id) || actions.Has(state.Objects[id], BasicKeyword.DoubleStrike);
+
+    internal int LethalAssignment(GameState state, ObjectId attacker, ObjectId blocker) => Math.Max(0,
+        Math.Min(actions.Has(state.Objects[attacker], BasicKeyword.Deathtouch) ? 1 : int.MaxValue,
+            state.Objects[blocker].Face.Toughness!.Number!.Value - state.Objects[blocker].Damage));
 
     private static void RequireStep(TurnExecution execution, Step step)
     {

@@ -14,6 +14,12 @@ MTGO/Arena gameplay parity is **not yet verified**. The
 [client comparison and acceptance matrix](research/CLIENT_PARITY_ACCEPTANCE.md)
 separates inspected client contracts, documented examples, and outstanding live tests.
 
+`PlayerSession` now provides authenticated-seat binding, revision/request validation,
+private legal-choice prompts, staged casting/payment with cancel and narrow mana undo,
+and full-control/turn-stop preferences. This is an in-memory library contract;
+gameplay endpoints remain disconnected. See the
+[player interaction contract](research/PLAYER_INTERACTION_CONTRACT.md) for scope and evidence.
+
 The local rules subset now supports registered creature combat and game
 completion through `BasicCombat`, alongside `BasicActions` and `TurnExecution`.
 It covers player-only attacks, multiplayer blocks, simultaneous combat damage,

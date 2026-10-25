@@ -25,6 +25,12 @@ public sealed class TurnExecution
     public ExecutionBoundary Boundary { get; }
     public PlayerId? PriorityRecipient { get; }
     public ObjectId? Resolving { get; }
+    /// <summary>Cancellation can restore state but must never recycle an already exposed object identity.</summary>
+    internal TurnExecution RetainAllocations(GameState attempted) => new(State with
+    {
+        LastObjectId = Math.Max(State.LastObjectId, attempted.LastObjectId),
+        LastTimestamp = Math.Max(State.LastTimestamp, attempted.LastTimestamp),
+    }, Boundary, PriorityRecipient, Resolving);
     public Phase Phase => State.Turn.Step switch
     {
         Step.Untap or Step.Upkeep or Step.Draw => Phase.Beginning,

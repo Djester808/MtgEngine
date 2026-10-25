@@ -70,6 +70,9 @@ public sealed record ZoneStateView(PlayerId Viewer, ImmutableList<ZonePlayerView
         {
             Damage = obj.IsPermanent ? obj.Damage : 0,
             SummoningSick = obj.IsPermanent && obj.SummoningSick,
+            Targets = obj.Stack is { } stack ? stack.Targets.Where(id => state.Objects.TryGetValue(id, out var target)
+                && target.IsPermanent).ToImmutableList() : [],
+            TargetPlayers = obj.Stack?.TargetPlayers ?? [],
         };
     }
 }
@@ -90,6 +93,8 @@ public sealed record ZoneObjectView(ObjectId Id, PlayerId Owner, PlayerId? Contr
 {
     public int Damage { get; init; }
     public bool SummoningSick { get; init; }
+    public ImmutableList<ObjectId> Targets { get; init; } = [];
+    public ImmutableList<PlayerId> TargetPlayers { get; init; } = [];
 }
 /// <summary>Printed face data, not evaluated characteristics or executable abilities.</summary>
 public sealed record ZonePrintedCard(string OracleId, string Name, string? PrintingId, CardFinish? Finish, Face Face);

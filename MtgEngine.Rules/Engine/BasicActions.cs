@@ -8,7 +8,7 @@ namespace MtgEngine.Rules.Engine;
 /// Deliberately closed rules subset. Registry and continuations are trusted server data.
 /// Authenticate actors externally and serialize operations on the latest continuation.
 /// </summary>
-public sealed class BasicActions
+public sealed partial class BasicActions
 {
     private readonly ImmutableDictionary<string, BasicCard> _cards;
 
@@ -115,7 +115,7 @@ public sealed class BasicActions
         return state;
     });
 
-    private GameState Produce(GameState state, PlayerId actor, ObjectId id)
+    internal GameState Produce(GameState state, PlayerId actor, ObjectId id)
     {
         if (!state.Objects.TryGetValue(id, out var card) || card.Zone.Zone != Zone.Battlefield
             || card.Controller != actor || card.Tapped || card.PhasedOut || Support(card).Behavior != BasicBehavior.Land)
@@ -162,7 +162,7 @@ public sealed class BasicActions
         return legal;
     }
 
-    private BasicCard Support(GameObject obj)
+    internal BasicCard Support(GameObject obj)
     {
         if (!_cards.TryGetValue(obj.Definition.OracleId, out var support) || !Matches(support.Definition, obj.Definition))
             throw new NotSupportedException("The game contains an unsupported card definition.");
@@ -242,7 +242,7 @@ public sealed class BasicActions
         return lines.Length == expected.Count && expected.SetEquals(lines);
     }
 
-    private static int LandColor(Face face)
+    internal static int LandColor(Face face)
     {
         if (face.Types.SubtypeList.Count != 1)
             throw new NotSupportedException("Only single-type basic lands are supported.");

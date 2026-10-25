@@ -31,8 +31,8 @@ acceptance gate. Rules-derived tests and passing builds do not replace it.
 | Milestone | Comparison completed | Concrete remaining gaps | Live acceptance |
 | --- | --- | --- | --- |
 | State and zones | Object/owner/controller separation, zone membership and hidden counts compared to client methods. | Reveal lifetimes, hidden-object tracking and reconnect behavior need observations. | Unverified: draw/cast/resolve/bounce/recast and both viewers' disclosure. |
-| Turns, priority and stack | Distinct active/priority/deciding player and response categories compared; MTGO stops/hold-priority documented. | No client stop/yield policy, offered-action protocol or state/request-correlated session wrapper. | Unverified: held priority, LIFO responses, passes, step transitions, cleanup, multiplayer. |
-| Basic actions | Actual MTGO target/action construction and current Arena target/payment requests compared. | Staged targeting/payment, cancel/undo, supplied legal candidates and consumed request IDs absent. Trusted atomic engine calls do not provide these contracts. | Unverified: land limits, mana production/payment, canceled cast and stale-target resolution. |
+| Turns, priority and stack | Distinct active/priority/deciding player and response categories compared; MTGO stops/hold-priority documented. | The new session supplies correlated requests, offered actions and bounded stop/yield preferences. Durable reconnect and live comparison remain outstanding. | Unverified: held priority, LIFO responses, passes, step transitions, cleanup, multiplayer. |
+| Basic actions | Actual MTGO target/action construction and current Arena target/payment requests compared. | The new session supplies staged targets/payment, cancel, basic-land mana undo and legal candidates. Broader costs/abilities remain unsupported. | Unverified: land limits, mana production/payment, canceled cast and stale-target resolution. |
 | Combat and completion | Attack/block/damage request payloads and public state compared; documented multi-blocker examples added to tests. | Broader combat requirements, Commander and departure under cross-player control unsupported. | Unverified: real declarations, damage, losses, draw outcomes and surviving-seat scheduling. |
 | Evergreen keywords | Current client combat request paths inspected. Registry/metadata are not outcome evidence. | Live checks required for every family listed below. | Unverified for all keyword families. |
 
@@ -50,7 +50,7 @@ Keyword scenario groups that must each retain actual client evidence:
    damage across double-strike steps.
 6. Indestructible versus lethal/deathtouch damage, zero toughness, and bounce.
 
-## Verified contract correction in this working tree
+## Verified projection correction (`d6e5a17`)
 
 Arena's current `GreInterface` consumes turn/priority, mana, marked damage,
 summoning sickness, attack/block relationships and game result. Our engine tracked
@@ -61,9 +61,9 @@ entry retains blocked status without leaking a hidden card's new identity. Inter
 outcome reason strings and private choices are excluded. These additions are a
 client-contract correction, not a claim that Arena's server outcomes were observed.
 
-The broader request/session and offered-action gaps remain explicit. Adding an
-unauthenticated transport or pretending the core APIs are complete client actions
-would not resolve them. Gameplay endpoints remain disconnected.
+The subsequent [player interaction contract](PLAYER_INTERACTION_CONTRACT.md) addresses
+the bounded request/session and offered-action gaps. It requires a trusted host to
+authenticate principals. Gameplay endpoints remain disconnected.
 
 ## Runtime blockers and next capture
 
@@ -109,4 +109,6 @@ Release solution build passed with zero warnings/errors. Full regression suite:
 Six tests were added: two documented-combat examples and four projection contracts.
 Full solution format verification and `git diff --check` passed. This validates
 the independent implementation changes; it adds no live-client pass claims.
-Changes are uncommitted and have not been pushed.
+The comparison and projection changes were committed as `d6e5a17` locally.
+The subsequent interaction implementation passes 919 tests (178 Rules, 5 Cards,
+736 API); this does not change the live acceptance status above.
