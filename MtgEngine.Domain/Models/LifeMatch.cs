@@ -49,6 +49,13 @@ public sealed class LifeMatch
     /// <summary>Who sent it. Kept so an abusive stream of records has an owner.</summary>
     public Guid RecordedByUserId { get; set; }
 
+    /// <summary>
+    /// The counter's own id for this game, so filing is idempotent: a retry after a dropped
+    /// response finds the game already filed instead of recording it twice. Null from clients
+    /// that predate it.
+    /// </summary>
+    public Guid? ClientMatchId { get; set; }
+
     public DateTime StartedAt { get; set; }
 
     public DateTime RecordedAt { get; set; } = DateTime.UtcNow;

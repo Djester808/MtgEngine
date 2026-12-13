@@ -24,26 +24,62 @@ What this does and does not buy:
   for a self-reported tally and is why this record is deliberately separate from the
   profile's derived stats — it is "games this person told us about", not a ladder.
 
-`TokenService.TryReadUserId` validates a seat's token exactly as the auth middleware
-validates the caller's: same key, same lifetime, and `ValidAlgorithms` pinned to HS256 so a
-token declaring `alg: none` is not taken on its own word.
+### Seat tokens — a proof, not a session
 
-A seat's token is also what **authenticates the call** when the device itself has no app
-session — four friends around somebody's phone, its owner signed out, two of them signed in
-at their own seats, is the normal case and must not need a third login. `authInterceptor`
-overwrites `Authorization` whenever the app does hold a token, so this never displaces a
-real session.
+The device belongs to whoever opened the app. A seat sign-in must leave that person's
+session exactly as it was, so a seat does **not** sign in through `POST /api/auth/login`
+(that sets the device's refresh cookie, and the owner's next silent refresh used to sign the
+app in as the seat's player). It calls `POST /api/auth/seat-token` and gets a **seat token**:
 
-**Seat tokens live in `localStorage` until that seat signs out**, so a reload mid-game does
-not throw everyone out. That is a deliberate trade: the device already stores its own
-`auth_token` there, and a shared counter that forgot who was sitting where on every refresh
-would not be usable. `newGame`/`rematch` keep them on purpose — the same people usually play
-again — so signing a seat out is the only thing that clears one.
+| | Access token | Seat token |
+|---|---|---|
+| Minted by | login / register / refresh | `POST /api/auth/seat-token` |
+| Audience (`aud`) | `compleat-api` | `life-match` |
+| Lifetime | 15 minutes, renewed by the refresh cookie | until its game is filed, at most **12 hours** |
+| Cookie / `AccountSession` row | yes | **none** |
+| Server state | the session family | a `LifeSeatToken` row (`jti`), spent or revoked |
+| Accepted by | every `[Authorize]` endpoint | **only** as a seat proof inside `POST /api/matches` |
 
-An unreadable token is a **400, not a downgrade to guest**. Silently dropping the
+The bearer middleware validates the audience, so a seat token is a 401 everywhere — including
+`GET /api/matches/me`. `SeatTokenService` reads seat proofs and validates the reverse way:
+an app access token is **not** accepted as a seat proof, even for the same person, because it
+is a full-account credential. Both pin `ValidAlgorithms` to HS256 so a token declaring
+`alg: none` is not taken on its own word. Neither gets clock skew: a seat token at 12h01m is
+refused.
+
+A seat token stops working when any of these happens: its game is filed (filing **spends**
+every seat token it used, in the same transaction as the game), the seat signs out
+(`POST /api/auth/seat-token/revoke`), twelve hours pass, the player changes their password or
+signs out everywhere (`TokenVersion`), or the account is deleted (deletion removes its rows; a hard-deleted user row cascades).
+`LifeCounter:SeatTokenLifetime` can shorten the twelve hours (useful for trying expiry by
+hand); a value above twelve hours fails at startup.
+
+Because a seat token cannot authenticate a request, `POST /api/matches` is
+`[AllowAnonymous]`: four friends around somebody's phone, its owner signed out, two of them
+signed in at their own seats, is the normal case and must not need a third login. The game is
+recorded by the app's own user when there is one, else by the first signed-in seat; a table
+with neither is a 401. A bearer that was sent and failed is also a 401 (not "nobody"), so an
+owner whose fifteen-minute token lapsed mid-game is refreshed rather than the game being filed
+under a seat player.
+
+An unusable seat token is a **400, not a downgrade to guest**. Silently dropping the
 attribution is the worse failure: the player watches themselves sign in, wins, and finds
-nothing on their record with nothing having reported a problem. The message names the seat
-number so the client can send that one player back through the sign-in.
+nothing on their record with nothing having reported a problem. The ProblemDetails carries
+`seat` (zero-based, in the order sent) and the message names the seat number, so the client
+signs that one seat out and opens its sheet on the sign-in. The game stays on screen, unfiled.
+
+Filing is **idempotent**: the client sends a `clientMatchId` per game, and a second filing with
+the same id returns the first one (the same `MatchRecordedDto`) instead of a copy — so a retry
+after a lost response does not hit the spent tokens and does not double-record.
+
+### Where the client keeps them
+
+**Seat sign-ins live in `sessionStorage`** (`mtg.life-counter.seat-sign-ins.v1`), never in
+`localStorage` with the rest of the table. A reload of the tab mid-game keeps every seat; closing
+the tab or browser drops them. A sign-in past its `expiresAt` is dropped on reload. The table
+state in `localStorage` is written with every seat's `account` set to null. After a game is
+filed, every seat whose token it spent is signed out (`spendSignIns`); a rematch therefore asks
+the players to sign in again — the owner's decision that a seat sign-in lasts one game.
 
 ## What gets tracked, and the rule that says so
 
@@ -88,22 +124,29 @@ stays readable and reordering the enum cannot silently rewrite history.
 Two unique indexes: `(MatchId, Seat)`, and `(MatchId, UserId)` filtered to non-null — the
 second is what stops a record being padded by seating one account twice.
 
-Migration: `20260822154101_LifeCounterMatches`.
+`LifeSeatToken` (`LifeSeatToken.cs`) — one seat sign-in: `Id` is the token's `jti`, with `UserId`,
+`CreatedAt`, `ExpiresAt` and `RevokedAt` (stamped when spent or withdrawn). Account deletion removes them;
+`CacheCleanupWorker` deletes rows past `ExpiresAt`. `LifeMatch.ClientMatchId` has a unique filtered
+index so one counter game is one stored game.
 
-## Endpoints — `MatchesController`, `[Authorize]`
+Migrations: `20260822154101_LifeCounterMatches`, `20261213182758_LifeSeatTokens`.
+
+## Endpoints
 
 | Endpoint | Notes |
 |---|---|
-| `POST /api/matches` | `RecordMatchRequest`. 2–8 seats, at most one winner. Returns the usernames actually credited, so the client can say who was banked and who stayed a guest. |
-| `GET /api/matches/me` | `PlayerRecordDto` — played/wins/losses over **all** rows, plus the last `RecentMatches` (20) games. |
+| `POST /api/matches` | `[AllowAnonymous]`. `RecordMatchRequest`: 2–8 seats, at most one winner, a seat token per signed-in seat, and `clientMatchId`. Returns the usernames actually credited, so the client can say who was banked and who stayed a guest. |
+| `GET /api/matches/me` | `[Authorize]` (access token only). `PlayerRecordDto` — played/wins/losses over **all** rows, plus the last `RecentMatches` (20) games. |
+| `POST /api/auth/seat-token` | `SeatTokenRequest` (username or email, password) → `SeatTokenResponse` `{ token, username, expiresAt, record }`. Rate-limited under `auth`. Sets no cookie, opens no session. The record comes with it because the seat token cannot read it. |
+| `POST /api/auth/seat-token/revoke` | `{ token }` → 204, always. Holding the token is the authority to withdraw it. |
 
-The caller must be signed in (so a stream of these has an owner) but need not be seated —
-one person holding the phone for the table is the normal case. `StartedAt` is believed only
-if it is in the past and within `MaxBacklog` (2 days); anything else becomes now.
+The caller need not be seated — one person holding the phone for the table is the normal
+case. `StartedAt` is believed only if it is in the past and within `MaxBacklog` (2 days);
+anything else becomes now.
 
-Seat sign-in reuses **`POST /api/auth/login`** rather than adding an endpoint. It is already
-`[AllowAnonymous]` and rate-limited under the `auth` policy, and a second credential-checking
-endpoint would be a second thing to get wrong.
+Seat sign-in shares the password check with login (`AccountManagementService
+.VerifyCredentialsAsync`, including the dummy hash for unknown accounts) and the `auth` rate
+limit, so there is still one credential check to get right.
 
 ## Client
 
@@ -115,7 +158,7 @@ endpoint would be a second thing to get wrong.
 | `tools/life-counter/player-panel/` | One seat: the tap zones, the chips, the gain/loss animation. |
 | `tools/life-counter/seat-sheet/` | Counters, commander damage, backdrop, sign-in, leaving by hand. |
 | `tools/life-counter/background-picker/` | Card art or a picture off the device. |
-| `services/match-api.service.ts` | `/api/matches`. |
+| `services/match-api.service.ts` | `/api/matches`, and the seat sign-in and sign-out (`/api/auth/seat-token`). Never `AuthService`. |
 | `tools/tools-hub/` | `/tools`. |
 
 **No route guard, deliberately.** The whole point is four people at a kitchen table with

@@ -26,24 +26,37 @@ public sealed class MatchesController : ControllerBase
         _matches = matches;
     }
 
-    private Guid CurrentUserId =>
-        Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : Guid.Empty;
+    private Guid? CallerId =>
+        Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
 
     /// <summary>Files a finished game.</summary>
     /// <remarks>
-    /// Requires a signed-in caller so a stream of these has an owner, but the caller need not be
-    /// seated — one person holding the phone for the table is the normal case. Which seats
-    /// actually count towards an account is decided by the tokens inside the body, never by the
-    /// caller's own.
+    /// <para>
+    /// Anonymous-allowed because seat tokens cannot authenticate a request (they are refused by
+    /// the bearer middleware), and a table of friends around a phone whose owner is signed out
+    /// must still be able to file on its seat sign-ins. The service refuses a table with
+    /// neither an app session nor a signed-in seat. Which seats count towards an account is
+    /// decided by the seat tokens inside the body, never by the caller's own.
+    /// </para>
+    /// <para>
+    /// A bearer that was sent and failed is a 401, not "nobody": the client refreshes on 401,
+    /// so an owner whose fifteen-minute token lapsed mid-game is renewed instead of the game
+    /// being filed under a seat player.
+    /// </para>
     /// </remarks>
+    [AllowAnonymous]
     [HttpPost]
     public async Task<ActionResult<MatchRecordedDto>> Record(
         [FromBody] RecordMatchRequest request,
-        CancellationToken ct) =>
-        Ok(await _matches.RecordAsync(CurrentUserId, request, ct).ConfigureAwait(false));
+        CancellationToken ct)
+    {
+        if (Request.Headers.Authorization.Count > 0 && User.Identity?.IsAuthenticated != true)
+            throw new AccountAuthenticationException("Sign in again to continue.");
+        return Ok(await _matches.RecordAsync(CallerId, request, ct).ConfigureAwait(false));
+    }
 
     /// <summary>The caller's win/loss record and their last few games.</summary>
     [HttpGet("me")]
     public async Task<ActionResult<PlayerRecordDto>> Mine(CancellationToken ct) =>
-        Ok(await _matches.GetRecordAsync(CurrentUserId, ct).ConfigureAwait(false));
+        Ok(await _matches.GetRecordAsync(CallerId ?? Guid.Empty, ct).ConfigureAwait(false));
 }

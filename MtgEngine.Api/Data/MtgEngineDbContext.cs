@@ -22,6 +22,7 @@ public sealed class MtgEngineDbContext : DbContext
     public DbSet<CollectionCardEvent> CollectionCardEvents => Set<CollectionCardEvent>();
     public DbSet<LifeMatch> LifeMatches => Set<LifeMatch>();
     public DbSet<LifeMatchSeat> LifeMatchSeats => Set<LifeMatchSeat>();
+    public DbSet<LifeSeatToken> LifeSeatTokens => Set<LifeSeatToken>();
 
     public MtgEngineDbContext(DbContextOptions<MtgEngineDbContext> options)
         : base(options)
@@ -333,6 +334,11 @@ public sealed class MtgEngineDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
 
             entity.HasIndex(e => e.RecordedAt);
+
+            // One stored game per counter game: what makes a retried filing a no-op.
+            entity.HasIndex(e => e.ClientMatchId)
+                .IsUnique()
+                .HasFilter("\"ClientMatchId\" IS NOT NULL");
         });
 
         // LifeMatchSeat
@@ -361,6 +367,15 @@ public sealed class MtgEngineDbContext : DbContext
 
             // The read this table exists for: one player's record.
             entity.HasIndex(e => e.UserId);
+        });
+
+        // LifeSeatToken — a seat sign-in, spent when its game is filed.
+        modelBuilder.Entity<LifeSeatToken>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.HasIndex(e => e.UserId);
+            entity.HasIndex(e => e.ExpiresAt);
+            entity.HasOne<User>().WithMany().HasForeignKey(e => e.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 
 
