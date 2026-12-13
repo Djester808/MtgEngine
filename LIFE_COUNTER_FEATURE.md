@@ -135,18 +135,20 @@ Migrations: `20260822154101_LifeCounterMatches`, `20261213182758_LifeSeatTokens`
 
 | Endpoint | Notes |
 |---|---|
-| `POST /api/matches` | `[AllowAnonymous]`. `RecordMatchRequest`: 2–8 seats, at most one winner, a seat token per signed-in seat, and `clientMatchId`. Returns the usernames actually credited, so the client can say who was banked and who stayed a guest. |
+| `POST /api/matches` | `[AllowAnonymous]`. `RecordMatchRequest`: 2–8 seats, at most one winner, a seat token per signed-in seat, and `clientMatchId`. Returns the usernames actually credited, so the client can say who was banked and who stayed a guest. Rate-limited under `seat-auth`. |
 | `GET /api/matches/me` | `[Authorize]` (access token only). `PlayerRecordDto` — played/wins/losses over **all** rows, plus the last `RecentMatches` (20) games. |
-| `POST /api/auth/seat-token` | `SeatTokenRequest` (username or email, password) → `SeatTokenResponse` `{ token, username, expiresAt, record }`. Rate-limited under `auth`. Sets no cookie, opens no session. The record comes with it because the seat token cannot read it. |
-| `POST /api/auth/seat-token/revoke` | `{ token }` → 204, always. Holding the token is the authority to withdraw it. |
+| `POST /api/auth/seat-token` | `SeatTokenRequest` (username or email, password) → `SeatTokenResponse` `{ token, username, expiresAt, record }`. Rate-limited under `seat-auth`, not `auth`. Sets no cookie, opens no session. The record comes with it because the seat token cannot read it. |
+| `POST /api/auth/seat-token/revoke` | `{ token }` → 204, always. Holding the token is the authority to withdraw it. Rate-limited under `seat-auth`. |
 
 The caller need not be seated — one person holding the phone for the table is the normal
 case. `StartedAt` is believed only if it is in the past and within `MaxBacklog` (2 days);
 anything else becomes now.
 
 Seat sign-in shares the password check with login (`AccountManagementService
-.VerifyCredentialsAsync`, including the dummy hash for unknown accounts) and the `auth` rate
-limit, so there is still one credential check to get right.
+.VerifyCredentialsAsync`, including the dummy hash for unknown accounts), so there is still one
+credential check to get right. It does **not** share login's `auth` rate limit: seat sign-in,
+sign-out and filing count against `seat-auth` (per IP, see README "Rate limits"), so a full table
+cannot lock the owner out of login.
 
 ## Client
 

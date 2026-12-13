@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Controllers;
@@ -43,8 +45,14 @@ public sealed class MatchesController : ControllerBase
     /// so an owner whose fifteen-minute token lapsed mid-game is renewed instead of the game
     /// being filed under a seat player.
     /// </para>
+    /// <para>
+    /// Under <see cref="RateLimitPolicies.SeatAuth"/>, per client IP: filing is the last step of
+    /// the seat flow and can come from a caller with no account, so it shares the budget of the
+    /// seat sign-ins it spends rather than the owner's login budget.
+    /// </para>
     /// </remarks>
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.SeatAuth)]
     [HttpPost]
     public async Task<ActionResult<MatchRecordedDto>> Record(
         [FromBody] RecordMatchRequest request,

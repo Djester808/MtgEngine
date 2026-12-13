@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Controllers;
@@ -17,21 +18,19 @@ namespace MtgEngine.Api.Controllers;
 public sealed class CommandersController : ControllerBase
 {
     private readonly ICommanderStatsService _stats;
-    private readonly IDeckSuggestionsService _suggestions;
     private readonly IScryfallService _scryfall;
 
     public CommandersController(
         ICommanderStatsService stats,
-        IDeckSuggestionsService suggestions,
         IScryfallService scryfall)
     {
         _stats = stats;
-        _suggestions = suggestions;
         _scryfall = scryfall;
     }
 
     /// <summary>Top commanders ranked by number of community published decks.</summary>
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [HttpGet]
     public async Task<ActionResult<CommanderSummaryDto[]>> GetTopCommanders(
         [FromQuery] int limit = 50,
@@ -53,6 +52,7 @@ public sealed class CommandersController : ControllerBase
     /// commander with no decks yet still shows up (with a count of zero).
     /// </remarks>
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [HttpGet("search")]
     public async Task<ActionResult<CommanderSummaryDto[]>> SearchCommanders(
         [FromServices] CommanderBrowseService browse,
@@ -65,6 +65,7 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>Profile + community deck count + top strategy tags for one commander.</summary>
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [HttpGet("{oracleId}")]
     public async Task<ActionResult<CommanderProfileDto>> GetCommanderProfile(string oracleId)
     {
@@ -76,6 +77,7 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>Top cards used in community decks with this commander, sorted by inclusion %.</summary>
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [HttpGet("{oracleId}/cards")]
     public async Task<ActionResult<CommanderCardsDto>> GetCommanderCards(
         string oracleId,
@@ -88,6 +90,7 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>Monthly deck-count history for a commander (last N months).</summary>
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [HttpGet("{oracleId}/history")]
     public async Task<ActionResult<CommanderHistoryPointDto[]>> GetCommanderHistory(
         string oracleId,
@@ -100,6 +103,7 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>Commanders whose decks share the most cards with this commander.</summary>
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [HttpGet("{oracleId}/similar")]
     public async Task<ActionResult<SimilarCommanderDto[]>> GetSimilarCommanders(
         string oracleId,
@@ -112,6 +116,7 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>Community decks published for a commander, newest first.</summary>
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [HttpGet("{oracleId}/decks")]
     public async Task<ActionResult<CommanderDeckDto[]>> GetCommanderDecks(
         string oracleId,
@@ -124,9 +129,11 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>AI-powered card suggestions for a commander (no specific deck required).</summary>
     [Authorize]
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpGet("{oracleId}/suggestions")]
-    public async Task<ActionResult<DeckSuggestionsDto>> GetCommanderSuggestions(string oracleId)
+    public async Task<ActionResult<DeckSuggestionsDto>> GetCommanderSuggestions(
+        string oracleId,
+        [FromServices] IDeckSuggestionsService suggestions)
     {
         var card = await _scryfall.GetByOracleIdAsync(oracleId);
         // Only cards that can actually head a deck get the pipeline — otherwise every
@@ -142,7 +149,6 @@ public sealed class CommandersController : ControllerBase
             DeckCardNames = [],
         };
 
-        var suggestions = await _suggestions.GetSuggestionsAsync(request);
-        return Ok(suggestions);
+        return Ok(await suggestions.GetSuggestionsAsync(request));
     }
 }

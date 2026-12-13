@@ -2,8 +2,10 @@ using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.Models;
 
@@ -72,6 +74,12 @@ public sealed class CardsController : ControllerBase
     /// the first page here is exactly the category and scrolling continues the same list.
     /// Anything else keeps relevance order.
     /// </param>
+    /// <remarks>
+    /// Under the AI limit because <c>rank=synergy</c> scores uncached cards with the model
+    /// (up to <see cref="CandidateRanking.MaxScoreWindow"/> per page). The pool itself is not
+    /// model-picked, but a relevance-ordered page spends a token of the same bucket.
+    /// </remarks>
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpGet("candidates")]
     public async Task<ActionResult<CandidatePoolDto>> Candidates(
         [FromQuery] string commanderOracleId,

@@ -1,11 +1,13 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services.Community;
 
 namespace MtgEngine.Api.Controllers;
 
-[ApiController, AllowAnonymous, Route("api/explore")]
+[ApiController, AllowAnonymous, EnableRateLimiting(RateLimitPolicies.PublicRead), Route("api/explore")]
 public sealed class ExploreController(ExploreService service) : ControllerBase
 {
     [HttpGet("search")]
