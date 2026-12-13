@@ -11,8 +11,8 @@
     individual results.
 
     The script reports; it does not gate on outcomes. `dotnet test` already fails
-    the job on a failed test. It fails when there are no results to read, or when
-    the results hold no tests at all: `dotnet test` exits 0 when discovery finds
+    the job on a failed test. It fails when there are no results to read: no TRX
+    file, or TRX files that hold no tests. `dotnet test` exits 0 when discovery finds
     nothing, and a run that tested nothing must not pass.
 
 .PARAMETER ResultsDirectory
@@ -27,11 +27,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$files = @(Get-ChildItem -Path $ResultsDirectory -Filter *.trx -Recurse -ErrorAction SilentlyContinue)
-if ($files.Count -eq 0) {
-    Write-Host "::error::No TRX results found under '$ResultsDirectory'."
-    exit 1
-}
+# Without the folder check, Get-ChildItem -Recurse on a missing path searches its
+# parent for a child of that name, which on a drive root means the whole drive.
+$files = @(
+    if (Test-Path -LiteralPath $ResultsDirectory -PathType Container) {
+        Get-ChildItem -LiteralPath $ResultsDirectory -Filter *.trx -Recurse
+    }
+)
 
 $results = @()
 foreach ($file in $files) {
@@ -51,7 +53,7 @@ foreach ($file in $files) {
 }
 
 if ($results.Count -eq 0) {
-    Write-Host "::error::The TRX results under '$ResultsDirectory' hold no tests."
+    Write-Host "::error::No test results under '$ResultsDirectory': no TRX file, or TRX files that hold no tests."
     exit 1
 }
 
