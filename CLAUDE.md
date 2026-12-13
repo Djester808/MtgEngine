@@ -65,8 +65,9 @@ reflow-vs-pan rule, and the capture harness that any phone-layout claim has to c
 - Tests are xUnit in `tests/MtgEngine.Api.Tests`. Run `dotnet test` from the
   solution root (after stopping the API).
 - **`global.json` pins the SDK to 10.0.405 or later** (`rollForward: latestFeature`).
-  That is the first SDK whose runtime (10.0.16) is outside CVE-2026-128145; a lower
-  feature band would let an unpatched runtime through. An older SDK fails every
+  10.0.405 ships runtime 10.0.16, the first outside CVE-2026-128145; the pin sits in
+  the newest feature band because any lower pin (10.0.116 also ships 10.0.16) would
+  let roll-forward accept a 2xx/3xx SDK with an unpatched runtime. An older SDK fails every
   `dotnet` command with "A compatible .NET SDK was not found" — install the current
   .NET 10 SDK, do not loosen the pin. Dependabot keeps the pin current.
 - **NuGet versions live only in `Directory.Packages.props`** (central package

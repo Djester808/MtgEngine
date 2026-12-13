@@ -1,6 +1,6 @@
 # Dependabot version updates for the API. The client repo (mtg-client) has its own
-# file for npm. Security updates are switched on in the repository settings and
-# are not limited by the ignore rules below.
+# file for npm. The ignore rules below also apply to security updates: a fix that
+# only ships in an ignored major gets no bot PR and has to be taken by hand.
 #
 # The solution stays on .NET 10 (LTS): major updates of the SDK and of the
 # Microsoft.* packages that ship with the runtime (11.x) are ignored. Moving to a
@@ -22,20 +22,21 @@ updates:
         update-types: [version-update:semver-major]
     groups:
       # A dependency joins the first group it matches.
-      test-stack:
-        patterns:
-          - xunit*
-          - coverlet*
-          - Microsoft.NET.Test.Sdk
-          - Microsoft.AspNetCore.Mvc.Testing
-          - NetArchTest*
       dotnet-runtime:
-        # Released together with the runtime; one PR keeps them on one patch.
+        # The Microsoft packages that ship with .NET (Mvc.Testing included, and
+        # Http.Resilience, which follows the same 10.x line); one PR keeps the
+        # runtime-aligned ones on one patch.
         patterns:
           - Microsoft.AspNetCore.*
           - Microsoft.EntityFrameworkCore*
           - Microsoft.Extensions.*
           - Microsoft.Bcl.*
+      test-stack:
+        patterns:
+          - xunit*
+          - coverlet*
+          - Microsoft.NET.Test.Sdk
+          - NetArchTest*
       patch-and-minor:
         patterns: ["*"]
         update-types: [minor, patch]
