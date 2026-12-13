@@ -8,7 +8,7 @@ using MtgEngine.Api.Services;
 namespace MtgEngine.Api.Controllers;
 
 [ApiController, Route("api/auth"), EnableRateLimiting("auth")]
-public sealed class AuthController(AccountManagementService accounts) : ControllerBase
+public sealed class AuthController(AccountManagementService accounts, ILifeMatchService matches) : ControllerBase
 {
     private const string CookieName = "compleat_refresh";
     [AllowAnonymous, HttpPost("register")]
@@ -24,6 +24,22 @@ public sealed class AuthController(AccountManagementService accounts) : Controll
         var result = await accounts.LoginAsync(request, Device(), ct).ConfigureAwait(false);
         SetRefresh(Response, result, request.RememberMe);
         return Ok(result.Response);
+    }
+    /// <summary>Signs a player in at one life-counter seat.</summary>
+    /// <remarks>
+    /// Sets no cookie and opens no session: the device belongs to somebody else, and its own
+    /// refresh cookie must survive every seat at the table signing in. The token can file one
+    /// game and nothing else (see <c>LIFE_COUNTER_FEATURE.md</c>).
+    /// </remarks>
+    [AllowAnonymous, HttpPost("seat-token")]
+    public async Task<ActionResult<SeatTokenResponse>> SeatToken(SeatTokenRequest request, CancellationToken ct) =>
+        Ok(await matches.SignInSeatAsync(request, ct).ConfigureAwait(false));
+    /// <summary>A seat signing out. Holding the token is the authority; always 204.</summary>
+    [AllowAnonymous, HttpPost("seat-token/revoke")]
+    public async Task<IActionResult> RevokeSeatToken(RevokeSeatTokenRequest request, CancellationToken ct)
+    {
+        await matches.SignOutSeatAsync(request.Token, ct).ConfigureAwait(false);
+        return NoContent();
     }
     [AllowAnonymous, HttpPost("refresh")]
     public async Task<ActionResult<AuthTokenResponse>> Refresh(RefreshSessionRequest request, CancellationToken ct)

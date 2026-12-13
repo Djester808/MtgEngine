@@ -36,15 +36,25 @@ public sealed partial class AccountManagementService(
 
     public async Task<AccountSignIn> LoginAsync(LoginRequest request, string device, CancellationToken ct)
     {
-        var login = request.Username.Trim().ToLowerInvariant();
+        var user = await VerifyCredentialsAsync(request.Username, request.Password, ct).ConfigureAwait(false);
+        return await StartAsync(user, device, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The account a username or email and password belong to, without starting a session.
+    /// Login starts one on top; a life-counter seat sign-in must not.
+    /// </summary>
+    public async Task<User> VerifyCredentialsAsync(string username, string password, CancellationToken ct)
+    {
+        var login = username.Trim().ToLowerInvariant();
         var user = await db.Users.FirstOrDefaultAsync(u => u.Username == login || u.Email == login, ct).ConfigureAwait(false);
         if (user is null)
         {
-            PasswordHasher.VerifyDummy(request.Password);
+            PasswordHasher.VerifyDummy(password);
             throw new AccountAuthenticationException("Invalid credentials.");
         }
-        RequirePassword(user, request.Password);
-        return await StartAsync(user, device, ct).ConfigureAwait(false);
+        RequirePassword(user, password);
+        return user;
     }
 
     public async Task<AccountDetails> GetAsync(Guid id, CancellationToken ct)
@@ -73,8 +83,11 @@ public sealed partial class AccountManagementService(
         var version = principal.FindFirstValue("ver") ?? "0";
         if (version != user.TokenVersion.ToString(System.Globalization.CultureInfo.InvariantCulture))
             return false;
+        // Every access token carries a live refresh family. A token without one is not ours to
+        // honour: the 30-day "legacy" tokens are no longer minted, and a seat token (which has
+        // no family) must never pass here even if the audience check were loosened.
         var session = principal.FindFirstValue("session");
-        return session is null or "legacy" || (Guid.TryParse(session, out var family) && await db.AccountSessions
+        return Guid.TryParse(session, out var family) && (await db.AccountSessions
             .AnyAsync(s => s.FamilyId == family && s.UserId == id && s.RevokedAt == null && s.ExpiresAt > Now, ct).ConfigureAwait(false));
     }
 }

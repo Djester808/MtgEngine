@@ -53,6 +53,7 @@ public sealed class PublicDtoPrivacyTests
         "AuthController.Logout",   // no body
         "AuthController.Forgot",   // no body
         "AuthController.Reset",    // no body
+        "AuthController.RevokeSeatToken", // no body: always 204, holding the token is the authority
         "UsersController.GetAvatar", // image bytes
     ];
 

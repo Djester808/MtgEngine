@@ -26,7 +26,8 @@ public sealed record RecordMatchSeatRequest
     public string DisplayName { get; init; } = string.Empty;
 
     /// <summary>
-    /// The bearer token this seat's player got by signing in on the counter, or null for a guest.
+    /// The seat token this seat's player got from <c>POST /api/auth/seat-token</c>, or null for a
+    /// guest. An app access token is not accepted here.
     /// </summary>
     /// <remarks>
     /// Deliberately a token and not a user id. The counter runs on one shared device, so
@@ -56,6 +57,12 @@ public sealed record RecordMatchRequest
     /// <summary>Starting life the table agreed on — 20 for a duel, 40 for Commander.</summary>
     [Range(1, 999)]
     public int StartingLife { get; init; } = 40;
+
+    /// <summary>
+    /// The counter's id for this game. Sending the same id again returns the game already
+    /// filed rather than a second copy, so a retry after a lost response is safe.
+    /// </summary>
+    public Guid? ClientMatchId { get; init; }
 
     /// <summary>When the game began. Ignored if it is in the future or absurdly old.</summary>
     public DateTime? StartedAt { get; init; }
@@ -96,3 +103,16 @@ public sealed record PlayerRecordDto(
     int Losses,
     double WinRate,
     MatchSummaryDto[] Recent);
+
+/// <summary>A player signing in at one life-counter seat. Same caps as <c>LoginRequest</c>.</summary>
+public sealed record SeatTokenRequest([Required, StringLength(254)] string Username, [Required, StringLength(200)] string Password);
+
+/// <summary>
+/// A seat sign-in: a token that can file one game and do nothing else, and the player's record
+/// so the seat can show it (the token itself cannot read it).
+/// </summary>
+/// <param name=ExpiresAt>When the token stops working if no game has been filed with it.</param>
+public sealed record SeatTokenResponse(string Token, string Username, DateTime ExpiresAt, PlayerRecordDto Record);
+
+/// <summary>A seat signing out.</summary>
+public sealed record RevokeSeatTokenRequest([Required, StringLength(4096)] string Token);

@@ -168,6 +168,10 @@ builder.Services.AddScoped<CommanderDeckSeeder>();
 
 // ---- Auth ------------------------------------------------
 builder.Services.AddScoped<TokenService>();
+// Read once here so a bad LifeCounter:SeatTokenLifetime stops startup, rather than turning
+// every login (AuthController builds the seat service) into a 503 later.
+_ = SeatTokenService.ReadLifetime(builder.Configuration);
+builder.Services.AddScoped<ISeatTokenService, SeatTokenService>();
 builder.Services.AddScoped<AccountManagementService>();
 builder.Services.AddScoped<CollectionMetadataService>();
 builder.Services.AddScoped<CollectionExportService>();
@@ -201,7 +205,11 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateIssuerSigningKey = true,
             IssuerSigningKey = new SymmetricSecurityKey(jwtKey),
             ValidateIssuer = false,
-            ValidateAudience = false,
+            // Access tokens only. A life-counter seat token (TokenService.SeatAudience) is a
+            // proof for filing one game and must be refused by every endpoint, so the
+            // audience is what separates the two; see TokenService.
+            ValidateAudience = true,
+            ValidAudience = TokenService.AccessAudience,
             ClockSkew = TimeSpan.Zero,
             // Pin the algorithm: without this, any signature scheme the key can satisfy
             // is accepted, which is more surface than a symmetric-key setup needs.
