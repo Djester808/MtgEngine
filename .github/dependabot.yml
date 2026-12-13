@@ -1,0 +1,58 @@
+# Dependabot version updates for the API. The client repo (mtg-client) has its own
+# file for npm. Security updates are switched on in the repository settings and
+# are not limited by the ignore rules below.
+#
+# The solution stays on .NET 10 (LTS): major updates of the SDK and of the
+# Microsoft.* packages that ship with the runtime (11.x) are ignored. Moving to a
+# new .NET major is a deliberate change, not a bot PR.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: Microsoft.AspNetCore.*
+        update-types: [version-update:semver-major]
+      - dependency-name: Microsoft.EntityFrameworkCore*
+        update-types: [version-update:semver-major]
+      - dependency-name: Microsoft.Extensions.*
+        update-types: [version-update:semver-major]
+      - dependency-name: Microsoft.Bcl.*
+        update-types: [version-update:semver-major]
+    groups:
+      # A dependency joins the first group it matches.
+      test-stack:
+        patterns:
+          - xunit*
+          - coverlet*
+          - Microsoft.NET.Test.Sdk
+          - Microsoft.AspNetCore.Mvc.Testing
+          - NetArchTest*
+      dotnet-runtime:
+        # Released together with the runtime; one PR keeps them on one patch.
+        patterns:
+          - Microsoft.AspNetCore.*
+          - Microsoft.EntityFrameworkCore*
+          - Microsoft.Extensions.*
+          - Microsoft.Bcl.*
+      patch-and-minor:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Keeps global.json on the newest .NET 10 SDK, so its runtime stays patched.
+  - package-ecosystem: dotnet-sdk
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

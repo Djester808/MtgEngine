@@ -20,7 +20,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          # The SDK global.json pins (and therefore its runtime), not whatever
+          # 10.0.x the runner happens to resolve.
+          global-json-file: global.json
 
       - name: Restore
         run: dotnet restore MtgEngine.sln
