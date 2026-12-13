@@ -11,6 +11,9 @@ permissions:
 env:
   # Lowest .NET runtime CI accepts. Runtimes 10.0.0-10.0.15 carry CVE-2026-128145.
   MIN_DOTNET_RUNTIME: '10.0.16'
+  # Keep the CLI's first-run banner and notices out of output the scripts parse.
+  DOTNET_NOLOGO: '1'
+  DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: '1'
 
 jobs:
   build-test:
@@ -19,9 +22,10 @@ jobs:
     # check out LF and fail the format gate. Windows matches the dev environment.
     runs-on: windows-latest
 
-    # Each gate is its own step with its own log. The independent gates run even
-    # when an earlier one fails (`!cancelled()`), so one run reports every broken
-    # gate instead of only the first. Build and test still need what they build on.
+    # Each gate is its own step with its own log. The runtime floor, the package
+    # check and restore run even when an earlier gate fails (`!cancelled()`).
+    # Format and build need a successful restore, and test needs the build, so a
+    # failed restore hides those gates until it is fixed.
     steps:
       - uses: actions/checkout@v4
 

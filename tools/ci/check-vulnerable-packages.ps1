@@ -16,6 +16,13 @@
     restore that runs after this script audits again, so the two gates back each
     other up.
 
+    The report must name every project the solution holds, or the check fails:
+    an empty or reshaped report is not evidence of a clean graph.
+
+    The list command does not honour NuGetAuditSuppress. A risk accepted in a
+    project file still fails this check until the package is updated or this
+    script learns the suppression.
+
     Run it locally from the repository root:
         powershell -File tools/ci/check-vulnerable-packages.ps1 -Solution MtgEngine.sln
 
@@ -39,6 +46,22 @@ function Get-Items($Object, [string] $Name) {
     return @($property.Value)
 }
 
+function Get-Text($Object, [string] $Name) {
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property -or $null -eq $property.Value -or "$($property.Value)" -eq '') { return '(missing)' }
+    return "$($property.Value)"
+}
+
+function Get-ExpectedProjectCount([string] $Path) {
+    if ($Path -notmatch '\.slnx?$') { return 1 }
+    $listed = dotnet sln $Path list
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "::error::dotnet sln list failed with exit code $LASTEXITCODE."
+        exit 1
+    }
+    return @($listed | Where-Object { $_ -match 'proj$' }).Count
+}
+
 dotnet restore $Solution -p:NuGetAudit=false
 if ($LASTEXITCODE -ne 0) {
     Write-Host "::error::dotnet restore failed with exit code $LASTEXITCODE; the package graph could not be checked."
@@ -53,9 +76,19 @@ if ($LASTEXITCODE -ne 0) {
 }
 $report = ($json -join "`n") | ConvertFrom-Json
 
-$problems = @(Get-Items $report 'problems')
-foreach ($problem in $problems) {
-    Write-Host "Problem ($($problem.level)): $($problem.text)"
+$problems = @(
+    foreach ($problem in Get-Items $report 'problems') {
+        "$(Get-Text $problem 'level'): $(Get-Text $problem 'text')"
+    }
+)
+
+$expectedProjects = Get-ExpectedProjectCount $Solution
+$reportedProjects = @(Get-Items $report 'projects').Count
+if ((Get-Text $report 'version') -ne '1') {
+    $problems += "error: unexpected report version '$(Get-Text $report 'version')'; this script reads version 1."
+}
+if ($reportedProjects -ne $expectedProjects) {
+    $problems += "error: the report covers $reportedProjects project(s); the solution holds $expectedProjects."
 }
 
 $findings = @()
@@ -63,15 +96,19 @@ foreach ($project in Get-Items $report 'projects') {
     foreach ($framework in Get-Items $project 'frameworks') {
         foreach ($kind in 'topLevelPackages', 'transitivePackages') {
             foreach ($package in Get-Items $framework $kind) {
-                foreach ($vulnerability in Get-Items $package 'vulnerabilities') {
+                # The report lists only vulnerable packages, so a listed package with
+                # no readable advisory is still a finding.
+                $vulnerabilities = @(Get-Items $package 'vulnerabilities')
+                if ($vulnerabilities.Count -eq 0) { $vulnerabilities = @([pscustomobject]@{}) }
+                foreach ($vulnerability in $vulnerabilities) {
                     $findings += [pscustomobject]@{
-                        Project   = [IO.Path]::GetFileNameWithoutExtension($project.path)
-                        Framework = $framework.framework
-                        Package   = $package.id
-                        Version   = $package.resolvedVersion
+                        Project   = [IO.Path]::GetFileNameWithoutExtension((Get-Text $project 'path'))
+                        Framework = Get-Text $framework 'framework'
+                        Package   = Get-Text $package 'id'
+                        Version   = Get-Text $package 'resolvedVersion'
                         Direct    = $kind -eq 'topLevelPackages'
-                        Severity  = $vulnerability.severity
-                        Advisory  = $vulnerability.advisoryurl
+                        Severity  = Get-Text $vulnerability 'severity'
+                        Advisory  = Get-Text $vulnerability 'advisoryurl'
                     }
                 }
             }
@@ -93,7 +130,7 @@ if ($findings.Count -gt 0) {
 if ($problems.Count -gt 0) {
     $lines += ''
     $lines += 'The check reported problems, so the package graph was not fully checked:'
-    foreach ($problem in $problems) { $lines += "- $($problem.level): $($problem.text)" }
+    foreach ($problem in $problems) { $lines += "- $problem" }
 }
 
 $lines | ForEach-Object { Write-Host $_ }
