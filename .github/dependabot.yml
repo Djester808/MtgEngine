@@ -20,6 +20,10 @@ updates:
         update-types: [version-update:semver-major]
       - dependency-name: Microsoft.Bcl.*
         update-types: [version-update:semver-major]
+      # Swashbuckle is being replaced by the built-in OpenAPI support (#69), so a
+      # major upgrade would be wasted work.
+      - dependency-name: Swashbuckle.AspNetCore
+        update-types: [version-update:semver-major]
     groups:
       # A dependency joins the first group it matches.
       dotnet-runtime:
