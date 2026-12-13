@@ -38,8 +38,14 @@ jobs:
           need "row 9: idempotency / CQS"            '\|[^|]*(idempot|cqs)'
           need "row 10: least privilege / safety"    '\|[^|]*(least privilege|safety|defen[cs]e in depth)'
           need "row 11: 12-factor config"            '\|[^|]*(12-factor|twelve-factor|config)'
+          files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq ".[].filename")
+          # Code changes must report the mutation score of the changed code (CLAUDE.md: Tests must earn their place).
+          code=$(grep -cE "\.(cs|ts)$" <<<"$files" || true)
+          if [ "${code:-0}" -gt 0 ]; then
+            need "the mutation score of the changed code (code files changed)" "mutation"
+          fi
           # Client UI changes must show the prototype + plan that preceded the implementation.
-          ui=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' | grep -cE '^src/.*\.(html|scss|css)$' || true)
+          ui=$(grep -cE "^src/.*\.(html|scss|css)$" <<<"$files" || true)
           if [ "${ui:-0}" -gt 0 ]; then
             need "a link to the prototype and plan (UI files changed)" 'prototype'
           fi
