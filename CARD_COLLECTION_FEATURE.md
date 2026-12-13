@@ -10,47 +10,9 @@ The Card Collection feature allows users to:
 
 ## Architecture
 
-### Existing deck-to-game boundary
+### Catalog boundary
 
-`Collection` and `CollectionCard` are the source for saved decks as well as inventory.
-A `CollectionCard` row is a quantity-bearing entry, not one in-game card instance.
-It stores the selected `ScryfallId`, `OracleId`, board, and independent nonfoil,
-foil and etched quantities. `ICardLookup.ResolveForEntryAsync` is the existing
-shared printing-resolution policy used by collection reads and mutations.
-
-The catalog `MtgEngine.Domain.Models.CardDefinition` contains displayable Oracle
-and printing data. `MtgEngine.Cards.CardDefinition` instead contains executable
-rules structures. These representations serve different consumers; the common
-short name does not make their responsibilities interchangeable.
-
-`GameLobbyDecks` expands saved main-board rows into `StartingCard` selections,
-preserving Oracle ID, selected Scryfall printing ID and nonfoil/foil/etched finish.
-Commander extraction moves the full selection into the command zone. These are
-references to existing catalog entries, not additional card definitions. Game
-objects retain their selection through zone changes and serialized replay;
-tokens and copies do not inherit a deck selection. Visible artwork uses the shared
-printing resolver with an Oracle fallback, and hidden/face-down views omit selections.
-Older startup logs containing Oracle-ID lists migrate without inventing printings.
-Game startup now
-prefers executable definitions from `CardFilePool`; an admitted honour-system deck
-can resolve missing definitions from the existing bulk catalog through
-`GameDefinitionResolver` and `IPrintedCardLookup`. The shared `PrintedCardMapping`
-preserves printed faces/layout and text but does not invent executable abilities
-or upgrade coverage. Strict and excluded-card admission policies remain in place.
-New games persist their admitted coverage in the opening log event so restarting
-does not upgrade manual cards after generated files change.
-The handoff and its intended migration are tracked in `LIBRARY_IMPLEMENTATION.md`.
-No new collection model or duplicate card lookup is required by that migration.
-
-The basic card contract now validates `StartingCard` selection shape and the existing
-`Cards.CardDefinition` before `GameObject.CreateCard` creates an initial library or
-command-zone instance. Definition and selected Oracle IDs must agree; a printing
-may remain unspecified. `CardDefinition.GetFace` provides bounded access to printed
-faces, including descriptive Oracle text. Printing availability and membership are
-still catalog-lookup responsibilities, not claims made by structural validation.
-`CardInstanceId` remains server-only and persists across object changes; quantities
-remain on collection rows. See `research/CARD_CONTRACT_EVIDENCE.md` for the concrete
-MTGO/Arena comparison and its limits.
+Saved decks and collections use `Collection` and `CollectionCard`. Entries retain their printing IDs and finish quantities. `MtgEngine.Domain.Models.CardDefinition` and `ICardLookup` provide the existing catalog data and printing resolution. Game execution models, admission policies and the executable card project have been removed; deck and collection behavior remains independent of gameplay.
 
 ### Domain Models
 

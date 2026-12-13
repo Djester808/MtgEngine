@@ -56,7 +56,6 @@ builder.Services.AddSingleton<IScryfallService>(sp => sp.GetRequiredService<Bulk
 // Same instance behind the narrower interface, for the callers that only resolve cards
 // and never scan the corpus. They ask for less; they still get the bulk implementation.
 builder.Services.AddSingleton<ICardLookup>(sp => sp.GetRequiredService<BulkDataService>());
-builder.Services.AddSingleton<IPrintedCardLookup>(sp => sp.GetRequiredService<BulkDataService>());
 
 // Background worker: downloads/refreshes bulk files on startup and daily
 builder.Services.AddHostedService<BulkDataRefreshWorker>();

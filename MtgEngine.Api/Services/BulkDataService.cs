@@ -21,7 +21,7 @@ namespace MtgEngine.Api.Services;
 ///
 /// Falls back to ScryfallService (live API + disk cache) for any miss.
 /// </summary>
-public sealed class BulkDataService : IScryfallService, IPrintedCardLookup, IDisposable
+public sealed class BulkDataService : IScryfallService, IDisposable
 {
     private readonly ScryfallService _api;
     private readonly HttpClient _metaClient;      // ScryfallApi — small JSON, proven working
@@ -37,8 +37,6 @@ public sealed class BulkDataService : IScryfallService, IPrintedCardLookup, IDis
     {
         // oracle_id → CardDefinition (from oracle_cards file)
         public Dictionary<string, CardDefinition> _byOracleId = new(32_000);
-        // A rules-shaped projection of the same catalog source, without executable abilities.
-        public Dictionary<string, MtgEngine.Cards.CardDefinition> _printedByOracleId = new(32_000, StringComparer.OrdinalIgnoreCase);
         // lower-case name → oracle_id
         public Dictionary<string, string> _byName = new(32_000, StringComparer.OrdinalIgnoreCase);
         // oracle_id → ordered array of all printings
@@ -98,13 +96,6 @@ public sealed class BulkDataService : IScryfallService, IPrintedCardLookup, IDis
     /// <summary>Optional display metadata, never a network lookup or a startup wait.</summary>
     public Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId) =>
         Task.FromResult(Volatile.Read(ref _catalog)._byOracleId.GetValueOrDefault(oracleId));
-
-    public async Task<MtgEngine.Cards.CardDefinition?> FindPrintedAsync(string oracleId, CancellationToken ct = default)
-    {
-        await WaitReadyAsync().WaitAsync(ct).ConfigureAwait(false);
-        var catalog = Volatile.Read(ref _catalog);
-        return catalog._printedByOracleId.GetValueOrDefault(oracleId);
-    }
 
     public Task<CardDefinition?> GetByOracleIdAsync(string oracleId) => GetByOracleIdAsync(oracleId, CancellationToken.None);
 
@@ -1277,7 +1268,6 @@ public sealed class BulkDataService : IScryfallService, IPrintedCardLookup, IDis
     private void LoadOracleCards(string path, CatalogSnapshot catalog)
     {
         var byOracleId = new Dictionary<string, CardDefinition>(32_000);
-        var printedByOracleId = new Dictionary<string, MtgEngine.Cards.CardDefinition>(32_000, StringComparer.OrdinalIgnoreCase);
         var byName = new Dictionary<string, string>(32_000, StringComparer.OrdinalIgnoreCase);
 
         _logger.LogInformation("Parsing oracle_cards.json…");
@@ -1304,8 +1294,6 @@ public sealed class BulkDataService : IScryfallService, IPrintedCardLookup, IDis
                 continue;
 
             byOracleId[def.OracleId] = def;
-            if (MtgEngine.Cards.PrintedCardMapping.Read(card) is { } printed)
-                printedByOracleId[def.OracleId] = printed;
             byName[def.Name] = def.OracleId;
 
             var rarity = card.TryGetProperty("rarity", out var rEl) ? rEl.GetString() ?? "" : "";
@@ -1319,7 +1307,6 @@ public sealed class BulkDataService : IScryfallService, IPrintedCardLookup, IDis
             byOracleId.Count, skippedByLayout);
 
         catalog._byOracleId = byOracleId;
-        catalog._printedByOracleId = printedByOracleId;
         catalog._byName = byName;
         catalog._rarityByOracleId = rarityMap;
     }

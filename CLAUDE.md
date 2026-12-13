@@ -1,5 +1,19 @@
 # MtgEngine.Api — engineering standards
 
+## Agent skills
+
+### Issue tracker
+
+Track specs and tickets in `Djester808/MtgEngine` GitHub Issues. Read `docs/agents/issue-tracker.md` before tracker operations.
+
+### Triage labels
+
+Use the five default roles in `docs/agents/triage-labels.md` when triaging or publishing tickets.
+
+### Domain docs
+
+Use a single root glossary and ADR directory. Read `docs/agents/domain.md` before domain exploration or documentation.
+
 ASP.NET Core (.NET 10) API for the MTG deck builder. Angular client lives in the
 sibling `mtg-client` repo. These are the rules that keep new code from
 re-introducing the debt we deliberately cleaned up. When a rule below and the

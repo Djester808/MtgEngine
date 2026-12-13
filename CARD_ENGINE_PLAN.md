@@ -1,3 +1,5 @@
+> Retired on 2026-10-28. This document records the previous implementation and its tooling. The user requested an empty game implementation. Use README.md for current project scope; define a fresh specification before implementing gameplay. Repository tooling protections remain in effect.
+
 # Retired engine plan
 
 The execution plan previously at this path is superseded by the models-only reset

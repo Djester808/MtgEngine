@@ -1,6 +1,6 @@
 # Compleat
 
-Formerly MTGEngine. This is the Compleat API and game-model foundation; its browser client is in the sibling `mtg-client` repository. Project paths, namespaces and database settings retain their existing names for compatibility.
+Formerly MTGEngine. This is the Compleat API; its browser client is in the sibling `mtg-client` repository. Project paths, namespaces and database settings retain their existing names for compatibility.
 
 ASP.NET Core (.NET 10) API behind the MTG deck builder. The Angular client lives in the
 sibling `mtg-client` repo.
@@ -8,47 +8,14 @@ sibling `mtg-client` repo.
 The engineering standards for this repo are in [CLAUDE.md](CLAUDE.md); read it before
 changing anything here.
 
-## Game foundation status
+## Game implementation status
 
-MTGO/Arena gameplay parity is **not yet verified**. The
-[client comparison and acceptance matrix](research/CLIENT_PARITY_ACCEPTANCE.md)
-separates inspected client contracts, documented examples, and outstanding live tests.
-
-`PlayerSession` now provides authenticated-seat binding, revision/request validation,
-private legal-choice prompts, staged casting/payment with cancel and narrow mana undo,
-and full-control/turn-stop preferences. This is an in-memory library contract;
-gameplay endpoints remain disconnected. See the
-[player interaction contract](research/PLAYER_INTERACTION_CONTRACT.md) for scope and evidence.
-
-The local rules subset now supports registered creature combat and game
-completion through `BasicCombat`, alongside `BasicActions` and `TurnExecution`.
-It covers player-only attacks, multiplayer blocks, simultaneous combat damage,
-creature deaths, life/failed-draw losses, and continuing with surviving seats.
-General card effects remain unsupported; gameplay API integration is still
-disconnected. See the checkpoint document for public contracts and limits.
-
-The bounded creature subset supports explicitly registered flying/reach,
-vigilance, attack haste, defender, menace, trample, deathtouch, lifelink,
-first/double strike, and indestructible combat behavior. Use the combat checkpoint
-provider throughout keyword games. Registration/text restrictions and exact limits
-are documented in the foundation checkpoint; arbitrary card support is not implied.
-
-The legacy rules executor was removed on 2026-10-25. `MtgEngine.Rules` now contains
-game models, read-only snapshots, bounded state/zone operations, and an isolated turn/priority/stack coordinator. `MtgEngine.Cards` contains printed
-card data and catalog mapping, without executable abilities or keywords. The old
-card pipeline, compiled corpus and game session/hub endpoints are removed.
-
-The library also provides a closed basic-action subset: explicitly registered basic
-lands, vanilla creatures, targeted life gain and creature bounce, with atomic mana
-payment and target rechecks. It does not interpret arbitrary card text.
-
-No games can be executed through this API yet. The browser client in the sibling
-repository has not been changed; its old play screens require a future rebuild.
-Collection, deck, account, forum, rules-reference and life-counter features remain.
-Existing database migrations and historical game storage models are retained to
-avoid destroying saved data; they are not a live rules engine.
-
-See [the foundation checkpoint](research/FOUNDATION_INTEGRATION.md) for what remains.
+All game execution code, state models, sessions, card execution projections, tests,
+and the table prototype have been removed. Game implementation starts from an empty slate.
+Collection, decks, accounts, forum, the reference rulebook, and the life counter remain.
+Historical database migrations remain immutable; existing game tables are no longer
+mapped by the app, and no saved database files are deleted. Research files are historical
+reference evidence, not an implementation or an active rebuild specification.
 
 ## Solution structure
 
@@ -68,9 +35,7 @@ MtgEngine.sln
 │   ├── Data/                  # MtgEngineDbContext (SQLite)
 │   └── Migrations/
 │
-├── MtgEngine.Cards/           # Printed card/face data and catalog mapping only
-├── MtgEngine.Rules/           # State/zones, turn/priority/stack coordination and viewer snapshots
-└── tests/                    # API, printed-card and foundation-model tests
+└── tests/                    # API tests
 ```
 
 ## Features

@@ -574,60 +574,6 @@ namespace MtgEngine.Api.Migrations
                     b.ToTable("ForumPosts");
                 });
 
-            modelBuilder.Entity("MtgEngine.Domain.Models.GameLobbyMember", b =>
-                {
-                    b.Property<Guid>("LobbyId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("UserId")
-                        .HasMaxLength(64)
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("LobbyId", "UserId");
-
-                    b.HasIndex("UserId");
-
-                    b.ToTable("GameLobbyMembers");
-                });
-
-            modelBuilder.Entity("MtgEngine.Domain.Models.GameReport", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("EventIndex")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<Guid>("GameId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Note")
-                        .HasMaxLength(500)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("OracleId")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("UserId")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("GameId");
-
-                    b.HasIndex("OracleId", "CreatedAt");
-
-                    b.ToTable("GameReports");
-                });
-
             modelBuilder.Entity("MtgEngine.Domain.Models.LifeMatch", b =>
                 {
                     b.Property<Guid>("Id")
@@ -696,88 +642,6 @@ namespace MtgEngine.Api.Migrations
                         .HasFilter("\"UserId\" IS NOT NULL");
 
                     b.ToTable("LifeMatchSeats");
-                });
-
-            modelBuilder.Entity("MtgEngine.Domain.Models.PersistedGame", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("TEXT");
-
-                    b.Property<bool>("AllowHonourSystem")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("EventCount")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<bool>("Finished")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("Format")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("LogJson")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("SeatsJson")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime>("UpdatedAt")
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("Finished", "UpdatedAt");
-
-                    b.ToTable("PersistedGames");
-                });
-
-            modelBuilder.Entity("MtgEngine.Domain.Models.PersistedGameEvent", b =>
-                {
-                    b.Property<Guid>("GameId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("Sequence")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("Json")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("GameId", "Sequence");
-
-                    b.ToTable("PersistedGameEvents", (string)null);
-                });
-
-            modelBuilder.Entity("MtgEngine.Domain.Models.PersistedGameLobby", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("TEXT");
-
-                    b.Property<long>("Revision")
-                        .IsConcurrencyToken()
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("StateJson")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime>("UpdatedAt")
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("UpdatedAt");
-
-                    b.ToTable("GameLobbies");
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.User", b =>
@@ -936,15 +800,6 @@ namespace MtgEngine.Api.Migrations
                     b.Navigation("ForumPost");
                 });
 
-            modelBuilder.Entity("MtgEngine.Domain.Models.GameLobbyMember", b =>
-                {
-                    b.HasOne("MtgEngine.Domain.Models.PersistedGameLobby", null)
-                        .WithMany("Members")
-                        .HasForeignKey("LobbyId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-                });
-
             modelBuilder.Entity("MtgEngine.Domain.Models.LifeMatchSeat", b =>
                 {
                     b.HasOne("MtgEngine.Domain.Models.LifeMatch", "Match")
@@ -954,15 +809,6 @@ namespace MtgEngine.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Match");
-                });
-
-            modelBuilder.Entity("MtgEngine.Domain.Models.PersistedGameEvent", b =>
-                {
-                    b.HasOne("MtgEngine.Domain.Models.PersistedGame", null)
-                        .WithMany()
-                        .HasForeignKey("GameId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.UserAvatar", b =>
@@ -987,11 +833,6 @@ namespace MtgEngine.Api.Migrations
             modelBuilder.Entity("MtgEngine.Domain.Models.LifeMatch", b =>
                 {
                     b.Navigation("Seats");
-                });
-
-            modelBuilder.Entity("MtgEngine.Domain.Models.PersistedGameLobby", b =>
-                {
-                    b.Navigation("Members");
                 });
 #pragma warning restore 612, 618
         }
