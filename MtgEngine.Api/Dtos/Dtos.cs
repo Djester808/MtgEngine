@@ -32,7 +32,6 @@ public sealed record CardDto
     public string? ImageUriSmall { get; init; }
     public string? ImageUriArtCrop { get; init; }
     public ManaColorDto[] ColorIdentity { get; init; } = [];
-    public string OwnerId { get; init; } = string.Empty;
     public string? FlavorText { get; init; }
     public string? Artist { get; init; }
     public int? EdhrecRank { get; init; }
@@ -639,11 +638,17 @@ public sealed record ForumPostSummaryDto
     public DateTime PublishedAt { get; init; }
 }
 
+/// <summary>
+/// A published deck as anonymous readers see it. Served by the <c>[AllowAnonymous]</c>
+/// <c>GET /api/forum/{postId}</c>, so it carries no account id (the username is enough to
+/// route to the author's profile) and its cards are <see cref="PublicDeckCardDto"/>, which
+/// has nowhere to put the owner's notes, tags, condition, language, acquisition date or
+/// price at add. <c>PublicDtoPrivacyTests</c> fails the build if a private field arrives.
+/// </summary>
 public sealed record ForumPostDetailDto
 {
     public Guid Id { get; init; }
     public Guid DeckId { get; init; }
-    public string AuthorId { get; init; } = string.Empty;
     public string AuthorUsername { get; init; } = string.Empty;
     public string DeckName { get; init; } = string.Empty;
     public string? DeckCoverUri { get; init; }
@@ -656,14 +661,34 @@ public sealed record ForumPostDetailDto
     public string[] ColorIdentity { get; init; } = [];
     public DateTime PublishedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
-    public CollectionCardDto[] Cards { get; init; } = [];
+    public PublicDeckCardDto[] Cards { get; init; } = [];
     public ForumCommentDto[] Comments { get; init; } = [];
 }
 
+/// <summary>
+/// One card row of a published deck: which card, which printing, how many of each finish,
+/// and on which board. Deliberately not <see cref="CollectionCardDto"/> — that is the
+/// owner's row, with notes, tags, condition, language, acquisition date and price at add
+/// (per row and per finish). Counts are public, money is not, and this record has no
+/// property that could carry either the money or the owner's private annotations.
+/// </summary>
+public sealed record PublicDeckCardDto
+{
+    /// <summary>The deck row's id; opaque, and only useful as a stable list key.</summary>
+    public Guid Id { get; init; }
+    public string OracleId { get; init; } = string.Empty;
+    public string? ScryfallId { get; init; }
+    public int Quantity { get; init; }
+    public int QuantityFoil { get; init; }
+    public int QuantityEtched { get; init; }
+    public string Board { get; init; } = "main";
+    public CardDto? CardDetails { get; init; }
+}
+
+/// <summary>A forum comment. Public, so it names its author by username only.</summary>
 public sealed record ForumCommentDto
 {
     public Guid Id { get; init; }
-    public string AuthorId { get; init; } = string.Empty;
     public string AuthorUsername { get; init; } = string.Empty;
     public string Content { get; init; } = string.Empty;
     public DateTime CreatedAt { get; init; }

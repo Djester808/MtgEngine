@@ -143,6 +143,15 @@ credentials — the public profile needs a real username to point at, not a logi
 `user-avatar` is in `e2e/ui-coverage-allow.json` with its reason: it has no layout of its
 own and is captured inside the three surfaces that do.
 
+### Published decks follow the same rule
+
+A published deck's forum page (`GET /api/forum/{postId}`) is as public as a profile, so it
+obeys the same line: its cards are `PublicDeckCardDto` — card, printing, copies per finish,
+board — and carry none of the owner's notes, tags, condition, language, acquisition date or
+price at add. Posts and comments name their author by username; no public forum or profile
+response carries a user GUID. See "Public deck rows" in `CARD_COLLECTION_FEATURE.md`; the
+type-level guard is `PublicDtoPrivacyTests`.
+
 ## Boundary with the collection domain
 
 Profiles **read** collection data and never write it; nothing here changes the shapes in

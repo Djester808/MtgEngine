@@ -17,14 +17,13 @@ namespace MtgEngine.Api.Mapping;
 public static class DomainMapper
 {
     /// <summary>
-    /// For callers rendering an oracle card with no owned instance behind it. The oracle id
-    /// stands in as the card id, and <see cref="CardDto.OwnerId"/> is left empty.
+    /// Catalog data only: the oracle id stands in as the card id. <see cref="CardDto"/> is
+    /// served on anonymous pages (forum, explore, commanders), so it carries nothing about
+    /// who owns a copy — it used to have an always-empty <c>OwnerId</c>, removed for #24.
     /// </summary>
-    public static CardDto ToDto(CardDefinition def) => ToDto(def, def.OracleId, string.Empty);
-
-    private static CardDto ToDto(CardDefinition def, string cardId, string ownerId) => new()
+    public static CardDto ToDto(CardDefinition def) => new()
     {
-        CardId = cardId,
+        CardId = def.OracleId,
         OracleId = def.OracleId,
         Name = def.Name,
         ManaCost = string.IsNullOrEmpty(def.ManaCostRaw) ? def.ManaCost.ToString() : def.ManaCostRaw,
@@ -46,7 +45,6 @@ public static class DomainMapper
         ImageUriSmall = def.ImageUriSmall,
         ImageUriArtCrop = def.ImageUriArtCrop,
         ColorIdentity = def.ColorIdentity.Select(ToDto).ToArray(),
-        OwnerId = ownerId,
         FlavorText = def.FlavorText,
         Artist = def.Artist,
         CollectorNumber = def.CollectorNumber,
@@ -105,13 +103,37 @@ public static class DomainMapper
         QuantityEtched = card.QuantityEtched,
         FinishData = MtgEngine.Api.Services.CollectionFinishData.Summaries(card),
         Notes = card.Notes,
-        Board = card.Board is "main" or "side" or "maybe" ? card.Board : "main",
+        Board = NormalizeBoard(card.Board),
         AddedAt = card.AddedAt,
         PriceUsdAtAdd = card.PriceUsdAtAdd,
         PriceUsdFoilAtAdd = card.PriceUsdFoilAtAdd,
         PriceUsdEtchedAtAdd = card.PriceUsdEtchedAtAdd,
         CardDetails = def is null ? null : ToDto(def),
     };
+
+    /// <summary>
+    /// The public projection of a deck row, for anonymous readers of a published deck.
+    /// </summary>
+    /// <remarks>
+    /// The forum post detail used to return <see cref="ToDto(CollectionCard, CardDefinition?)"/>
+    /// to anyone, which published the owner's notes, tags, condition, language, acquisition
+    /// date and price at add (per row and per finish) — issue #24. Owner endpoints keep the
+    /// full row; anonymous ones go through here, and <see cref="PublicDeckCardDto"/> has no
+    /// property that could carry any of it.
+    /// </remarks>
+    public static PublicDeckCardDto ToPublicDto(CollectionCard card, CardDefinition? def) => new()
+    {
+        Id = card.Id,
+        OracleId = card.OracleId,
+        ScryfallId = card.ScryfallId,
+        Quantity = card.Quantity,
+        QuantityFoil = card.QuantityFoil,
+        QuantityEtched = card.QuantityEtched,
+        Board = NormalizeBoard(card.Board),
+        CardDetails = def is null ? null : ToDto(def),
+    };
+
+    private static string NormalizeBoard(string board) => board is "main" or "side" or "maybe" ? board : "main";
 
     private static ManaColorDto ToDto(ManaColor c) => c switch
     {

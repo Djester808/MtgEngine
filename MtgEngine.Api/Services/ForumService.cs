@@ -135,14 +135,16 @@ public sealed class ForumService : IForumService
             .Include(c => c.Cards)
             .FirstOrDefaultAsync(ct);
 
-        CollectionCardDto[] cardDtos = [];
+        // Anonymous endpoint: the public projection only. The owner's notes, tags, condition,
+        // language, acquisition date and price at add stay on the owner's deck endpoints (#24).
+        PublicDeckCardDto[] cardDtos = [];
         if (deck != null)
         {
-            var cardList = new List<CollectionCardDto>();
+            var cardList = new List<PublicDeckCardDto>();
             foreach (var card in deck.Cards)
             {
                 var cardDef = await _scryfall.ResolveForEntryAsync(card, ct);
-                cardList.Add(DomainMapper.ToDto(card, cardDef));
+                cardList.Add(DomainMapper.ToPublicDto(card, cardDef));
             }
             cardDtos = [.. cardList];
         }
@@ -162,7 +164,6 @@ public sealed class ForumService : IForumService
         {
             Id = post.Id,
             DeckId = post.DeckId,
-            AuthorId = post.AuthorId,
             AuthorUsername = post.AuthorUsername,
             DeckName = deck?.Name ?? "Unknown Deck",
             DeckCoverUri = deck?.CoverUri,
@@ -181,7 +182,6 @@ public sealed class ForumService : IForumService
                 .Select(c => new ForumCommentDto
                 {
                     Id = c.Id,
-                    AuthorId = c.AuthorId,
                     AuthorUsername = c.AuthorUsername,
                     Content = c.Content,
                     CreatedAt = c.CreatedAt,
@@ -303,7 +303,6 @@ public sealed class ForumService : IForumService
         return new ForumCommentDto
         {
             Id = comment.Id,
-            AuthorId = comment.AuthorId,
             AuthorUsername = comment.AuthorUsername,
             Content = comment.Content,
             CreatedAt = comment.CreatedAt,
@@ -326,7 +325,6 @@ public sealed class ForumService : IForumService
         return new ForumCommentDto
         {
             Id = comment.Id,
-            AuthorId = comment.AuthorId,
             AuthorUsername = comment.AuthorUsername,
             Content = comment.Content,
             CreatedAt = comment.CreatedAt,
