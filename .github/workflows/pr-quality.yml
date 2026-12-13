@@ -1,0 +1,46 @@
+name: pr-quality
+
+# Required check "quality-bar": every PR into master states the owner's 11-point quality bar with evidence,
+# links its issue, and (client UI changes) links the prototype posted before implementation.
+# The check reads only the PR's own metadata; it cannot be satisfied by code and runs no PR code.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  quality-bar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the PR body
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          body=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
+          fail=0
+          need() { if ! grep -qiE "$2" <<<"$body"; then echo "::error::PR body is missing: $1"; fail=1; fi; }
+          need "an issue link (Fixes / Part of Djester808/MtgEngine#N)" '(fixes|closes|resolves|part of)[^#]*#[0-9]+'
+          need "the quality-bar table" '\|[^|]*quality|quality[- ]bar'
+          need "row 1: full test"                    '\|[^|]*(full test|test suites?|suites)'
+          need "row 2: SOLID"                        '\|[^|]*solid'
+          need "row 3: ACID"                         '\|[^|]*acid'
+          need "row 4: abstract and extend / reuse"  '\|[^|]*(abstract|reuse)'
+          need "row 5: no dead code"                 '\|[^|]*dead code'
+          need "row 6: lint / format"                '\|[^|]*(lint|format)'
+          need "row 7: WCAG / accessibility"         '\|[^|]*(wcag|accessib|a11y|ui best practice)'
+          need "row 8: DRY / KISS / YAGNI"           '\|[^|]*(dry|kiss|yagni)'
+          need "row 9: idempotency / CQS"            '\|[^|]*(idempot|cqs)'
+          need "row 10: least privilege / safety"    '\|[^|]*(least privilege|safety|defen[cs]e in depth)'
+          need "row 11: 12-factor config"            '\|[^|]*(12-factor|twelve-factor|config)'
+          # Client UI changes must show the prototype + plan that preceded the implementation.
+          ui=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' | grep -cE '^src/.*\.(html|scss|css)$' || true)
+          if [ "${ui:-0}" -gt 0 ]; then
+            need "a link to the prototype and plan (UI files changed)" 'prototype'
+          fi
+          exit $fail
