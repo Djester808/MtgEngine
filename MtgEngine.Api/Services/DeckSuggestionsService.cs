@@ -113,11 +113,13 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     // v24: the EDHREC pool drops basic lands, matching the Scryfall pool. Basics are the mana
     //      base, not a suggestion, and are never scored or shown as a synergy pick.
     // v25: both passes move to configured 5.5 models that think by default, with an explicit
-    //      effort and ceilings sized for thinking. The version now carries both model ids --
-    //      the reason writer and the judge each shape the cached answer, so moving either in
-    //      configuration must not serve what the other pair produced.
-    internal static string CacheVersionFor(string reasonsModel, string judgeModel) =>
-        $"{reasonsModel}+{judgeModel}-judge-suggestions-v25";
+    //      effort and ceilings sized for thinking. The version now carries every model that
+    //      shapes the cached answer: the reason writer and the judge, and the synergy scores
+    //      the ranking puts on each card -- which in turn read the commander analysis.
+    internal static string CacheVersionFor(AnthropicModels models) =>
+        ModelCacheVersion.For(
+            "judge-suggestions-v25",
+            models.DeckSuggestions, models.SuggestionsJudge, models.Synergy, models.CommanderAnalysis);
 
     public DeckSuggestionsService(
         IScryfallService scryfall,
@@ -176,7 +178,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             .Concat(recentForKey.Select(s => s.Code).OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
 
         return await _cache.GetOrCreateAsync(
-            "suggestions", CacheVersionFor(_models.DeckSuggestions, _models.SuggestionsJudge), keyParts, () => BuildAsync(request, emit, ct));
+            "suggestions", CacheVersionFor(_models), keyParts, () => BuildAsync(request, emit, ct));
     }
 
     /// <summary>Reports one coarse progress stage. Never throws — a dead client must not fail the build.</summary>

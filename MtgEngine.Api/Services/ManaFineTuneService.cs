@@ -20,12 +20,15 @@ public sealed class ManaFineTuneService : IManaFineTuneService
     private readonly ILogger<ManaFineTuneService> _logger;
 
     /// <summary>
-    /// Cache version: the configured model id, then a suffix to bump when the prompt or the
+    /// Cache version: the configured model, then a suffix to bump when the prompt or the
     /// response shape changes. A model change in configuration turns the cache over by itself.
     /// </summary>
     // v5: moves to a configured 5.5 model that thinks by default, with low effort and a
     //     ceiling sized for thinking.
-    internal static string CacheVersionFor(string model) => $"{model}-manatune-v5";
+    // Only the ManaTune role shapes the answer: the prompt carries the deck, the doctrine
+    // and the request, and no commander analysis or synergy output.
+    internal static string CacheVersionFor(AnthropicModels models) =>
+        ModelCacheVersion.For("manatune-v5", models.ManaTune);
 
     public ManaFineTuneService(
         IAnthropicClient anthropic,
@@ -77,7 +80,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
             .Concat(oracleIds.OrderBy(n => n, StringComparer.Ordinal));
 
         return await _cache.GetOrCreateAsync(
-            "mana-tune", CacheVersionFor(_models.ManaTune), keyParts, () => BuildFineTuneAsync(req, ct));
+            "mana-tune", CacheVersionFor(_models), keyParts, () => BuildFineTuneAsync(req, ct));
     }
 
     private async Task<ManaFineTuneDto> BuildFineTuneAsync(ManaFineTuneRequest req, CancellationToken ct)

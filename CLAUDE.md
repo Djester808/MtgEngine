@@ -196,9 +196,11 @@ Trust the code for those specifics; fix the doc when you touch the area.
 - Versioned caches carry a `ModelVersion`/`CacheVersion` in the lookup key, so a
   bumped version invalidates stale rows instead of serving them.
 - Model ids come from `Anthropic:Models` (`AnthropicModels`, one property per AI role,
-  validated at start) — never a literal in code. An AI cache version is built from the
-  configured id plus a prompt suffix, so moving a role in configuration turns its cache
-  over by itself. No request sends `temperature`: the 5.5 models reject it.
+  validated at start) — never a literal in code. An AI cache version is built by
+  `ModelCacheVersion` from a hash of every role id that shapes the answer plus a prompt
+  suffix, so moving any of those roles turns the cache over by itself. No request sends
+  `temperature`: Opus 5.5 rejects the sampling parameters and Sonnet/Haiku 5.5 accept only
+  the default, so none is sent.
 - Distinguish "empty but cacheable" (upstream 404) from "transient failure"
   (`EnsureSuccessStatusCode` → throw, return uncached) — don't cache a transient
   error as an empty result. See `EdhrecPoolService`.

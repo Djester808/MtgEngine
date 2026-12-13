@@ -54,12 +54,13 @@ public interface ICommanderAnalysis
 public sealed class CommanderAnalysis : ICommanderAnalysis
 {
     /// <summary>
-    /// Cache version: the configured model id, then a suffix to bump when the prompt changes.
+    /// Cache version: the configured model, then a suffix to bump when the prompt changes.
     /// A model change in configuration turns the cache over by itself.
     /// </summary>
     // v2: moves to a configured 5.5 model that thinks by default, with low effort and a
     //     ceiling sized for thinking.
-    internal static string CacheVersionFor(string model) => $"{model}-commander-reqs-v2";
+    internal static string CacheVersionFor(AnthropicModels models) =>
+        ModelCacheVersion.For("commander-reqs-v2", models.CommanderAnalysis);
 
     private readonly IAiCacheService _cache;
     private readonly IAnthropicClient _anthropic;
@@ -89,7 +90,7 @@ public sealed class CommanderAnalysis : ICommanderAnalysis
             return new CommanderRequirements([], [.. commander.Subtypes], [], commander.ColorIdentity);
 
         var extracted = await _cache.GetOrCreateAsync(
-            "commander-reqs", CacheVersionFor(_models.CommanderAnalysis), [commander.OracleId], () => CallAsync(commander, text, ct));
+            "commander-reqs", CacheVersionFor(_models), [commander.OracleId], () => CallAsync(commander, text, ct));
 
         // `= []` initializers only cover ABSENT properties — an explicit `"key": null`
         // in the model's reply overwrites them with null, and this value is cached, so

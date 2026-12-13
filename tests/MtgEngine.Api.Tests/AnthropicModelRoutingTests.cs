@@ -272,8 +272,8 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         var before = await VersionWith(TestModels.Options);
         var after = await VersionWith(TestModels.With(m => m.CommanderAnalysis = "fake-other"));
 
-        Assert.StartsWith("fake-cmdr-analysis-", before, StringComparison.Ordinal);
-        Assert.StartsWith("fake-other-", after, StringComparison.Ordinal);
+        Assert.Equal(CommanderAnalysis.CacheVersionFor(TestModels.Ids()), before);
+        Assert.NotEqual(before, after);
     }
 
     [Fact]
@@ -291,15 +291,13 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         var before = await VersionWith(TestModels.Options);
         var after = await VersionWith(TestModels.With(m => m.ManaTune = "fake-other"));
 
-        Assert.StartsWith("fake-mana-tune-", before, StringComparison.Ordinal);
-        Assert.StartsWith("fake-other-", after, StringComparison.Ordinal);
+        Assert.Equal(ManaFineTuneService.CacheVersionFor(TestModels.Ids()), before);
+        Assert.NotEqual(before, after);
     }
 
     [Fact]
-    public async Task Suggestions_cache_turns_over_when_either_of_its_models_changes()
+    public async Task Suggestions_cache_turns_over_when_its_models_change()
     {
-        // Both passes shape the cached answer: the reasons are written by one model and
-        // checked by the other, so moving either must not serve the old result.
         async Task<string> VersionWith(IOptions<AnthropicModels> models)
         {
             var cache = new VersionProbe();
@@ -308,13 +306,11 @@ public sealed class AnthropicModelRoutingTests : IDisposable
             return cache.Version!;
         }
 
-        var baseline = await VersionWith(TestModels.Options);
-        var newWriter = await VersionWith(TestModels.With(m => m.DeckSuggestions = "fake-other"));
-        var newJudge = await VersionWith(TestModels.With(m => m.SuggestionsJudge = "fake-other"));
+        var before = await VersionWith(TestModels.Options);
+        var after = await VersionWith(TestModels.With(m => m.SuggestionsJudge = "fake-other"));
 
-        Assert.Equal(3, new[] { baseline, newWriter, newJudge }.Distinct().Count());
-        Assert.Contains("fake-deck-reasons", baseline, StringComparison.Ordinal);
-        Assert.Contains("fake-judge", baseline, StringComparison.Ordinal);
+        Assert.Equal(DeckSuggestionsService.CacheVersionFor(TestModels.Ids()), before);
+        Assert.NotEqual(before, after);
     }
 
     [Fact]
@@ -338,28 +334,70 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         var before = await VersionWith(TestModels.Options);
         var after = await VersionWith(TestModels.With(m => m.Synergy = "fake-other"));
 
-        Assert.StartsWith("fake-synergy-", before, StringComparison.Ordinal);
-        Assert.StartsWith("fake-other-", after, StringComparison.Ordinal);
+        Assert.Equal(SynergyService.CacheVersionFor(TestModels.Ids(), ScoringMode.Ideal, null, null), before);
+        Assert.NotEqual(before, after);
+    }
+
+    /// <summary>
+    /// Each cached service, its cache version, and every role whose model shapes the cached
+    /// answer.
+    /// </summary>
+    /// <remarks>
+    /// Suggestions carry synergy scores from the ranking, and synergy prompts carry the
+    /// commander analysis, so those roles reach the suggestions cache too.
+    /// </remarks>
+    private static readonly Dictionary<string, (Func<AnthropicModels, string> Version, string[] Roles)> Caches = new()
+    {
+        ["CommanderAnalysis"] = (CommanderAnalysis.CacheVersionFor, [nameof(AnthropicModels.CommanderAnalysis)]),
+        ["ManaTune"] = (ManaFineTuneService.CacheVersionFor, [nameof(AnthropicModels.ManaTune)]),
+        ["Synergy"] = (
+            m => SynergyService.CacheVersionFor(m, ScoringMode.Ideal, null, null),
+            [nameof(AnthropicModels.Synergy), nameof(AnthropicModels.CommanderAnalysis)]),
+        ["DeckSuggestions"] = (
+            DeckSuggestionsService.CacheVersionFor,
+            [
+                nameof(AnthropicModels.DeckSuggestions), nameof(AnthropicModels.SuggestionsJudge),
+                nameof(AnthropicModels.Synergy), nameof(AnthropicModels.CommanderAnalysis),
+            ]),
+    };
+
+    public static TheoryData<string> CachedServices => [.. Caches.Keys];
+
+    [Theory]
+    [MemberData(nameof(CachedServices))]
+    public void A_cache_version_turns_over_exactly_when_a_contributing_role_changes(string service)
+    {
+        var (version, roles) = Caches[service];
+        var baseline = version(TestModels.Ids());
+
+        foreach (var role in typeof(AnthropicModels).GetProperties())
+        {
+            var changed = TestModels.Ids();
+            role.SetValue(changed, "fake-other");
+
+            bool turnedOver = version(changed) != baseline;
+            Assert.True(
+                turnedOver == roles.Contains(role.Name),
+                $"{service}: changing {role.Name} {(turnedOver ? "turned the cache over" : "left the cache in place")}");
+        }
     }
 
     [Fact]
-    public void The_longest_cache_version_from_the_longest_allowed_id_fits_its_column()
+    public void The_longest_cache_version_fits_its_column_whatever_the_ids()
     {
-        // The id cap is derived from this case; if a suffix grows, this fails before a
-        // version is written to a column it overflows.
-        var longest = new string('x', AnthropicModels.MaxIdLength);
-        var profile = DeckProfile.Build([]);
+        // The ModelVersion column is HasMaxLength(64). Ids are hashed, so their length must
+        // not matter: try 60-character ids against the longest form, deck-aware with a focus.
+        var models = TestModels.Ids();
+        foreach (var role in typeof(AnthropicModels).GetProperties())
+            role.SetValue(models, new string('x', 60));
 
-        var synergy = SynergyService.CacheVersionFor(longest, ScoringMode.DeckAware, profile, ["wolves"]);
-        var suggestions = DeckSuggestionsService.CacheVersionFor(longest, longest);
-        var manaTune = ManaFineTuneService.CacheVersionFor(longest);
-        var analysis = CommanderAnalysis.CacheVersionFor(longest);
+        var synergy = SynergyService.CacheVersionFor(models, ScoringMode.DeckAware, DeckProfile.Build([]), ["wolves"]);
 
-        Assert.All(
-            new[] { synergy, suggestions, manaTune, analysis },
-            v => Assert.InRange(v.Length, 1, AnthropicModels.CacheVersionColumnLength));
         Assert.Contains("-deckaware-", synergy, StringComparison.Ordinal);
         Assert.Contains("-focus-", synergy, StringComparison.Ordinal);
+        Assert.All(
+            Caches.Values.Select(c => c.Version(models)).Append(synergy),
+            v => Assert.InRange(v.Length, 1, 64));
     }
 
     // ---- Configuration -----------------------------------------------------
@@ -402,13 +440,21 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     }
 
     [Fact]
-    public void An_id_too_long_for_the_cache_column_fails_validation()
+    public void Startup_validation_refuses_a_missing_role()
     {
+        // ValidateOnStart is what stops the app at boot; resolving the options would only
+        // fail on the first request that needed them. The host runs this validator on start.
         var values = AllRoles();
-        values[$"{AnthropicModels.SectionName}:{nameof(AnthropicModels.Synergy)}"] =
-            new string('x', AnthropicModels.MaxIdLength + 1);
+        values.Remove($"{AnthropicModels.SectionName}:{nameof(AnthropicModels.CardVision)}");
+        var provider = new ServiceCollection()
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(values).Build())
+            .AddAnthropicModels()
+            .BuildServiceProvider();
 
-        Assert.Throws<OptionsValidationException>(() => Bind(values));
+        var ex = Assert.Throws<OptionsValidationException>(
+            () => provider.GetRequiredService<IStartupValidator>().Validate());
+
+        Assert.Contains(nameof(AnthropicModels.CardVision), ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

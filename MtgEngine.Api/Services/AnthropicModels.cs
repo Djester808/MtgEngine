@@ -12,13 +12,13 @@ namespace MtgEngine.Api.Services;
 /// variable in production (<c>Anthropic__Models__Assess</c>). Before this the ids were
 /// string constants in seven files, and the cache versions repeated them by hand.
 /// <para>
-/// Validated on start, so a missing or oversized id stops the app at boot rather than
-/// surfacing as a 400 from the provider on the first request that needs it.
+/// Validated on start, so a missing id stops the app at boot rather than surfacing as a
+/// 400 from the provider on the first request that needs it.
 /// </para>
 /// <para>
-/// Every cached service derives its cache version from the id it runs on, so changing a
-/// role here also turns over that role's cache. That is why the id has a length cap: the
-/// version is stored in a column of <see cref="CacheVersionColumnLength"/> characters.
+/// Every cached service builds its cache version from the ids of every role that shapes
+/// its answer (<see cref="ModelCacheVersion"/>), so changing a role here turns over each
+/// cache that depends on it.
 /// </para>
 /// </remarks>
 public sealed class AnthropicModels
@@ -26,31 +26,13 @@ public sealed class AnthropicModels
     /// <summary>Configuration section the ids are bound from.</summary>
     public const string SectionName = "Anthropic:Models";
 
-    /// <summary>
-    /// Length of the <c>ModelVersion</c> column every AI cache row is keyed on
-    /// (<c>HasMaxLength(64)</c> in <c>MtgEngineDbContext</c>).
-    /// </summary>
-    public const int CacheVersionColumnLength = 64;
-
-    /// <summary>
-    /// Longest model id accepted, sized so the longest cache version built from it still
-    /// fits <see cref="CacheVersionColumnLength"/>.
-    /// </summary>
-    /// <remarks>
-    /// The binding case is a deck-aware synergy score with a focus:
-    /// <c>{id}-doctrine-v8-deckaware-{8 hex}-focus-{8 hex}</c>, which is the id plus 46
-    /// characters. 64 − 46 = 18, which holds every current undated id. A dated id
-    /// (25 characters) does not fit, and is refused at start rather than written to a
-    /// column it overflows.
-    /// </remarks>
-    public const int MaxIdLength = 18;
 
     /// <summary>The deck build. The most reasoning-heavy call in the app.</summary>
-    [Required, StringLength(MaxIdLength)]
+    [Required]
     public string Build { get; set; } = string.Empty;
 
     /// <summary>The refine pass that swaps a built deck's weakest cards.</summary>
-    [Required, StringLength(MaxIdLength)]
+    [Required]
     public string Refine { get; set; } = string.Empty;
 
     /// <summary>The assessment of a finished build. The same model as the build by default.</summary>
@@ -76,35 +58,35 @@ public sealed class AnthropicModels
     /// critique's whole value is the part that says what to change.
     /// </para>
     /// </remarks>
-    [Required, StringLength(MaxIdLength)]
+    [Required]
     public string Assess { get; set; } = string.Empty;
 
     /// <summary>Proposing commanders from a player's description.</summary>
-    [Required, StringLength(MaxIdLength)]
+    [Required]
     public string CommanderSuggestion { get; set; } = string.Empty;
 
     /// <summary>The reason writer for deck suggestions.</summary>
-    [Required, StringLength(MaxIdLength)]
+    [Required]
     public string DeckSuggestions { get; set; } = string.Empty;
 
     /// <summary>The judge that checks the suggestion reasons. The correctness gate.</summary>
-    [Required, StringLength(MaxIdLength)]
+    [Required]
     public string SuggestionsJudge { get; set; } = string.Empty;
 
     /// <summary>Synergy scoring, batched and single-card.</summary>
-    [Required, StringLength(MaxIdLength)]
+    [Required]
     public string Synergy { get; set; } = string.Empty;
 
     /// <summary>Mana-base fine-tuning advice.</summary>
-    [Required, StringLength(MaxIdLength)]
+    [Required]
     public string ManaTune { get; set; } = string.Empty;
 
     /// <summary>Reading a commander's requirements out of its rules text.</summary>
-    [Required, StringLength(MaxIdLength)]
+    [Required]
     public string CommanderAnalysis { get; set; } = string.Empty;
 
     /// <summary>Reading a card from a photo.</summary>
-    [Required, StringLength(MaxIdLength)]
+    [Required]
     public string CardVision { get; set; } = string.Empty;
 }
 
