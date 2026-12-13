@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Fixture tests for pr-quality.sh.
+#
+#   bash .github/scripts/pr-quality.test.sh
+#
+# Each case builds a PR body from leading lines plus a fixture file, runs the check against a
+# changed-file fixture, and asserts the exact set of errors: every expected key appears in an
+# "::error::" line and there are no other errors. A case that expects no errors also needs exit 0.
+# PR_QUALITY_SCRIPT overrides the script under test (used to prove the tests red on old logic).
+set -uo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+script=${PR_QUALITY_SCRIPT:-$here/pr-quality.sh}
+fx=$here/pr-quality-fixtures
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+passed=0
+failures=0
+
+# check NAME FILES EXPECTED FIXTURE [LINE...]
+#   FILES     changed-file fixture (files-*.txt)
+#   EXPECTED  ";"-separated error keys, or "" for a passing body
+#   FIXTURE   body fixture appended after the LINEs
+check() {
+  local name=$1 files=$2 expected=$3 fixture=$4
+  shift 4
+  { [ $# -gt 0 ] && printf '%s\n' "$@" && echo; cat "$fx/$fixture"; } >"$work/body.md"
+
+  local out status
+  out=$(bash "$script" "$work/body.md" "$fx/$files" 2>&1)
+  status=$?
+  local errors
+  errors=$(grep -c '::error::' <<<"$out")
+
+  local problems=() keys=() key
+  if [ -n "$expected" ]; then IFS=';' read -ra keys <<<"$expected"; fi
+  for key in "${keys[@]}"; do
+    grep '::error::' <<<"$out" | grep -qiF -- "$key" || problems+=("no error for \"$key\"")
+  done
+  [ "$errors" -eq "${#keys[@]}" ] || problems+=("expected ${#keys[@]} errors, got $errors")
+  local want=0
+  [ ${#keys[@]} -eq 0 ] || want=1
+  [ "$status" -eq "$want" ] || problems+=("expected exit $want, got $status")
+
+  if [ ${#problems[@]} -eq 0 ]; then
+    passed=$((passed + 1))
+    echo "ok   $name"
+  else
+    failures=$((failures + 1))
+    echo "FAIL $name: $(IFS=';'; echo "${problems[*]}")"
+    sed 's/^/       | /' <<<"$out"
+  fi
+}
+
+ALL_ROWS='row 1:;row 2:;row 3:;row 4:;row 5:;row 6:;row 7:;row 8:;row 9:;row 10:;row 11:'
+MUT='Mutation score (Stryker, changed code): 87.5%'
+
+echo "# passing bodies"
+check pass-docs-only                   files-docs.txt        '' table-good.md 'Fixes #12'
+check pass-code-with-mutation-score    files-api-code.txt    '' table-good.md 'Fixes #12' "$MUT"
+check pass-score-before-keyword        files-api-code.txt    '' table-good.md 'Fixes #12' 'Stryker: 81% of mutants killed'
+check pass-mutation-na-with-reason     files-api-code.txt    '' table-good.md 'Fixes #12' 'Mutation: N/A - only a log message changed'
+check pass-owner-labels-and-formatting files-docs.txt        '' table-owner-labels.md 'Part of Djester808/MtgEngine#24'
+check pass-generated-and-test-files    files-not-code.txt    '' table-good.md 'Fixes #12'
+check pass-ui-prototype-url            files-client-ui.txt   '' table-good.md 'Fixes #12' "$MUT" 'Prototype and plan: https://github.com/Djester808/MtgEngine/issues/114#issuecomment-1'
+check pass-ui-prototype-issue-ref      files-component-ts.txt '' table-good.md 'Fixes #12' "$MUT" 'Prototype: Djester808/MtgEngine#114'
+check pass-styles-only-needs-no-score  files-styles-only.txt '' table-good.md 'Fixes #12' 'Prototype: #114'
+
+echo "# issue links GitHub accepts"
+for link in 'Fix #26' 'Fixes #26' 'Fixed #26' 'fixes: #26' 'Close #26' 'Closes #26' 'Closed #26' \
+  'Resolve #26' 'Resolves #26' 'Resolved #26' 'Part of #26' 'Part of Djester808/MtgEngine#26' \
+  'Closes Djester808/mtg-client#3' 'Fixes https://github.com/Djester808/MtgEngine/issues/26' \
+  '- Resolves #26.' '(fixes #26)'; do
+  check "link-accepted: $link" files-docs.txt '' table-good.md "$link"
+done
+
+echo "# issue links that do not link"
+for link in 'This PR prefixes ids with #3' 'The fix discloses #3' 'Fixes issue 26' 'Part of #' \
+  'Fixes the bug in #26' 'Unfixed #26' 'Fixes https://github.com/Djester808/MtgEngine/pull/26' \
+  'Fixes #26abc' 'Partof #26'; do
+  check "link-rejected: $link" files-docs.txt 'issue link' table-good.md "$link"
+done
+check link-only-in-comment files-docs.txt 'issue link' table-good.md '<!-- Fixes #26 -->'
+check link-only-in-fence   files-docs.txt 'issue link' table-good.md '```' 'Fixes #26' '```'
+
+echo "# quality-bar tables that state nothing"
+check fail-keyword-soup         files-client-ui.txt "issue link;$ALL_ROWS;mutation score;prototype" keyword-soup.md
+check fail-substring-keywords   files-docs.txt      "$ALL_ROWS" keyword-substrings.md 'Fixes #1'
+check fail-empty-cells          files-docs.txt      "$ALL_ROWS" table-empty-cells.md 'Fixes #12'
+check fail-table-in-comment     files-docs.txt      "$ALL_ROWS" table-in-comment.md 'Fixes #12'
+check fail-table-in-fence       files-docs.txt      "$ALL_ROWS" table-in-fence.md 'Fixes #12'
+check fail-unclosed-comment     files-docs.txt      "$ALL_ROWS" table-after-unclosed-comment.md
+check fail-empty-body           files-docs.txt      "issue link;$ALL_ROWS" empty.md
+check fail-row7-no-verdict      files-docs.txt      'row 7:'  table-row7-no-verdict.md 'Fixes #12'
+check fail-row4-dash-evidence   files-docs.txt      'row 4:'  table-row4-dash-evidence.md 'Fixes #12'
+check fail-row9-passed-is-not-a-verdict files-docs.txt 'row 9:' table-row9-passed.md 'Fixes #12'
+check fail-row10-cells-swapped  files-docs.txt      'row 10:' table-row10-swapped.md 'Fixes #12'
+check fail-row11-missing        files-docs.txt      'row 11:' table-row11-missing.md 'Fixes #12'
+
+echo "# mutation score"
+check fail-mutation-negated      files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'No mutation testing was run.'
+check fail-mutation-negated-num  files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'Not mutation tested; coverage 90%'
+check fail-mutation-word-only    files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'Mutation testing: done'
+check fail-mutation-na-no-reason files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'Mutation score: N/A'
+check fail-mutation-score-in-comment files-api-code.txt 'mutation score' table-good.md 'Fixes #12' "<!-- $MUT -->"
+check fail-tools-js-is-code      files-tools-js.txt  'mutation score' table-good.md 'Fixes #12'
+check fail-component-ts-is-code  files-component-ts.txt 'mutation score' table-good.md 'Fixes #12' 'Prototype: #114'
+
+echo "# prototype link"
+check fail-prototype-negated        files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'No prototype.'
+check fail-prototype-negated-link   files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'No prototype was needed, see #114'
+check fail-prototype-without-link   files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'Prototype and plan were posted on the issue.'
+check fail-link-not-on-prototype-line files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'Prototype: see the issue.' 'Plan: #114'
+check fail-component-ts-is-ui       files-component-ts.txt 'prototype' table-good.md 'Fixes #12' "$MUT"
+check fail-styles-are-ui            files-styles-only.txt  'prototype' table-good.md 'Fixes #12'
+check fail-negated-both             files-client-ui.txt 'mutation score;prototype' table-good.md 'Fixes #1' 'No prototype. No mutation testing was run.'
+
+echo
+echo "$passed passed, $failures failed"
+[ "$failures" -eq 0 ]

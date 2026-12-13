@@ -1,52 +1,46 @@
 name: pr-quality
 
-# Required check "quality-bar": every PR into master states the owner's 11-point quality bar with evidence,
-# links its issue, and (client UI changes) links the prototype posted before implementation.
-# The check reads only the PR's own metadata; it cannot be satisfied by code and runs no PR code.
+# Required check "quality-bar": every PR into master links its issue, states the owner's 11-point
+# quality bar with a verdict and evidence per row, reports the mutation score when code changed,
+# and links the prototype when UI changed. The rules live in .github/scripts/pr-quality.sh.
+#
+# pull_request_target runs this file and the script as they are on the BASE branch, so a PR cannot
+# rewrite its own check. The job checks out only the base commit and never the PR head; it reads
+# the PR body from the event payload and the changed-file list from the API, and runs no PR code.
+# The script's own tests run from the PR in pr-quality-selftest.yml.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
   pull-requests: read
 
+concurrency:
+  group: pr-quality-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   quality-bar:
     runs-on: ubuntu-latest
     steps:
-      - name: Check the PR body
+      - name: Check out the base commit (never the PR head)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Read the PR body and changed files
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          body=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
-          fail=0
-          need() { if ! grep -qiE "$2" <<<"$body"; then echo "::error::PR body is missing: $1"; fail=1; fi; }
-          need "an issue link (Fixes / Part of Djester808/MtgEngine#N)" '(fixes|closes|resolves|part of)[^#]*#[0-9]+'
-          need "the quality-bar table" '\|[^|]*quality|quality[- ]bar'
-          need "row 1: full test"                    '\|[^|]*(full test|test suites?|suites)'
-          need "row 2: SOLID"                        '\|[^|]*solid'
-          need "row 3: ACID"                         '\|[^|]*acid'
-          need "row 4: abstract and extend / reuse"  '\|[^|]*(abstract|reuse)'
-          need "row 5: no dead code"                 '\|[^|]*dead code'
-          need "row 6: lint / format"                '\|[^|]*(lint|format)'
-          need "row 7: WCAG / accessibility"         '\|[^|]*(wcag|accessib|a11y|ui best practice)'
-          need "row 8: DRY / KISS / YAGNI"           '\|[^|]*(dry|kiss|yagni)'
-          need "row 9: idempotency / CQS"            '\|[^|]*(idempot|cqs)'
-          need "row 10: least privilege / safety"    '\|[^|]*(least privilege|safety|defen[cs]e in depth)'
-          need "row 11: 12-factor config"            '\|[^|]*(12-factor|twelve-factor|config)'
-          files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq ".[].filename")
-          # Code changes must report the mutation score of the changed code (CLAUDE.md: Tests must earn their place).
-          code=$(grep -cE "\.(cs|ts)$" <<<"$files" || true)
-          if [ "${code:-0}" -gt 0 ]; then
-            need "the mutation score of the changed code (code files changed)" "mutation"
-          fi
-          # Client UI changes must show the prototype + plan that preceded the implementation.
-          ui=$(grep -cE "^src/.*\.(html|scss|css)$" <<<"$files" || true)
-          if [ "${ui:-0}" -gt 0 ]; then
-            need "a link to the prototype and plan (UI files changed)" 'prototype'
-          fi
-          exit $fail
+          jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" >"$RUNNER_TEMP/body.md"
+          gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' >"$RUNNER_TEMP/files.txt"
+
+      - name: Check the PR body
+        run: bash .github/scripts/pr-quality.sh "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/files.txt"
