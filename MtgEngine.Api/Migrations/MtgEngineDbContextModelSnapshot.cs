@@ -580,6 +580,9 @@ namespace MtgEngine.Api.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("ClientMatchId")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("RecordedAt")
                         .HasColumnType("TEXT");
 
@@ -593,6 +596,10 @@ namespace MtgEngine.Api.Migrations
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ClientMatchId")
+                        .IsUnique()
+                        .HasFilter("\"ClientMatchId\" IS NOT NULL");
 
                     b.HasIndex("RecordedAt");
 
@@ -642,6 +649,33 @@ namespace MtgEngine.Api.Migrations
                         .HasFilter("\"UserId\" IS NOT NULL");
 
                     b.ToTable("LifeMatchSeats");
+                });
+
+            modelBuilder.Entity("MtgEngine.Domain.Models.LifeSeatToken", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("LifeSeatTokens");
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.User", b =>
@@ -809,6 +843,15 @@ namespace MtgEngine.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Match");
+                });
+
+            modelBuilder.Entity("MtgEngine.Domain.Models.LifeSeatToken", b =>
+                {
+                    b.HasOne("MtgEngine.Domain.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.UserAvatar", b =>

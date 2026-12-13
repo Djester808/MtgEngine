@@ -45,6 +45,17 @@ public sealed class InvalidResourceStateException(string message) : Exception(me
 public sealed class InvalidRequestException(string message) : Exception(message);
 
 /// <summary>
+/// One life-counter seat's sign-in cannot be used — expired, revoked, already spent, or not a
+/// seat token at all. Maps to 400 with the zero-based <see cref="Seat"/> as a ProblemDetails
+/// extension, so the client can send that one player back through the sign-in.
+/// </summary>
+/// <remarks>Same message rule as <see cref="InvalidRequestException"/>: written for the caller.</remarks>
+public sealed class SeatSignInException(int seat, string message) : Exception(message)
+{
+    public int Seat { get; } = seat;
+}
+
+/// <summary>
 /// The service is missing required configuration (e.g. an API key). Maps to 503 with a
 /// fixed client-facing message — the exception message itself contains setup
 /// instructions and config paths, which belong in the log, never in a response.
