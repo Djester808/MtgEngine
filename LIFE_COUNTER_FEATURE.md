@@ -44,8 +44,8 @@ The bearer middleware validates the audience, so a seat token is a 401 everywher
 `GET /api/matches/me`. `SeatTokenService` reads seat proofs and validates the reverse way:
 an app access token is **not** accepted as a seat proof, even for the same person, because it
 is a full-account credential. Both pin `ValidAlgorithms` to HS256 so a token declaring
-`alg: none` is not taken on its own word. Seat tokens get two minutes of clock skew; access
-tokens get none.
+`alg: none` is not taken on its own word. Neither gets clock skew: a seat token at 12h01m is
+refused.
 
 A seat token stops working when any of these happens: its game is filed (filing **spends**
 every seat token it used, in the same transaction as the game), the seat signs out

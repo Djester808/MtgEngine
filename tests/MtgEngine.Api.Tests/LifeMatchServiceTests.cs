@@ -213,6 +213,21 @@ public sealed class LifeMatchServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task An_all_zero_game_id_is_refused_rather_than_shared_by_every_client()
+    {
+        var request = new RecordMatchRequest
+        {
+            ClientMatchId = Guid.Empty,
+            StartingLife = 40,
+            Seats = [Seat(0, "Nissa", won: true), Seat(1, "Jace")],
+        };
+
+        await Assert.ThrowsAsync<InvalidRequestException>(() =>
+            _sut.RecordAsync(_nissa.Id, request, CancellationToken.None));
+        Assert.Empty(await _db.LifeMatches.ToListAsync());
+    }
+
+    [Fact]
     public async Task Duplicate_seat_numbers_are_refused()
     {
         await Assert.ThrowsAsync<InvalidRequestException>(() =>
@@ -346,12 +361,13 @@ public sealed class LifeMatchServiceTests : IDisposable
         Assert.Equal(["Jace"], result.AttributedUsernames);
     }
 
-    [Fact]
-    public async Task A_seat_sign_in_past_twelve_hours_is_refused_by_seat()
+    [Theory]
+    [InlineData(12 * 60)] // the ceiling itself is already out
+    [InlineData(12 * 60 + 1)] // no skew widens it
+    public async Task A_seat_sign_in_at_twelve_hours_is_refused_by_seat(int minutes)
     {
         var jace = await SignIn(_jace);
-        // Past the twelve hours and the two minutes of skew.
-        _clock.Advance(TimeSpan.FromHours(12) + SeatTokenService.ClockSkew + TimeSpan.FromMinutes(1));
+        _clock.Advance(TimeSpan.FromMinutes(minutes));
 
         var ex = await Assert.ThrowsAsync<SeatSignInException>(() =>
             Record(Seat(0, "Nissa", won: true), Seat(1, "Jace", jace)));

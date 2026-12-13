@@ -54,18 +54,14 @@ public sealed class SeatTokenService(MtgEngineDbContext db, TokenService tokens,
     /// </summary>
     public TimeSpan Lifetime { get; } = ReadLifetime(config);
 
-    /// <summary>
-    /// Slack for the edges of <see cref="Lifetime"/>. A seat token is checked inside one request
-    /// on one server, so this only covers a token minted on another instance with a slightly
-    /// different clock.
-    /// </summary>
-    public static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(2);
-
+    // No clock skew: the row's ExpiresAt in the one database is the authority, and the owner's
+    // ceiling is twelve hours, not twelve hours and a margin.
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
 
     public async Task<(string Token, DateTime ExpiresAt)> IssueAsync(User user, CancellationToken ct)
     {
-        var row = new LifeSeatToken { UserId = user.Id, CreatedAt = Now, ExpiresAt = Now + Lifetime };
+        var now = Now;
+        var row = new LifeSeatToken { UserId = user.Id, CreatedAt = now, ExpiresAt = now + Lifetime };
         db.LifeSeatTokens.Add(row);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         return (tokens.GenerateSeat(user, row), row.ExpiresAt);
@@ -85,7 +81,7 @@ public sealed class SeatTokenService(MtgEngineDbContext db, TokenService tokens,
         var now = Now;
         var proof = await db.LifeSeatTokens
             .AsNoTracking()
-            .Where(t => t.Id == tokenId && t.UserId == userId && t.RevokedAt == null && t.ExpiresAt > now - ClockSkew)
+            .Where(t => t.Id == tokenId && t.UserId == userId && t.RevokedAt == null && t.ExpiresAt > now)
             .Join(db.Users, t => t.UserId, u => u.Id, (t, u) => new { u.Username, u.TokenVersion })
             .FirstOrDefaultAsync(ct)
             .ConfigureAwait(false);
@@ -120,7 +116,8 @@ public sealed class SeatTokenService(MtgEngineDbContext db, TokenService tokens,
             await SpendAsync([claims.TokenId], ct).ConfigureAwait(false);
     }
 
-    private static TimeSpan ReadLifetime(IConfiguration config)
+    /// <summary>The configured lifetime; throws <see cref="ConfigurationException"/> when it is out of range.</summary>
+    public static TimeSpan ReadLifetime(IConfiguration config)
     {
         var raw = config[LifetimeSetting];
         if (string.IsNullOrWhiteSpace(raw))
@@ -150,8 +147,8 @@ public sealed class SeatTokenService(MtgEngineDbContext db, TokenService tokens,
             // Judged against the injected clock rather than the handler's own DateTime.UtcNow,
             // so the twelve-hour boundary is testable.
             LifetimeValidator = (notBefore, expires, _, _) =>
-                expires is { } exp && now <= exp.ToUniversalTime() + ClockSkew
-                && (notBefore is not { } nbf || nbf.ToUniversalTime() - ClockSkew <= now),
+                expires is { } exp && now < exp.ToUniversalTime()
+                && (notBefore is not { } nbf || nbf.ToUniversalTime() <= now),
             // Pinning the algorithm is what stops a token that declares "none" or a weaker
             // family from being taken on its own word.
             ValidAlgorithms = [SecurityAlgorithms.HmacSha256],

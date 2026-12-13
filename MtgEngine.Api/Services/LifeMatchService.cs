@@ -87,6 +87,10 @@ public sealed class LifeMatchService : ILifeMatchService
         if (seats.Count(s => s.Won) > 1)
             throw new InvalidRequestException("A game cannot have more than one winner.");
 
+        // An all-zero id would make every client that sends it the same game.
+        if (request.ClientMatchId == Guid.Empty)
+            throw new InvalidRequestException("The game id is missing.");
+
         // Idempotent before anything else: a retry after a lost response carries sign-ins the
         // first attempt already spent, and must get the filed game back, not a sign-in error.
         if (await FindFiledAsync(request.ClientMatchId, ct).ConfigureAwait(false) is { } filed)
@@ -251,8 +255,8 @@ public sealed class LifeMatchService : ILifeMatchService
     /// having reported a problem. A seat sign-in past its twelve hours, one already spent on
     /// an earlier game, one the seat signed out of, or an app access token sent in its place
     /// are the cases; the client's answer is to have that seat sign in again, which is why
-    /// the refusal names the seat. An account deleted since its seat signed in takes its seat
-    /// tokens with it (cascade), so it lands here too.
+    /// the refusal names the seat. An account deleted since its seat signed in lands here too:
+    /// deletion removes its seat-token rows and bumps its token version.
     /// </remarks>
     private async Task<Dictionary<int, SeatProof>> ResolveSeatOwnersAsync(
         RecordMatchSeatRequest[] seats,
