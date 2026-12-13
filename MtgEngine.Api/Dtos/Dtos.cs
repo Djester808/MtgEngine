@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Dtos;
@@ -272,14 +273,44 @@ public sealed record CreateDeckRequest(
     [StringLength(40)] string? Format = null,
     [StringLength(64)] string? CommanderOracleId = null,
     [StringLength(64)] string? SecondaryCommanderOracleId = null);
-public sealed record UpdateDeckRequest(
-    [StringLength(200, MinimumLength = 1)] string Name,
-    [StringLength(2048)] string? CoverUri = null,
-    [StringLength(40)] string? Format = null,
-    [StringLength(64)] string? CommanderOracleId = null,
-    [MaxLength(50)] string[]? Tags = null,
-    [StringLength(8000)] string? Notes = null,
-    [StringLength(64)] string? SecondaryCommanderOracleId = null);
+/// <summary>
+/// Body of PUT /api/decks/{id}, applied as a merge patch: a property absent from the JSON
+/// leaves the deck's value alone, a property present as null clears it. System.Text.Json
+/// only runs a setter for a property that is in the body (explicit null included), so each
+/// init accessor records presence in its <c>Has*</c> flag. The flags are never bound or
+/// serialised.
+/// </summary>
+public sealed class UpdateDeckRequest
+{
+    [StringLength(200, MinimumLength = 1)]
+    public string? Name { get; init { field = value; HasName = true; } }
+
+    [StringLength(2048)]
+    public string? CoverUri { get; init { field = value; HasCoverUri = true; } }
+
+    [StringLength(40)]
+    public string? Format { get; init { field = value; HasFormat = true; } }
+
+    [StringLength(64)]
+    public string? CommanderOracleId { get; init { field = value; HasCommanderOracleId = true; } }
+
+    [StringLength(64)]
+    public string? SecondaryCommanderOracleId { get; init { field = value; HasSecondaryCommanderOracleId = true; } }
+
+    [MaxLength(50)]
+    public IReadOnlyList<string>? Tags { get; init { field = value; HasTags = true; } }
+
+    [StringLength(8000)]
+    public string? Notes { get; init { field = value; HasNotes = true; } }
+
+    [JsonIgnore] public bool HasName { get; private set; }
+    [JsonIgnore] public bool HasCoverUri { get; private set; }
+    [JsonIgnore] public bool HasFormat { get; private set; }
+    [JsonIgnore] public bool HasCommanderOracleId { get; private set; }
+    [JsonIgnore] public bool HasSecondaryCommanderOracleId { get; private set; }
+    [JsonIgnore] public bool HasTags { get; private set; }
+    [JsonIgnore] public bool HasNotes { get; private set; }
+}
 
 public sealed record ImportDeckRequest(
     [StringLength(200)] string Name,

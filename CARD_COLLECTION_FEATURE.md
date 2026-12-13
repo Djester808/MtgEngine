@@ -269,6 +269,33 @@ GET /api/collections/550e8400-e29b-41d4-a716-446655440000/deck-cards
 
 Returns all cards in the collection with their full details from Scryfall, which can be used to build a deck.
 
+#### PUT /api/decks/{deckId}
+Update a deck's metadata. The body is a **merge patch**: send only the fields you are changing.
+```http
+PUT /api/decks/550e8400-e29b-41d4-a716-446655440000
+Content-Type: application/json
+
+{ "name": "Renamed deck" }
+```
+**Response**: `DeckDetailDto` (200 OK)
+
+- A field **absent** from the body keeps its stored value. Renaming a deck leaves its
+  cover, format, commanders, tags and notes alone.
+- A field **present as `null`** clears it: `coverUri`, `format`, `commanderOracleId`,
+  `secondaryCommanderOracleId`, `notes`. `tags: null` clears the tags, the same as `tags: []`.
+- `name` cannot be cleared. Absent keeps it; present as null or blank is a 400 ProblemDetails
+  (`Deck name is required`).
+- A partner commander only exists on a Commander deck: after the patch is applied, if the
+  deck's format is not `commander`, `secondaryCommanderOracleId` is cleared. The primary
+  commander is not touched by this rule.
+- Tags are trimmed, blank tags dropped, each capped at 60 characters and the list at 50.
+- Unknown or unowned deck → 404.
+
+`UpdateDeckRequest` is a class, not a positional record, because "absent" and "null" must be
+told apart: System.Text.Json only runs a property's `init` accessor when the property is in the
+JSON, so each accessor sets a `Has*` flag (`[JsonIgnore]`, never bound or serialised) that
+`CollectionService.UpdateDeckAsync` checks before writing. Tests: `DeckUpdatePatchTests`.
+
 ## Key Features
 
 ### 1. Multi-Collection Support
@@ -679,8 +706,8 @@ remaining integration work, so this policy alone does not enable partner decks i
 
 Collections now have nullable SecondaryCommanderOracleId, added by migration
 20261022224115_AddSecondaryCommander. Deck list/detail responses and create/update
-requests carry the field; null in an update clears it. GameLobbyDecks removes each
+requests carry the field; null in an update clears it and an update that omits it keeps it
+(see `PUT /api/decks/{deckId}`). GameLobbyDecks removes each
 selected commander from main cards, validates the pair through CommanderDeckAdmission,
 and passes both to the command zone. A valid 100-card partner deck yields a 98-card
-starting library. The client editor still needs to expose and preserve the second
-selection; older update requests without this field clear it.
+starting library.

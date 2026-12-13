@@ -1,0 +1,184 @@
+using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Services;
+using MtgEngine.Domain.Models;
+
+namespace MtgEngine.Api.Tests;
+
+/// <summary>
+/// PUT /api/decks/{id} is a merge patch: a field absent from the body keeps its value, a field
+/// present as null clears it. Every request here is built from JSON with the web defaults MVC
+/// binds with, so the tests prove the absent/null distinction survives deserialisation.
+/// </summary>
+public sealed class DeckUpdatePatchTests : IAsyncDisposable
+{
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+    private readonly SqliteConnection _connection = new("Data Source=:memory:");
+    private readonly MtgEngineDbContext _db;
+    private readonly CollectionService _service;
+    private readonly Guid _deckId;
+
+    private sealed class Lookup : StubScryfallService;
+
+    public DeckUpdatePatchTests()
+    {
+        _connection.Open();
+        _db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_connection).Options);
+        _db.Database.EnsureCreated();
+        var deck = new Collection("owner", "Original", isDeck: true, coverUri: "https://img/cover.jpg")
+        {
+            Format = "commander",
+            CommanderOracleId = "commander-oracle",
+            SecondaryCommanderOracleId = "partner-oracle",
+            Notes = "Keep these notes",
+            Tags = ["combo", "budget"],
+        };
+        _db.Collections.Add(deck);
+        _db.SaveChanges();
+        _db.ChangeTracker.Clear();
+        _deckId = deck.Id;
+        _service = new CollectionService(_db, new Lookup(), new CardHistoryService(_db));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _db.DisposeAsync();
+        await _connection.DisposeAsync();
+    }
+
+    private Task<DeckDetailDto> Patch(string json) =>
+        _service.UpdateDeckAsync(_deckId, "owner", JsonSerializer.Deserialize<UpdateDeckRequest>(json, Web)!);
+
+    [Fact]
+    public async Task Updating_only_the_name_keeps_every_other_field()
+    {
+        var deck = await Patch("""{"name":"Renamed"}""");
+
+        Assert.Equal("Renamed", deck.Name);
+        Assert.Equal("https://img/cover.jpg", deck.CoverUri);
+        Assert.Equal("commander", deck.Format);
+        Assert.Equal("commander-oracle", deck.CommanderOracleId);
+        Assert.Equal("partner-oracle", deck.SecondaryCommanderOracleId);
+        Assert.Equal("Keep these notes", deck.Notes);
+        Assert.Equal(["combo", "budget"], deck.Tags);
+    }
+
+    [Fact]
+    public async Task Explicit_null_clears_a_field_and_absent_leaves_it()
+    {
+        var deck = await Patch("""{"coverUri":null,"commanderOracleId":null}""");
+
+        Assert.Equal("Original", deck.Name);
+        Assert.Null(deck.CoverUri);
+        Assert.Null(deck.CommanderOracleId);
+        Assert.Equal("partner-oracle", deck.SecondaryCommanderOracleId);
+        Assert.Equal("commander", deck.Format);
+        Assert.Equal("Keep these notes", deck.Notes);
+    }
+
+    [Fact]
+    public async Task Explicit_null_clears_notes_and_tags()
+    {
+        var deck = await Patch("""{"notes":null,"tags":null}""");
+
+        Assert.Null(deck.Notes);
+        Assert.Empty(deck.Tags);
+        Assert.Equal("commander-oracle", deck.CommanderOracleId);
+    }
+
+    [Fact]
+    public async Task Tags_are_still_normalised()
+    {
+        var deck = await Patch($$"""{"tags":["  trimmed  ","", "{{new string('x', 80)}}"]}""");
+
+        Assert.Equal(["trimmed", new string('x', 60)], deck.Tags);
+    }
+
+    [Theory]
+    [InlineData("""{"name":null}""")]
+    [InlineData("""{"name":"   "}""")]
+    public async Task A_present_but_blank_name_is_rejected(string json)
+    {
+        var error = await Assert.ThrowsAsync<InvalidRequestException>(() => Patch(json));
+
+        Assert.Equal("Deck name is required", error.Message);
+        Assert.Equal("Original", (await _service.GetDeckAsync(_deckId, "owner"))!.Name);
+    }
+
+    [Fact]
+    public async Task An_empty_body_changes_nothing()
+    {
+        var deck = await Patch("{}");
+
+        Assert.Equal("Original", deck.Name);
+        Assert.Equal("partner-oracle", deck.SecondaryCommanderOracleId);
+        Assert.Equal(["combo", "budget"], deck.Tags);
+    }
+
+    [Fact]
+    public async Task Leaving_commander_format_clears_the_secondary_commander()
+    {
+        var deck = await Patch("""{"format":"modern"}""");
+
+        Assert.Equal("modern", deck.Format);
+        Assert.Null(deck.SecondaryCommanderOracleId);
+        Assert.Equal("commander-oracle", deck.CommanderOracleId);
+    }
+
+    [Fact]
+    public async Task A_patch_that_does_not_touch_format_keeps_the_secondary_commander()
+    {
+        var deck = await Patch("""{"notes":"New notes"}""");
+
+        Assert.Equal("New notes", deck.Notes);
+        Assert.Equal("partner-oracle", deck.SecondaryCommanderOracleId);
+    }
+
+    [Fact]
+    public void Presence_flags_are_neither_bound_nor_serialised()
+    {
+        var request = JsonSerializer.Deserialize<UpdateDeckRequest>("""{"hasName":true,"hasNotes":true}""", Web)!;
+        Assert.False(request.HasName);
+        Assert.False(request.HasNotes);
+
+        var json = JsonSerializer.Serialize(new UpdateDeckRequest { Name = "Deck" }, Web);
+        Assert.DoesNotContain("has", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("""{"name":""}""", "Name")]
+    [InlineData("""{"coverUri":"x"}""", null)]
+    [InlineData("""{"format":"0123456789012345678901234567890123456789x"}""", "Format")]
+    public void Model_validation_still_runs_on_the_patch_properties(string json, string? invalidMember)
+    {
+        var request = JsonSerializer.Deserialize<UpdateDeckRequest>(json, Web)!;
+        var results = new List<ValidationResult>();
+        var valid = Validator.TryValidateObject(
+            request, new ValidationContext(request), results, validateAllProperties: true);
+
+        Assert.Equal(invalidMember is null, valid);
+        if (invalidMember is not null)
+            Assert.Contains(results, r => r.MemberNames.Contains(invalidMember));
+    }
+
+    [Fact]
+    public void More_than_fifty_tags_fail_validation()
+    {
+        var tags = string.Join(',', Enumerable.Range(0, 51).Select(i => $"\"t{i}\""));
+        var request = JsonSerializer.Deserialize<UpdateDeckRequest>($$"""{"tags":[{{tags}}]}""", Web)!;
+
+        Assert.False(Validator.TryValidateObject(
+            request, new ValidationContext(request), [], validateAllProperties: true));
+    }
+
+    [Fact]
+    public async Task Missing_deck_is_not_found()
+    {
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            _service.UpdateDeckAsync(Guid.NewGuid(), "owner", JsonSerializer.Deserialize<UpdateDeckRequest>("{}", Web)!));
+    }
+}

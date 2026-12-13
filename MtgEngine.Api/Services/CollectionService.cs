@@ -910,26 +910,40 @@ public sealed class CollectionService : ICollectionService
         };
     }
 
+    /// <summary>
+    /// Merge patch: only the fields present in the request change (see <see cref="UpdateDeckRequest"/>).
+    /// A deck always keeps a name, and a partner commander only exists on a Commander deck.
+    /// </summary>
     public async Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request)
     {
+        if (request.HasName && string.IsNullOrWhiteSpace(request.Name))
+            throw new InvalidRequestException("Deck name is required");
+
         var deck = await _context.Collections
             .Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck)
             .FirstOrDefaultAsync()
             ?? throw new KeyNotFoundException("Deck not found");
 
-        deck.Name = request.Name;
-        deck.CoverUri = request.CoverUri;
-        deck.Format = request.Format;
-        deck.CommanderOracleId = request.CommanderOracleId;
-        deck.SecondaryCommanderOracleId = request.SecondaryCommanderOracleId;
-        if (request.Tags is not null)
+        if (request.HasName)
+            deck.Name = request.Name!;
+        if (request.HasCoverUri)
+            deck.CoverUri = request.CoverUri;
+        if (request.HasFormat)
+            deck.Format = request.Format;
+        if (request.HasCommanderOracleId)
+            deck.CommanderOracleId = request.CommanderOracleId;
+        if (request.HasSecondaryCommanderOracleId)
+            deck.SecondaryCommanderOracleId = request.SecondaryCommanderOracleId;
+        if (deck.Format != "commander")
+            deck.SecondaryCommanderOracleId = null;
+        if (request.HasTags)
             // Normalize: the DTO caps the count; bound each tag's length here so one giant
             // tag can't slip past a per-element gap in model validation.
-            deck.Tags = [.. request.Tags
+            deck.Tags = [.. (request.Tags ?? [])
                 .Where(t => !string.IsNullOrWhiteSpace(t))
                 .Select(t => t.Trim().Length > 60 ? t.Trim()[..60] : t.Trim())
                 .Take(50)];
-        if (request.Notes is not null)
+        if (request.HasNotes)
             deck.Notes = request.Notes;
         deck.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync();
