@@ -32,6 +32,9 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger) : IEx
                 (StatusCodes.Status409Conflict, "Cannot process in current state", e.Message),
 
             // Message is authored for the caller at the throw site (see the type's remarks).
+            SeatSignInException e =>
+                (StatusCodes.Status400BadRequest, "Seat sign-in no longer valid", e.Message),
+
             InvalidRequestException e =>
                 (StatusCodes.Status400BadRequest, "Invalid request", e.Message),
 
@@ -84,13 +87,17 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger) : IEx
         }
 
         http.Response.StatusCode = status;
-        await http.Response.WriteAsJsonAsync(new ProblemDetails
+        var problem = new ProblemDetails
         {
             Status = status,
             Title = title,
             Detail = detail,
             Instance = http.Request.Path,
-        }, ct);
+        };
+        // Which seat to send back through the sign-in; the client reads it, not the wording.
+        if (exception is SeatSignInException seat)
+            problem.Extensions["seat"] = seat.Seat;
+        await http.Response.WriteAsJsonAsync(problem, ct);
 
         return true;
     }

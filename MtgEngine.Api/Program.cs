@@ -164,6 +164,7 @@ builder.Services.AddScoped<CommanderDeckSeeder>();
 
 // ---- Auth ------------------------------------------------
 builder.Services.AddScoped<TokenService>();
+builder.Services.AddScoped<ISeatTokenService, SeatTokenService>();
 builder.Services.AddScoped<AccountManagementService>();
 builder.Services.AddScoped<CollectionMetadataService>();
 builder.Services.AddScoped<CollectionExportService>();
@@ -197,7 +198,11 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateIssuerSigningKey = true,
             IssuerSigningKey = new SymmetricSecurityKey(jwtKey),
             ValidateIssuer = false,
-            ValidateAudience = false,
+            // Access tokens only. A life-counter seat token (TokenService.SeatAudience) is a
+            // proof for filing one game and must be refused by every endpoint, so the
+            // audience is what separates the two; see TokenService.
+            ValidateAudience = true,
+            ValidAudience = TokenService.AccessAudience,
             ClockSkew = TimeSpan.Zero,
             // Pin the algorithm: without this, any signature scheme the key can satisfy
             // is accepted, which is more surface than a symmetric-key setup needs.

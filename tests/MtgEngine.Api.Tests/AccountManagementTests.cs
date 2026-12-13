@@ -112,7 +112,7 @@ public sealed class AccountManagementTests : IDisposable
     private Task<AccountSignIn> Register() => _accounts.RegisterAsync(new("Nissa", "nissa@example.test", "ValidPassword!123", true), "Test browser", default);
     private ClaimsPrincipal Principal(Guid id, Guid? family = null, int version = 0) => new(new ClaimsIdentity([
         new Claim(ClaimTypes.NameIdentifier, id.ToString()), new Claim("ver", version.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-        new Claim("session", family?.ToString() ?? "legacy"),
+        .. family is { } f ? [new Claim("session", f.ToString())] : Array.Empty<Claim>(),
     ]));
 
     [Fact]
@@ -140,7 +140,7 @@ public sealed class AccountManagementTests : IDisposable
     }
 
     [Fact]
-    public async Task Sessions_are_owned_and_sign_out_all_invalidates_legacy_tokens()
+    public async Task Sessions_are_owned_and_sign_out_all_invalidates_them()
     {
         await Register();
         var session = await _db.AccountSessions.SingleAsync();
@@ -148,7 +148,15 @@ public sealed class AccountManagementTests : IDisposable
         Assert.True(await _accounts.ValidateAsync(Principal(session.UserId, session.FamilyId), default));
         await _accounts.RevokeAllAsync(session.UserId, default);
         Assert.False(await _accounts.ValidateAsync(Principal(session.UserId, session.FamilyId), default));
-        Assert.False(await _accounts.ValidateAsync(Principal(session.UserId), default));
+    }
+
+    [Fact]
+    public async Task A_token_without_a_session_family_is_refused_even_with_the_current_version()
+    {
+        // The old 30-day "legacy" tokens and life-counter seat tokens both lack a family.
+        await Register();
+        var user = await _db.Users.SingleAsync();
+        Assert.False(await _accounts.ValidateAsync(Principal(user.Id, version: user.TokenVersion), default));
     }
 
     [Fact]
@@ -182,12 +190,13 @@ public sealed class AccountManagementTests : IDisposable
     {
         await Register();
         var user = await _db.Users.SingleAsync();
+        var family = (await _db.AccountSessions.SingleAsync()).FamilyId;
         await _accounts.ForgotAsync("missing@example.test", default);
         Assert.Equal(1, _mail.Count);
         await _accounts.ForgotAsync(user.Email, default);
         var request = new ResetAccountPasswordRequest(user.Email, _mail.Code, "ReplacementPassword!123");
         await _accounts.ResetAsync(request, default);
-        Assert.False(await _accounts.ValidateAsync(Principal(user.Id), default));
+        Assert.False(await _accounts.ValidateAsync(Principal(user.Id, family), default));
         await Assert.ThrowsAsync<InvalidRequestException>(() => _accounts.ResetAsync(request, default));
         var signedIn = await _accounts.LoginAsync(new("nissa@example.test", request.NewPassword), "New browser", default);
         Assert.Equal(user.Username, signedIn.Response.Username);
@@ -198,12 +207,13 @@ public sealed class AccountManagementTests : IDisposable
     {
         await Register();
         var user = await _db.Users.SingleAsync();
+        var family = (await _db.AccountSessions.SingleAsync()).FamilyId;
         await Assert.ThrowsAsync<InvalidRequestException>(() => _accounts.ChangePasswordAsync(user.Id, new("wrong", "ReplacementPassword!123"), default));
         await _accounts.VerifyAsync(user.Id, _mail.Code, default);
         await _accounts.ChangeEmailAsync(user.Id, new("ValidPassword!123", "new@example.test"), default);
         Assert.False((await _accounts.GetAsync(user.Id, default)).EmailVerified);
         Assert.Equal("new@example.test", user.Email);
-        Assert.False(await _accounts.ValidateAsync(Principal(user.Id), default));
+        Assert.False(await _accounts.ValidateAsync(Principal(user.Id, family), default));
     }
 
     [Fact]
@@ -211,11 +221,12 @@ public sealed class AccountManagementTests : IDisposable
     {
         await Register();
         var user = await _db.Users.SingleAsync();
+        var family = (await _db.AccountSessions.SingleAsync()).FamilyId;
         await Assert.ThrowsAsync<InvalidRequestException>(() => _accounts.DeleteAsync(user.Id, "wrong", default));
         await _accounts.DeleteAsync(user.Id, "ValidPassword!123", default);
         Assert.Empty(await _db.Users.ToArrayAsync());
         Assert.Empty(await _db.AccountSessions.ToArrayAsync());
-        Assert.False(await _accounts.ValidateAsync(Principal(user.Id), default));
+        Assert.False(await _accounts.ValidateAsync(Principal(user.Id, family), default));
         Assert.EndsWith("@deleted.invalid", (await _db.Users.IgnoreQueryFilters().SingleAsync()).Email);
     }
 
