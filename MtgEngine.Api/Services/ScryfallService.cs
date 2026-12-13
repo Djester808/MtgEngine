@@ -4,6 +4,7 @@ using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
+using MtgEngine.Domain.ValueObjects;
 
 namespace MtgEngine.Api.Services;
 
@@ -177,14 +178,18 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
     public async Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct)
     {
-        if (TryGetFresh(_byOracleId, oracleId, out var mem))
+        // Not a Guid is not a card — and must never name a cache file (#30).
+        if (!CardId.TryParse(oracleId, out var id))
+            return null;
+        var key = CardId.Canonical(id);
+        if (TryGetFresh(_byOracleId, key, out var mem))
             return mem;
 
-        var (json, transient) = await LoadOrFetchAsync(OraclePath(oracleId), $"cards/{oracleId}", ct);
+        var (json, transient) = await LoadOrFetchAsync(OraclePath(id), $"cards/{key}", ct);
 
         var def = json is null ? null : CardParser.Parse(json.Value);
         if (!transient)
-            _byOracleId[oracleId] = new CachedDef(def, DateTime.UtcNow); // a real card, or a definite 404
+            _byOracleId[key] = new CachedDef(def, DateTime.UtcNow); // a real card, or a definite 404
         return def; // on transient this may be a stale disk copy — served, but retried next call
     }
 
@@ -204,8 +209,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         if (def is not null && !transient)
         {
             _byOracleId[def.OracleId] = new CachedDef(def, DateTime.UtcNow);
-            if (json.HasValue && json.Value.TryGetProperty("oracle_id", out var oid))
-                await SaveDiskAsync(OraclePath(oid.GetString()!), json.Value, ct);
+            await SaveUnderOracleIdAsync(json, ct);
         }
         return def;
     }
@@ -214,16 +218,32 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
     public async Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct)
     {
-        var (json, transient) = await LoadOrFetchAsync(ScryfallPath(scryfallId), $"cards/{scryfallId}", ct);
+        if (!CardId.TryParse(scryfallId, out var id))
+            return null;
+        var (json, transient) = await LoadOrFetchAsync(ScryfallPath(id), $"cards/{CardId.Canonical(id)}", ct);
 
         var def = json is null ? null : CardParser.Parse(json.Value);
         if (def is not null && !transient)
         {
             _byOracleId.TryAdd(def.OracleId, new CachedDef(def, DateTime.UtcNow));
-            if (json.HasValue && json.Value.TryGetProperty("oracle_id", out var oid))
-                await SaveDiskAsync(OraclePath(oid.GetString()!), json.Value, ct);
+            await SaveUnderOracleIdAsync(json, ct);
         }
         return def;
+    }
+
+    /// <summary>
+    /// Also files a fetched card under its oracle id. That id comes from Scryfall's
+    /// response, which is upstream data: it names a file only once it parses as a Guid.
+    /// </summary>
+    private async Task SaveUnderOracleIdAsync(JsonElement? json, CancellationToken ct)
+    {
+        if (json.HasValue
+            && json.Value.TryGetProperty("oracle_id", out var oid)
+            && oid.ValueKind == JsonValueKind.String
+            && CardId.TryParse(oid.GetString(), out var oracleId))
+        {
+            await SaveDiskAsync(OraclePath(oracleId), json.Value, ct);
+        }
     }
 
     private static bool TryGetFresh(
@@ -242,7 +262,10 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
     public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct)
     {
-        var encoded = Uri.EscapeDataString($"oracleid:{oracleId}");
+        // A non-Guid would otherwise become part of a Scryfall search expression.
+        if (!CardId.TryParse(oracleId, out var id))
+            return [];
+        var encoded = Uri.EscapeDataString($"oracleid:{CardId.Canonical(id)}");
         // dir=desc: newest printing first, matching the bulk-data index ordering.
         var json = await FetchRawAsync($"cards/search?q={encoded}&unique=prints&order=released&dir=desc", ct);
         if (json is null)
@@ -268,6 +291,9 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     // GetRulingsAsync resolves an oracleId → scryfallId via printings, then delegates here.
     internal async Task<RulingDto[]> GetRulingsByScryfallIdAsync(string scryfallId, CancellationToken ct = default)
     {
+        if (!CardId.TryParse(scryfallId, out var id))
+            return [];
+        scryfallId = CardId.Canonical(id);
         if (_rulingsByOracleId.TryGetValue(scryfallId, out var mem) && DateTime.UtcNow - mem.CachedAt < CacheTtl)
             return mem.Rulings;
 
@@ -311,13 +337,15 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
     // ---- Disk helpers --------------------------------------------
 
-    private string OraclePath(string id) => Path.Combine(_cacheDir, "by-oracle", $"{id}.json");
+    // Guid-typed so only a parsed id can name a cache file: its canonical form has no
+    // separators or dots, which keeps every path inside its folder (#30).
+    private string OraclePath(Guid id) => Path.Combine(_cacheDir, "by-oracle", $"{CardId.Canonical(id)}.json");
     private string NamePath(string name)
     {
         var safe = string.Concat(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
         return Path.Combine(_cacheDir, "by-name", $"{safe}.json");
     }
-    private string ScryfallPath(string id) => Path.Combine(_cacheDir, "by-scryfall", $"{id}.json");
+    private string ScryfallPath(Guid id) => Path.Combine(_cacheDir, "by-scryfall", $"{CardId.Canonical(id)}.json");
 
     private async Task<JsonElement?> LoadDiskAsync(string path, CancellationToken ct)
     {

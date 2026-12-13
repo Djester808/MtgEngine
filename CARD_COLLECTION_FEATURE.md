@@ -175,6 +175,14 @@ Content-Type: application/json
 ```
 **Response**: `CollectionCardDto` (201 Created)
 
+**Card ids are Guids.** `oracleId` and `scryfallId` here and on PUT carry `[CardId]`, so
+anything else is a 400 before the service runs. Route ids (`/api/cards/{oracleId}`,
+`/api/commanders/{oracleId}`, `/api/explore/...`, `printings/{scryfallId}`) have a `:guid`
+constraint, so a malformed one is a 404. `ScryfallService` checks again at its boundary,
+because these ids name files in the Scryfall disk cache: a non-Guid id returns
+"not found" with no disk or network access. Before this, `..\..\x` read and wrote files
+outside the cache directory (#30). `CardIdValidationTests` covers all three layers.
+
 #### GET /api/collections/{collectionId}/cards/{cardId}
 Get a specific card from a collection.
 ```http

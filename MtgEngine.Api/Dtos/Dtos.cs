@@ -160,8 +160,8 @@ public sealed record UpdateCollectionRequest(
 // Validation attributes on positional records must target the constructor
 // parameter (no `property:` prefix) — MVC throws at bind time otherwise.
 public sealed record AddCardToCollectionRequest(
-    string OracleId,
-    string? ScryfallId = null,
+    [CardId] string OracleId,
+    [CardId] string? ScryfallId = null,
     // Same bound as UpdateCollectionCardRequest — a card must be addable at any quantity
     // it can later be updated to (collections legitimately hold thousands of a common).
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity = 1,
@@ -174,7 +174,7 @@ public sealed record AddCardToCollectionRequest(
 public sealed record UpdateCollectionCardRequest(
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil,
-    string? ScryfallId = null,
+    [CardId] string? ScryfallId = null,
     string? Notes = null,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null,
     bool UpdateNotes = false
