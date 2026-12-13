@@ -416,6 +416,17 @@ public sealed class LifeMatchServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Deleting_the_account_removes_its_seat_sign_ins()
+    {
+        var jace = await SignIn(_jace);
+
+        await _accounts.DeleteAsync(_jace.Id, Password, CancellationToken.None);
+
+        Assert.False(await _db.LifeSeatTokens.AnyAsync(t => t.UserId == _jace.Id));
+        Assert.Null(await _seats.ReadAsync(jace, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Seat_sign_in_opens_no_session_and_carries_the_record()
     {
         await Record(Seat(0, "Jace", await SignIn(_jace), won: true), Seat(1, "A guest"));

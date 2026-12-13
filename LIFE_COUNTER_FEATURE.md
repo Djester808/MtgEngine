@@ -50,7 +50,7 @@ tokens get none.
 A seat token stops working when any of these happens: its game is filed (filing **spends**
 every seat token it used, in the same transaction as the game), the seat signs out
 (`POST /api/auth/seat-token/revoke`), twelve hours pass, the player changes their password or
-signs out everywhere (`TokenVersion`), or the account is deleted (the row cascades).
+signs out everywhere (`TokenVersion`), or the account is deleted (deletion removes its rows; a hard-deleted user row cascades).
 `LifeCounter:SeatTokenLifetime` can shorten the twelve hours (useful for trying expiry by
 hand); a value above twelve hours fails at startup.
 
@@ -125,7 +125,7 @@ Two unique indexes: `(MatchId, Seat)`, and `(MatchId, UserId)` filtered to non-n
 second is what stops a record being padded by seating one account twice.
 
 `LifeSeatToken` (`LifeSeatToken.cs`) — one seat sign-in: `Id` is the token's `jti`, with `UserId`,
-`CreatedAt`, `ExpiresAt` and `RevokedAt` (stamped when spent or withdrawn). Cascades with its user;
+`CreatedAt`, `ExpiresAt` and `RevokedAt` (stamped when spent or withdrawn). Account deletion removes them;
 `CacheCleanupWorker` deletes rows past `ExpiresAt`. `LifeMatch.ClientMatchId` has a unique filtered
 index so one counter game is one stored game.
 
