@@ -204,6 +204,29 @@ Trust the code for those specifics; fix the doc when you touch the area.
   `Program.cs` (see `CacheCleanupWorker`), using `IServiceScopeFactory` for
   scoped services.
 
+## Tests must earn their place
+
+A test exists to catch a regression. One that cannot fail, or fails for the wrong reason, is worse than none: it
+reports green while the behaviour is broken. A deep review found two of those in a merged PR here (they passed on
+the base because deny-by-default returned the same 401).
+
+- **Test real behaviour.** Call the real function, endpoint, service or component through its public surface and
+  assert on what a caller or user sees. Fake only the boundary you do not own (network, clock, AI, file system).
+  Asserting that a mock returned what it was told, restating the implementation, or only checking that something
+  "was called" or "is truthy" does not count.
+- **Prove it can fail.** Show every new test red against the base or with the fix reverted, and put the red output
+  in the PR. When a test could pass for another reason, assert the specific reason (the ProblemDetails `Detail`,
+  the row that must not exist).
+- **Mutation-resistant.** Changing the code under test must break a test: a flipped condition, a moved boundary,
+  a dropped statement, a swapped return value. Run Stryker.NET (`dotnet tool install -g dotnet-stryker`, run from the test project). Scope it to the changed
+code with `-m "**/File.cs"`; `--since` has been ignored here, and `-m` spans are character offsets, not lines.
+  Report the mutation score of the changed code; kill every surviving mutant with an assertion or explain it.
+- **Worth having around.** One distinct behaviour per test, a name that states it, deterministic and fast, and
+  missed if deleted. No duplicate, tautological or framework-only tests (getters, DI wiring, "should create").
+  Delete the ones a change makes redundant.
+
+The pre-merge reviewer checks each of these and treats a weak test as a should-fix.
+
 ## Before you commit
 
 `dotnet format --verify-no-changes` and `dotnet build` must be clean (analyzers
