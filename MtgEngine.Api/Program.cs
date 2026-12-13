@@ -225,12 +225,31 @@ builder.Services.AddAuthorization(o =>
 
 // ---- Rate limiting ---------------------------------------
 //
-// Two buckets: credential endpoints are limited per client IP (login is also a CPU
-// sink — each attempt costs a 100k-iteration PBKDF2), and the AI endpoints are
-// limited per user (each request can spend real money at Anthropic).
+// Three buckets: credential endpoints are limited per client IP (login is also a CPU
+// sink — each attempt costs a 100k-iteration PBKDF2), the AI endpoints are limited per
+// user (each request can spend real money at Anthropic), and the collection query and
+// export are limited per user (each scans the whole collection in memory). Every
+// rejection carries Retry-After and a ProblemDetails body.
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    o.OnRejected = RateLimitRejection.WriteAsync;
+
+    // A burst of 60 then 3 a second. The client debounces typing by 180 ms and pages on
+    // click, so a fast session sends a few requests a second for a moment and then stops;
+    // only a script sustains more.
+    o.AddPolicy("collection-read", ctx => RateLimitPartition.GetTokenBucketLimiter(
+        ctx.User.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? ctx.Connection.RemoteIpAddress?.ToString()
+            ?? "unknown",
+        _ => new TokenBucketRateLimiterOptions
+        {
+            TokenLimit = 60,
+            TokensPerPeriod = 30,
+            ReplenishmentPeriod = TimeSpan.FromSeconds(10),
+            QueueLimit = 0,
+            AutoReplenishment = true,
+        }));
 
     o.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(
         ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
