@@ -149,30 +149,29 @@ public sealed class DeckUpdatePatchTests : IAsyncDisposable
         Assert.DoesNotContain("has", json, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Theory]
-    [InlineData("""{"name":""}""", "Name")]
-    [InlineData("""{"coverUri":"x"}""", null)]
-    [InlineData("""{"format":"0123456789012345678901234567890123456789x"}""", "Format")]
-    public void Model_validation_still_runs_on_the_patch_properties(string json, string? invalidMember)
+    [Fact]
+    public async Task A_new_secondary_commander_is_saved_and_an_explicit_null_clears_it()
     {
-        var request = JsonSerializer.Deserialize<UpdateDeckRequest>(json, Web)!;
-        var results = new List<ValidationResult>();
-        var valid = Validator.TryValidateObject(
-            request, new ValidationContext(request), results, validateAllProperties: true);
+        Assert.Equal("new-partner", (await Patch("""{"secondaryCommanderOracleId":"new-partner"}""")).SecondaryCommanderOracleId);
 
-        Assert.Equal(invalidMember is null, valid);
-        if (invalidMember is not null)
-            Assert.Contains(results, r => r.MemberNames.Contains(invalidMember));
+        var cleared = await Patch("""{"secondaryCommanderOracleId":null}""");
+
+        Assert.Null(cleared.SecondaryCommanderOracleId);
+        Assert.Equal("commander-oracle", cleared.CommanderOracleId);
     }
 
-    [Fact]
-    public void More_than_fifty_tags_fail_validation()
+    // The DTO stopped being a positional record; its DataAnnotations caps must still reach MVC's validator.
+    [Theory]
+    [InlineData("name", "\"\"")]
+    [InlineData("format", "\"0123456789012345678901234567890123456789x\"")]
+    [InlineData("tags", "[\"0\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\",\"11\",\"12\",\"13\",\"14\",\"15\",\"16\",\"17\",\"18\",\"19\",\"20\",\"21\",\"22\",\"23\",\"24\",\"25\",\"26\",\"27\",\"28\",\"29\",\"30\",\"31\",\"32\",\"33\",\"34\",\"35\",\"36\",\"37\",\"38\",\"39\",\"40\",\"41\",\"42\",\"43\",\"44\",\"45\",\"46\",\"47\",\"48\",\"49\",\"50\"]")]
+    public void Over_limit_values_fail_model_validation(string property, string jsonValue)
     {
-        var tags = string.Join(',', Enumerable.Range(0, 51).Select(i => $"\"t{i}\""));
-        var request = JsonSerializer.Deserialize<UpdateDeckRequest>($$"""{"tags":[{{tags}}]}""", Web)!;
+        var request = JsonSerializer.Deserialize<UpdateDeckRequest>($"{{\"{property}\":{jsonValue}}}", Web)!;
+        var results = new List<ValidationResult>();
 
-        Assert.False(Validator.TryValidateObject(
-            request, new ValidationContext(request), [], validateAllProperties: true));
+        Assert.False(Validator.TryValidateObject(request, new ValidationContext(request), results, validateAllProperties: true));
+        Assert.Contains(results, r => r.MemberNames.Contains(property, StringComparer.OrdinalIgnoreCase));
     }
 
     [Fact]
