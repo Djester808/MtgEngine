@@ -147,6 +147,7 @@ public sealed partial class AccountManagementService
         user.DeletedAt = Now;
         user.TokenVersion++;
         await db.AccountSessions.Where(s => s.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await db.LifeSeatTokens.Where(s => s.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
     }

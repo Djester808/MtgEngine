@@ -98,5 +98,8 @@ public sealed class CacheCleanupWorker : BackgroundService
         // Revoked refresh hashes remain until expiry so reuse still revokes the family.
         await db.AccountSessions.Where(session => session.ExpiresAt <= now).ExecuteDeleteAsync(ct);
         await db.AccountCodes.Where(code => code.ExpiresAt <= now).ExecuteDeleteAsync(ct);
+        // A seat token past its twelve hours can neither file nor be revoked into meaning
+        // anything, spent or not.
+        await db.LifeSeatTokens.Where(seat => seat.ExpiresAt <= now).ExecuteDeleteAsync(ct);
     }
 }
