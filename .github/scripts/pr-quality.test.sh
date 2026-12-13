@@ -64,7 +64,7 @@ check pass-mutation-na-with-reason     files-api-code.txt    '' table-good.md 'F
 check pass-owner-labels-and-formatting files-docs.txt        '' table-owner-labels.md 'Part of Djester808/MtgEngine#24'
 check pass-generated-and-test-files    files-not-code.txt    '' table-good.md 'Fixes #12'
 check pass-ui-prototype-url            files-client-ui.txt   '' table-good.md 'Fixes #12' "$MUT" 'Prototype and plan: https://github.com/Djester808/MtgEngine/issues/114#issuecomment-1'
-check pass-ui-prototype-issue-ref      files-component-ts.txt '' table-good.md 'Fixes #12' "$MUT" 'Prototype: Djester808/MtgEngine#114'
+check pass-ui-prototype-issue-ref      files-client-ui.txt    '' table-good.md 'Fixes #12' "$MUT" 'Prototype: Djester808/MtgEngine#114'
 check pass-styles-only-needs-no-score  files-styles-only.txt '' table-good.md 'Fixes #12' 'Prototype: #114'
 
 echo "# issue links GitHub accepts"
@@ -105,14 +105,14 @@ check fail-mutation-word-only    files-api-code.txt  'mutation score' table-good
 check fail-mutation-na-no-reason files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'Mutation score: N/A'
 check fail-mutation-score-in-comment files-api-code.txt 'mutation score' table-good.md 'Fixes #12' "<!-- $MUT -->"
 check fail-tools-js-is-code      files-tools-js.txt  'mutation score' table-good.md 'Fixes #12'
-check fail-component-ts-is-code  files-component-ts.txt 'mutation score' table-good.md 'Fixes #12' 'Prototype: #114'
+check fail-component-ts-is-code  files-component-ts.txt 'mutation score' table-good.md 'Fixes #12'
 
 echo "# prototype link"
 check fail-prototype-negated        files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'No prototype.'
 check fail-prototype-negated-link   files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'No prototype was needed, see #114'
 check fail-prototype-without-link   files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'Prototype and plan were posted on the issue.'
 check fail-link-not-on-prototype-line files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'Prototype: see the issue.' 'Plan: #114'
-check fail-component-ts-is-ui       files-component-ts.txt 'prototype' table-good.md 'Fixes #12' "$MUT"
+check pass-component-ts-logic-is-not-ui files-component-ts.txt '' table-good.md 'Fixes #12' "$MUT"
 check fail-styles-are-ui            files-styles-only.txt  'prototype' table-good.md 'Fixes #12'
 check fail-negated-both             files-client-ui.txt 'mutation score;prototype' table-good.md 'Fixes #1' 'No prototype. No mutation testing was run.'
 

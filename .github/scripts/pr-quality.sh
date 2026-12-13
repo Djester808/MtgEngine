@@ -17,7 +17,7 @@
 #      Code is .cs/.ts/.js/.mjs/.cjs, except EF migrations, *.Designer.cs, *.d.ts, spec and test
 #      files, test projects and folders, e2e/, .github/ and *.conf.js / *.config.* files.
 #   4. UI changed -> a prototype line with a link (a URL, #N or owner/repo#N).
-#      UI is src/**/*.html|scss|css and any *.component.ts (inline templates and styles).
+#      UI is src/**/*.html|scss|css. A *.component.ts change alone is logic, not UI.
 #   A line that negates its keyword ("No prototype", "not mutation tested") never counts.
 set -euo pipefail
 export LC_ALL=C
@@ -99,7 +99,7 @@ if [ -n "$code" ]; then
 fi
 
 # 4. Prototype link when UI changed
-ui=$(grep -E '^src/.*\.(html|scss|css)$|\.component\.ts$' <<<"$files" || true)
+ui=$(grep -E '^src/.*\.(html|scss|css)$' <<<"$files" || true)
 if [ -n "$ui" ]; then
   link='https?://[^[:space:]]+|(^|[^[:alnum:]_])([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+'
   if ! grep -qiE "$link" <<<"$(lines_with 'prototype')"; then
