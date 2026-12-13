@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Lowest .NET runtime CI accepts. Runtimes 10.0.0-10.0.15 carry CVE-2026-128145.
+  MIN_DOTNET_RUNTIME: '10.0.16'
+
 jobs:
   build-test:
     # Windows runner on purpose: the codebase and .editorconfig use CRLF, and
@@ -15,6 +19,9 @@ jobs:
     # check out LF and fail the format gate. Windows matches the dev environment.
     runs-on: windows-latest
 
+    # Each gate is its own step with its own log. The independent gates run even
+    # when an earlier one fails (`!cancelled()`), so one run reports every broken
+    # gate instead of only the first. Build and test still need what they build on.
     steps:
       - uses: actions/checkout@v4
 
@@ -22,14 +29,34 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: .NET runtime floor
+        run: ./tools/ci/assert-dotnet-runtime.ps1 -Minimum $env:MIN_DOTNET_RUNTIME
+
+      - name: Vulnerable packages (direct and transitive)
+        if: ${{ !cancelled() }}
+        run: ./tools/ci/check-vulnerable-packages.ps1 -Solution MtgEngine.sln
+
+      # Strict restore: NuGet audit plus warnings-as-errors fails it on any known
+      # vulnerability too, so the package gate does not rest on one check.
       - name: Restore
+        id: restore
+        if: ${{ !cancelled() }}
         run: dotnet restore MtgEngine.sln
 
       - name: Format check (whitespace + style)
-        run: dotnet format MtgEngine.sln --verify-no-changes
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        run: dotnet format MtgEngine.sln --verify-no-changes --no-restore
 
       - name: Build (analyzers + warnings-as-errors)
+        id: build
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
         run: dotnet build MtgEngine.sln -c Release --no-restore
 
       - name: Test
-        run: dotnet test MtgEngine.sln -c Release --no-build --verbosity normal
+        id: test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: dotnet test MtgEngine.sln -c Release --no-build --verbosity normal --logger trx --results-directory TestResults
+
+      - name: Test summary (totals and skipped tests)
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+        run: ./tools/ci/write-test-summary.ps1 -ResultsDirectory TestResults

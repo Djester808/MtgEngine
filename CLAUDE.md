@@ -210,3 +210,11 @@ Trust the code for those specifics; fix the doc when you touch the area.
 and code-style are enforced in-build — warnings fail). `dotnet test` green.
 Architecture tests in `tests/MtgEngine.Api.Tests` encode the layering rules
 above; if one fails, the design drifted — fix the code, not the test.
+
+CI (`.github/workflows/ci.yml`) runs each gate as its own step: the .NET runtime
+floor, the vulnerable-package check, restore, format, build, test, and a test
+summary that lists every skipped test. The checks are scripts in `tools/ci/`, so
+the vulnerable-package check runs the same way locally:
+`powershell -File tools/ci/check-vulnerable-packages.ps1 -Solution MtgEngine.sln`.
+Do not gate on `dotnet list package --vulnerable` alone — it exits 0 when it
+finds vulnerabilities.
