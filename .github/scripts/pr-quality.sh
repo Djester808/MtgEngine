@@ -36,30 +36,40 @@ missing() {
   failed=1
 }
 
-# HTML comments do not render. An unclosed one hides the rest of the body.
-strip_comments() {
-  local text=$1 out=''
-  while [[ $text == *'<!--'* ]]; do
-    out+=${text%%'<!--'*}
-    text=${text#*'<!--'}
-    if [[ $text == *'-->'* ]]; then text=${text#*'-->'}; else text=''; fi
-  done
-  printf '%s' "$out$text"
-}
-
-# A table or link inside a fenced code block is shown as code, not as a table or a link.
-strip_fences() {
-  local line fenced=0 fence='^ {0,3}(```|~~~)'
+# Remove what GitHub does not render as text: fenced code blocks and HTML comments, in one pass,
+# so a "<!--" inside a fence stays code and a fence inside a comment stays hidden.
+# An unclosed comment hides the rest of the body; an unclosed fence shows the rest as code.
+strip_hidden() {
+  local line kept fenced=0 commented=0 fence='^ {0,3}(```|~~~)'
   while IFS= read -r line || [ -n "$line" ]; do
-    if [[ $line =~ $fence ]]; then
-      fenced=$((1 - fenced))
-    elif [ "$fenced" -eq 0 ]; then
-      printf '%s\n' "$line"
+    if [ "$fenced" -eq 1 ]; then
+      if [[ $line =~ $fence ]]; then fenced=0; fi
+      continue
+    fi
+    kept=''
+    while :; do
+      if [ "$commented" -eq 1 ]; then
+        if [[ $line != *'-->'* ]]; then break; fi
+        line=${line#*'-->'}
+        commented=0
+      elif [[ $line == *'<!--'* ]]; then
+        kept+=${line%%'<!--'*}
+        line=${line#*'<!--'}
+        commented=1
+      else
+        kept+=$line
+        break
+      fi
+    done
+    if [ "$commented" -eq 0 ] && [[ $kept =~ $fence ]]; then
+      fenced=1
+    elif [ "$commented" -eq 0 ] || [ -n "$kept" ]; then
+      printf '%s\n' "$kept"
     fi
   done <<<"$1"
 }
 
-text=$(strip_fences "$(strip_comments "$body")")
+text=$(strip_hidden "$body")
 text=${text//'\|'/ } # an escaped pipe is cell text, not a column break
 
 has() { grep -qiE "$1" <<<"$text"; }

@@ -66,6 +66,10 @@ check pass-generated-and-test-files    files-not-code.txt    '' table-good.md 'F
 check pass-ui-prototype-url            files-client-ui.txt   '' table-good.md 'Fixes #12' "$MUT" 'Prototype and plan: https://github.com/Djester808/MtgEngine/issues/114#issuecomment-1'
 check pass-ui-prototype-issue-ref      files-client-ui.txt    '' table-good.md 'Fixes #12' "$MUT" 'Prototype: Djester808/MtgEngine#114'
 check pass-styles-only-needs-no-score  files-styles-only.txt '' table-good.md 'Fixes #12' 'Prototype: #114'
+check pass-docs-html-is-not-ui        files-docs-html.txt   '' table-good.md 'Fixes #12'
+check pass-row-label-escaped-pipe     files-docs.txt        '' table-escaped-pipe-label.md 'Fixes #12'
+check pass-comment-opener-inside-fence files-docs.txt       '' table-after-fenced-comment-opener.md 'Fixes #12'
+check pass-fence-inside-comment       files-docs.txt        '' table-after-commented-fence.md 'Fixes #12'
 
 echo "# issue links GitHub accepts"
 for link in 'Fix #26' 'Fixes #26' 'Fixed #26' 'fixes: #26' 'Close #26' 'Closes #26' 'Closed #26' \
@@ -101,6 +105,8 @@ check fail-row11-missing        files-docs.txt      'row 11:' table-row11-missin
 echo "# mutation score"
 check fail-mutation-negated      files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'No mutation testing was run.'
 check fail-mutation-negated-num  files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'Not mutation tested; coverage 90%'
+check fail-mutation-negated-gap  files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'We did not run mutation testing; coverage 91%'
+check fail-mutation-number-no-percent files-api-code.txt 'mutation score' table-good.md 'Fixes #12' 'Mutation: 12 mutants survived'
 check fail-mutation-word-only    files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'Mutation testing: done'
 check fail-mutation-na-no-reason files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'Mutation score: N/A'
 check fail-mutation-score-in-comment files-api-code.txt 'mutation score' table-good.md 'Fixes #12' "<!-- $MUT -->"
@@ -111,6 +117,7 @@ echo "# prototype link"
 check fail-prototype-negated        files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'No prototype.'
 check fail-prototype-negated-link   files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'No prototype was needed, see #114'
 check fail-prototype-without-link   files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'Prototype and plan were posted on the issue.'
+check fail-prototype-hash-no-number files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'Prototype: #TBD'
 check fail-link-not-on-prototype-line files-client-ui.txt 'prototype' table-good.md 'Fixes #12' "$MUT" 'Prototype: see the issue.' 'Plan: #114'
 check pass-component-ts-logic-is-not-ui files-component-ts.txt '' table-good.md 'Fixes #12' "$MUT"
 check fail-styles-are-ui            files-styles-only.txt  'prototype' table-good.md 'Fixes #12'
