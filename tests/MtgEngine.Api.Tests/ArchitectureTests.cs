@@ -18,7 +18,9 @@ public class ArchitectureTests
     [Fact]
     public void Api_does_not_depend_on_a_game_executor()
     {
-        Assert.DoesNotContain(Api.GetReferencedAssemblies(), a => a.Name == "MtgEngine.Rules");
+        Assert.DoesNotContain(Api.GetReferencedAssemblies(), a => a.Name is "MtgEngine.Rules" or "MtgEngine.Cards");
+        Assert.DoesNotContain(Domain.GetTypes(), t => t.Name is "GameTableLobby" or "PersistedGame"
+            or "PersistedGameEvent" or "PersistedGameLobby" or "GameReport");
         Assert.DoesNotContain(Api.GetTypes(), t => t.Name is "GameSessionService" or "GameHub"
             or "GamesController" or "GameLobbiesController" or "CardsImplementationController");
     }

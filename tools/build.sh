@@ -4,7 +4,7 @@
 #   tools/build.sh <project.csproj|project-dir> [<anchor>]
 #
 # With an anchor, the test project is derived from the project name:
-#   MtgEngine.Rules/MtgEngine.Rules.csproj -> tests/MtgEngine.Rules.Tests/MtgEngine.Rules.Tests.csproj
+#   MtgEngine.Api/MtgEngine.Api.csproj -> tests/MtgEngine.Api.Tests/MtgEngine.Api.Tests.csproj
 #
 # Exit code is the failing step's. 124 is the build lock, not a failure — run it once more.
 

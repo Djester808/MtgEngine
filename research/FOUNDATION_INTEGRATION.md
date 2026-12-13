@@ -1,5 +1,11 @@
 # Foundation checkpoint
 
+**Acceptance correction, 2026-10-25:** the completed implementation milestones below
+passed internal tests, but had not been compared against MTGO/Arena gameplay.
+See [client parity acceptance](CLIENT_PARITY_ACCEPTANCE.md) for the new artifact
+comparison, confirmed client-contract gaps, projection correction, documented-example
+regressions, and outstanding live checks. Internal completion is not client parity.
+
 Reset on 2026-10-25 at the user's direction. The earlier integration checkpoint
 incorrectly retained the September engine. The pre-reset implementation and tests
 remain recoverable in Git at `b6fa524`; they are not the baseline for future work.
