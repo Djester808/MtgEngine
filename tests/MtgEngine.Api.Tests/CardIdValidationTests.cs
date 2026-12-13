@@ -1,4 +1,3 @@
-using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -8,7 +7,6 @@ using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Controllers;
-using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Tests;
@@ -18,12 +16,13 @@ namespace MtgEngine.Api.Tests;
 /// reach a path. Before the fix a route id of <c>..%5C..%5Cx</c> (ASP.NET decodes <c>%5C</c>,
 /// and <c>\</c> separates paths on Windows) or a body ScryfallId of <c>..\..\x</c> read a
 /// planted card from outside the cache and wrote a fetched card outside it (reproduced
-/// against a running API, see the PR for #30). Each layer is pinned separately: the
-/// service boundary, the route constraints and the request DTOs.
+/// against a running API, see the PR for #30). These pin the service boundary and the route
+/// templates; <see cref="CardIdEndpointTests"/> drives routes and request bodies over HTTP.
 /// </summary>
 public sealed class CardIdValidationTests : IDisposable
 {
     private const string RealId = "00037840-6089-42ec-8c5c-281f9f474504";
+    private const string PrintingId = "0000419b-0bba-4488-8f7a-6194544ce91e";
 
     // root/cache is the cache directory; root/outside.json sits beside it.
     private readonly string _root =
@@ -40,23 +39,29 @@ public sealed class CardIdValidationTests : IDisposable
         "",
         " ",
         RealId + "x",
-        // Guid spellings other than the canonical one: valid Guids, but they would be
-        // stored and looked up as typed, missing the ordinal-keyed catalog and stored rows.
+    ];
+
+    /// <summary>Valid Guids in spellings other than Scryfall's.</summary>
+    public static TheoryData<string> OtherSpellings() =>
+    [
         RealId.ToUpperInvariant(),
         RealId.Replace("-", "", StringComparison.Ordinal),
         "{" + RealId + "}",
-        " " + RealId,
+        " " + RealId + " ",
     ];
 
     private sealed class StubHandler : HttpMessageHandler
     {
         public int Calls;
+        public List<string> Requests { get; } = [];
         public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
         public string Body { get; set; } = Card("11111111-1111-1111-1111-111111111111");
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
+            lock (Requests)
+                Requests.Add(request.RequestUri!.PathAndQuery);
             return Task.FromResult(new HttpResponseMessage(Status)
             {
                 Content = new StringContent(Body, Encoding.UTF8, "application/json"),
@@ -145,17 +150,79 @@ public sealed class CardIdValidationTests : IDisposable
         Assert.Empty(FilesOutsideTheCacheFolders());
     }
 
+    private string CacheFile(string folder, string id) => Path.Combine(CacheDir, folder, id + ".json");
+
     [Fact]
-    public async Task CanonicalIdIsFetchedOnceThenServedFromItsCacheFile()
+    public async Task OracleLookupFetchesThatIdAndFilesTheCardUnderIt()
     {
         var handler = new StubHandler { Body = Card(RealId) };
-        using (var service = Service(handler))
-            Assert.NotNull(await service.GetByOracleIdAsync(RealId, CancellationToken.None));
+        using var service = Service(handler);
 
-        Assert.True(File.Exists(Path.Combine(CacheDir, "by-oracle", RealId + ".json")));
-        using var fresh = Service(handler);
-        Assert.NotNull(await fresh.GetByOracleIdAsync(RealId, CancellationToken.None));
-        Assert.Equal(1, handler.Calls); // the second instance read the file
+        Assert.Equal("Planted", (await service.GetByOracleIdAsync(RealId, CancellationToken.None))!.Name);
+
+        Assert.Equal(["/cards/" + RealId], handler.Requests);
+        Assert.True(File.Exists(CacheFile("by-oracle", RealId)));
+    }
+
+    [Theory]
+    [MemberData(nameof(OtherSpellings))]
+    public async Task OtherGuidSpellingsAreFetchedAndFiledUnderTheCanonicalId(string spelling)
+    {
+        var handler = new StubHandler { Body = Card(RealId) };
+        using var service = Service(handler);
+
+        Assert.NotNull(await service.GetByOracleIdAsync(spelling, CancellationToken.None));
+        Assert.NotNull(await service.GetByOracleIdAsync(RealId, CancellationToken.None)); // same memory entry
+
+        Assert.Equal(["/cards/" + RealId], handler.Requests);
+        Assert.Equal([CacheFile("by-oracle", RealId)], Directory.GetFiles(Path.Combine(CacheDir, "by-oracle")));
+    }
+
+    [Fact]
+    public async Task PrintingLookupFetchesThatPrintingAndFilesItUnderBothIds()
+    {
+        var handler = new StubHandler { Body = Card(RealId) };
+        using var service = Service(handler);
+
+        Assert.Equal("Planted", (await service.GetByScryfallIdAsync(PrintingId, CancellationToken.None))!.Name);
+
+        Assert.Equal(["/cards/" + PrintingId], handler.Requests);
+        Assert.True(File.Exists(CacheFile("by-scryfall", PrintingId)));
+        Assert.True(File.Exists(CacheFile("by-oracle", RealId))); // the oracle id came from the response
+    }
+
+    [Fact]
+    public async Task NameLookupFilesTheCardUnderTheOracleIdItReturned()
+    {
+        var handler = new StubHandler { Body = Card(RealId) };
+        using var service = Service(handler);
+
+        await service.GetByNameAsync("Planted", CancellationToken.None);
+
+        Assert.True(File.Exists(CacheFile("by-oracle", RealId)));
+    }
+
+    [Fact]
+    public async Task UpstreamOracleIdThatIsNotAStringIsNotFiled()
+    {
+        var handler = new StubHandler { Body = """{"oracle_id":42,"name":"Planted","type_line":"Artifact"}""" };
+        using var service = Service(handler);
+
+        await service.GetByNameAsync("Planted", CancellationToken.None);
+
+        Assert.False(Directory.EnumerateFiles(Path.Combine(CacheDir, "by-oracle")).Any());
+    }
+
+    [Fact]
+    public async Task PrintingsSearchAsksForThatOracleId()
+    {
+        var handler = new StubHandler { Body = """{"data":[]}""" };
+        using var service = Service(handler);
+
+        await service.GetPrintingsAsync(RealId, CancellationToken.None);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.StartsWith("/cards/search?q=oracleid%3A" + RealId + "&", request, StringComparison.Ordinal);
     }
 
     // ---- route constraints -----------------------------------------------
@@ -183,61 +250,6 @@ public sealed class CardIdValidationTests : IDisposable
                 .Select(m => $"{t.Owner}: {t.Template}"))
             .ToArray();
         Assert.Empty(loose);
-    }
-
-    // ---- request bodies --------------------------------------------------
-
-    /// <summary>
-    /// Validates a positional record the way MVC does: its attributes sit on the primary
-    /// constructor's parameters (CLAUDE.md forbids <c>property:</c>), where
-    /// <see cref="Validator.TryValidateObject(object, ValidationContext, ICollection{ValidationResult}?, bool)"/>
-    /// never looks.
-    /// </summary>
-    private static bool IsValid(object request)
-    {
-        var type = request.GetType();
-        var constructor = type.GetConstructors().MaxBy(c => c.GetParameters().Length)!;
-        var parametersValid = constructor.GetParameters().All(parameter =>
-        {
-            var value = type.GetProperty(parameter.Name!)!.GetValue(request);
-            return parameter.GetCustomAttributes<ValidationAttribute>().All(a => a.IsValid(value));
-        });
-        return parametersValid
-            && Validator.TryValidateObject(request, new ValidationContext(request), [], validateAllProperties: true);
-    }
-
-    [Theory]
-    [MemberData(nameof(BadIds))]
-    public void CollectionRequestsRejectNonGuidCardIds(string id)
-    {
-        Assert.False(IsValid(new AddCardToCollectionRequest(OracleId: id)));
-        Assert.False(IsValid(new AddCardToCollectionRequest(OracleId: RealId, ScryfallId: id)));
-        Assert.False(IsValid(new UpdateCollectionCardRequest(1, 0, ScryfallId: id)));
-        Assert.False(IsValid(new CreateDeckRequest("Deck", CommanderOracleId: id)));
-        Assert.False(IsValid(new CreateDeckRequest("Deck", SecondaryCommanderOracleId: id)));
-        Assert.False(IsValid(new UpdateDeckRequest("Deck", CommanderOracleId: id)));
-        Assert.False(IsValid(new UpdateDeckRequest("Deck", SecondaryCommanderOracleId: id)));
-        Assert.False(IsValid(new AiApplyPlanRequest { CommanderOracleId = id }));
-    }
-
-    [Fact]
-    public void CollectionRequestsAcceptGuidsAndAnAbsentPrinting()
-    {
-        Assert.True(IsValid(new AddCardToCollectionRequest(OracleId: RealId)));
-        Assert.True(IsValid(new AddCardToCollectionRequest(OracleId: RealId, ScryfallId: RealId)));
-        Assert.True(IsValid(new UpdateCollectionCardRequest(1, 0)));
-        Assert.True(IsValid(new UpdateCollectionCardRequest(1, 0, ScryfallId: RealId)));
-        Assert.True(IsValid(new CreateDeckRequest("Deck")));
-        Assert.True(IsValid(new UpdateDeckRequest("Deck", CommanderOracleId: RealId, SecondaryCommanderOracleId: RealId)));
-        Assert.True(IsValid(new AiApplyPlanRequest { CommanderOracleId = RealId }));
-    }
-
-    [Fact]
-    public void CandidatesQueryRequiresACardId()
-    {
-        var parameter = typeof(CardsController).GetMethod(nameof(CardsController.Candidates))!
-            .GetParameters().Single(p => p.Name == "commanderOracleId");
-        Assert.NotNull(parameter.GetCustomAttribute<CardIdAttribute>());
     }
 
     public void Dispose()

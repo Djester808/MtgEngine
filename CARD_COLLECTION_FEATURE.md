@@ -175,16 +175,21 @@ Content-Type: application/json
 ```
 **Response**: `CollectionCardDto` (201 Created)
 
-**Card ids are Guids, in Scryfall's canonical spelling** (lower-case, hyphenated).
-`oracleId` and `scryfallId` here and on PUT carry `[CardId]`, as do the deck commander ids,
-the AI apply-plan commander and the candidates query, so anything else is a 400 before the
-service runs. Other Guid spellings are refused too: they would be stored as typed and miss
-the ordinal-keyed bulk catalog and the stored rows. Route ids (`/api/cards/{oracleId}`,
+**Card ids are Guids** (#30). `oracleId` and `scryfallId` here and on PUT carry `[CardId]`,
+as do the deck commander ids and every AI/synergy request id (apply-plan, ai-build,
+suggestions, synergy, synergy batch) and the candidates query, so anything that is not a
+Guid is a 400 before the service runs. Route ids (`/api/cards/{oracleId}`,
 `/api/commanders/{oracleId}`, `/api/explore/...`, `printings/{scryfallId}`) have a `:guid`
 constraint, so a malformed one is a 404. `ScryfallService` checks again at its boundary,
-because these ids name files in the Scryfall disk cache: a non-Guid id returns
-"not found" with no disk or network access. Before this, `..\..\x` read and wrote files
-outside the cache directory (#30). `CardIdValidationTests` covers all three layers.
+because these ids name files in the Scryfall disk cache: a non-Guid id returns "not found"
+with no disk or network access. Before this, `..\..\x` read and wrote files outside the
+cache directory.
+
+Any Guid spelling is accepted and canonicalised (`CardId.Normalize`) to Scryfall's
+lower-case hyphenated form wherever it is stored or looked up: collection rows, deck
+commanders, the bulk catalog and the disk cache. An upper-case or braced id finds the same
+card and the same row. Tests: `CardIdValidationTests` (service and route templates),
+`CardIdEndpointTests` (real pipeline), `CardIdCanonicalTests` (catalog and stored rows).
 
 #### GET /api/collections/{collectionId}/cards/{cardId}
 Get a specific card from a collection.

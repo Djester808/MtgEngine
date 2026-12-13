@@ -76,8 +76,9 @@ public sealed class ExploreService(IScryfallService cards, IHttpClientFactory cl
 
     public async Task<ExplorePage> Page(string oracleId, string kind, string key, CancellationToken ct)
     {
-        if (!CardId.TryParse(oracleId, out _))
+        if (!CardId.TryParse(oracleId, out var id))
             throw new InvalidRequestException("Choose a valid card.");
+        oracleId = CardId.Canonical(id);
         var subject = await cards.GetByOracleIdAsync(oracleId, ct) ?? throw new ResourceNotFoundException("Card not found.");
         if (kind != "card" && !CommanderRules.IsCommanderEligible(subject))
             throw new InvalidRequestException("This card cannot lead a Commander deck.");

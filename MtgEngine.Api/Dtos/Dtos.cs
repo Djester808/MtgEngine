@@ -315,8 +315,8 @@ public sealed record CandidateCardDto(
 /// </param>
 /// <param name="Mode">"ideal" (default) or "deck-aware". See doctrine §10.2.</param>
 public sealed record SynergyBatchRequest(
-    string CommanderOracleId,
-    string[] CardOracleIds,
+    [CardId] string CommanderOracleId,
+    [CardId] string[] CardOracleIds,
     string[]? Focus = null,
     string? Mode = null);
 
@@ -364,7 +364,7 @@ public sealed record PrintingDto
 
 public sealed record DeckSuggestionsRequest
 {
-    public string CommanderOracleId { get; init; } = string.Empty;
+    [CardId] public string CommanderOracleId { get; init; } = string.Empty;
     public string CommanderName { get; init; } = string.Empty;
     public string CommanderText { get; init; } = string.Empty;
     public string[] DeckCardNames { get; init; } = [];
@@ -458,10 +458,10 @@ public sealed record ManaFineTuneDto
 
 public sealed record SynergyRequest
 {
-    public string CommanderOracleId { get; init; } = string.Empty;
+    [CardId] public string CommanderOracleId { get; init; } = string.Empty;
     public string CommanderName { get; init; } = string.Empty;
     public string CommanderText { get; init; } = string.Empty;
-    public string CardOracleId { get; init; } = string.Empty;
+    [CardId] public string CardOracleId { get; init; } = string.Empty;
     public string CardName { get; init; } = string.Empty;
     public string CardText { get; init; } = string.Empty;
     public string[] DeckCardNames { get; init; } = [];
@@ -507,7 +507,7 @@ public sealed record DeckScoreDto
 
 public sealed record AiBuildRequest
 {
-    public string CommanderOracleId { get; init; } = string.Empty;
+    [CardId] public string CommanderOracleId { get; init; } = string.Empty;
 
     /// <summary>1–5. Validated: an out-of-range value would disable the game-changer gate.</summary>
     [System.ComponentModel.DataAnnotations.Range(1, 5)]
