@@ -392,7 +392,8 @@ printings, finishes and boards, never the author's notes.
 Two tests hold the line: `PublicSurfacePrivacyTests` serialises every anonymous deck/card read
 (forum list and detail, public profile, comment history, commander pages) over a seeded deck
 full of private data and searches the JSON; `PublicDtoPrivacyTests` walks the type graph of
-every anonymous GET action and fails on a private property name or an owner DTO.
+every anonymous action (any verb) and fails on a private property name, an owner DTO, or an
+untyped result it cannot see into.
 
 ## Service Implementation Details
 
@@ -611,7 +612,7 @@ You can now extend this with deck management, advanced filtering, statistics, an
 
 The current model stores regular Quantity and QuantityFoil separately; the older IsFoil examples above are historical. CollectionCard now also stores Language (default en), Condition (NM/LP/MP/HP/DMG or unset), private PurchasePrice/PurchaseCurrency and TagsJson. The printing uniqueness keys include language for both pinned and unpinned cards. Existing rows migrate to en and an empty tag list. Moves retain language and metadata; folded rows union tags and keep the earlier acquisition purchase-price baseline.
 
-Owner-only GET/PUT /api/collections/{id}/cards/{rowId}/metadata serves purchase details. Purchase fields are deliberately absent from `CollectionCardDto`; public deck/forum readers do not receive that DTO at all (see "Public deck rows" below). POST /api/collections/{id}/cards/bulk accepts 1–500 row ids and tag/untag/condition/remove. It validates ownership and every selected row before committing the whole edit. The result includes a persisted owner-scoped UndoToken and a five-second expiry; POST /api/collections/undo/{token} restores only the selected rows after comparing the exact post-edit fingerprint. Newer edits cause 409 instead of being overwritten, unrelated rows remain unchanged, and undo is single-use. Removed/restored copies append history entries. A background worker deletes expired undo records.
+Owner-only GET/PUT /api/collections/{id}/cards/{rowId}/metadata serves purchase details. Purchase fields are deliberately absent from `CollectionCardDto`; public deck/forum readers do not receive that DTO at all (see "Public deck rows (anonymous readers)" above). POST /api/collections/{id}/cards/bulk accepts 1–500 row ids and tag/untag/condition/remove. It validates ownership and every selected row before committing the whole edit. The result includes a persisted owner-scoped UndoToken and a five-second expiry; POST /api/collections/undo/{token} restores only the selected rows after comparing the exact post-edit fingerprint. Newer edits cause 409 instead of being overwritten, unrelated rows remain unchanged, and undo is single-use. Removed/restored copies append history entries. A background worker deletes expired undo records.
 
 The collection card sheet exposes owned details alongside personal notes. Select mode exposes Edit selected, with all four bulk actions and Undo.
 
@@ -626,7 +627,7 @@ The collection header has Export CSV, Export text, and an eye control for its US
 
 Ownership now distinguishes nonfoil, foil and etched quantities on the printing/language row. QuantityEtched defaults to zero; omitting it in an update preserves the existing etched count. A quantity-only update preserves notes; use UpdateNotes=true to explicitly clear shared notes. A row is empty only when all three quantities are zero.
 
-Each owned finish has independent condition, tags, private purchase price/currency, private notes, acquisition timestamp and price-at-add snapshot. FinishMetadataJson stores these details without splitting existing rows. Legacy rows fall back to their original metadata. The owner's `CollectionCardDto.FinishData` contains condition, tags, acquisition date and market snapshot; purchase details and finish notes are returned only by the owner-only metadata endpoint. None of it reaches anonymous readers (see "Public deck rows" below). Passing finish=nonfoil|foil|etched selects that finish. A language change with a selected finish moves only that finish; an existing owned finish in the destination language is a conflict.
+Each owned finish has independent condition, tags, private purchase price/currency, private notes, acquisition timestamp and price-at-add snapshot. FinishMetadataJson stores these details without splitting existing rows. Legacy rows fall back to their original metadata. The owner's `CollectionCardDto.FinishData` contains condition, tags, acquisition date and market snapshot; purchase details and finish notes are returned only by the owner-only metadata endpoint. None of it reaches anonymous readers (see "Public deck rows (anonymous readers)" above). Passing finish=nonfoil|foil|etched selects that finish. A language change with a selected finish moves only that finish; an existing owned finish in the destination language is a conflict.
 
 Migration AddIndependentCollectionFinishes adds fields with zero/empty defaults and nullable price snapshots; it does not replace existing collection rows. History records etched delta and remaining count. Collection totals, deck totals and legality include all finishes, while each finish is valued at its own actual market price.
 

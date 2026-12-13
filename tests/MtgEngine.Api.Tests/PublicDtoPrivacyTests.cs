@@ -44,19 +44,44 @@ public sealed class PublicDtoPrivacyTests
         (typeof(CommanderDeckDto), nameof(CommanderDeckDto.Tags)),
     ];
 
+    /// <summary>
+    /// Anonymous actions whose return type does not name a payload (<c>IActionResult</c>), each
+    /// with its reason. Anything else untyped fails: the walk cannot see what it returns.
+    /// </summary>
+    private static readonly HashSet<string> UntypedAllowed =
+    [
+        "AuthController.Logout",   // no body
+        "AuthController.Forgot",   // no body
+        "AuthController.Reset",    // no body
+        "UsersController.GetAvatar", // image bytes
+    ];
+
     [Fact]
-    public void Anonymous_GET_responses_have_no_private_fields()
+    public void Anonymous_responses_have_no_private_fields()
     {
-        var roots = AnonymousGetResponseTypes().ToArray();
+        var actions = AnonymousActions().ToArray();
+        var roots = actions.Where(a => a.Payload is not null).Select(a => a.Payload!).Distinct().ToArray();
 
         // Guard against a vacuous pass: the forum detail and its card row must be in the walk.
         Assert.Contains(typeof(ForumPostDetailDto), roots);
         var reachable = Reachable(roots);
         Assert.Contains(typeof(PublicDeckCardDto), reachable);
 
-        var violations = roots.SelectMany(Violations).Distinct().ToArray();
+        var untyped = actions.Where(a => a.Payload is null && !UntypedAllowed.Contains(a.Name))
+            .Select(a => $"{a.Name} is anonymous and returns an untyped result; type it so this rule can see it");
+        var violations = roots.SelectMany(Violations).Concat(untyped).Distinct().ToArray();
         Assert.True(violations.Length == 0,
-            "Anonymous GET responses can carry private data:\n  " + string.Join("\n  ", violations));
+            "Anonymous responses can carry private data:\n  " + string.Join("\n  ", violations));
+    }
+
+    [Fact]
+    public void Class_level_AllowAnonymous_wins_over_action_Authorize()
+    {
+        // ASP.NET Core serves an action anonymously when AllowAnonymous is anywhere on its
+        // path, [Authorize] notwithstanding, so the walk must not treat [Authorize] as an exit.
+        var names = AnonymousActions().Select(a => a.Name).ToArray();
+        Assert.Contains("UsersController.GetAvatar", names);
+        Assert.Contains("AuthController.Login", names); // a POST is walked too
     }
 
     [Fact]
@@ -70,29 +95,36 @@ public sealed class PublicDtoPrivacyTests
         Assert.Contains(violations, v => v.Contains("CollectionFinishSummary", StringComparison.Ordinal));
     }
 
-    private static IEnumerable<Type> AnonymousGetResponseTypes()
+    /// <summary>
+    /// Every action, of any HTTP verb and including inherited ones, that MVC serves without a
+    /// token: <c>[AllowAnonymous]</c> on the action or on its controller (the fallback policy
+    /// requires a signed-in user for everything else). <c>[Authorize]</c> beside a class-level
+    /// <c>[AllowAnonymous]</c> does not protect an action, so it is not treated as an exit.
+    /// </summary>
+    private static IEnumerable<(string Name, Type? Payload)> AnonymousActions()
     {
-        var controllers = typeof(ForumController).Assembly.GetTypes()
+        var api = typeof(ForumController).Assembly;
+        var controllers = api.GetTypes()
             .Where(t => t.IsClass && !t.IsAbstract && typeof(ControllerBase).IsAssignableFrom(t));
         foreach (var controller in controllers)
         {
-            var classAnonymous = controller.GetCustomAttribute<AllowAnonymousAttribute>() is not null;
-            foreach (var action in controller.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            var classAnonymous = controller.GetCustomAttribute<AllowAnonymousAttribute>(inherit: true) is not null;
+            foreach (var action in controller.GetMethods(BindingFlags.Public | BindingFlags.Instance))
             {
-                if (action.GetCustomAttribute<HttpGetAttribute>() is null)
+                if (action.DeclaringType?.Assembly != api || action.IsSpecialName
+                    || action.GetCustomAttribute<NonActionAttribute>() is not null)
                     continue;
-                var anonymous = action.GetCustomAttribute<AllowAnonymousAttribute>() is not null
-                    || (classAnonymous && action.GetCustomAttribute<AuthorizeAttribute>() is null);
-                if (!anonymous)
+                if (!classAnonymous && action.GetCustomAttribute<AllowAnonymousAttribute>() is null)
                     continue;
-                var type = Unwrap(action.ReturnType);
-                if (type is not null)
-                    yield return type;
+                yield return ($"{controller.Name}.{action.Name}", Unwrap(action.ReturnType));
             }
         }
     }
 
-    /// <summary>Peels Task, ActionResult and nullable wrappers down to the payload type.</summary>
+    /// <summary>
+    /// Peels Task, ActionResult and nullable wrappers down to the payload type; null when the
+    /// return type names no payload.
+    /// </summary>
     private static Type? Unwrap(Type type)
     {
         while (type.IsGenericType)
