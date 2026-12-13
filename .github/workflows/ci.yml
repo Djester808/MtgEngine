@@ -10,7 +10,7 @@ permissions:
 
 env:
   # Lowest .NET runtime CI accepts. Runtimes 10.0.0-10.0.15 carry CVE-2026-128145.
-  MIN_DOTNET_RUNTIME: '10.0.16'
+  MIN_DOTNET_RUNTIME: '10.0.99'
 
 jobs:
   build-test:
