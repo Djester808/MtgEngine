@@ -195,6 +195,10 @@ Trust the code for those specifics; fix the doc when you touch the area.
 
 - Versioned caches carry a `ModelVersion`/`CacheVersion` in the lookup key, so a
   bumped version invalidates stale rows instead of serving them.
+- Model ids come from `Anthropic:Models` (`AnthropicModels`, one property per AI role,
+  validated at start) — never a literal in code. An AI cache version is built from the
+  configured id plus a prompt suffix, so moving a role in configuration turns its cache
+  over by itself. No request sends `temperature`: the 5.5 models reject it.
 - Distinguish "empty but cacheable" (upstream 404) from "transient failure"
   (`EnsureSuccessStatusCode` → throw, return uncached) — don't cache a transient
   error as an empty result. See `EdhrecPoolService`.

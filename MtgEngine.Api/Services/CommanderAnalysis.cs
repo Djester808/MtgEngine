@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Options;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
@@ -52,20 +53,28 @@ public interface ICommanderAnalysis
 
 public sealed class CommanderAnalysis : ICommanderAnalysis
 {
-    private const string ModelId = "claude-haiku-4-5-20251001";
-    private const string CacheVersion = "claude-haiku-4-5-20251001-commander-reqs-v1";
+    /// <summary>
+    /// Cache version: the configured model id, then a suffix to bump when the prompt changes.
+    /// A model change in configuration turns the cache over by itself.
+    /// </summary>
+    // v2: moves to a configured 5.5 model that thinks by default, with low effort and a
+    //     ceiling sized for thinking.
+    internal static string CacheVersionFor(string model) => $"{model}-commander-reqs-v2";
 
     private readonly IAiCacheService _cache;
     private readonly IAnthropicClient _anthropic;
+    private readonly AnthropicModels _models;
     private readonly ILogger<CommanderAnalysis> _logger;
 
     public CommanderAnalysis(
         IAiCacheService cache,
         IAnthropicClient anthropic,
+        IOptions<AnthropicModels> models,
         ILogger<CommanderAnalysis> logger)
     {
         _cache = cache;
         _anthropic = anthropic;
+        _models = models.Value;
         _logger = logger;
     }
 
@@ -80,7 +89,7 @@ public sealed class CommanderAnalysis : ICommanderAnalysis
             return new CommanderRequirements([], [.. commander.Subtypes], [], commander.ColorIdentity);
 
         var extracted = await _cache.GetOrCreateAsync(
-            "commander-reqs", CacheVersion, [commander.OracleId], () => CallAsync(commander, text, ct));
+            "commander-reqs", CacheVersionFor(_models.CommanderAnalysis), [commander.OracleId], () => CallAsync(commander, text, ct));
 
         // `= []` initializers only cover ABSENT properties — an explicit `"key": null`
         // in the model's reply overwrites them with null, and this value is cached, so
@@ -183,10 +192,14 @@ public sealed class CommanderAnalysis : ICommanderAnalysis
             """;
 
         var json = await _anthropic.SendAsync(new AnthropicRequest(
-            ModelId,
-            MaxTokens: 500,
+            _models.CommanderAnalysis,
+            // Was 500 on a non-thinking model. The 5.5 models think by default and bill it
+            // here, so 500 could be spent before the JSON began.
+            MaxTokens: 2048,
             Messages: [new { role = "user", content = prompt }])
         {
+            // Low: extraction into a fixed shape, once per commander, not a judgement call.
+            Effort = "low",
             Operation = "commander analysis",
         }, ct);
 

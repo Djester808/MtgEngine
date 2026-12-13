@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Enums;
@@ -62,11 +63,10 @@ public sealed class SynergyService : ISynergyService
     private readonly ICollectionService _collection;
     private readonly ICardLookup _scryfall;
     private readonly IAnthropicClient _anthropic;
+    private readonly AnthropicModels _models;
     private readonly ICommanderDoctrine _doctrine;
     private readonly ICommanderAnalysis _analysis;
     private readonly ILogger<SynergyService> _logger;
-
-    private const string ModelId = "claude-haiku-4-5-20251001";
 
     // v4: prompts now carry the deckbuilding doctrine as a cached system prefix, and the
     //     fact sheet covers colours, mana, keywords, tokens and archetype fit rather than
@@ -82,13 +82,17 @@ public sealed class SynergyService : ISynergyService
     // v7: doctrine §9.10 tightened into a mandatory per-claim procedure -- the restriction is
     //     about the specific object, not the deck; a deck full of the characteristic does not
     //     qualify a card that lacks it. Scores must reflect the tightened standard.
-    private const string CacheVersionBase = "claude-haiku-4-5-20251001-doctrine-v7";
+    // v8: scoring moves to a configured 5.5 model that thinks by default, at low effort, with
+    //     ceilings sized for thinking. The model id now comes from configuration and leads
+    //     the version, so moving the Synergy role turns the cache over by itself.
+    private const string CacheSuffix = "doctrine-v8";
 
     public SynergyService(
         MtgEngineDbContext db,
         ICollectionService collection,
         ICardLookup scryfall,
         IAnthropicClient anthropic,
+        IOptions<AnthropicModels> models,
         ICommanderDoctrine doctrine,
         ICommanderAnalysis analysis,
         ILogger<SynergyService> logger)
@@ -97,6 +101,7 @@ public sealed class SynergyService : ISynergyService
         _collection = collection;
         _scryfall = scryfall;
         _anthropic = anthropic;
+        _models = models.Value;
         _doctrine = doctrine;
         _analysis = analysis;
         _logger = logger;
@@ -108,8 +113,12 @@ public sealed class SynergyService : ISynergyService
     /// and gaps genuinely deserve the same answer, which makes this far more reusable than
     /// keying on the card list would be.
     /// </summary>
-    private static string CacheVersionFor(
-        ScoringMode mode, DeckProfile? profile, IReadOnlyList<string>? focus)
+    /// <remarks>
+    /// The longest form — deck-aware with a focus — is the id plus 46 characters, which is
+    /// what <see cref="AnthropicModels.MaxIdLength"/> is sized from.
+    /// </remarks>
+    internal static string CacheVersionFor(
+        string model, ScoringMode mode, DeckProfile? profile, IReadOnlyList<string>? focus)
     {
         var shape = mode == ScoringMode.DeckAware && profile is not null
             ? $"deckaware-{Hash(profile.GapSignature())}"
@@ -121,7 +130,7 @@ public sealed class SynergyService : ISynergyService
         if (themes.Count > 0)
             shape += $"-focus-{Hash(string.Join(",", themes))}";
 
-        return $"{CacheVersionBase}-{shape}";
+        return $"{model}-{CacheSuffix}-{shape}";
     }
 
     /// <summary>Lower-cased, de-duplicated and sorted, so tag order cannot miss the cache.</summary>
@@ -136,7 +145,7 @@ public sealed class SynergyService : ISynergyService
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..8];
 
     /// <summary>The version the legacy single-card path reads and writes.</summary>
-    private static string CacheVersion => $"{CacheVersionBase}-ideal";
+    private string CacheVersion => CacheVersionFor(_models.Synergy, ScoringMode.Ideal, null, null);
 
     public async Task<SynergyResultDto> GetSynergyAsync(SynergyRequest request, CancellationToken ct = default)
     {
@@ -275,7 +284,7 @@ public sealed class SynergyService : ISynergyService
             .Where(s => s.Score > 0)   // unscored cards would drag the average to zero
             .ToArray();
 
-        await PersistScoresAsync(deck.CommanderOracleId, scored, CacheVersionFor(mode, profile, null), ct);
+        await PersistScoresAsync(deck.CommanderOracleId, scored, CacheVersionFor(_models.Synergy, mode, profile, null), ct);
 
         return new DeckScoreDto
         {
@@ -336,7 +345,7 @@ public sealed class SynergyService : ISynergyService
             profile = null;
         }
 
-        var version = CacheVersionFor(mode, profile, focus);
+        var version = CacheVersionFor(_models.Synergy, mode, profile, focus);
 
         // Cache first. Browsing pages the same cards past repeatedly, and a page that is
         // fully cached must not cost an API call.
@@ -544,9 +553,10 @@ public sealed class SynergyService : ISynergyService
             """;
 
         var respJson = await _anthropic.SendAsync(new AnthropicRequest(
-            ModelId,
-            // ~99 cards x (name + score + tier + role + short reason); 8k leaves headroom.
-            MaxTokens: 8000,
+            _models.Synergy,
+            // ~99 cards x (name + score + tier + role + short reason). Was 8k on a non-thinking
+            // model; scaled by 1.3 for the 5.5 tokenizer with room for low-effort thinking.
+            MaxTokens: 12000,
             Messages: [new { role = "user", content = prompt }])
         {
             // The doctrine is byte-identical on every request, so it goes in a cached
@@ -562,6 +572,9 @@ public sealed class SynergyService : ISynergyService
                     cache_control = new { type = "ephemeral" },
                 },
             ],
+            // Low: scoring is high-volume and the doctrine does the judging; more effort spends
+            // the ceiling on thinking rather than on the scores.
+            Effort = "low",
             Operation = "deck-scoring",
         }, ct);
 
@@ -706,10 +719,13 @@ public sealed class SynergyService : ISynergyService
             """;
 
         var respJson = await _anthropic.SendAsync(new AnthropicRequest(
-            ModelId,
-            MaxTokens: 256,
+            _models.Synergy,
+            // Was 256 for a one-line answer on a non-thinking model. The 5.5 models think by
+            // default and bill it here, so 256 would be spent before the answer began.
+            MaxTokens: 2048,
             Messages: [new { role = "user", content = prompt }])
         {
+            Effort = "low",
             Operation = "single-card scoring",
         }, ct);
 

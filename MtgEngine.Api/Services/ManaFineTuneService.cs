@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
 
@@ -12,24 +13,30 @@ public interface IManaFineTuneService
 public sealed class ManaFineTuneService : IManaFineTuneService
 {
     private readonly IAnthropicClient _anthropic;
+    private readonly AnthropicModels _models;
     private readonly ICommanderDoctrine _doctrine;
     private readonly IAiCacheService _cache;
     private readonly ICardLookup _cards;
     private readonly ILogger<ManaFineTuneService> _logger;
 
-    private const string ModelId = "claude-haiku-4-5-20251001";
-
-    /// <summary>Bump when the model, the prompt, or the response shape changes.</summary>
-    private const string CacheVersion = "claude-haiku-4-5-20251001-manatune-v4";
+    /// <summary>
+    /// Cache version: the configured model id, then a suffix to bump when the prompt or the
+    /// response shape changes. A model change in configuration turns the cache over by itself.
+    /// </summary>
+    // v5: moves to a configured 5.5 model that thinks by default, with low effort and a
+    //     ceiling sized for thinking.
+    internal static string CacheVersionFor(string model) => $"{model}-manatune-v5";
 
     public ManaFineTuneService(
         IAnthropicClient anthropic,
+        IOptions<AnthropicModels> models,
         ICommanderDoctrine doctrine,
         IAiCacheService cache,
         ICardLookup cards,
         ILogger<ManaFineTuneService> logger)
     {
         _anthropic = anthropic;
+        _models = models.Value;
         _doctrine = doctrine;
         _cache = cache;
         _cards = cards;
@@ -70,7 +77,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
             .Concat(oracleIds.OrderBy(n => n, StringComparer.Ordinal));
 
         return await _cache.GetOrCreateAsync(
-            "mana-tune", CacheVersion, keyParts, () => BuildFineTuneAsync(req, ct));
+            "mana-tune", CacheVersionFor(_models.ManaTune), keyParts, () => BuildFineTuneAsync(req, ct));
     }
 
     private async Task<ManaFineTuneDto> BuildFineTuneAsync(ManaFineTuneRequest req, CancellationToken ct)
@@ -125,8 +132,10 @@ public sealed class ManaFineTuneService : IManaFineTuneService
             """;
 
         var respJson = await _anthropic.SendAsync(new AnthropicRequest(
-            ModelId,
-            MaxTokens: 800,
+            _models.ManaTune,
+            // Was 800 on a non-thinking model. The 5.5 models think by default and bill it
+            // here, and count about 30% more tokens for the same text, so 800 left no room.
+            MaxTokens: 2048,
             Messages: [new { role = "user", content = prompt }])
         {
             // §3 IS the mana-base doctrine — land count against curve, coloured sources per
@@ -142,6 +151,9 @@ public sealed class ManaFineTuneService : IManaFineTuneService
                     cache_control = new { type = "ephemeral" },
                 },
             ],
+            // Low: a short advisory answer from a fixed rubric (doctrine §3) does not need
+            // deep reasoning, and more effort spends the ceiling on thinking.
+            Effort = "low",
             Operation = "mana-tune",
         }, ct);
 

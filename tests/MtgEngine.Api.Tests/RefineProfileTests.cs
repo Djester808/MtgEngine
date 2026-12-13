@@ -155,7 +155,7 @@ public sealed class RefineProfileTests
         var model = new Recorder();
         var cards = new Cards { Known = [Land("Forest"), Land("Grove"), Creature("Bear")] };
         return (
-            new AiBuildService(cards, new SavedDeck(), new NoEdhrec(), model, new Doctrine(),
+            new AiBuildService(cards, new SavedDeck(), new NoEdhrec(), model, TestModels.Options, new Doctrine(),
                 new NoAnalysis(), NullLogger<AiBuildService>.Instance),
             model);
     }

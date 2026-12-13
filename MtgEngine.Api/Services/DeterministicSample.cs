@@ -11,8 +11,8 @@ namespace MtgEngine.Api.Services;
 /// alphabetically biased one.
 /// <para>
 /// This buys cacheability, not reproducibility. The API does not guarantee identical
-/// completions for identical input even at <c>temperature = 0</c>, so an identical
-/// prompt can still yield a different deck.
+/// completions for identical input, and no request here pins sampling (no current model
+/// accepts a non-default <c>temperature</c>), so an identical prompt can still yield a different deck.
 /// </para>
 /// </remarks>
 internal static class DeterministicSample
