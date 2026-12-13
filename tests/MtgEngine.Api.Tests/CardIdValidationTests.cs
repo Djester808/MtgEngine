@@ -34,23 +34,30 @@ public sealed class CardIdValidationTests : IDisposable
     [
         @"..\..\outside",
         "../../outside",
-        @"..\..\..\cards\" + RealId,
+        @"..\..\cards\" + RealId, // lands in root/cards, which exists
         RealId + @"\..\..\..\outside",
         "outside",
         "",
         " ",
         RealId + "x",
+        // Guid spellings other than the canonical one: valid Guids, but they would be
+        // stored and looked up as typed, missing the ordinal-keyed catalog and stored rows.
+        RealId.ToUpperInvariant(),
+        RealId.Replace("-", "", StringComparison.Ordinal),
+        "{" + RealId + "}",
+        " " + RealId,
     ];
 
     private sealed class StubHandler : HttpMessageHandler
     {
         public int Calls;
+        public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
         public string Body { get; set; } = Card("11111111-1111-1111-1111-111111111111");
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return Task.FromResult(new HttpResponseMessage(Status)
             {
                 Content = new StringContent(Body, Encoding.UTF8, "application/json"),
             });
@@ -111,6 +118,19 @@ public sealed class CardIdValidationTests : IDisposable
     }
 
     [Fact]
+    public async Task PlantedCardOutsideTheCacheIsNotRead()
+    {
+        // Upstream says "no such card", so a non-null answer can only come from the planted
+        // file one folder above the cache: the read half of the traversal.
+        PlantOutsideCache();
+        var handler = new StubHandler { Status = HttpStatusCode.NotFound };
+        using var service = Service(handler);
+
+        Assert.Null(await service.GetByOracleIdAsync(@"..\..\outside", CancellationToken.None));
+        Assert.Null(await service.GetByScryfallIdAsync(@"..\..\outside", CancellationToken.None));
+    }
+
+    [Fact]
     public async Task UpstreamOracleIdThatIsNotAGuidIsNotWrittenToDisk()
     {
         // GetByNameAsync caches the response under the oracle_id Scryfall returned. That
@@ -126,16 +146,16 @@ public sealed class CardIdValidationTests : IDisposable
     }
 
     [Fact]
-    public async Task GuidIdsInAnyCaseOrFormatShareOneCanonicalCacheFile()
+    public async Task CanonicalIdIsFetchedOnceThenServedFromItsCacheFile()
     {
         var handler = new StubHandler { Body = Card(RealId) };
         using (var service = Service(handler))
-            Assert.NotNull(await service.GetByOracleIdAsync(RealId.ToUpperInvariant(), CancellationToken.None));
+            Assert.NotNull(await service.GetByOracleIdAsync(RealId, CancellationToken.None));
 
         Assert.True(File.Exists(Path.Combine(CacheDir, "by-oracle", RealId + ".json")));
         using var fresh = Service(handler);
-        Assert.NotNull(await fresh.GetByOracleIdAsync(Guid.Parse(RealId).ToString("N"), CancellationToken.None));
-        Assert.Equal(1, handler.Calls); // the second, differently spelled lookup was served from disk
+        Assert.NotNull(await fresh.GetByOracleIdAsync(RealId, CancellationToken.None));
+        Assert.Equal(1, handler.Calls); // the second instance read the file
     }
 
     // ---- route constraints -----------------------------------------------
@@ -177,11 +197,13 @@ public sealed class CardIdValidationTests : IDisposable
     {
         var type = request.GetType();
         var constructor = type.GetConstructors().MaxBy(c => c.GetParameters().Length)!;
-        return constructor.GetParameters().All(parameter =>
+        var parametersValid = constructor.GetParameters().All(parameter =>
         {
             var value = type.GetProperty(parameter.Name!)!.GetValue(request);
             return parameter.GetCustomAttributes<ValidationAttribute>().All(a => a.IsValid(value));
         });
+        return parametersValid
+            && Validator.TryValidateObject(request, new ValidationContext(request), [], validateAllProperties: true);
     }
 
     [Theory]
@@ -191,6 +213,11 @@ public sealed class CardIdValidationTests : IDisposable
         Assert.False(IsValid(new AddCardToCollectionRequest(OracleId: id)));
         Assert.False(IsValid(new AddCardToCollectionRequest(OracleId: RealId, ScryfallId: id)));
         Assert.False(IsValid(new UpdateCollectionCardRequest(1, 0, ScryfallId: id)));
+        Assert.False(IsValid(new CreateDeckRequest("Deck", CommanderOracleId: id)));
+        Assert.False(IsValid(new CreateDeckRequest("Deck", SecondaryCommanderOracleId: id)));
+        Assert.False(IsValid(new UpdateDeckRequest("Deck", CommanderOracleId: id)));
+        Assert.False(IsValid(new UpdateDeckRequest("Deck", SecondaryCommanderOracleId: id)));
+        Assert.False(IsValid(new AiApplyPlanRequest { CommanderOracleId = id }));
     }
 
     [Fact]
@@ -200,6 +227,17 @@ public sealed class CardIdValidationTests : IDisposable
         Assert.True(IsValid(new AddCardToCollectionRequest(OracleId: RealId, ScryfallId: RealId)));
         Assert.True(IsValid(new UpdateCollectionCardRequest(1, 0)));
         Assert.True(IsValid(new UpdateCollectionCardRequest(1, 0, ScryfallId: RealId)));
+        Assert.True(IsValid(new CreateDeckRequest("Deck")));
+        Assert.True(IsValid(new UpdateDeckRequest("Deck", CommanderOracleId: RealId, SecondaryCommanderOracleId: RealId)));
+        Assert.True(IsValid(new AiApplyPlanRequest { CommanderOracleId = RealId }));
+    }
+
+    [Fact]
+    public void CandidatesQueryRequiresACardId()
+    {
+        var parameter = typeof(CardsController).GetMethod(nameof(CardsController.Candidates))!
+            .GetParameters().Single(p => p.Name == "commanderOracleId");
+        Assert.NotNull(parameter.GetCustomAttribute<CardIdAttribute>());
     }
 
     public void Dispose()

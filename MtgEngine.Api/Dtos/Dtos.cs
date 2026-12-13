@@ -270,16 +270,16 @@ public sealed record CreateDeckRequest(
     [StringLength(200, MinimumLength = 1)] string Name,
     [StringLength(2048)] string? CoverUri = null,
     [StringLength(40)] string? Format = null,
-    [StringLength(64)] string? CommanderOracleId = null,
-    [StringLength(64)] string? SecondaryCommanderOracleId = null);
+    [CardId] string? CommanderOracleId = null,
+    [CardId] string? SecondaryCommanderOracleId = null);
 public sealed record UpdateDeckRequest(
     [StringLength(200, MinimumLength = 1)] string Name,
     [StringLength(2048)] string? CoverUri = null,
     [StringLength(40)] string? Format = null,
-    [StringLength(64)] string? CommanderOracleId = null,
+    [CardId] string? CommanderOracleId = null,
     [MaxLength(50)] string[]? Tags = null,
     [StringLength(8000)] string? Notes = null,
-    [StringLength(64)] string? SecondaryCommanderOracleId = null);
+    [CardId] string? SecondaryCommanderOracleId = null);
 
 public sealed record ImportDeckRequest(
     [StringLength(200)] string Name,

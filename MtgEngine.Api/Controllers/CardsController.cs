@@ -74,7 +74,7 @@ public sealed class CardsController : ControllerBase
     /// </param>
     [HttpGet("candidates")]
     public async Task<ActionResult<CandidatePoolDto>> Candidates(
-        [FromQuery] string commanderOracleId,
+        [FromQuery, CardId] string commanderOracleId,
         [FromServices] CandidateBrowseService browse,
         [FromQuery] string? q = null,
         [FromQuery] string? scope = null,
@@ -144,7 +144,7 @@ public sealed class CardsController : ControllerBase
     /// </summary>
     [HttpGet("printings/{scryfallId:guid}/price-history")]
     public async Task<ActionResult<PricePointDto[]>> GetPriceHistory(
-        [StringLength(256)] string scryfallId,
+        string scryfallId,
         [FromQuery][Range(1, PriceHistoryService.MaxDays)] int days = 90,
         CancellationToken ct = default)
     {
@@ -159,7 +159,7 @@ public sealed class CardsController : ControllerBase
     /// </summary>
     [HttpGet("{oracleId:guid}/history")]
     public async Task<ActionResult<CardHistoryEntryDto[]>> GetHistory(
-        [StringLength(256)] string oracleId,
+        string oracleId,
         [FromQuery][Range(1, CardHistoryService.MaxLimit)] int limit = 100,
         CancellationToken ct = default)
     {

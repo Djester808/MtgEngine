@@ -175,8 +175,11 @@ Content-Type: application/json
 ```
 **Response**: `CollectionCardDto` (201 Created)
 
-**Card ids are Guids.** `oracleId` and `scryfallId` here and on PUT carry `[CardId]`, so
-anything else is a 400 before the service runs. Route ids (`/api/cards/{oracleId}`,
+**Card ids are Guids, in Scryfall's canonical spelling** (lower-case, hyphenated).
+`oracleId` and `scryfallId` here and on PUT carry `[CardId]`, as do the deck commander ids,
+the AI apply-plan commander and the candidates query, so anything else is a 400 before the
+service runs. Other Guid spellings are refused too: they would be stored as typed and miss
+the ordinal-keyed bulk catalog and the stored rows. Route ids (`/api/cards/{oracleId}`,
 `/api/commanders/{oracleId}`, `/api/explore/...`, `printings/{scryfallId}`) have a `:guid`
 constraint, so a malformed one is a 404. `ScryfallService` checks again at its boundary,
 because these ids name files in the Scryfall disk cache: a non-Guid id returns
