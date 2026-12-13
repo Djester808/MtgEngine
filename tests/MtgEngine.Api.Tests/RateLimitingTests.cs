@@ -154,6 +154,51 @@ public sealed class RateLimitingTests
         await AssertTooManyRequestsAsync(await http.SendAsync(Send(HttpMethod.Post, "/api/vision/identify-card", token, new { })));
     }
 
+    // The test host has no card corpus, so the commander does not resolve and each browse is
+    // a 404 from the service, after the limiter has counted it. No model is called.
+    private static HttpRequestMessage Browse(string token, string rank, int offset) =>
+        Send(HttpMethod.Get, $"/api/cards/candidates?commanderOracleId=nobody&rank={rank}&offset={offset}", token);
+
+    [Fact]
+    public async Task Relevance_paging_past_the_ai_burst_is_not_limited()
+    {
+        using var api = Limited("Ai", 2, ("RateLimiting:Ai:TokensPerWindow", "1"));
+        using var http = api.Client();
+        var token = await SignInAsync(api, http, "Jace");
+
+        for (var page = 0; page < 6; page++)
+            Assert.Equal(HttpStatusCode.NotFound, (await http.SendAsync(Browse(token, "relevance", page * 30))).StatusCode);
+
+        // ...and those pages left the synergy bucket untouched.
+        Assert.Equal(HttpStatusCode.NotFound, (await http.SendAsync(Browse(token, "synergy", 0))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Synergy_browsing_past_the_ai_limit_is_rejected()
+    {
+        using var api = Limited("Ai", 2, ("RateLimiting:Ai:TokensPerWindow", "1"));
+        using var http = api.Client();
+        var token = await SignInAsync(api, http, "Jace");
+
+        Assert.Equal(HttpStatusCode.NotFound, (await http.SendAsync(Browse(token, "synergy", 0))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.SendAsync(Browse(token, "Synergy", 30))).StatusCode);
+
+        await AssertTooManyRequestsAsync(await http.SendAsync(Browse(token, "SYNERGY", 60)));
+    }
+
+    [Fact]
+    public async Task Relevance_browsing_has_its_own_limit()
+    {
+        using var api = Limited("CollectionQuery", 2);
+        using var http = api.Client();
+        var token = await SignInAsync(api, http, "Jace");
+
+        await http.SendAsync(Browse(token, "relevance", 0));
+        await http.SendAsync(Browse(token, "relevance", 30));
+
+        await AssertTooManyRequestsAsync(await http.SendAsync(Browse(token, "relevance", 60)));
+    }
+
     [Fact]
     public async Task Public_read_rejects_the_anonymous_read_after_the_limit()
     {
@@ -248,8 +293,12 @@ public sealed class RateLimitingTests
         var limits = new RateLimitingOptions();
         var policies = typeof(RateLimitPolicies).GetFields().Select(f => (string)f.GetValue(null)!).ToArray();
 
-        Assert.Equal(policies.Length, policies.Select(limits.For).Distinct().Count());
+        var own = policies.Where(p => p != RateLimitPolicies.CandidateBrowse).ToArray();
+
+        Assert.Equal(own.Length, own.Select(limits.For).Distinct().Count());
         Assert.DoesNotContain(limits.Global, policies.Select(limits.For));
+        // A synergy browse waits like an AI call: its window is the AI one.
+        Assert.Same(limits.Ai, limits.For(RateLimitPolicies.CandidateBrowse));
     }
 
     private sealed class RejectedLease(TimeSpan? retryAfter) : RateLimitLease

@@ -55,17 +55,30 @@ public static class RateLimitingServiceCollectionExtensions
         o.AddPolicy(RateLimitPolicies.Import, ctx => FixedWindow(Caller(ctx), limits.Import));
         o.AddPolicy(RateLimitPolicies.ForumWrite, ctx => FixedWindow(Caller(ctx), limits.ForumWrite));
         o.AddPolicy(RateLimitPolicies.CollectionQuery, ctx => FixedWindow(Caller(ctx), limits.CollectionQuery));
-        o.AddPolicy(RateLimitPolicies.Ai, ctx => RateLimitPartition.GetTokenBucketLimiter(
-            Caller(ctx),
-            _ => new TokenBucketRateLimiterOptions
-            {
-                TokenLimit = limits.Ai.PermitLimit,
-                TokensPerPeriod = limits.Ai.TokensPerWindow,
-                ReplenishmentPeriod = limits.Ai.Window,
-                QueueLimit = 0,
-                AutoReplenishment = true,
-            }));
+        o.AddPolicy(RateLimitPolicies.Ai, ctx => TokenBucket(Caller(ctx), limits.Ai));
+        o.AddPolicy(RateLimitPolicies.CandidateBrowse, ctx => RanksBySynergy(ctx)
+            ? TokenBucket("synergy:" + Caller(ctx), limits.Ai)
+            : FixedWindow("browse:" + Caller(ctx), limits.CollectionQuery));
     }
+
+    /// <summary>
+    /// Whether a candidate browse will score with the model. Read the way
+    /// <c>CandidateBrowseService.BrowseAsync</c> reads it: the bound (first) <c>rank</c> value,
+    /// "synergy" in any case.
+    /// </summary>
+    private static bool RanksBySynergy(HttpContext ctx) =>
+        ctx.Request.Query.TryGetValue("rank", out var rank)
+        && string.Equals(rank[0], "synergy", StringComparison.OrdinalIgnoreCase);
+
+    private static RateLimitPartition<string> TokenBucket(string key, TokenBucketLimit limit) =>
+        RateLimitPartition.GetTokenBucketLimiter(key, _ => new TokenBucketRateLimiterOptions
+        {
+            TokenLimit = limit.PermitLimit,
+            TokensPerPeriod = limit.TokensPerWindow,
+            ReplenishmentPeriod = limit.Window,
+            QueueLimit = 0,
+            AutoReplenishment = true,
+        });
 
     private static string ClientIp(HttpContext ctx) =>
         ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";

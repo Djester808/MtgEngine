@@ -75,11 +75,12 @@ public sealed class CardsController : ControllerBase
     /// Anything else keeps relevance order.
     /// </param>
     /// <remarks>
-    /// Under the AI limit because <c>rank=synergy</c> scores uncached cards with the model
-    /// (up to <see cref="CandidateRanking.MaxScoreWindow"/> per page). The pool itself is not
-    /// model-picked, but a relevance-ordered page spends a token of the same bucket.
+    /// <see cref="RateLimitPolicies.CandidateBrowse"/>: <c>rank=synergy</c> scores uncached cards
+    /// with the model (up to <see cref="CandidateRanking.MaxScoreWindow"/> per page), so it draws
+    /// on a bucket with the AI limits. Relevance pages ask the model nothing and are limited like
+    /// a collection query, so searching and scrolling the panel never spends the AI budget.
     /// </remarks>
-    [EnableRateLimiting(RateLimitPolicies.Ai)]
+    [EnableRateLimiting(RateLimitPolicies.CandidateBrowse)]
     [HttpGet("candidates")]
     public async Task<ActionResult<CandidatePoolDto>> Candidates(
         [FromQuery] string commanderOracleId,

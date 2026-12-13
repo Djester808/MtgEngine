@@ -20,7 +20,8 @@ namespace MtgEngine.Api.Tests;
 /// constructor or one of its <c>[FromServices]</c> parameters needs, through any chain of
 /// constructors and interface implementations in the API assembly, an
 /// <see cref="IAnthropicClient"/>. A service resolved by hand from
-/// <c>IServiceScopeFactory</c> is invisible to this walk.
+/// <c>IServiceScopeFactory</c> is invisible to this walk. "Metered" means one of
+/// <see cref="RateLimitPolicies.ModelMetering"/>.
 /// </remarks>
 public sealed class RateLimitCoverageTests : IDisposable
 {
@@ -82,7 +83,7 @@ public sealed class RateLimitCoverageTests : IDisposable
     }
 
     [Fact]
-    public void Every_ai_backed_endpoint_uses_the_ai_policy()
+    public void Every_ai_backed_endpoint_uses_a_model_metering_policy()
     {
         var aiBacked = Actions().Where(x => AiBacked(x.Action)).ToArray();
 
@@ -90,10 +91,13 @@ public sealed class RateLimitCoverageTests : IDisposable
         Assert.Contains(aiBacked, x => x.Name == "Vision.IdentifyCard");
         Assert.Contains(aiBacked, x => x.Name == "Decks.GetSuggestions");
         Assert.Contains(aiBacked, x => x.Name == "Commanders.GetCommanderSuggestions");
+        Assert.Contains(aiBacked, x => x.Name == "Cards.Candidates");
         // ...and must not call everything AI-backed.
         Assert.DoesNotContain(aiBacked, x => x.Name == "Rules.GetMeta");
 
-        Assert.Empty(aiBacked.Where(x => Policy(x.Endpoint) != RateLimitPolicies.Ai).Select(x => x.Name));
+        Assert.Empty(aiBacked
+            .Where(x => Policy(x.Endpoint) is not { } policy || !RateLimitPolicies.ModelMetering.Contains(policy))
+            .Select(x => x.Name));
     }
 
     public void Dispose() => _api.Dispose();

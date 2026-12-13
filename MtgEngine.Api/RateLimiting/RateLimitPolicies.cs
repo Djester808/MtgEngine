@@ -34,4 +34,18 @@ public static class RateLimitPolicies
 
     /// <summary>Collection query and export, which scan the whole collection. Per user.</summary>
     public const string CollectionQuery = "collection-query";
+
+    /// <summary>
+    /// The candidate pool browser. <c>rank=synergy</c> scores cards with the model, so it
+    /// draws on a per-user bucket with the <see cref="Ai"/> limits; any other ranking is a
+    /// plain read under the <see cref="CollectionQuery"/> limits, so paging a list does not
+    /// spend the AI budget.
+    /// </summary>
+    public const string CandidateBrowse = "candidate-browse";
+
+    /// <summary>
+    /// The policies that meter model calls. An endpoint that can reach the Anthropic API must
+    /// carry one of them.
+    /// </summary>
+    public static readonly IReadOnlySet<string> ModelMetering = new HashSet<string>(StringComparer.Ordinal) { Ai, CandidateBrowse };
 }

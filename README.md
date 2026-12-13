@@ -92,7 +92,8 @@ whose `detail` reads "Too many requests. Try again in N seconds."
 | `auth` | client IP | 10 / min | `/api/auth/*` except seat sign-in; `/api/account/*` changes |
 | `seat-auth` | client IP | 30 / min | `POST /api/auth/seat-token`, `/seat-token/revoke`, `POST /api/matches` |
 | `public-read` | client IP | 120 / min | anonymous reads: `/api/explore/*`, `/api/commanders/*` (not suggestions), forum list and post, `/api/rules/*`, `/api/users/*`, public collection summary |
-| `ai` | user | 20 burst, +10 / min | every action that can reach the Anthropic API, including `GET /api/cards/candidates` (synergy ranking) and the two AI apply routes |
+| `ai` | user | 20 burst, +10 / min | every action that can reach the Anthropic API, including the two AI apply routes |
+| `candidate-browse` | user | `rank=synergy`: the `ai` limits, own bucket; other ranks: the `collection-query` limits | `GET /api/cards/candidates` |
 | `import` | user | 5 / min | `POST /api/decks/import` |
 | `forum-write` | user | 10 / min | forum publish, delete, comment, edit, delete comment |
 | `collection-query` | user | 60 / min | `POST /api/collections/{id}/query`, `GET /api/collections/{id}/export` |
@@ -101,4 +102,4 @@ whose `detail` reads "Too many requests. Try again in N seconds."
 caller shares the proxy's address until forwarded headers are honoured (API-02, #61). A
 "user" partition falls back to the client IP for a caller with no account.
 `RateLimitCoverageTests` fails when an anonymous endpoint has no policy or an AI-backed one
-is not under `ai`.
+is not under `ai` or `candidate-browse` (the policies that meter model calls).

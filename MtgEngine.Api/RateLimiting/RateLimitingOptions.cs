@@ -41,6 +41,7 @@ public sealed class RateLimitingOptions
         RateLimitPolicies.Import => Import,
         RateLimitPolicies.ForumWrite => ForumWrite,
         RateLimitPolicies.CollectionQuery => CollectionQuery,
+        RateLimitPolicies.CandidateBrowse => Ai,
         _ => Global,
     };
 
