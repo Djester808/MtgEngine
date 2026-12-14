@@ -39,6 +39,12 @@ internal static class AnthropicResilience
 
     private const int MaxRetryAttempts = 3;
 
+    /// <summary>
+    /// A per-request retry budget (<see cref="AnthropicRequest.MaxRetries"/>), carried on the
+    /// <see cref="HttpRequestMessage"/> so one pipeline serves every caller.
+    /// </summary>
+    public static readonly HttpRequestOptionsKey<int> MaxRetriesKey = new("Anthropic.MaxRetries");
+
     public static IHttpClientBuilder AddAnthropicResilience(this IHttpClientBuilder builder)
     {
         builder.AddResilienceHandler("anthropic", (pipeline, context) =>
@@ -59,7 +65,8 @@ internal static class AnthropicResilience
                 UseJitter = true, // decorrelate concurrent callers so retries don't sync up
                 Delay = TimeSpan.FromSeconds(2),
 
-                ShouldHandle = args => ValueTask.FromResult(IsTransient(args.Outcome)),
+                ShouldHandle = args => ValueTask.FromResult(
+                    IsTransient(args.Outcome) && args.AttemptNumber < RetryBudget(args.Context)),
 
                 // Anthropic sends Retry-After on 429. Honour it rather than guessing.
                 DelayGenerator = args =>
@@ -112,6 +119,15 @@ internal static class AnthropicResilience
     private static TimeSpan BackoffFor(int attemptNumber) =>
         TimeSpan.FromSeconds(Math.Pow(2, attemptNumber + 1))
         + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 500));
+
+    /// <summary>
+    /// The retries this request may spend. A budget above <see cref="MaxRetryAttempts"/> changes
+    /// nothing, because the retry strategy stops there whatever this says.
+    /// </summary>
+    private static int RetryBudget(ResilienceContext context) =>
+        context.GetRequestMessage()?.Options.TryGetValue(MaxRetriesKey, out var budget) == true
+            ? budget
+            : MaxRetryAttempts;
 
     private static bool IsTransient(Outcome<HttpResponseMessage> outcome)
     {

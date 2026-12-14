@@ -47,6 +47,18 @@ public sealed record AnthropicRequest(string Model, int MaxTokens, IReadOnlyList
     /// when an upstream error is logged, which the shared client cannot otherwise know.
     /// </summary>
     public string Operation { get; init; } = "request";
+
+    /// <summary>
+    /// The most retries this call may spend on transient failures, or null for the pipeline's
+    /// own limit. Only lowers it: a value above that limit changes nothing.
+    /// </summary>
+    /// <remarks>
+    /// Every retry is a billed call. A caller whose user can simply try again (the card
+    /// scanner) caps its retries here rather than inherit the budget sized for a deck build.
+    /// Not sent to the provider; <see cref="AnthropicClient.SendAsync"/> hands it to
+    /// <see cref="AnthropicResilience"/>. The streaming path does not take it.
+    /// </remarks>
+    public int? MaxRetries { get; init; }
 }
 
 /// <summary>
@@ -123,6 +135,8 @@ public sealed class AnthropicClient : IAnthropicClient
         };
         httpReq.Headers.Add("x-api-key", _apiKey);
         httpReq.Headers.Add("anthropic-version", ApiVersion);
+        if (request.MaxRetries is { } maxRetries)
+            httpReq.Options.Set(AnthropicResilience.MaxRetriesKey, maxRetries);
 
         var resp = await http.SendAsync(httpReq, ct);
         var body = await resp.Content.ReadAsStringAsync(ct);
