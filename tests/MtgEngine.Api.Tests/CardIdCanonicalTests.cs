@@ -25,9 +25,11 @@ public sealed class CardIdCanonicalTests : IDisposable
     private sealed class NoNetwork : HttpMessageHandler
     {
         public int Calls;
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Paths = new();
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
+            Paths.Enqueue(request.RequestUri!.AbsolutePath);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }
     }
@@ -69,6 +71,16 @@ public sealed class CardIdCanonicalTests : IDisposable
         Assert.Equal("Sol Ring", (await catalog.GetByScryfallIdAsync(PrintingId.ToUpperInvariant(), CancellationToken.None))!.Name);
         Assert.Equal(PrintingId, Assert.Single(await catalog.GetPrintingsAsync(upper, CancellationToken.None)).ScryfallId);
         Assert.Equal(0, network.Calls);
+    }
+
+    [Fact]
+    public async Task RulingsForAnyGuidSpellingAskForTheCatalogPrinting()
+    {
+        var (catalog, network) = await CatalogAsync();
+
+        await catalog.GetRulingsAsync(OracleId.ToUpperInvariant(), CancellationToken.None);
+
+        Assert.Equal(["/cards/" + PrintingId + "/rulings"], network.Paths);
     }
 
     [Fact]

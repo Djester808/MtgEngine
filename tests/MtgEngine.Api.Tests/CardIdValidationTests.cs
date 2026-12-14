@@ -225,6 +225,18 @@ public sealed class CardIdValidationTests : IDisposable
         Assert.StartsWith("/cards/search?q=oracleid%3A" + RealId + "&", request, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task RulingsLookupAsksForTheCanonicalPrintingAndFilesItThere()
+    {
+        var handler = new StubHandler { Body = """{"data":[]}""" };
+        using var service = Service(handler);
+
+        await service.GetRulingsByScryfallIdAsync(PrintingId.ToUpperInvariant());
+
+        Assert.Equal(["/cards/" + PrintingId + "/rulings"], handler.Requests);
+        Assert.True(File.Exists(CacheFile("rulings", PrintingId)));
+    }
+
     // ---- route constraints -----------------------------------------------
 
     private static readonly Regex UnconstrainedCardId =

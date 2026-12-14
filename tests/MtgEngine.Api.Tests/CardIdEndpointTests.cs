@@ -113,10 +113,10 @@ public sealed class CardIdEndpointTests : IDisposable
     [Fact]
     public async Task DeckCommanderInAnyGuidSpellingIsStoredCanonically()
     {
-        var created = await SendAsync(HttpMethod.Post, "/api/decks", new { name = "Deck", commanderOracleId = UpperCase });
+        var created = await SendAsync(HttpMethod.Post, "/api/decks", new { name = "Deck", commanderOracleId = UpperCase, secondaryCommanderOracleId = Braced });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var deck = (await created.Content.ReadFromJsonAsync<DeckBody>())!;
-        Assert.Equal(RealId, deck.CommanderOracleId);
+        Assert.Equal((RealId, RealId), (deck.CommanderOracleId, deck.SecondaryCommanderOracleId));
 
         // A client echoing a differently spelled id back on a metadata edit is not refused.
         var updated = await SendAsync(HttpMethod.Put, $"/api/decks/{deck.Id}", new { name = "Deck", commanderOracleId = Braced, secondaryCommanderOracleId = UpperCase });
