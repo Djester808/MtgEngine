@@ -126,7 +126,8 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
     [InlineData(CollectionExportPresets.ManaBox,
         "Name,Set code,Collector number,Foil,Quantity,Scryfall ID,Condition,Language",
         "\"Demonic Tutor\",\"plst\",\"DDC-49\",\"etched\",\"1\",\"" + Tutor + "\",\"good\",\"en\"",
-        "\"Sol Ring\",\"cmr\",\"472\",\"foil\",\"4\",\"0e000000-0000-4000-8000-000000000091\",\"poor\",\"zh_CN\"")]
+        "\"Sol Ring\",\"cmr\",\"472\",\"foil\",\"4\",\"0e000000-0000-4000-8000-000000000091\",\"poor\",\"zh_CN\"",
+        "\"Counterspell\",\"lea\",\"54\",\"normal\",\"3\",\"0e000000-0000-4000-8000-000000000082\",\"played\",\"ja\"")]
     [InlineData(CollectionExportPresets.Moxfield,
         "Count,Name,Edition,Condition,Language,Foil,Collector Number",
         "\"2\",\"Lightning Bolt\",\"clb\",\"Near Mint\",\"English\",\"\",\"187\"",
@@ -139,15 +140,41 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
         "Quantity,Name,Set Code,Card Number,Printing,Condition,Language",
         "\"1\",\"Demonic Tutor\",\"LIST\",\"DDC-49\",\"Foil\",\"Moderately Played\",\"English\"",
         "\"5\",\"Abandon the Post\",\"\",\"\",\"Normal\",\"Lightly Played\",\"German\"")]
-    public void Preset_writes_the_apps_own_header_and_spellings(string preset, string header, string row, string otherRow)
+    public void Preset_writes_the_apps_own_header_and_spellings(string preset, string header, params string[] rows)
     {
         var (collection, metadata) = Sample();
         var lines = CollectionExportService.Format(collection, metadata, preset).Content.Split("\r\n");
         Assert.Equal(header, lines[0]);
-        Assert.Contains(row, lines);
-        Assert.Contains(otherRow, lines);
+        foreach (var row in rows)
+            Assert.Contains(row, lines);
         Assert.Equal("", lines[^1]);
         Assert.Equal(10, lines.Length);
+    }
+
+    // Every language the app stores (Scryfall's codes) must come back as itself.
+    private static readonly string[] s_languages = ["en", "es", "fr", "de", "it", "pt", "ja", "ko", "ru", "zhs", "zht", "he", "la", "grc", "ar", "sa", "ph"];
+
+    [Theory]
+    [InlineData(CollectionExportPresets.ManaBox)]
+    [InlineData(CollectionExportPresets.Moxfield)]
+    [InlineData(CollectionExportPresets.Archidekt)]
+    [InlineData(CollectionExportPresets.Tcgplayer)]
+    public async Task Preset_imports_every_language_back_as_itself(string preset)
+    {
+        var metadata = new Dictionary<Guid, CollectionCard>();
+        var cards = new List<CollectionCardDto>();
+        foreach (var language in s_languages)
+        {
+            var row = new CollectionCard { ScryfallId = ImportCatalog.Id(91), OracleId = "o", Quantity = 1, Language = language };
+            metadata[row.Id] = row;
+            cards.Add(new CollectionCardDto { Id = row.Id, ScryfallId = row.ScryfallId, OracleId = "o", Quantity = 1, CardDetails = new CardDto { Name = "Sol Ring", SetCode = "cmr", CollectorNumber = "472" } });
+        }
+        var content = CollectionExportService.Format(new CollectionDetailDto { Cards = [.. cards] }, metadata, preset).Content;
+        var bytes = Encoding.UTF8.GetBytes(content);
+        var preview = await _importer.PreviewAsync(_collection, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+        Assert.Equal(s_languages.Length, preview.Matched);
+        // Rows of one card are ordered by row id, so compare the languages as a set.
+        Assert.Equal(s_languages.Order(), preview.Rows.Select(r => r.Language).Order());
     }
 
     [Fact]
@@ -164,7 +191,8 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
         var service = new CollectionExportService(new CollectionService(_db, new Lookup(), new CardHistoryService(_db)), _db);
         foreach (var preset in CollectionExportPresets.Names)
             Assert.Equal($"collection-{preset}.csv", (await service.ExportAsync(_collection, Owner, preset, default)).FileName);
-        await Assert.ThrowsAsync<InvalidRequestException>(() => service.ExportAsync(_collection, Owner, "deckbox", default));
+        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => service.ExportAsync(_collection, Owner, "deckbox", default));
+        Assert.Equal("Choose CSV, plain text, ManaBox, Moxfield, Archidekt or TCGplayer.", refused.Message);
     }
 
     private sealed class Lookup : StubScryfallService;
