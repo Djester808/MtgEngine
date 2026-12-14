@@ -154,21 +154,23 @@ public sealed class CardHistoryTests : IDisposable
     }
 
     [Fact]
-    public async Task RemovingByOracle_RecordsEveryRowItDeleted()
+    public async Task BulkRemovingSeveralRows_RecordsEveryRowItDeleted()
     {
         var c = NewCollection("Staples");
-        AddCard(c, "scry-1", qty: 2);
-        AddCard(c, "scry-2", qty: 1, board: "side");
+        var main = AddCard(c, "scry-1", qty: 2);
+        var side = AddCard(c, "scry-2", qty: 1, board: "side");
         await _db.SaveChangesAsync();
+        var bulk = new CollectionMetadataService(_db, TimeProvider.System, _history);
 
-        await _sut.RemoveCardByOracleAsync(c.Id, OracleId, UserId);
+        await bulk.BulkAsync(c.Id, UserId, new CollectionBulkRequest([main.Id, side.Id], "remove"), default);
 
-        // ExecuteDelete never materializes rows; without the pre-read both would vanish
-        // from history and the tab would show the card simply ceasing to exist.
+        // One Removed event per row, each with its own board and the copies it held: the
+        // History tab must not show the card simply ceasing to exist.
         var entries = await HistoryAsync();
         Assert.Equal(2, entries.Length);
         Assert.All(entries, e => Assert.Equal(CollectionCardEventType.Removed, e.EventType));
-        Assert.Contains(entries, e => e.Board == "side");
+        Assert.Contains(entries, e => e.Board == "main" && e.QuantityDelta == -2);
+        Assert.Contains(entries, e => e.Board == "side" && e.QuantityDelta == -1);
     }
 
     // ---- Transfers write both halves ------------------------------------

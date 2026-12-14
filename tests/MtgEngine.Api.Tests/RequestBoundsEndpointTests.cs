@@ -110,7 +110,8 @@ public sealed class RequestBoundsEndpointTests : IDisposable
             Add("POST", add, new { oracleId = "   " }, "OracleId");
             var update = $"/api/{owner}/{Any}/cards/{Any}";
             Add("PUT", update, new { quantity = 1, quantityFoil = 0, notes = Long(4001) }, "Notes");
-            Add("PUT", update, new { quantity = 0, quantityFoil = 0 }, "Quantity");
+            // With quantityEtched left out the row's own etched count decides, in the service (#234).
+            Add("PUT", update, new { quantity = 0, quantityFoil = 0, quantityEtched = 0 }, "Quantity");
         }
 
         Add("PUT", $"/api/collections/{Any}/cards/{Any}/metadata", new { language = "en", tags = new[] { Long(65) } }, "Tags");

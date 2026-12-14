@@ -18,10 +18,10 @@ public sealed record UndoOffer<T>(UndoableChange<T> Change, Guid[] Collections, 
 /// Which rows an Undo has to cover is decided here, not by the caller: an edit, remove or
 /// move first resolves the oracle ids of the rows it names (404 for a row that is not in the
 /// collection), a move or merge covers both ends, and a delete or merge covers every card the
-/// emptied collection held. An add is the only change offered for an hour; the rest for five
+/// emptied collection held. An add and a CSV import are offered for an hour; the rest for five
 /// seconds (see <see cref="CollectionMutationUndoService"/>).
 /// </remarks>
-public sealed class UndoableCollectionChanges(ICollectionService collections, CollectionMutationUndoService undo)
+public sealed class UndoableCollectionChanges(ICollectionService collections, CollectionMutationUndoService undo, CollectionImportService importer)
 {
     /// <summary>Hides a collection (not a deck); 404 when it is not the owner's.</summary>
     public async Task<UndoOffer<bool>> DeleteCollectionAsync(Guid collectionId, string owner, CancellationToken ct)
@@ -46,6 +46,18 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
         var change = await undo.RunWholeCollectionAsync(owner, request.SourceCollectionId, targetId,
             () => collections.MergeCollectionsAsync(targetId, owner, request, ct), ct);
         return new(change, [targetId, request.SourceCollectionId], "merge");
+    }
+
+    /// <summary>
+    /// Imports the lines a CSV preview matched (#116) in one transaction. Undo puts every card the
+    /// lines name back as it was, and is refused if any of them changed since.
+    /// </summary>
+    public async Task<UndoOffer<CollectionImportResultDto>> ImportAsync(
+        Guid collectionId, string owner, CollectionImportRequest request, CancellationToken ct)
+    {
+        var plan = await importer.PlanAsync(collectionId, owner, request, ct);
+        var change = await undo.RunImportAsync(owner, collectionId, plan.OracleIds, () => importer.ApplyAsync(plan, owner, ct), ct);
+        return new(change, [collectionId], "import");
     }
 
     public async Task<UndoOffer<(CollectionCardDto Card, bool Created)>> AddAsync(

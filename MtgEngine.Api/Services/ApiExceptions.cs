@@ -56,7 +56,9 @@ public sealed class InvalidRequestException(string message) : Exception(message)
 
 /// <summary>
 /// The request is well-formed but carries more than the endpoint accepts, such as an image
-/// past the scanner's byte or pixel cap. Maps to 413.
+/// past the scanner's byte or pixel cap, or an import file past 2 MB. Maps to 413, the status
+/// Kestrel's own body limit gives, so the caller sees one answer for "too large" wherever the
+/// check ran.
 /// </summary>
 /// <remarks>Same message rule as <see cref="InvalidRequestException"/>: written for the caller.</remarks>
 public sealed class ContentTooLargeException(string message) : Exception(message);

@@ -1,0 +1,242 @@
+namespace MtgEngine.Api.Services;
+
+/// <summary>One file row read through a source's column layout, before any card is looked up.</summary>
+public sealed record CollectionImportCells(
+    string Name, string? SetCode, string? SetName, string? CollectorNumber, string? ScryfallId,
+    string Finish, int Quantity, string Language, string? Condition);
+
+/// <summary>
+/// The CSV collection exports this app reads, and how each one's columns map to a card row. Only
+/// the file the user exported is read; no source's service is ever called.
+/// </summary>
+/// <remarks>
+/// Header layouts, with the samples they were checked against (the PR for #116 cites them):
+/// <list type="bullet">
+/// <item>ManaBox: <c>Name,Set code,Set name,Collector number,Foil,Rarity,Quantity,ManaBox ID,Scryfall ID,Purchase price,
+/// Misprint,Altered,Condition,Language,Purchase price currency</c>, with <c>Binder Name,Binder Type</c> in front for a
+/// whole-collection export and, since 2026, <c>Signed</c>, <c>Proxy</c> and <c>Added</c>. Foil is
+/// <c>normal|foil|etched</c>; condition is <c>mint|near_mint|excellent|good|light_played|played|poor</c>;
+/// language is a code, with <c>zh_CN</c>/<c>zh_TW</c> for Chinese.</item>
+/// <item>Moxfield: <c>Count,Tradelist Count,Name,Edition,Condition,Language,Foil,Tags,Last Modified,Collector Number,
+/// Alter,Proxy,Purchase Price</c>. Edition is the set code; Foil is empty, <c>foil</c> or <c>etched</c>; condition
+/// and language are words (<c>Near Mint</c>, <c>German</c>).</item>
+/// <item>Archidekt: the user picks the columns, from <c>Quantity,Name,Finish,Condition,Date Added,Language,Purchase Price,
+/// Tags,Edition Name,Edition Code,Multiverse Id,Scryfall ID,Collector Number</c>. Finish is
+/// <c>Normal|Foil|Etched</c>, condition <c>NM|LP|MP|HP|D</c>, language a code with <c>JP</c>, <c>KR</c>,
+/// <c>CS</c>, <c>CT</c>.</item>
+/// <item>TCGplayer (app collection export): <c>Quantity,Name,Simple Name,Set,Card Number,Set Code,Printing,Condition,
+/// Language,Rarity,Product ID,SKU</c>, columns configurable. Printing is <c>Normal|Foil</c>; the name can carry a
+/// variant tag (<c>(Borderless)</c>) that Simple Name drops; The List's set code is <c>LIST</c>.</item>
+/// </list>
+/// Columns are found by header name, never position, and case is ignored, because every source
+/// has added or reordered columns over time.
+/// </remarks>
+public sealed class CollectionImportFormat
+{
+    public const string ManaBox = "manabox";
+    public const string Moxfield = "moxfield";
+    public const string Archidekt = "archidekt";
+    public const string Tcgplayer = "tcgplayer";
+
+    public static readonly string[] Sources = [ManaBox, Moxfield, Archidekt, Tcgplayer];
+
+    private static readonly Dictionary<string, string> s_languages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["en"] = "en",
+        ["english"] = "en",
+        ["ja"] = "ja",
+        ["jp"] = "ja",
+        ["japanese"] = "ja",
+        ["de"] = "de",
+        ["german"] = "de",
+        ["fr"] = "fr",
+        ["french"] = "fr",
+        ["it"] = "it",
+        ["italian"] = "it",
+        ["es"] = "es",
+        ["spanish"] = "es",
+        ["pt"] = "pt",
+        ["portuguese"] = "pt",
+        ["portuguese (brazil)"] = "pt",
+        ["ko"] = "ko",
+        ["kr"] = "ko",
+        ["korean"] = "ko",
+        ["ru"] = "ru",
+        ["russian"] = "ru",
+        ["zhs"] = "zhs",
+        ["zh_cn"] = "zhs",
+        ["cs"] = "zhs",
+        ["simplified chinese"] = "zhs",
+        ["chinese simplified"] = "zhs",
+        // TCGplayer writes Simplified Chinese as plain "Chinese".
+        ["chinese"] = "zhs",
+        ["zht"] = "zht",
+        ["zh_tw"] = "zht",
+        ["ct"] = "zht",
+        ["traditional chinese"] = "zht",
+        ["chinese traditional"] = "zht",
+        ["he"] = "he",
+        ["hebrew"] = "he",
+        ["la"] = "la",
+        ["latin"] = "la",
+        ["grc"] = "grc",
+        ["ancient greek"] = "grc",
+        ["ar"] = "ar",
+        ["arabic"] = "ar",
+        ["sa"] = "sa",
+        ["sanskrit"] = "sa",
+        ["ph"] = "ph",
+        ["phyrexian"] = "ph",
+    };
+
+    // ManaBox grades on the European scale (mint, near mint, excellent, good, light played,
+    // played, poor); one step of it is not one step of the US scale the app keeps.
+    private static readonly Dictionary<string, string> s_manaBoxConditions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["mint"] = "NM",
+        ["near_mint"] = "NM",
+        ["excellent"] = "LP",
+        ["good"] = "MP",
+        ["light_played"] = "MP",
+        ["played"] = "HP",
+        ["poor"] = "DMG",
+    };
+
+    private static readonly Dictionary<string, string> s_conditions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["m"] = "NM",
+        ["mint"] = "NM",
+        ["nm"] = "NM",
+        ["near mint"] = "NM",
+        ["lp"] = "LP",
+        ["lightly played"] = "LP",
+        // Moxfield's own word for LP (MtgCsvHelper's MOXFIELD map). Its "Played" is MP below.
+        ["good (lightly played)"] = "LP",
+        ["mp"] = "MP",
+        ["moderately played"] = "MP",
+        ["played"] = "MP",
+        ["hp"] = "HP",
+        ["heavily played"] = "HP",
+        ["d"] = "DMG",
+        ["dm"] = "DMG",
+        ["dmg"] = "DMG",
+        ["damaged"] = "DMG",
+    };
+
+    // TCGplayer's own set codes that differ from Scryfall's.
+    private static readonly Dictionary<string, string> s_tcgplayerSets = new(StringComparer.OrdinalIgnoreCase) { ["LIST"] = "plst" };
+
+    private readonly Dictionary<string, int> _columns;
+
+    private CollectionImportFormat(string source, Dictionary<string, int> columns)
+    {
+        Source = source;
+        _columns = columns;
+    }
+
+    public string Source { get; }
+
+    /// <summary>
+    /// The format of a file with this header row: <paramref name="source"/> when the caller named
+    /// one, otherwise the source whose own column names appear in it.
+    /// </summary>
+    /// <exception cref="InvalidRequestException">No known layout, or a required column is missing.</exception>
+    public static CollectionImportFormat For(string[] header, string? source)
+    {
+        var columns = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < header.Length; i++)
+            columns.TryAdd(header[i].Trim(), i);
+        bool Has(string name) => columns.ContainsKey(name);
+
+        source ??= Has("ManaBox ID") || (Has("Set code") && Has("Foil")) ? ManaBox
+            : Has("Count") || Has("Tradelist Count") ? Moxfield
+            : Has("Edition Code") || Has("Finish") ? Archidekt
+            : Has("Simple Name") || Has("Card Number") || Has("Printing") ? Tcgplayer
+            : throw new InvalidRequestException("The file's columns do not match a ManaBox, Moxfield, Archidekt or TCGplayer export.");
+
+        var quantity = source == Moxfield ? "Count" : "Quantity";
+        if (!Has(quantity))
+            throw new InvalidRequestException($"This file has no {quantity} column.");
+        if (!Has("Name") && !Has("Scryfall ID") && !Has("Simple Name"))
+            throw new InvalidRequestException("This file has no Name column.");
+        return new CollectionImportFormat(source, columns) { Width = header.Length };
+    }
+
+    /// <summary>How many fields a row of this file has: one per header column.</summary>
+    public int Width { get; private init; }
+
+    /// <summary>The row's card name, or "" — what a bad row is listed under in the preview.</summary>
+    public string Name(string[] fields) =>
+        (Source == Tcgplayer ? Cell(fields, "Simple Name") ?? Cell(fields, "Name") : Cell(fields, "Name")) ?? "";
+
+    private string? Cell(string[] fields, string name)
+    {
+        var value = _columns.TryGetValue(name, out var i) && i < fields.Length ? fields[i].Trim() : null;
+        return string.IsNullOrEmpty(value) ? null : value;
+    }
+
+    /// <summary>
+    /// Reads one row's cells. Returns the reason in <paramref name="error"/> when the row cannot be
+    /// used: no name, a quantity that is not 1 to 9,999, a finish or language this app does not know.
+    /// </summary>
+    public CollectionImportCells? Read(string[] fields, out string? error)
+    {
+        string? Cell(string name) => this.Cell(fields, name);
+
+        error = null;
+        var name = Name(fields);
+        var scryfallId = Cell("Scryfall ID");
+        if (name.Length == 0 && scryfallId is null)
+        {
+            error = "The row has no card name.";
+            return null;
+        }
+        if (!int.TryParse(Cell(Source == Moxfield ? "Count" : "Quantity"), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var quantity) || quantity is < 1 or > 9999)
+        {
+            error = "The quantity must be a whole number from 1 to 9,999.";
+            return null;
+        }
+        var finish = Finish(Source switch { Archidekt => Cell("Finish"), Tcgplayer => Cell("Printing"), _ => Cell("Foil") });
+        if (finish is null)
+        {
+            error = "The finish is not normal, foil or etched.";
+            return null;
+        }
+        var languageCell = Cell("Language");
+        string? language = "en";
+        if (languageCell is not null && !s_languages.TryGetValue(languageCell, out language))
+        {
+            error = "The language is not one this app knows.";
+            return null;
+        }
+        var conditionCell = Cell("Condition");
+        var condition = conditionCell is null ? null
+            : (Source == ManaBox ? s_manaBoxConditions : s_conditions).GetValueOrDefault(conditionCell);
+        var setCode = Source switch
+        {
+            Moxfield => Cell("Edition"),
+            Archidekt => Cell("Edition Code"),
+            _ => Cell("Set code"),
+        };
+        if (Source == Tcgplayer && setCode is not null)
+            setCode = s_tcgplayerSets.GetValueOrDefault(setCode, setCode);
+        var setName = Source switch
+        {
+            Archidekt => Cell("Edition Name"),
+            Tcgplayer => Cell("Set"),
+            Moxfield => null,
+            _ => Cell("Set name"),
+        };
+        var collector = Source == Tcgplayer ? Cell("Card Number") : Cell("Collector number");
+        return new CollectionImportCells(name, setCode, setName, collector, scryfallId, finish, quantity, language!, condition);
+    }
+
+    private static string? Finish(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        null or "normal" => "nonfoil",
+        "foil" => "foil",
+        "etched" => "etched",
+        _ => null,
+    };
+}
