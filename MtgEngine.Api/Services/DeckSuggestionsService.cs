@@ -116,7 +116,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     //      effort and ceilings sized for thinking. The version now carries every model that
     //      shapes the cached answer: the reason writer and the judge, and the synergy scores
     //      the ranking puts on each card -- which in turn read the commander analysis.
-    internal static string CacheVersionFor(AnthropicModels models) =>
+    private static string CacheVersionFor(AnthropicModels models) =>
         ModelCacheVersion.For(
             "judge-suggestions-v25",
             models.DeckSuggestions, models.SuggestionsJudge, models.Synergy, models.CommanderAnalysis);
@@ -866,7 +866,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     }
 
     /// <summary>The two model passes a suggestion build makes.</summary>
-    internal enum SuggestionPass
+    private enum SuggestionPass
     {
         /// <summary>Writes a grounded reason for every candidate.</summary>
         Reasons,
@@ -897,7 +897,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     /// command zone rather than the library (doctrine §1.1).
     /// </para>
     /// </remarks>
-    internal AnthropicRequest RequestFor(SuggestionPass pass, string prompt)
+    private AnthropicRequest RequestFor(SuggestionPass pass, string prompt)
     {
         bool judge = pass == SuggestionPass.Judge;
         return new AnthropicRequest(

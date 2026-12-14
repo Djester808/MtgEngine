@@ -116,7 +116,7 @@ public sealed class SynergyService : ISynergyService
     /// The models part covers the Synergy role and the CommanderAnalysis role, whose
     /// requirements go into every scoring prompt.
     /// </remarks>
-    internal static string CacheVersionFor(
+    private static string CacheVersionFor(
         AnthropicModels models, ScoringMode mode, DeckProfile? profile, IReadOnlyList<string>? focus)
     {
         var shape = mode == ScoringMode.DeckAware && profile is not null

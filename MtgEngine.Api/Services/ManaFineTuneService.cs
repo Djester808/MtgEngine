@@ -27,7 +27,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
     //     ceiling sized for thinking.
     // Only the ManaTune role shapes the answer: the prompt carries the deck, the doctrine
     // and the request, and no commander analysis or synergy output.
-    internal static string CacheVersionFor(AnthropicModels models) =>
+    private static string CacheVersionFor(AnthropicModels models) =>
         ModelCacheVersion.For("manatune-v5", models.ManaTune);
 
     public ManaFineTuneService(

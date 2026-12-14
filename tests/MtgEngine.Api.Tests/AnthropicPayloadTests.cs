@@ -35,19 +35,4 @@ public sealed class AnthropicPayloadTests
         // Omitted, not sent empty: the provider default applies only when the key is absent.
         Assert.False(TestModels.Payload(Request()).TryGetProperty("output_config", out _));
     }
-
-    [Fact]
-    public void The_payload_never_carries_temperature()
-    {
-        // No current model takes a temperature: Opus 5.5 rejects the key outright, and
-        // Sonnet 5.5 and Haiku 5.5 reject any value but the default - 0 included. So no
-        // request sends one, whatever else it sets.
-        var payload = TestModels.Payload(Request() with
-        {
-            Effort = "low",
-            System = [new { type = "text", text = "system" }],
-        });
-
-        Assert.False(payload.TryGetProperty("temperature", out _));
-    }
 }

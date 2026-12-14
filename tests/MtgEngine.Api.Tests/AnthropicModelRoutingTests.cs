@@ -14,12 +14,13 @@ namespace MtgEngine.Api.Tests;
 
 /// <summary>
 /// Every AI role runs on the model configured for it, at the effort chosen for it, with
-/// no <c>temperature</c> — and every cache built from a model id turns over when it changes.
+/// no <c>temperature</c> — and every cache turns over when a model behind it changes.
 /// </summary>
 /// <remarks>
 /// The ids used to be literals in seven files, with the cache versions repeating them by
-/// hand. These tests drive each service with fake ids, so a literal left behind, or two
-/// roles crossed, shows up as the wrong id on the wire.
+/// hand. These tests drive each service through its public surface with fake ids, faking
+/// only the Anthropic client and the card data, so a literal left behind, or two roles
+/// crossed, shows up as the wrong id on the wire.
 /// <para>
 /// The small routes that moved off non-thinking models are held to a ceiling with room for
 /// thinking: the 5.5 models think by default and bill it out of <c>max_tokens</c>, so the
@@ -31,15 +32,23 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     /// <summary>Smallest ceiling any route may have now that every model thinks.</summary>
     private const int ThinkingFloor = 2048;
 
+    /// <summary>The <c>ModelVersion</c> column is <c>HasMaxLength(64)</c>.</summary>
+    private const int VersionColumnLength = 64;
+
+    private const string PickText = "Draw a card for each creature you control.";
+
     private readonly SqliteConnection _conn = new("DataSource=:memory:");
 
     public AnthropicModelRoutingTests() => _conn.Open();
 
     public void Dispose() => _conn.Dispose();
 
-    // ---- Fakes --------------------------------------------------------------
+    // ---- Fakes: the Anthropic boundary and the card data ------------------------
 
-    /// <summary>Records every request and answers each with an empty JSON object.</summary>
+    /// <summary>
+    /// Records every request and answers each the way that caller's parser expects, so the
+    /// service runs its whole path instead of stopping at an empty reply.
+    /// </summary>
     private sealed class Recorder : IAnthropicClient
     {
         public List<AnthropicRequest> Requests { get; } = [];
@@ -48,9 +57,22 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         public Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
         {
             Requests.Add(request);
+            object answer = request.Operation switch
+            {
+                "deck-scoring" => new { scores = new[] { new { name = "card", score = 70, reason = "r" } } },
+                "suggestions" => new
+                {
+                    reasons = new[]
+                    {
+                        new { name = "Pick", reason = "Draws.", cardQuote = "Draw a card for each creature", commanderQuote = "" },
+                    },
+                },
+                "suggestions (doctrine)" => new { checks = Array.Empty<object>() },
+                _ => new { },
+            };
             return Task.FromResult(JsonSerializer.Serialize(new
             {
-                content = new[] { new { type = "text", text = "{}" } },
+                content = new[] { new { type = "text", text = JsonSerializer.Serialize(answer) } },
             }));
         }
 
@@ -74,20 +96,6 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         }
     }
 
-    /// <summary>Records the version it was asked for and stops there.</summary>
-    private sealed class VersionProbe : IAiCacheService
-    {
-        public string? Version { get; private set; }
-
-        public Task<T> GetOrCreateAsync<T>(
-            string kind, string modelVersion, IEnumerable<string?> keyParts,
-            Func<Task<T>> factory, TimeSpan? ttl = null)
-        {
-            Version = modelVersion;
-            return Task.FromResult(default(T)!);
-        }
-    }
-
     private sealed class Cards : ICardLookup
     {
         public Dictionary<string, CardDefinition> ById { get; } = new(StringComparer.Ordinal);
@@ -102,6 +110,34 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         public Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => Task.FromResult<PrintingDto[]>([]);
 
         public Task<RulingDto[]> GetRulingsAsync(string oracleId) => Task.FromResult<RulingDto[]>([]);
+    }
+
+    /// <summary>The commander, and nothing recent.</summary>
+    private sealed class SuggestionCards : StubScryfallService
+    {
+        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
+            Task.FromResult<CardDefinition?>(oracleId == "cmd" ? Card("cmd") : null);
+
+        public override Task<IReadOnlyList<RecentSetDto>> GetRecentSetsAsync(int monthsBack = 6, int? maxSets = null) =>
+            Task.FromResult<IReadOnlyList<RecentSetDto>>([]);
+
+        public override Task<PrintingDto[]> GetPrintingsAsync(string oracleId) =>
+            Task.FromResult<PrintingDto[]>([]);
+    }
+
+    /// <summary>One card, in the top-synergy pool only.</summary>
+    private sealed class OnePick : ICandidateRanking
+    {
+        public Task<RankedPool> RankAsync(RankRequest request, CancellationToken ct = default) =>
+            throw new NotSupportedException("Suggestions rank all pools in one pass.");
+
+        public Task<IReadOnlyList<RankedPool>> RankManyAsync(
+            IReadOnlyList<RankRequest> requests, CancellationToken ct = default)
+        {
+            var pick = new RankedPool([new RankedCard(Card("Pick", PickText), 80, "r")], 1, 1);
+            var empty = new RankedPool([], 0, 0);
+            return Task.FromResult<IReadOnlyList<RankedPool>>([empty, pick, empty]);
+        }
     }
 
     private sealed class Doctrine : ICommanderDoctrine
@@ -120,22 +156,6 @@ public sealed class AnthropicModelRoutingTests : IDisposable
 
     private sealed class NoSynergy : StubSynergyService;
 
-    private sealed class NoRecentSets : StubScryfallService
-    {
-        public override Task<IReadOnlyList<RecentSetDto>> GetRecentSetsAsync(int monthsBack = 6, int? maxSets = null) =>
-            Task.FromResult<IReadOnlyList<RecentSetDto>>([]);
-    }
-
-    private sealed class NoRanking : ICandidateRanking
-    {
-        public Task<RankedPool> RankAsync(RankRequest request, CancellationToken ct = default) =>
-            throw new NotSupportedException("Ranking was not stubbed.");
-
-        public Task<IReadOnlyList<RankedPool>> RankManyAsync(
-            IReadOnlyList<RankRequest> requests, CancellationToken ct = default) =>
-            throw new NotSupportedException("Ranking was not stubbed.");
-    }
-
     private sealed class NoEdhrec : IEdhrecPoolService
     {
         public Task<IReadOnlyList<EdhrecCard>> GetCommanderPoolAsync(
@@ -146,22 +166,6 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     private static CardDefinition Card(string oracleId, string text = "Draw a card.") =>
         new() { OracleId = oracleId, Name = oracleId, OracleText = text };
 
-    private MtgEngineDbContext Db()
-    {
-        var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_conn).Options);
-        db.Database.EnsureCreated();
-        return db;
-    }
-
-    private SynergyService Synergy(Recorder model, IOptions<AnthropicModels> models, Cards cards) =>
-        new(Db(), new NoCollections(), cards, model, models, new Doctrine(), new NoAnalysis(),
-            NullLogger<SynergyService>.Instance);
-
-    private static DeckSuggestionsService Suggestions(
-        Recorder model, IAiCacheService cache, IOptions<AnthropicModels> models) =>
-        new(new NoRecentSets(), model, models, cache, new NoSynergy(), new NoRanking(), new Doctrine(),
-            new NoEdhrec(), NullLogger<DeckSuggestionsService>.Instance);
-
     private static Cards CommanderAndCard()
     {
         var cards = new Cards();
@@ -169,6 +173,22 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         cards.ById["card"] = Card("card");
         return cards;
     }
+
+    private MtgEngineDbContext Db()
+    {
+        var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_conn).Options);
+        db.Database.EnsureCreated();
+        return db;
+    }
+
+    private SynergyService Synergy(Recorder model, IOptions<AnthropicModels> models, MtgEngineDbContext db) =>
+        new(db, new NoCollections(), CommanderAndCard(), model, models, new Doctrine(), new NoAnalysis(),
+            NullLogger<SynergyService>.Instance);
+
+    private static DeckSuggestionsService Suggestions(
+        Recorder model, IAiCacheService cache, IOptions<AnthropicModels> models) =>
+        new(new SuggestionCards(), model, models, cache, new NoSynergy(), new OnePick(), new Doctrine(),
+            new NoEdhrec(), NullLogger<DeckSuggestionsService>.Instance);
 
     private static void AssertRoute(AnthropicRequest? request, string model, string effort)
     {
@@ -219,9 +239,10 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     public async Task Single_card_synergy_runs_on_its_role_at_low_effort()
     {
         var model = new Recorder();
-        var sut = Synergy(model, TestModels.Options, CommanderAndCard());
+        using var db = Db();
 
-        await sut.GetSynergyAsync(new SynergyRequest { CommanderOracleId = "cmd", CardOracleId = "card" });
+        await Synergy(model, TestModels.Options, db)
+            .GetSynergyAsync(new SynergyRequest { CommanderOracleId = "cmd", CardOracleId = "card" });
 
         AssertRoute(model.Last, "fake-synergy", "low");
     }
@@ -230,152 +251,99 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     public async Task Batched_synergy_runs_on_its_role_at_low_effort()
     {
         var model = new Recorder();
-        var sut = Synergy(model, TestModels.Options, CommanderAndCard());
+        using var db = Db();
 
-        await sut.ScoreCardsAsync("cmd", ["card"]);
+        await Synergy(model, TestModels.Options, db).ScoreCardsAsync("cmd", ["card"]);
 
-        Assert.NotEmpty(model.Requests);
-        Assert.All(model.Requests, r => AssertRoute(r, "fake-synergy", "low"));
+        AssertRoute(Assert.Single(model.Requests), "fake-synergy", "low");
     }
 
     [Fact]
-    public void Suggestion_reasons_run_on_their_role_at_low_effort()
+    public async Task Suggestion_reasons_run_on_their_role_at_low_effort_and_the_judge_on_its_own_at_medium()
     {
-        var sut = Suggestions(new Recorder(), new PassThroughCache(), TestModels.Options);
+        // The judge is the correctness gate: it must catch a restricted ability credited to a
+        // card that lacks the restriction, so it does not get the reason writer's model.
+        var model = new Recorder();
 
-        AssertRoute(sut.RequestFor(DeckSuggestionsService.SuggestionPass.Reasons, "p"), "fake-deck-reasons", "low");
+        await Suggestions(model, new PassThroughCache(), TestModels.Options)
+            .GetSuggestionsAsync(new DeckSuggestionsRequest { CommanderOracleId = "cmd" });
+
+        Assert.Equal(2, model.Requests.Count);
+        AssertRoute(model.Requests[0], "fake-deck-reasons", "low");
+        AssertRoute(model.Requests[1], "fake-judge", "medium");
+        Assert.Null(model.Requests[0].System);
+        Assert.Contains("DOCTRINE", JsonSerializer.Serialize(model.Requests[1].System), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void The_suggestion_judge_runs_on_its_own_role_at_medium_effort()
+    // ---- Cache versions follow every model behind the answer --------------------
+
+    /// <summary>
+    /// The cache version each cached service writes under, observed through its public
+    /// surface, and every role whose model shapes the cached answer.
+    /// </summary>
+    /// <remarks>
+    /// Suggestions carry synergy scores from the ranking, and synergy prompts carry the
+    /// commander analysis, so those roles reach the suggestions cache too.
+    /// </remarks>
+    private static readonly Dictionary<string, (Func<AnthropicModels, Task<string>> Version, string[] Roles)> Caches = new()
     {
-        // The correctness gate: it is the pass that must catch a restricted ability credited
-        // to a card that lacks the restriction, so it does not get the reason writer's model.
-        var sut = Suggestions(new Recorder(), new PassThroughCache(), TestModels.Options);
-
-        AssertRoute(sut.RequestFor(DeckSuggestionsService.SuggestionPass.Judge, "p"), "fake-judge", "medium");
-    }
-
-    // ---- Cache versions follow the configured model ----------------------------
-
-    [Fact]
-    public async Task Commander_analysis_cache_turns_over_when_its_model_changes()
-    {
-        async Task<string> VersionWith(IOptions<AnthropicModels> models)
+        ["CommanderAnalysis"] = (async models =>
         {
             var cache = new PassThroughCache();
-            var sut = new CommanderAnalysis(cache, new Recorder(), models, NullLogger<CommanderAnalysis>.Instance);
-            await sut.AnalyseAsync(Card("cmd", "Flying."));
+            await new CommanderAnalysis(cache, new Recorder(), Options.Create(models),
+                NullLogger<CommanderAnalysis>.Instance).AnalyseAsync(Card("cmd", "Flying."));
             return Assert.Single(cache.Versions);
-        }
+        }, [nameof(AnthropicModels.CommanderAnalysis)]),
 
-        var before = await VersionWith(TestModels.Options);
-        var after = await VersionWith(TestModels.With(m => m.CommanderAnalysis = "fake-other"));
-
-        Assert.Equal(CommanderAnalysis.CacheVersionFor(TestModels.Ids()), before);
-        Assert.NotEqual(before, after);
-    }
-
-    [Fact]
-    public async Task Mana_tune_cache_turns_over_when_its_model_changes()
-    {
-        async Task<string> VersionWith(IOptions<AnthropicModels> models)
+        ["ManaTune"] = (async models =>
         {
-            var cache = new VersionProbe();
-            var sut = new ManaFineTuneService(new Recorder(), models, new Doctrine(), cache, new Cards(),
-                NullLogger<ManaFineTuneService>.Instance);
-            await sut.GetFineTuneAsync(new ManaFineTuneRequest());
-            return cache.Version!;
-        }
+            var cache = new PassThroughCache();
+            await new ManaFineTuneService(new Recorder(), Options.Create(models), new Doctrine(), cache,
+                new Cards(), NullLogger<ManaFineTuneService>.Instance).GetFineTuneAsync(new ManaFineTuneRequest());
+            return Assert.Single(cache.Versions);
+        }, [nameof(AnthropicModels.ManaTune)]),
 
-        var before = await VersionWith(TestModels.Options);
-        var after = await VersionWith(TestModels.With(m => m.ManaTune = "fake-other"));
-
-        Assert.Equal(ManaFineTuneService.CacheVersionFor(TestModels.Ids()), before);
-        Assert.NotEqual(before, after);
-    }
-
-    [Fact]
-    public async Task Suggestions_cache_turns_over_when_its_models_change()
-    {
-        async Task<string> VersionWith(IOptions<AnthropicModels> models)
-        {
-            var cache = new VersionProbe();
-            await Suggestions(new Recorder(), cache, models)
-                .GetSuggestionsAsync(new DeckSuggestionsRequest { CommanderOracleId = "cmd" });
-            return cache.Version!;
-        }
-
-        var before = await VersionWith(TestModels.Options);
-        var after = await VersionWith(TestModels.With(m => m.SuggestionsJudge = "fake-other"));
-
-        Assert.Equal(DeckSuggestionsService.CacheVersionFor(TestModels.Ids()), before);
-        Assert.NotEqual(before, after);
-    }
-
-    [Fact]
-    public async Task Synergy_cache_turns_over_when_its_model_changes()
-    {
-        async Task<string> VersionWith(IOptions<AnthropicModels> models)
+        ["Synergy"] = (async models =>
         {
             using var conn = new SqliteConnection("DataSource=:memory:");
             conn.Open();
             using var db = new MtgEngineDbContext(
                 new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(conn).Options);
             db.Database.EnsureCreated();
-            var sut = new SynergyService(db, new NoCollections(), CommanderAndCard(), new Recorder(), models,
-                new Doctrine(), new NoAnalysis(), NullLogger<SynergyService>.Instance);
-
-            await sut.GetSynergyAsync(new SynergyRequest { CommanderOracleId = "cmd", CardOracleId = "card" });
-
+            await new SynergyService(db, new NoCollections(), CommanderAndCard(), new Recorder(),
+                    Options.Create(models), new Doctrine(), new NoAnalysis(), NullLogger<SynergyService>.Instance)
+                .GetSynergyAsync(new SynergyRequest { CommanderOracleId = "cmd", CardOracleId = "card" });
             return (await db.CardSynergyScores.SingleAsync()).ModelVersion;
-        }
+        }, [nameof(AnthropicModels.Synergy), nameof(AnthropicModels.CommanderAnalysis)]),
 
-        var before = await VersionWith(TestModels.Options);
-        var after = await VersionWith(TestModels.With(m => m.Synergy = "fake-other"));
-
-        Assert.Equal(SynergyService.CacheVersionFor(TestModels.Ids(), ScoringMode.Ideal, null, null), before);
-        Assert.NotEqual(before, after);
-    }
-
-    /// <summary>
-    /// Each cached service, its cache version, and every role whose model shapes the cached
-    /// answer.
-    /// </summary>
-    /// <remarks>
-    /// Suggestions carry synergy scores from the ranking, and synergy prompts carry the
-    /// commander analysis, so those roles reach the suggestions cache too.
-    /// </remarks>
-    private static readonly Dictionary<string, (Func<AnthropicModels, string> Version, string[] Roles)> Caches = new()
-    {
-        ["CommanderAnalysis"] = (CommanderAnalysis.CacheVersionFor, [nameof(AnthropicModels.CommanderAnalysis)]),
-        ["ManaTune"] = (ManaFineTuneService.CacheVersionFor, [nameof(AnthropicModels.ManaTune)]),
-        ["Synergy"] = (
-            m => SynergyService.CacheVersionFor(m, ScoringMode.Ideal, null, null),
-            [nameof(AnthropicModels.Synergy), nameof(AnthropicModels.CommanderAnalysis)]),
-        ["DeckSuggestions"] = (
-            DeckSuggestionsService.CacheVersionFor,
-            [
-                nameof(AnthropicModels.DeckSuggestions), nameof(AnthropicModels.SuggestionsJudge),
-                nameof(AnthropicModels.Synergy), nameof(AnthropicModels.CommanderAnalysis),
-            ]),
+        ["DeckSuggestions"] = (async models =>
+        {
+            var cache = new PassThroughCache();
+            await Suggestions(new Recorder(), cache, Options.Create(models))
+                .GetSuggestionsAsync(new DeckSuggestionsRequest { CommanderOracleId = "cmd" });
+            return Assert.Single(cache.Versions);
+        },
+        [
+            nameof(AnthropicModels.DeckSuggestions), nameof(AnthropicModels.SuggestionsJudge),
+            nameof(AnthropicModels.Synergy), nameof(AnthropicModels.CommanderAnalysis),
+        ]),
     };
 
     public static TheoryData<string> CachedServices => [.. Caches.Keys];
 
     [Theory]
     [MemberData(nameof(CachedServices))]
-    public void A_cache_version_turns_over_exactly_when_a_contributing_role_changes(string service)
+    public async Task A_cache_turns_over_exactly_when_a_model_behind_it_changes(string service)
     {
         var (version, roles) = Caches[service];
-        var baseline = version(TestModels.Ids());
+        var baseline = await version(TestModels.Ids());
 
         foreach (var role in typeof(AnthropicModels).GetProperties())
         {
             var changed = TestModels.Ids();
             role.SetValue(changed, "fake-other");
 
-            bool turnedOver = version(changed) != baseline;
+            bool turnedOver = await version(changed) != baseline;
             Assert.True(
                 turnedOver == roles.Contains(role.Name),
                 $"{service}: changing {role.Name} {(turnedOver ? "turned the cache over" : "left the cache in place")}");
@@ -383,82 +351,58 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     }
 
     [Fact]
-    public void The_longest_cache_version_fits_its_column_whatever_the_ids()
+    public async Task Every_cache_version_fits_its_column_however_long_the_model_ids()
     {
-        // The ModelVersion column is HasMaxLength(64). Ids are hashed, so their length must
-        // not matter: try 60-character ids against the longest form, deck-aware with a focus.
+        // A dated id is 25+ characters, and suggestions depend on four of them. The longest
+        // form is a deck-aware synergy score with a focus, persisted by the batched path.
         var models = TestModels.Ids();
         foreach (var role in typeof(AnthropicModels).GetProperties())
             role.SetValue(models, new string('x', 60));
 
-        var synergy = SynergyService.CacheVersionFor(models, ScoringMode.DeckAware, DeckProfile.Build([]), ["wolves"]);
+        var versions = new List<string>();
+        foreach (var (version, _) in Caches.Values)
+            versions.Add(await version(models));
 
-        Assert.Contains("-deckaware-", synergy, StringComparison.Ordinal);
-        Assert.Contains("-focus-", synergy, StringComparison.Ordinal);
-        Assert.All(
-            Caches.Values.Select(c => c.Version(models)).Append(synergy),
-            v => Assert.InRange(v.Length, 1, 64));
+        using var db = Db();
+        var bigDeck = DeckProfile.Build(Enumerable.Range(0, DeckProfile.MinCardsForGapAnalysis).Select(i =>
+            new DeckProfile.ProfileCard($"c{i}", 2, "{1}{G}", "Draw a card.", Domain.Enums.CardType.Creature, [], [])));
+        await Synergy(new Recorder(), Options.Create(models), db)
+            .ScoreCardsAsync("cmd", ["card"], ScoringMode.DeckAware, bigDeck, ["wolves"]);
+        var deckAware = (await db.CardSynergyScores.SingleAsync()).ModelVersion;
+
+        Assert.Contains("-deckaware-", deckAware, StringComparison.Ordinal);
+        Assert.Contains("-focus-", deckAware, StringComparison.Ordinal);
+        Assert.All(versions.Append(deckAware), v => Assert.InRange(v.Length, 1, VersionColumnLength));
     }
 
     // ---- Configuration -----------------------------------------------------
 
-    /// <summary>Binds through the app's own registration, so the test cannot drift from it.</summary>
-    private static AnthropicModels Bind(IConfiguration config) =>
+    /// <summary>What the host runs on start: every options validator registered with ValidateOnStart.</summary>
+    private static void ValidateAtStartup(IConfiguration config) =>
         new ServiceCollection()
             .AddSingleton(config)
             .AddAnthropicModels()
             .BuildServiceProvider()
-            .GetRequiredService<IOptions<AnthropicModels>>().Value;
+            .GetRequiredService<IStartupValidator>()
+            .Validate();
 
-    private static AnthropicModels Bind(Dictionary<string, string?> values) =>
-        Bind(new ConfigurationBuilder().AddInMemoryCollection(values).Build());
-
-    private static Dictionary<string, string?> AllRoles() =>
-        typeof(AnthropicModels).GetProperties()
+    [Fact]
+    public void Startup_refuses_a_missing_role_and_names_it()
+    {
+        var values = typeof(AnthropicModels).GetProperties()
+            .Where(p => p.Name != nameof(AnthropicModels.CardVision))
             .ToDictionary(
                 p => $"{AnthropicModels.SectionName}:{p.Name}",
                 p => (string?)p.GetValue(TestModels.Ids()));
 
-    [Fact]
-    public void Every_role_binds_from_configuration()
-    {
-        var bound = Bind(AllRoles());
-
-        foreach (var p in typeof(AnthropicModels).GetProperties())
-            Assert.Equal(p.GetValue(TestModels.Ids()), p.GetValue(bound));
-    }
-
-    [Fact]
-    public void A_missing_role_fails_validation_and_names_the_role()
-    {
-        var values = AllRoles();
-        values.Remove($"{AnthropicModels.SectionName}:{nameof(AnthropicModels.Assess)}");
-
-        var ex = Assert.Throws<OptionsValidationException>(() => Bind(values));
-
-        Assert.Contains(nameof(AnthropicModels.Assess), ex.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Startup_validation_refuses_a_missing_role()
-    {
-        // ValidateOnStart is what stops the app at boot; resolving the options would only
-        // fail on the first request that needed them. The host runs this validator on start.
-        var values = AllRoles();
-        values.Remove($"{AnthropicModels.SectionName}:{nameof(AnthropicModels.CardVision)}");
-        var provider = new ServiceCollection()
-            .AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(values).Build())
-            .AddAnthropicModels()
-            .BuildServiceProvider();
-
         var ex = Assert.Throws<OptionsValidationException>(
-            () => provider.GetRequiredService<IStartupValidator>().Validate());
+            () => ValidateAtStartup(new ConfigurationBuilder().AddInMemoryCollection(values).Build()));
 
         Assert.Contains(nameof(AnthropicModels.CardVision), ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void The_shipped_defaults_pass_validation()
+    public void The_shipped_appsettings_pass_startup_validation()
     {
         // appsettings.json is the single source of the real ids; a default the app would
         // refuse at boot should fail here first.
@@ -467,12 +411,8 @@ public sealed class AnthropicModelRoutingTests : IDisposable
             dir = dir.Parent;
         Assert.NotNull(dir);
 
-        IConfiguration config = new ConfigurationBuilder()
+        ValidateAtStartup(new ConfigurationBuilder()
             .AddJsonFile(Path.Combine(dir!.FullName, "MtgEngine.Api", "appsettings.json"))
-            .Build();
-        var bound = Bind(config);
-
-        Assert.All(typeof(AnthropicModels).GetProperties(), p => Assert.False(
-            string.IsNullOrWhiteSpace((string?)p.GetValue(bound)), $"{p.Name} has no default"));
+            .Build());
     }
 }

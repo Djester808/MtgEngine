@@ -30,13 +30,6 @@ internal static class TestModels
 
     public static IOptions<AnthropicModels> Options => Microsoft.Extensions.Options.Options.Create(Ids());
 
-    public static IOptions<AnthropicModels> With(Action<AnthropicModels> change)
-    {
-        var ids = Ids();
-        change(ids);
-        return Microsoft.Extensions.Options.Options.Create(ids);
-    }
-
     /// <summary>The request body exactly as it goes on the wire.</summary>
     public static JsonElement Payload(AnthropicRequest request) =>
         JsonSerializer.SerializeToElement(AnthropicClient.BuildPayload(request));
