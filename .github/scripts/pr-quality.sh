@@ -38,27 +38,51 @@ missing() {
 
 # Remove what GitHub does not render as text: fenced code blocks and HTML comments, in one pass,
 # so a "<!--" inside a fence stays code and a fence inside a comment stays hidden.
+# A "<!--" inside an inline code span (`...`, ``...``) is code too. Spans are matched per line:
+# an opening run of N backticks closes at the next run of exactly N, or else is literal text.
 # An unclosed comment hides the rest of the body; an unclosed fence shows the rest as code.
 strip_hidden() {
-  local line kept fenced=0 commented=0 fence='^ {0,3}(```|~~~)'
+  local line kept rest run close chunk i j n fenced=0 commented=0 fence='^ {0,3}(```|~~~)'
   while IFS= read -r line || [ -n "$line" ]; do
     if [ "$fenced" -eq 1 ]; then
       if [[ $line =~ $fence ]]; then fenced=0; fi
       continue
     fi
     kept=''
-    while :; do
+    i=0
+    while [ "$i" -lt "${#line}" ]; do
+      rest=${line:i}
       if [ "$commented" -eq 1 ]; then
-        if [[ $line != *'-->'* ]]; then break; fi
-        line=${line#*'-->'}
+        if [[ $rest != *'-->'* ]]; then break; fi
+        chunk=${rest%%'-->'*}
+        i=$((i + ${#chunk} + 3))
         commented=0
-      elif [[ $line == *'<!--'* ]]; then
-        kept+=${line%%'<!--'*}
-        line=${line#*'<!--'}
+      elif [[ $rest == '<!--'* ]]; then
+        i=$((i + 4))
         commented=1
+      elif [[ $rest == '`'* ]]; then
+        run=${rest%%[!\`]*}
+        n=${#run}
+        close=-1
+        j=$n
+        while [ "$j" -lt "${#rest}" ]; do
+          if [ "${rest:j:1}" = '`' ]; then
+            chunk=${rest:j}
+            chunk=${chunk%%[!\`]*}
+            if [ "${#chunk}" -eq "$n" ]; then close=$j; break; fi
+            j=$((j + ${#chunk}))
+          else
+            j=$((j + 1))
+          fi
+        done
+        if [ "$close" -ge 0 ]; then n=$((close + n)); fi
+        kept+=${rest:0:n}
+        i=$((i + n))
       else
-        kept+=$line
-        break
+        chunk=${rest%%[\`<]*}
+        if [ -z "$chunk" ]; then chunk=${rest:0:1}; fi
+        kept+=$chunk
+        i=$((i + ${#chunk}))
       fi
     done
     if [ "$commented" -eq 0 ] && [[ $kept =~ $fence ]]; then

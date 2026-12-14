@@ -70,6 +70,7 @@ check pass-docs-html-is-not-ui        files-docs-html.txt   '' table-good.md 'Fi
 check pass-row-label-escaped-pipe     files-docs.txt        '' table-escaped-pipe-label.md 'Fixes #12'
 check pass-comment-opener-inside-fence files-docs.txt       '' table-after-fenced-comment-opener.md 'Fixes #12'
 check pass-fence-inside-comment       files-docs.txt        '' table-after-commented-fence.md 'Fixes #12'
+check pass-comment-opener-in-inline-code files-docs.txt  '' table-after-inline-code-comment-opener.md 'Fixes #12'
 
 echo "# issue links GitHub accepts"
 for link in 'Fix #26' 'Fixes #26' 'Fixed #26' 'fixes: #26' 'Close #26' 'Closes #26' 'Closed #26' \
@@ -95,6 +96,7 @@ check fail-empty-cells          files-docs.txt      "$ALL_ROWS" table-empty-cell
 check fail-table-in-comment     files-docs.txt      "$ALL_ROWS" table-in-comment.md 'Fixes #12'
 check fail-table-in-fence       files-docs.txt      "$ALL_ROWS" table-in-fence.md 'Fixes #12'
 check fail-unclosed-comment     files-docs.txt      "$ALL_ROWS" table-after-unclosed-comment.md
+check fail-lone-backtick-is-not-code files-docs.txt      "$ALL_ROWS" table-after-unclosed-backtick.md 'Fixes #12'
 check fail-empty-body           files-docs.txt      "issue link;$ALL_ROWS" empty.md
 check fail-row7-no-verdict      files-docs.txt      'row 7:'  table-row7-no-verdict.md 'Fixes #12'
 check fail-row4-dash-evidence   files-docs.txt      'row 4:'  table-row4-dash-evidence.md 'Fixes #12'
