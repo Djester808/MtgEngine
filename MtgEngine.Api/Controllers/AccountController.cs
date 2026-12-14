@@ -52,11 +52,7 @@ public sealed class AccountController(AccountManagementService accounts) : Contr
         return NoContent();
     }
     [HttpPost("verify-email/resend"), EnableRateLimiting(RateLimitPolicies.Auth)]
-    public async Task<IActionResult> Resend(CancellationToken ct)
-    {
-        await accounts.ResendAsync(Me, ct).ConfigureAwait(false);
-        return NoContent();
-    }
+    public Task<EmailVerificationResend> Resend(CancellationToken ct) => accounts.ResendAsync(Me, ct);
     [HttpPut("password"), EnableRateLimiting(RateLimitPolicies.Auth)]
     public async Task<IActionResult> Password(ChangeAccountPasswordRequest request, CancellationToken ct)
     {
