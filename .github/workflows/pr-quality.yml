@@ -8,6 +8,10 @@ name: pr-quality
 # rewrite its own check. The job checks out only the base commit and never the PR head; it reads
 # the PR body from the event payload and the changed-file list from the API, and runs no PR code.
 # The script's own tests run from the PR in pr-quality-selftest.yml.
+#
+# Dependabot PRs carry no quality-bar table. When the PR author (pull_request.user.login, not the
+# actor who triggered the run) is dependabot[bot], the job still runs and succeeds, so the required
+# check reports, but it skips the body check and prints a notice: the deep review covers those PRs.
 on:
   pull_request_target:
     types: [opened, edited, synchronize, reopened, ready_for_review]
@@ -24,7 +28,13 @@ jobs:
   quality-bar:
     runs-on: ubuntu-latest
     steps:
+      - name: Dependabot PR - the deep review covers it
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        run: |
+          echo "::notice::Dependabot PR: the quality-bar body check is skipped; the pre-merge deep review covers dependency updates."
+
       - name: Check out the base commit (never the PR head)
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository }}
@@ -33,6 +43,7 @@ jobs:
           sparse-checkout: .github/scripts
 
       - name: Read the PR body and changed files
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -43,4 +54,5 @@ jobs:
           gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' >"$RUNNER_TEMP/files.txt"
 
       - name: Check the PR body
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         run: bash .github/scripts/pr-quality.sh "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/files.txt"
