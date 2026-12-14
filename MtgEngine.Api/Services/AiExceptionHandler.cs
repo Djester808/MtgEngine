@@ -107,16 +107,6 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
             BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge } =>
                 (StatusCodes.Status413PayloadTooLarge, "Request too large", "The request body is too large."),
 
-            // Any other body Kestrel could not read: a stalled upload past the body timeout (408),
-            // a body that ended early (400). Its own status; a fixed detail, as above.
-            BadHttpRequestException { StatusCode: >= 400 and < 500 } e =>
-                (e.StatusCode, "Request body unreadable", "The upload could not be read. Please try again."),
-
-            // A malformed multipart body (bad boundary, broken section headers) read by
-            // [ReadFormFirst]. The framework message quotes the body's own bytes, so a fixed detail.
-            InvalidDataException =>
-                (StatusCodes.Status400BadRequest, "Invalid request", "The upload could not be read. Please choose the file again."),
-
             // A body under the limit whose content is still past a cap (a scanner image's
             // decoded bytes or pixels, an import file). The message names the cap, never the upload.
             ContentTooLargeException e =>

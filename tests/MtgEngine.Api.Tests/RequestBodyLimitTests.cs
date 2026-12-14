@@ -191,91 +191,25 @@ public sealed class RequestBodyLimitTests : IDisposable
         await AssertTooLargeAsync(bodyTooLarge);
     }
 
-    private async Task<Guid> ImportCollectionAsync(string token)
-    {
-        var created = await PostAsync(token, "/api/collections", Encoding.UTF8.GetBytes("""{"name":"Import"}"""));
-        return Guid.Parse(JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!);
-    }
-
-    private static void AssertUnreadable(HttpStatusCode status, string response, string detail)
-    {
-        // The framework's own text quotes the body or names Kestrel internals: never sent.
-        Assert.StartsWith($"HTTP/1.1 {(int)status} ", response, StringComparison.Ordinal);
-        using var problem = JsonDocument.Parse(response[(response.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..]);
-        Assert.Equal((int)status, problem.RootElement.GetProperty("status").GetInt32());
-        Assert.Equal(detail, problem.RootElement.GetProperty("detail").GetString());
-    }
-
-    /// <summary>
-    /// Sends a preview request by hand: the headers, then <paramref name="body"/>, then either
-    /// half-closes the connection (a body that ended early) or holds it open (a stalled upload),
-    /// and returns everything the server wrote back.
-    /// </summary>
-    private async Task<string> RawPreviewAsync(string token, Guid collection, int contentLength, string body, bool halfClose)
-    {
-        using var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
-        await socket.ConnectAsync(_http.BaseAddress!.Host, _http.BaseAddress.Port);
-        var head =
-            $"POST /api/collections/{collection}/import/preview HTTP/1.1\r\n" +
-            $"Host: {_http.BaseAddress.Authority}\r\n" +
-            $"Authorization: Bearer {token}\r\n" +
-            "Content-Type: multipart/form-data; boundary=b\r\n" +
-            $"Content-Length: {contentLength}\r\n\r\n";
-        await socket.SendAsync(Encoding.ASCII.GetBytes(head + body));
-        if (halfClose)
-            socket.Shutdown(System.Net.Sockets.SocketShutdown.Send);
-
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var received = new List<byte>();
-        var buffer = new byte[4096];
-        int read;
-        while ((read = await socket.ReceiveAsync(buffer, System.Net.Sockets.SocketFlags.None, timeout.Token)) > 0)
-        {
-            received.AddRange(buffer.AsSpan(0, read).ToArray());
-            var text = Encoding.UTF8.GetString([.. received]);
-            var split = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-            // One ProblemDetails body is all that comes back; stop once it is complete.
-            if (split >= 0 && text.EndsWith('}'))
-                return text;
-        }
-        return Encoding.UTF8.GetString([.. received]);
-    }
-
-    // [ReadFormFirst] reads the form before binding does, so a broken upload now throws inside
-    // the pipeline. Each one is the caller's 4xx with a fixed detail, never a bare 500.
+    // [ReadFormFirst] reads the form before binding does, so a broken upload throws in the
+    // filter, not in the form reader. A malformed multipart body is the caller's 400 with a fixed
+    // detail, never a 500 (#116 re-review). The stalled and short bodies are covered by
+    // ReadFormFirstTests, deterministically: over a socket they race the server's own abort.
     [Fact]
     public async Task A_malformed_multipart_preview_is_a_400_with_a_fixed_detail()
     {
         var token = await TokenAsync();
-        var collection = await ImportCollectionAsync(token);
-        const string body = "--b\r\nnot a header line\r\n\r\nCount,Name\r\n--b--\r\n";
+        var created = await PostAsync(token, "/api/collections", Encoding.UTF8.GetBytes("""{"name":"Import"}"""));
+        var collection = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString();
+        var content = new ByteArrayContent(Encoding.ASCII.GetBytes("--b\r\nnot a header line\r\n\r\nCount,Name\r\n--b--\r\n"));
+        content.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/form-data; boundary=b");
+        var request = new HttpRequestMessage(HttpMethod.Post, $"/api/collections/{collection}/import/preview") { Content = content };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        var response = await RawPreviewAsync(token, collection, Encoding.ASCII.GetByteCount(body), body, halfClose: false);
+        var response = await _http.SendAsync(request);
 
-        AssertUnreadable(HttpStatusCode.BadRequest, response, "The upload could not be read. Please choose the file again.");
-    }
-
-    [Fact]
-    public async Task A_preview_body_that_ends_early_is_a_400_with_a_fixed_detail()
-    {
-        var token = await TokenAsync();
-        var collection = await ImportCollectionAsync(token);
-
-        var response = await RawPreviewAsync(token, collection, 1000, "--b\r\nContent-Disposition: form-data; name=\"file\"", halfClose: true);
-
-        AssertUnreadable(HttpStatusCode.BadRequest, response, "The upload could not be read. Please try again.");
-    }
-
-    // Kestrel's minimum body data rate (240 B/s after a 5 s grace) ends a stalled upload with a
-    // 408. Holds the connection open with a few bytes sent; takes about six seconds.
-    [Fact]
-    public async Task A_stalled_preview_upload_is_a_408_with_a_fixed_detail()
-    {
-        var token = await TokenAsync();
-        var collection = await ImportCollectionAsync(token);
-
-        var response = await RawPreviewAsync(token, collection, 100_000, "--b\r\n", halfClose: false);
-
-        AssertUnreadable(HttpStatusCode.RequestTimeout, response, "The upload could not be read. Please try again.");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("The upload could not be read. Please choose the file again.", problem.RootElement.GetProperty("detail").GetString());
     }
 }

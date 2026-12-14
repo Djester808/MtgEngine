@@ -160,8 +160,9 @@ Trust the code for those specifics; fix the doc when you touch the area.
   - `InvalidResourceStateException` → 409
   - `InvalidRequestException` → 400 · `ContentTooLargeException` → 413 (the
     same 413 Kestrel gives past a `[RequestSizeLimit]`)
-  - any other `BadHttpRequestException` → its own 4xx (a stalled upload is 408) ·
-    `InvalidDataException` (malformed multipart) → 400, both with a fixed `Detail`
+  - other bad requests are left to the framework; where a form is read in a filter
+    (`[ReadFormFirst]`), the filter answers a stalled upload (408), a short body (400) and
+    malformed multipart (400) itself, each with a fixed `Detail`
   - `AiUpstreamException` → 502 · `TaskCanceledException`/`TimeoutException` → 504
   - `ConfigurationException` → 503
   - anything else → framework 500 (a bug — add a mapping or fix the throw site)
