@@ -24,6 +24,16 @@ public sealed class AiUpstreamException : Exception
     }
 }
 
+/// <summary>
+/// A deck site (Moxfield, Archidekt) could not be reached, or sent a body that is not the deck
+/// it describes. Maps to 502 with a fixed detail.
+/// </summary>
+/// <remarks>
+/// The cause can carry a host name, a socket error or a JSON reader's description of the
+/// site's payload; the throw site logs it and none of it is returned.
+/// </remarks>
+public sealed class DeckSourceException(string message, Exception inner) : Exception(message, inner);
+
 /// <summary>A requested resource does not exist, or is not visible to this user. Maps to 404.</summary>
 public sealed class ResourceNotFoundException(string message) : Exception(message);
 

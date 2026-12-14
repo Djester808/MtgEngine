@@ -5,7 +5,7 @@ using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
 
-public sealed class CommanderDeckSeeder
+public sealed class CommanderDeckSeeder : ICommanderSeeder
 {
     private readonly MtgEngineDbContext _db;
     private readonly ICardLookup _scryfall;

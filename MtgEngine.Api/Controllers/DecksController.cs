@@ -14,16 +14,14 @@ namespace MtgEngine.Api.Controllers;
 public sealed class DecksController : ControllerBase
 {
     private readonly ICollectionService _service;
-    private readonly CollectionMutationUndoService? _undo;
+    private readonly UndoableCollectionChanges _changes;
 
-    private string UserId =>
-        User.FindFirstValue(ClaimTypes.NameIdentifier)
-        ?? throw new InvalidOperationException("User ID claim missing from token");
+    private string UserId => User.RequiredClaim(ClaimTypes.NameIdentifier);
 
-    public DecksController(ICollectionService service, CollectionMutationUndoService? undo = null)
+    public DecksController(ICollectionService service, UndoableCollectionChanges changes)
     {
         _service = service;
-        _undo = undo;
+        _changes = changes;
     }
 
     [HttpGet]
@@ -58,15 +56,8 @@ public sealed class DecksController : ControllerBase
     public async Task<ActionResult<DeckDetailDto>> UpdateDeck(Guid deckId, [FromBody] UpdateDeckRequest request)
     {
         // Merge patch; a blank name is refused by the service as InvalidRequestException (400).
-        try
-        {
-            var deck = await _service.UpdateDeckAsync(deckId, UserId, request);
-            return Ok(deck);
-        }
-        catch (KeyNotFoundException)
-        {
-            return NotFound();
-        }
+        var deck = await _service.UpdateDeckAsync(deckId, UserId, request);
+        return Ok(deck);
     }
 
     [EnableRateLimiting(RateLimitPolicies.Import)]
@@ -78,30 +69,17 @@ public sealed class DecksController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(request.Text) && string.IsNullOrWhiteSpace(request.Url))
             return Problem(detail: "Either 'text' or 'url' is required.", statusCode: StatusCodes.Status400BadRequest);
-        try
-        {
-            var result = await importer.ImportAsync(UserId, request, ct);
-            return Ok(result);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Problem(detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
-        }
-        catch (HttpRequestException ex)
-        {
-            return Problem(detail: $"Failed to fetch deck: {ex.Message}", statusCode: StatusCodes.Status400BadRequest);
-        }
+        // Failures are typed by the importer and mapped by AiExceptionHandler: a bad URL or a
+        // deck the site does not have is a 400, a site that cannot be read a 502.
+        var result = await importer.ImportAsync(UserId, request, ct);
+        return Ok(result);
     }
 
     /// <summary>Deletes a deck. It is hidden with its forum discussion, not removed, and the response offers Undo.</summary>
     [HttpDelete("{deckId:guid}")]
     public async Task<ActionResult> DeleteDeck(Guid deckId, CancellationToken ct)
     {
-        async Task<bool> Delete() => await _service.DeleteDeckAsync(deckId, UserId) ? true : throw new ResourceNotFoundException("Deck not found.");
-        if (_undo is null)
-            await Delete();
-        else
-            CollectionUndoHeaders.Apply(Response, await _undo.RunWholeCollectionAsync(UserId, deckId, null, Delete, ct), [deckId], "delete");
+        CollectionUndoHeaders.Apply(Response, await _changes.DeleteDeckAsync(deckId, UserId, ct));
         return NoContent();
     }
 
@@ -110,20 +88,12 @@ public sealed class DecksController : ControllerBase
     [HttpPost("{deckId:guid}/cards")]
     public async Task<ActionResult<CollectionCardDto>> AddCard(
         Guid deckId,
-        [FromBody] AddCardToCollectionRequest request)
+        [FromBody] AddCardToCollectionRequest request,
+        CancellationToken ct)
     {
-        try
-        {
-            var result = _undo is null ? await _service.AddCardToCollectionAsync(deckId, UserId, request)
-                : CollectionUndoHeaders.Apply(Response, await _undo.RunAsync(UserId, [deckId], [request.OracleId], () => _service.AddCardToCollectionAsync(deckId, UserId, request), true, HttpContext.RequestAborted), [deckId], "add");
-            var (card, created) = result;
-            // 201 only for a genuinely new row; incrementing an existing one is a 200.
-            return created ? StatusCode(StatusCodes.Status201Created, card) : Ok(card);
-        }
-        catch (KeyNotFoundException)
-        {
-            return Problem(detail: "Deck not found", statusCode: StatusCodes.Status404NotFound);
-        }
+        var (card, created) = CollectionUndoHeaders.Apply(Response, await _changes.AddAsync(deckId, UserId, request, ct));
+        // 201 only for a genuinely new row; incrementing an existing one is a 200.
+        return created ? StatusCode(StatusCodes.Status201Created, card) : Ok(card);
     }
 
     [HttpPut("{deckId:guid}/cards/{cardId:guid}")]
@@ -132,15 +102,8 @@ public sealed class DecksController : ControllerBase
         Guid cardId,
         [FromBody] UpdateCollectionCardRequest request)
     {
-        try
-        {
-            var card = await _service.UpdateCollectionCardAsync(deckId, cardId, UserId, request);
-            return Ok(card);
-        }
-        catch (KeyNotFoundException)
-        {
-            return NotFound();
-        }
+        var card = await _service.UpdateCollectionCardAsync(deckId, cardId, UserId, request);
+        return Ok(card);
     }
 
     [HttpDelete("{deckId:guid}/cards/{cardId:guid}")]

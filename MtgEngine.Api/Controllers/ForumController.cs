@@ -14,13 +14,9 @@ public sealed class ForumController : ControllerBase
 {
     private readonly IForumService _forum;
 
-    private string UserId =>
-        User.FindFirstValue(ClaimTypes.NameIdentifier)
-        ?? throw new InvalidOperationException("User ID claim missing from token");
+    private string UserId => User.RequiredClaim(ClaimTypes.NameIdentifier);
 
-    private string Username =>
-        User.FindFirstValue(ClaimTypes.Name)
-        ?? throw new InvalidOperationException("Username claim missing from token");
+    private string Username => User.RequiredClaim(ClaimTypes.Name);
 
     public ForumController(IForumService forum)
     {

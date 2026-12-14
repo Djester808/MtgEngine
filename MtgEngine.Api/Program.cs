@@ -87,6 +87,7 @@ builder.Services.AddScoped<ICommanderStatsService, CommanderStatsService>();
 builder.Services.AddScoped<IPriceHistoryService, PriceHistoryService>();
 builder.Services.AddScoped<ICardHistoryService, CardHistoryService>();
 builder.Services.AddScoped<IProfileService, ProfileService>();
+builder.Services.AddScoped<IPreferencesService, PreferencesService>();
 builder.Services.AddScoped<ILifeMatchService, LifeMatchService>();
 
 // ---- Anthropic API ---------------------------------------
@@ -179,7 +180,10 @@ builder.Services.AddOptions<DeckImportOptions>()
     .Validate(o => o.IsValid(), "DeckImport:LiveLookupsPerImport cannot be negative and DeckImport:LiveLookupsPerMinute must be above zero.")
     .ValidateOnStart();
 builder.Services.AddSingleton<DeckImportLookupBudget>();
-builder.Services.AddScoped<CommanderDeckSeeder>();
+builder.Services.AddScoped<ICommanderSeeder, CommanderDeckSeeder>();
+// The development seeding endpoints queue here; one job at a time, run off the request.
+builder.Services.AddSingleton<CommanderSeedJobs>();
+builder.Services.AddHostedService<CommanderSeedWorker>();
 
 // ---- Auth ------------------------------------------------
 builder.Services.AddScoped<TokenService>();
@@ -197,6 +201,7 @@ builder.Services.AddScoped<ICollectionReader>(sp => sp.GetRequiredService<IColle
 builder.Services.AddSingleton<CollectionReadCache>();
 builder.Services.AddScoped<CollectionOwnershipService>();
 builder.Services.AddScoped<CollectionMutationUndoService>();
+builder.Services.AddScoped<UndoableCollectionChanges>();
 builder.Services.AddScoped<PublicCollectionService>();
 builder.Services.AddHostedService<CollectionUndoCleanupWorker>();
 // Deleted collections and decks stay hidden for the retention window so Undo can restore them (#27).

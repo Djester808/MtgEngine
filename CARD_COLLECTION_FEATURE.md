@@ -407,6 +407,37 @@ write to it, so a cache miss lists the folder only when it is full and is being 
 stayed in memory for the life of the process. Tests: `DeckImportBoundsTests`,
 `ScryfallNameCacheTests`.
 
+**Import failures (#66).** `DeckImportService` throws typed exceptions and `AiExceptionHandler`
+answers; the controller catches nothing. No failure returns a message the importer did not write:
+
+| Cause | Answer |
+|---|---|
+| A URL that is not a Moxfield or Archidekt deck | 400, `Unsupported deck URL. Paste a Moxfield or Archidekt link, or use the Text tab to paste a deck list directly.` |
+| The site answers with an error status (no such deck) | 400, `Failed to fetch deck: Moxfield returned 404 for that deck URL.` (or Archidekt). The site's reason phrase and body are logged only. |
+| The site cannot be reached, or its body is not JSON or not the shape expected (`DeckSourceException`) | 502, `The deck site could not be read. Please retry, or paste the list as text.` The socket error or JSON reader message is logged only. |
+| Anything else (a database or framework fault) | the framework's 500, with no detail |
+
+Until #66 the controller returned the message of any `InvalidOperationException` (which included
+JSON type errors and EF Core messages) and of any `HttpRequestException` (host names, socket
+errors), and a body that was not JSON was a bare 500. Tests: `ControllerErrorEndpointTests`.
+
+### Not found and undo across the collection and deck endpoints (#66)
+
+`CollectionService` and `CollectionReadService` throw `ResourceNotFoundException` for an unknown or
+unowned collection, deck or card row (`Collection not found`, `Deck not found`, `Collection card
+not found`), and the handler answers 404. `POST /api/collections/{id}/rows` for a collection that is
+not the caller's was a bare 500 before this, because nothing caught the `KeyNotFoundException` it
+threw. A 404 from a `ResourceNotFoundException` is written by `AiExceptionHandler` and carries the
+framework's ProblemDetails fields (`type`, `title` "Not found", `status`, `traceId`) plus `detail`
+and `instance`, as `application/problem+json`. A plain `NotFound()` from a controller, such as
+`GET /api/collections/{unknown}`, is still the framework's bare "Not Found" with no `detail`;
+making the two shapes the same is #256.
+
+The undo offer for every undoable change (a card added, edited, removed or moved; a collection or
+deck deleted; a merge) is built by `UndoableCollectionChanges`, which decides which collections
+and oracle ids the snapshot covers and the `X-Compleat-Undo-Kind`; the controllers only turn the
+offer into headers (`CollectionUndoHeaders.Apply`).
+
 ## Key Features
 
 ### 1. Multi-Collection Support
@@ -692,7 +723,7 @@ The feature includes proper:
 - Entity Framework model configuration
 - Service layer abstraction with interfaces
 - Dependency injection integration
-- Error handling (KeyNotFoundException, validation)
+- Error handling (typed service exceptions mapped by `AiExceptionHandler`, validation)
 - User isolation checks on all operations
 
 ## Configuration

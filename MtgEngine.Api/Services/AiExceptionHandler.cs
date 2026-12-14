@@ -11,8 +11,15 @@ namespace MtgEngine.Api.Services;
 /// a missing deck surfaced as 503, and the vision endpoint returned 200 with an error
 /// string where the others returned 502. Centralising it means a caller can handle
 /// failure the same way for every endpoint.
+/// <para>
+/// The response goes out through <see cref="IProblemDetailsService"/>, so it has the same
+/// shape as the problems the framework writes itself (a 404 from <c>NotFound()</c>, a 400 from
+/// model validation): <c>application/problem+json</c>, with <c>type</c> and <c>traceId</c>.
+/// Controllers that used to catch and answer locally now throw to here, and their callers
+/// see the same document either way.
+/// </para>
 /// </remarks>
-public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger) : IExceptionHandler
+public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProblemDetailsService problems) : IExceptionHandler
 {
     public async ValueTask<bool> TryHandleAsync(
         HttpContext http, Exception exception, CancellationToken ct)
@@ -21,6 +28,11 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger) : IEx
         {
             Community.CommunityDataException =>
                 (StatusCodes.Status502BadGateway, "Community data unavailable", "EDHREC could not be read. Please retry."),
+
+            // The site's own words (status text, body, socket error) are logged at the throw site.
+            DeckSourceException =>
+                (StatusCodes.Status502BadGateway, "Deck site unavailable",
+                 "The deck site could not be read. Please retry, or paste the list as text."),
 
             AccountAuthenticationException e =>
                 (StatusCodes.Status401Unauthorized, "Sign in required", e.Message),
@@ -102,9 +114,9 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger) : IEx
         // Which seat to send back through the sign-in; the client reads it, not the wording.
         if (exception is SeatSignInException seat)
             problem.Extensions["seat"] = seat.Seat;
-        await http.Response.WriteAsJsonAsync(problem, ct);
-
-        return true;
+        // The exception is deliberately not passed on: a writer that renders it would put
+        // the message this handler exists to keep back into the response.
+        return await problems.TryWriteAsync(new ProblemDetailsContext { HttpContext = http, ProblemDetails = problem });
     }
 
     private static string Truncate(string s, int max) =>

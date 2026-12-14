@@ -144,10 +144,10 @@ Trust the code for those specifics; fix the doc when you touch the area.
   no EF Core, no dependency on `MtgEngine.Api`.** It is the leaf.
 - `MtgEngine.Api` — controllers, services, EF `AppDbContext`, DTOs, mapping.
 - **Controllers stay thin:** validate/bind, call one service, return the result.
-  No business logic in controllers. Prefer routing data access through a service;
-  a few legacy read-only controllers (Auth, Preferences, Users) still query the
-  `DbContext` directly — don't add new ones. Arch tests keep the Mapping/DTO
-  layers clean of it.
+  No business logic in controllers, and no `catch`: a failure is a typed exception
+  the handler maps. No controller touches the `DbContext`; the arch tests keep
+  the Controllers and Mapping layers clean of it. A claim the action needs is read
+  with `User.RequiredClaim(...)`, which is a 401 when the token lacks it.
 - Services return DTOs, never tracked entities, to callers/controllers.
 
 ## Errors — never a bare 500, never echo internals

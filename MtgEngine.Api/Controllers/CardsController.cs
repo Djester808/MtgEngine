@@ -20,9 +20,7 @@ public sealed class CardsController : ControllerBase
     private readonly IPriceHistoryService _priceHistory;
     private readonly ICardHistoryService _cardHistory;
 
-    private string UserId =>
-        User.FindFirstValue(ClaimTypes.NameIdentifier)
-        ?? throw new InvalidOperationException("User ID claim missing from token");
+    private string UserId => User.RequiredClaim(ClaimTypes.NameIdentifier);
 
     public CardsController(
         IScryfallService scryfall,

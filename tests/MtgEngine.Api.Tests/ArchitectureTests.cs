@@ -70,8 +70,17 @@ public class ArchitectureTests
     }
 
     // ---- The EF context is service-layer infrastructure ----
-    // (Controllers Auth/Preferences/Users still touch it directly — legacy, tracked
-    //  in CLAUDE.md; don't add more. Mapping/DTO layers, however, must stay clean.)
+
+    // PreferencesController was the last one to query it (#66); its reads and writes are
+    // PreferencesService now.
+    [Fact]
+    public void Controllers_do_not_depend_on_the_DbContext()
+    {
+        AssertPasses(Types.InAssembly(Api)
+            .That().ResideInNamespace("MtgEngine.Api.Controllers")
+            .ShouldNot().HaveDependencyOn("MtgEngine.Api.Data")
+            .GetResult());
+    }
 
     [Fact]
     public void Mapping_does_not_depend_on_the_DbContext()
