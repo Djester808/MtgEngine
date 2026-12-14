@@ -26,6 +26,13 @@ public static class RateLimitPolicies
     /// <summary>Anonymous reads: explore, commanders, forum, rules, profiles. Per client IP.</summary>
     public const string PublicRead = "public-read";
 
+    /// <summary>
+    /// Content-Security-Policy reports from browsers. Per client IP, and apart from
+    /// <see cref="PublicRead"/> so a page that trips the policy on every image cannot lock
+    /// its user (and everyone behind the same address) out of anonymous reads.
+    /// </summary>
+    public const string CspReport = "csp-report";
+
     /// <summary>Deck import, which can fetch a remote list and resolve every line. Per user.</summary>
     public const string Import = "import";
 

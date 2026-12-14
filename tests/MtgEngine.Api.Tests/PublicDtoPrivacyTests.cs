@@ -55,6 +55,7 @@ public sealed class PublicDtoPrivacyTests
         "AuthController.Reset",    // no body
         "AuthController.RevokeSeatToken", // no body: always 204, holding the token is the authority
         "UsersController.GetAvatar", // image bytes
+        "CspReportsController.Report", // no body: always 204
     ];
 
     [Fact]

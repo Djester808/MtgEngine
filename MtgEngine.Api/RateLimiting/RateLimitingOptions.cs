@@ -22,6 +22,8 @@ public sealed class RateLimitingOptions
 
     public RateLimit PublicRead { get; set; } = new() { PermitLimit = 120 };
 
+    public RateLimit CspReport { get; set; } = new() { PermitLimit = 60 };
+
     public RateLimit Import { get; set; } = new() { PermitLimit = 5 };
 
     public RateLimit ForumWrite { get; set; } = new() { PermitLimit = 10 };
@@ -42,6 +44,7 @@ public sealed class RateLimitingOptions
         RateLimitPolicies.SeatAuth => SeatAuth,
         RateLimitPolicies.Ai => Ai,
         RateLimitPolicies.PublicRead => PublicRead,
+        RateLimitPolicies.CspReport => CspReport,
         RateLimitPolicies.Import => Import,
         RateLimitPolicies.ForumWrite => ForumWrite,
         RateLimitPolicies.CollectionQuery => CollectionQuery,
@@ -50,7 +53,7 @@ public sealed class RateLimitingOptions
     };
 
     internal bool IsValid() =>
-        new[] { Global, Auth, SeatAuth, PublicRead, Import, ForumWrite, CollectionQuery, Ai }
+        new[] { Global, Auth, SeatAuth, PublicRead, CspReport, Import, ForumWrite, CollectionQuery, Ai }
             .All(l => l.PermitLimit > 0 && l.Window > TimeSpan.Zero)
         && Ai.TokensPerWindow > 0
         && CollectionQuery.TokensPerWindow > 0;
