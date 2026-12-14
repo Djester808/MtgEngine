@@ -39,9 +39,12 @@ public sealed class SeatTokenEndpointTests : IDisposable
         return ((await response.Content.ReadFromJsonAsync<TokenBody>())!.Token, cookie);
     }
 
-    private static object Game(params (string Name, string? Token, bool Won)[] seats) => new
+    private static object Game(params (string Name, string? Token, bool Won)[] seats) => Game(null, seats);
+
+    private static object Game(Guid? clientMatchId, params (string Name, string? Token, bool Won)[] seats) => new
     {
         startingLife = 40,
+        clientMatchId,
         seats = seats.Select((s, i) => new { seat = i, displayName = s.Name, token = s.Token, won = s.Won, finalLife = s.Won ? 12 : 0 }).ToArray(),
     };
 
@@ -78,11 +81,16 @@ public sealed class SeatTokenEndpointTests : IDisposable
     }
 
     [Fact]
-    public async Task Seat_token_with_a_wrong_password_is_401()
+    public async Task Seat_token_with_a_wrong_password_is_401_and_mints_nothing()
     {
+        // The status alone also passes when the endpoint is missing or behind [Authorize]
+        // (deny-by-default answers 401 too), so the claim is the service's own refusal: its
+        // ProblemDetails, and no seat sign-in row written.
         await _api.AddUserAsync("Jace");
         var response = await _http.SendAsync(ApiFactory.Post("/api/auth/seat-token", new { username = "jace", password = "wrong-password" }));
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("Invalid credentials.", await DetailAsync(response));
+        Assert.Equal(0, await _api.WithDbAsync(db => db.LifeSeatTokens.CountAsync()));
     }
 
     [Theory]
@@ -152,8 +160,48 @@ public sealed class SeatTokenEndpointTests : IDisposable
     [Fact]
     public async Task A_table_with_nobody_signed_in_anywhere_cannot_file()
     {
+        // As above: the 401 must be the service finding nobody to file it, not the bearer
+        // middleware refusing an anonymous request before the service ever ran.
         var filed = await _http.SendAsync(ApiFactory.Post("/api/matches", Game(("A", null, true), ("B", null, false))));
         Assert.Equal(HttpStatusCode.Unauthorized, filed.StatusCode);
+        Assert.Equal(NobodyToFileIt, await DetailAsync(filed));
+        Assert.Equal(0, await _api.WithDbAsync(db => db.LifeMatches.CountAsync()));
+        Assert.Equal(0, await _api.WithDbAsync(db => db.LifeSeatTokens.CountAsync()));
+    }
+
+    private const string NobodyToFileIt = "Sign in, or sign a player in at a seat, to record a game.";
+
+    [Fact]
+    public async Task A_filed_game_id_sent_with_no_sign_in_is_401_and_reveals_nothing()
+    {
+        await _api.AddUserAsync("Jace");
+        var id = Guid.NewGuid();
+        var filed = await _http.SendAsync(ApiFactory.Post("/api/matches", Game(id, ("Jace", await SeatTokenAsync("jace"), true), ("B", null, false))));
+        Assert.Equal(HttpStatusCode.OK, filed.StatusCode);
+
+        var probe = await _http.SendAsync(ApiFactory.Post("/api/matches", Game(id, ("A", null, true), ("B", null, false))));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, probe.StatusCode);
+        Assert.Equal(NobodyToFileIt, await DetailAsync(probe));
+        var body = await probe.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("jace", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain((await _api.WithDbAsync(db => db.LifeMatches.SingleAsync())).Id.ToString(), body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task A_different_game_sent_with_a_used_id_is_409_and_the_first_is_kept()
+    {
+        await _api.AddUserAsync("Owner");
+        var (owner, _) = await OwnerLoginAsync("owner");
+        var id = Guid.NewGuid();
+        var first = await _http.SendAsync(ApiFactory.Post("/api/matches", Game(id, ("A", null, true), ("B", null, false)), owner));
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+
+        var second = await _http.SendAsync(ApiFactory.Post("/api/matches", Game(id, ("A", null, false), ("B", null, true)), owner));
+
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        Assert.Equal("This game id was already used for a different game. Start a new game to file it.", await DetailAsync(second));
+        Assert.True(await _api.WithDbAsync(db => db.LifeMatchSeats.AnyAsync(s => s.DisplayName == "A" && s.Won)));
     }
 
     [Fact]
