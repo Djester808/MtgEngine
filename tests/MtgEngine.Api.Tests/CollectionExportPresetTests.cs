@@ -177,6 +177,69 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
         Assert.Equal(s_languages.Order(), preview.Rows.Select(r => r.Language).Order());
     }
 
+    // Spellings are each app's own, not the code under test's: Moxfield and TCGplayer use the language word,
+    // Archidekt the two-letter code with JP/KR/CS/CT, ManaBox the Scryfall code with zh_CN/zh_TW. The first
+    // eleven are the maps of MtgCsvHelper's per-site configuration (raw.githubusercontent.com/StepKie/
+    // MtgCsvHelper/develop/MtgCsvHelper/appsettings.json). Its configuration stops there, so the last six
+    // words are the language names on scryfall.com/docs/api/languages, and the Archidekt and ManaBox
+    // spellings of those six follow each app's own pattern: capitals, and the Scryfall code as it is.
+    [Theory]
+    [InlineData("en", "English", "EN", "en")]
+    [InlineData("es", "Spanish", "ES", "es")]
+    [InlineData("fr", "French", "FR", "fr")]
+    [InlineData("de", "German", "DE", "de")]
+    [InlineData("it", "Italian", "IT", "it")]
+    [InlineData("pt", "Portuguese", "PT", "pt")]
+    [InlineData("ja", "Japanese", "JP", "ja")]
+    [InlineData("ko", "Korean", "KR", "ko")]
+    [InlineData("ru", "Russian", "RU", "ru")]
+    [InlineData("zhs", "Chinese", "CS", "zh_CN")]
+    [InlineData("zht", "Traditional Chinese", "CT", "zh_TW")]
+    [InlineData("he", "Hebrew", "HE", "he")]
+    [InlineData("la", "Latin", "LA", "la")]
+    [InlineData("grc", "Ancient Greek", "GRC", "grc")]
+    [InlineData("ar", "Arabic", "AR", "ar")]
+    [InlineData("sa", "Sanskrit", "SA", "sa")]
+    [InlineData("ph", "Phyrexian", "PH", "ph")]
+    public void Every_language_is_written_in_each_apps_own_spelling(string code, string word, string archidekt, string manaBox)
+    {
+        Assert.Equal(manaBox, LanguageCell(CollectionExportPresets.ManaBox, code));
+        Assert.Equal(word, LanguageCell(CollectionExportPresets.Moxfield, code));
+        Assert.Equal(archidekt, LanguageCell(CollectionExportPresets.Archidekt, code));
+        Assert.Equal(word, LanguageCell(CollectionExportPresets.Tcgplayer, code));
+    }
+
+    private static string LanguageCell(string preset, string language)
+    {
+        var row = new CollectionCard { ScryfallId = ImportCatalog.Id(91), OracleId = "o", Quantity = 1, Language = language };
+        var card = new CollectionCardDto { Id = row.Id, ScryfallId = row.ScryfallId, OracleId = "o", Quantity = 1, CardDetails = new CardDto { Name = "Sol Ring", SetCode = "cmr", CollectorNumber = "472" } };
+        var lines = CollectionExportService.Format(new CollectionDetailDto { Cards = [card] }, new Dictionary<Guid, CollectionCard> { [row.Id] = row }, preset).Content.Split("\r\n");
+        var column = Array.IndexOf(lines[0].Split(','), "Language");
+        return lines[1].Split(',')[column].Trim('"');
+    }
+
+    // The order is part of the file the user opens: by card name, an unnamed row by its oracle id, and the
+    // rows of one card by row id.
+    [Fact]
+    public void Rows_are_written_by_name_with_an_unnamed_row_by_oracle_id_and_one_cards_rows_by_row_id()
+    {
+        var metadata = new Dictionary<Guid, CollectionCard>();
+        CollectionCardDto Add(string? name, string oracleId, string language)
+        {
+            var row = new CollectionCard { ScryfallId = null, OracleId = oracleId, Quantity = 1, Language = language };
+            metadata[row.Id] = row;
+            return new CollectionCardDto { Id = row.Id, OracleId = oracleId, Quantity = 1, CardDetails = name is null ? null : new CardDto { Name = name } };
+        }
+        var twinA = Add("Banana", "o-banana", "en");
+        var twinB = Add("Banana", "o-banana", "fr");
+        var cards = new[] { Add(null, "Cherry", "de"), twinB, Add("apple", "o-apple", "es"), twinA };
+        var lines = CollectionExportService.Format(new CollectionDetailDto { Cards = [.. cards] }, metadata, CollectionExportPresets.Moxfield).Content.Split("\r\n");
+        var twins = new[] { twinA, twinB }.OrderBy(c => c.Id).Select(c => metadata[c.Id].Language == "en" ? "English" : "French").ToArray();
+        Assert.Equal(
+            ["\"1\",\"apple\",\"\",\"\",\"Spanish\",\"\",\"\"", $"\"1\",\"Banana\",\"\",\"\",\"{twins[0]}\",\"\",\"\"", $"\"1\",\"Banana\",\"\",\"\",\"{twins[1]}\",\"\",\"\"", "\"1\",\"Cherry\",\"\",\"\",\"German\",\"\",\"\""],
+            lines[1..5]);
+    }
+
     [Fact]
     public void Unpinned_row_leaves_set_number_and_scryfall_id_blank_so_no_default_printing_is_claimed()
     {
