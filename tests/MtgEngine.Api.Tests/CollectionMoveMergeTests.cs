@@ -308,8 +308,9 @@ public sealed partial class CollectionMoveMergeTests : IDisposable
         Assert.Equal(1, result.CardsMoved);
         Assert.Equal(1, result.CardsFolded);
         Assert.Equal(4, result.CopiesTransferred); // 2 + (1 + 1)
-        Assert.Equal(2, result.Target.Cards.Length);
-        Assert.Equal(5, result.Target.Cards.Single(c => c.ScryfallId == "scry-1").Quantity);
+        var targetRows = _db.CollectionCards.Where(c => c.CollectionId == target.Id).ToArray();
+        Assert.Equal(2, targetRows.Length);
+        Assert.Equal(5, targetRows.Single(c => c.ScryfallId == "scry-1").Quantity);
         Assert.Empty(_db.CollectionCards.Where(c => c.CollectionId == source.Id));
     }
 
@@ -340,7 +341,9 @@ public sealed partial class CollectionMoveMergeTests : IDisposable
             target.Id, UserId, new MergeCollectionsRequest(source.Id, DeleteSource: true));
 
         Assert.True(result.SourceDeleted);
-        Assert.Null(await _db.Collections.FindAsync(source.Id));
+        // Hidden until Undo or the purge (#27).
+        Assert.False(await _db.Collections.AnyAsync(c => c.Id == source.Id));
+        Assert.NotNull(source.DeletedAt);
         Assert.Single(_db.CollectionCards.Where(c => c.CollectionId == target.Id));
     }
 
@@ -357,7 +360,7 @@ public sealed partial class CollectionMoveMergeTests : IDisposable
 
         Assert.Equal(0, result.CardsMoved);
         Assert.Equal(0, result.CardsFolded);
-        Assert.Equal(2, result.Target.Cards.Single().Quantity);
+        Assert.Equal(2, _db.CollectionCards.Single(c => c.CollectionId == target.Id).Quantity);
     }
 
     [Fact]

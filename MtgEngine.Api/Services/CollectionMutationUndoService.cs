@@ -10,7 +10,8 @@ namespace MtgEngine.Api.Services;
 public sealed record UndoableChange<T>(T Value, Guid Token, DateTime ExpiresAt);
 public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimeProvider clock, ICardHistoryService history)
 {
-    private sealed record State(int Version, Guid[] Collections, string[] Oracles, Snapshot[] Before);
+    /// <param name="Restore">The collection the change hid (delete, or merge that deletes its source); Undo un-hides it first.</param>
+    private sealed record State(int Version, Guid[] Collections, string[] Oracles, Snapshot[] Before, Guid? Restore = null);
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
     private static string Serialize(IEnumerable<Snapshot> rows) => JsonSerializer.Serialize(rows.OrderBy(r => r.Id));
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -21,8 +22,9 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
             throw new ResourceNotFoundException("Collection not found.");
         return collections;
     }
+    // Unfiltered: the fingerprint of a deleted collection is taken while it is hidden.
     private async Task<Snapshot[]> RowsAsync(Guid[] ids, string[] oracles, CancellationToken ct) =>
-        [.. (await db.CollectionCards.AsNoTracking().Where(c => ids.Contains(c.CollectionId) && oracles.Contains(c.OracleId)).ToArrayAsync(ct).ConfigureAwait(false)).Select(Snapshot.From)];
+        [.. (await db.CollectionCards.IgnoreQueryFilters().AsNoTracking().Where(c => ids.Contains(c.CollectionId) && oracles.Contains(c.OracleId)).ToArrayAsync(ct).ConfigureAwait(false)).Select(Snapshot.From)];
     public async Task<string[]> OraclesAsync(Guid collectionId, string owner, Guid[] rowIds, CancellationToken ct)
     {
         await OwnAsync(owner, [collectionId], ct).ConfigureAwait(false);
@@ -37,12 +39,30 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
         var oracles = oracleIds.Distinct().ToArray();
         if (ids.Length is < 1 or > 2 || oracles.Length is < 1 or > 500)
             throw new InvalidRequestException("Choose a valid set of cards.");
+        return await RecordAsync(owner, ids, () => Task.FromResult(oracles), mutate, null, addition ? Now.AddHours(1) : Now.AddSeconds(5), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs a change that takes every card out of <paramref name="source"/>: deleting it
+    /// (<paramref name="target"/> null) or merging it into <paramref name="target"/>. The undo
+    /// covers every card the source held, with no cap, because the server chose them rather
+    /// than the caller. When the change hid the source, Undo un-hides it.
+    /// </summary>
+    public Task<UndoableChange<T>> RunWholeCollectionAsync<T>(string owner, Guid source, Guid? target, Func<Task<T>> mutate, CancellationToken ct) =>
+        RecordAsync(owner, target is { } t && t != source ? [t, source] : [source],
+            () => db.CollectionCards.Where(c => c.CollectionId == source).Select(c => c.OracleId).Distinct().ToArrayAsync(ct),
+            mutate, source, Now.AddSeconds(5), ct);
+
+    private async Task<UndoableChange<T>> RecordAsync<T>(string owner, Guid[] ids, Func<Task<string[]>> oraclesOf, Func<Task<T>> mutate, Guid? hides, DateTime expires, CancellationToken ct)
+    {
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         await OwnAsync(owner, ids, ct).ConfigureAwait(false);
+        var oracles = await oraclesOf().ConfigureAwait(false);
         var before = await RowsAsync(ids, oracles, ct).ConfigureAwait(false);
         var result = await mutate().ConfigureAwait(false);
         var after = await RowsAsync(ids, oracles, ct).ConfigureAwait(false);
-        var undo = new CollectionUndo { UserId = owner, CollectionId = ids[0], BeforeJson = JsonSerializer.Serialize(new State(2, ids, oracles, before)), AfterHash = Hash(Serialize(after)), ExpiresAt = addition ? Now.AddHours(1) : Now.AddSeconds(5) };
+        var hidden = hides is { } id && await db.Collections.IgnoreQueryFilters().AnyAsync(c => c.Id == id && c.DeletedAt != null, ct).ConfigureAwait(false) ? hides : null;
+        var undo = new CollectionUndo { UserId = owner, CollectionId = ids[0], BeforeJson = JsonSerializer.Serialize(new State(2, ids, oracles, before, hidden)), AfterHash = Hash(Serialize(after)), ExpiresAt = expires };
         db.CollectionUndos.Add(undo);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -61,12 +81,18 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
         var state = JsonSerializer.Deserialize<State>(undo.BeforeJson) ?? throw new InvalidResourceStateException("Undo data is unavailable.");
         if (state.Version != 2)
             throw new InvalidResourceStateException("Undo data is unavailable.");
+        if (state.Restore is { } hidden && await db.Collections.IgnoreQueryFilters().Where(c => c.Id == hidden && c.UserId == owner && c.DeletedAt != null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(c => c.DeletedAt, (DateTime?)null), ct).ConfigureAwait(false) != 1)
+            throw new InvalidResourceStateException("This collection can no longer be restored.");
         var collections = (await OwnAsync(owner, state.Collections, ct).ConfigureAwait(false)).ToDictionary(c => c.Id);
         var current = await RowsAsync(state.Collections, state.Oracles, ct).ConfigureAwait(false);
         if (Hash(Serialize(current)) != undo.AfterHash)
             throw new InvalidResourceStateException("These cards changed after the action. Undo would overwrite newer work.");
         var live = await db.CollectionCards.Where(c => state.Collections.Contains(c.CollectionId) && state.Oracles.Contains(c.OracleId)).ToDictionaryAsync(c => c.Id, ct).ConfigureAwait(false);
         var original = state.Before.ToDictionary(c => c.Id);
+        // A deleted collection kept its rows; the delete recorded them as removed, so they come back as added.
+        foreach (var row in live.Values.Where(c => c.CollectionId == state.Restore))
+            history.RecordFinishes(collections[row.CollectionId], row, CollectionCardEventType.Added, row.Quantity, row.QuantityFoil, row.Quantity, row.QuantityFoil, quantityEtchedDelta: row.QuantityEtched, quantityEtchedAfter: row.QuantityEtched);
         foreach (var row in live.Values.Where(c => !original.ContainsKey(c.Id)))
         {
             history.RecordFinishes(collections[row.CollectionId], row, CollectionCardEventType.Removed, -row.Quantity, -row.QuantityFoil, 0, 0, quantityEtchedDelta: -row.QuantityEtched, quantityEtchedAfter: 0);

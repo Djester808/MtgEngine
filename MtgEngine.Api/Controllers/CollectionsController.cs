@@ -18,11 +18,11 @@ namespace MtgEngine.Api.Controllers;
 public sealed class CollectionsController : ControllerBase
 {
     private readonly ICollectionService _collectionService;
-    private readonly UndoableCardChanges _changes;
+    private readonly UndoableCollectionChanges _changes;
 
     private string UserId => User.RequiredClaim(ClaimTypes.NameIdentifier);
 
-    public CollectionsController(ICollectionService collectionService, UndoableCardChanges changes)
+    public CollectionsController(ICollectionService collectionService, UndoableCollectionChanges changes)
     {
         _collectionService = collectionService;
         _changes = changes;
@@ -120,19 +120,16 @@ public sealed class CollectionsController : ControllerBase
         [FromBody] UpdateCollectionRequest request)
     {
         var collection = await _collectionService.UpdateCollectionAsync(collectionId, UserId, request);
-        return Ok(collection with { Cards = [] });
+        return Ok(collection);
     }
 
     /// <summary>
-    /// Delete a collection.
+    /// Delete a collection. It is hidden, not removed, and the response offers Undo.
     /// </summary>
     [HttpDelete("{collectionId:guid}")]
-    public async Task<ActionResult> DeleteCollection(Guid collectionId)
+    public async Task<ActionResult> DeleteCollection(Guid collectionId, CancellationToken ct)
     {
-        var success = await _collectionService.DeleteCollectionAsync(collectionId, UserId);
-        if (!success)
-            return NotFound();
-
+        OfferUndo(await _changes.DeleteCollectionAsync(collectionId, UserId, ct));
         return NoContent();
     }
 
@@ -204,7 +201,8 @@ public sealed class CollectionsController : ControllerBase
     }
 
     /// <summary>
-    /// Merge another collection into this one, folding matching printings together.
+    /// Merge another collection into this one, folding matching printings together. The
+    /// response offers Undo, which also brings back a source the merge deleted.
     /// </summary>
     [HttpPost("{collectionId:guid}/merge")]
     public async Task<ActionResult<MergeCollectionsResultDto>> MergeCollections(
@@ -212,7 +210,6 @@ public sealed class CollectionsController : ControllerBase
         [FromBody] MergeCollectionsRequest request,
         CancellationToken ct)
     {
-        var result = await _collectionService.MergeCollectionsAsync(collectionId, UserId, request, ct);
-        return Ok(result with { Target = result.Target with { Cards = [] } });
+        return Ok(OfferUndo(await _changes.MergeAsync(collectionId, UserId, request, ct)));
     }
 }

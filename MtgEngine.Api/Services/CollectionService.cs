@@ -175,17 +175,24 @@ public sealed class CollectionService : ICollectionService
         _context.Collections.Add(collection);
         await _context.SaveChangesAsync();
 
-        return new CollectionDetailDto
-        {
-            Id = collection.Id,
-            Name = collection.Name,
-            Description = collection.Description,
-            CoverUri = collection.CoverUri,
-            CreatedAt = collection.CreatedAt,
-            UpdatedAt = collection.UpdatedAt,
-            Cards = []
-        };
+        return Header(collection);
     }
+
+    /// <summary>
+    /// A collection's details without its cards. Rename and merge answer with this: the client
+    /// refetches the page it shows, so resolving every card again would be a second full read
+    /// whose result is thrown away (issue #27).
+    /// </summary>
+    private static CollectionDetailDto Header(Collection collection) => new()
+    {
+        Id = collection.Id,
+        Name = collection.Name,
+        Description = collection.Description,
+        CoverUri = collection.CoverUri,
+        CreatedAt = collection.CreatedAt,
+        UpdatedAt = collection.UpdatedAt,
+        Cards = []
+    };
 
     public async Task<CollectionDetailDto> UpdateCollectionAsync(
         Guid collectionId,
@@ -204,9 +211,7 @@ public sealed class CollectionService : ICollectionService
 
         await _context.SaveChangesAsync();
 
-        // Return updated details
-        return await GetCollectionAsync(collectionId, userId)
-            ?? throw new InvalidOperationException("Failed to retrieve updated collection");
+        return Header(collection);
     }
 
     public async Task<bool> DeleteCollectionAsync(Guid collectionId, string userId)
@@ -218,20 +223,24 @@ public sealed class CollectionService : ICollectionService
         if (collection == null)
             return false;
 
-        await using var transaction = await _context.Database.BeginTransactionAsync();
-        await RecordCardsLostWithCollectionAsync(collection);
-        await RemovePublishedPostsAsync(collection.Id);
-        _context.Collections.Remove(collection);
-        await _context.SaveChangesAsync();
-        await transaction.CommitAsync();
+        await SoftDeleteAsync(collection);
         return true;
     }
 
-    private async Task RemovePublishedPostsAsync(Guid collectionId, CancellationToken ct = default)
+    /// <summary>
+    /// Hides a collection or deck with its cards and forum discussion (the query filters in
+    /// <see cref="MtgEngineDbContext"/>); nothing is removed until <see cref="DeletedCollectionPurge"/>
+    /// runs. The cards are recorded as removed now, because that is what the owner did.
+    /// </summary>
+    private async Task SoftDeleteAsync(Collection collection)
     {
-        var posts = _context.ForumPosts.Where(p => p.DeckId == collectionId);
-        await _context.ForumComments.Where(c => posts.Select(p => p.Id).Contains(c.ForumPostId)).ExecuteDeleteAsync(ct);
-        await posts.ExecuteDeleteAsync(ct);
+        // The undo runner opens the transaction when it wraps this call; standing alone, this opens its own.
+        await using var transaction = _context.Database.CurrentTransaction is null ? await _context.Database.BeginTransactionAsync() : null;
+        await RecordCardsLostWithCollectionAsync(collection);
+        collection.DeletedAt = DateTime.UtcNow;
+        await _context.SaveChangesAsync();
+        if (transaction is not null)
+            await transaction.CommitAsync();
     }
 
     /// <summary>
@@ -777,7 +786,7 @@ public sealed class CollectionService : ICollectionService
             throw new InvalidResourceStateException("A collection cannot be merged into itself.");
 
         var target = await OwnedCollectionAsync(targetCollectionId, userId, "Target", ct);
-        await using var transaction = await _context.Database.BeginTransactionAsync(ct);
+        await using var transaction = _context.Database.CurrentTransaction is null ? await _context.Database.BeginTransactionAsync(ct) : null;
         var source = await OwnedCollectionAsync(request.SourceCollectionId, userId, "Source", ct);
 
         var sourceCards = await _context.CollectionCards
@@ -815,14 +824,12 @@ public sealed class CollectionService : ICollectionService
         target.UpdatedAt = now;
         source.UpdatedAt = now;
         if (request.DeleteSource)
-        {
-            await RemovePublishedPostsAsync(source.Id, ct);
-            _context.Collections.Remove(source);
-        }
+            source.DeletedAt = now;
 
         await _context.SaveChangesAsync(ct);
 
-        await transaction.CommitAsync(ct);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
 
         return new MergeCollectionsResultDto
         {
@@ -830,8 +837,7 @@ public sealed class CollectionService : ICollectionService
             CardsFolded = folded,
             CopiesTransferred = copies,
             SourceDeleted = request.DeleteSource,
-            Target = await GetCollectionAsync(targetCollectionId, userId, ct)
-                     ?? throw new InvalidOperationException("Merged collection could not be reloaded"),
+            Target = Header(target),
         };
     }
 
@@ -1025,13 +1031,7 @@ public sealed class CollectionService : ICollectionService
         if (deck == null)
             return false;
 
-        await using var transaction = await _context.Database.BeginTransactionAsync();
-        await RecordCardsLostWithCollectionAsync(deck);
-        await RemovePublishedPostsAsync(deck.Id);
-
-        _context.Collections.Remove(deck);
-        await _context.SaveChangesAsync();
-        await transaction.CommitAsync();
+        await SoftDeleteAsync(deck);
         return true;
     }
 

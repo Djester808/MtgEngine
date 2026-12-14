@@ -124,12 +124,13 @@ public sealed partial class AccountManagementService
             throw new InvalidRequestException("Current password is incorrect.");
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         var owner = id.ToString();
-        var collections = db.Collections.Where(c => c.UserId == owner).Select(c => c.Id);
-        var posts = db.ForumPosts.Where(p => p.AuthorId == owner || collections.Contains(p.DeckId)).Select(p => p.Id);
-        await db.ForumComments.Where(c => c.AuthorId == owner || posts.Contains(c.ForumPostId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        await db.ForumPosts.Where(p => p.AuthorId == owner || collections.Contains(p.DeckId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        await db.CollectionCards.Where(c => collections.Contains(c.CollectionId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        await db.Collections.Where(c => c.UserId == owner).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        // Unfiltered: collections the owner deleted are only hidden until the purge, and they go too (#27).
+        var collections = db.Collections.IgnoreQueryFilters().Where(c => c.UserId == owner).Select(c => c.Id);
+        var posts = db.ForumPosts.IgnoreQueryFilters().Where(p => p.AuthorId == owner || collections.Contains(p.DeckId)).Select(p => p.Id);
+        await db.ForumComments.IgnoreQueryFilters().Where(c => c.AuthorId == owner || posts.Contains(c.ForumPostId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await db.ForumPosts.IgnoreQueryFilters().Where(p => p.AuthorId == owner || collections.Contains(p.DeckId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await db.CollectionCards.IgnoreQueryFilters().Where(c => collections.Contains(c.CollectionId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await db.Collections.IgnoreQueryFilters().Where(c => c.UserId == owner).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.UserAvatars.Where(a => a.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.AccountCodes.Where(c => c.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.CollectionUndos.Where(u => u.UserId == owner).ExecuteDeleteAsync(ct).ConfigureAwait(false);

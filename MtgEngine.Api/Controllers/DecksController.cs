@@ -14,11 +14,11 @@ namespace MtgEngine.Api.Controllers;
 public sealed class DecksController : ControllerBase
 {
     private readonly ICollectionService _service;
-    private readonly UndoableCardChanges _changes;
+    private readonly UndoableCollectionChanges _changes;
 
     private string UserId => User.RequiredClaim(ClaimTypes.NameIdentifier);
 
-    public DecksController(ICollectionService service, UndoableCardChanges changes)
+    public DecksController(ICollectionService service, UndoableCollectionChanges changes)
     {
         _service = service;
         _changes = changes;
@@ -75,12 +75,11 @@ public sealed class DecksController : ControllerBase
         return Ok(result);
     }
 
+    /// <summary>Deletes a deck. It is hidden with its forum discussion, not removed, and the response offers Undo.</summary>
     [HttpDelete("{deckId:guid}")]
-    public async Task<ActionResult> DeleteDeck(Guid deckId)
+    public async Task<ActionResult> DeleteDeck(Guid deckId, CancellationToken ct)
     {
-        var success = await _service.DeleteDeckAsync(deckId, UserId);
-        if (!success)
-            return NotFound();
+        CollectionUndoHeaders.Apply(Response, await _changes.DeleteDeckAsync(deckId, UserId, ct));
         return NoContent();
     }
 

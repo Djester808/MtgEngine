@@ -94,6 +94,15 @@ public sealed class MtgEngineDbContext : DbContext
         });
         modelBuilder.Entity<User>().HasQueryFilter(u => u.DeletedAt == null);
         modelBuilder.Entity<CollectionUndo>().HasIndex(u => new { u.UserId, u.ExpiresAt });
+        // A deleted collection or deck is hidden, not removed, until DeletedCollectionPurge runs
+        // (issue #27). Its cards, its forum post and that post's comments are hidden with it, so
+        // no read anywhere can see them. Undo, the purge and account deletion opt out with
+        // IgnoreQueryFilters.
+        modelBuilder.Entity<Collection>().HasQueryFilter(c => c.DeletedAt == null);
+        modelBuilder.Entity<CollectionCard>().HasQueryFilter(c => c.Collection.DeletedAt == null);
+        modelBuilder.Entity<ForumPost>().HasQueryFilter(p => Collections.Any(c => c.Id == p.DeckId));
+        modelBuilder.Entity<ForumComment>().HasQueryFilter(c => ForumPosts.Any(p => p.Id == c.ForumPostId));
+        modelBuilder.Entity<Collection>().HasIndex(c => c.DeletedAt);
         // User
         modelBuilder.Entity<User>(entity =>
         {

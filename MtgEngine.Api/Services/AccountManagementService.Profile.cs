@@ -34,8 +34,9 @@ public sealed partial class AccountManagementService
         user.Username = name;
         user.UsernameChangedAt = Now;
         var owner = id.ToString();
-        await db.ForumPosts.Where(p => p.AuthorId == owner).ExecuteUpdateAsync(p => p.SetProperty(x => x.AuthorUsername, name), ct);
-        await db.ForumComments.Where(p => p.AuthorId == owner).ExecuteUpdateAsync(p => p.SetProperty(x => x.AuthorUsername, name), ct);
+        // Unfiltered: a post hidden with its deleted deck comes back under the new name on Undo (#27).
+        await db.ForumPosts.IgnoreQueryFilters().Where(p => p.AuthorId == owner).ExecuteUpdateAsync(p => p.SetProperty(x => x.AuthorUsername, name), ct);
+        await db.ForumComments.IgnoreQueryFilters().Where(p => p.AuthorId == owner).ExecuteUpdateAsync(p => p.SetProperty(x => x.AuthorUsername, name), ct);
         try
         { await RevokeAllAsync(id, ct); }
         catch (DbUpdateException) { throw new InvalidResourceStateException("That username is taken."); }
