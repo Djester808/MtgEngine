@@ -172,6 +172,17 @@ public sealed class ControllerErrorEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task Deleting_a_collection_through_the_deck_route_is_a_404_naming_the_deck()
+    {
+        var collection = await CreateAsync("/api/collections");
+
+        var problem = await ProblemAsync(await SendAsync("DELETE", $"/api/decks/{collection}"), HttpStatusCode.NotFound);
+
+        Assert.Equal("Deck not found.", Detail(problem));
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync("GET", $"/api/collections/{collection}")).StatusCode);
+    }
+
+    [Fact]
     public async Task Looking_up_rows_in_a_collection_you_do_not_own_is_a_404_not_a_500()
     {
         var problem = await ProblemAsync(await SendAsync("POST", $"/api/collections/{Guid.NewGuid()}/rows", new[] { Card }), HttpStatusCode.NotFound);
