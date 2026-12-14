@@ -26,6 +26,13 @@ public sealed record CollectionExportLine(
 /// configuration, https://raw.githubusercontent.com/StepKie/MtgCsvHelper/develop/MtgCsvHelper/appsettings.json,
 /// which reads and writes real exports of each.</item>
 /// </list>
+/// Language spellings are sourced for eleven languages only (en, es, fr, de, it, pt, ja, ko, ru, zhs,
+/// zht). The other nine Scryfall languages (he, la, grc, ar, sa, ph, qya, dw, tlh) are written in the
+/// spelling this app's import reads; whether ManaBox, Moxfield, Archidekt or TCGplayer accepts them
+/// is undocumented.
+/// TCGplayer's card name goes in <c>Name</c>. TCGplayer's own export also has <c>Simple Name</c>,
+/// which MtgCsvHelper reads; which of the two TCGplayer's import requires is unverified, because
+/// help.tcgplayer.com refuses automated fetches (403).
 /// What a layout cannot carry is left out rather than guessed: TCGplayer's Printing has no etched
 /// value, so an etched copy is written as Foil; Moxfield's export has no Scryfall ID column, so it
 /// carries the printing by set code and collector number. Board, purchase price, tags and notes stay
@@ -43,6 +50,13 @@ public static class CollectionExportPresets
     private sealed record Layout(string[] Header, Func<CollectionExportLine, object?[]> Cells);
 
     // Scryfall's language codes, as the app stores them, to the word the word-based layouts use.
+    // The first eleven, and the Archidekt and ManaBox maps below, are MtgCsvHelper's per-site maps.
+    // UNDOCUMENTED: no source gives any of the four apps' spelling for the last nine (he, la, grc, ar,
+    // sa, ph, qya, dw, tlh); MtgCsvHelper stops at eleven and the apps publish no value lists. Their
+    // words are Scryfall's own names (scryfall.com/docs/api/languages), Archidekt gets the code in
+    // capitals and ManaBox the code as it is: the spellings our own import reads, so they round-trip
+    // here, but whether the other app accepts them is unknown. They are kept as honest codes rather
+    // than written as English, because a wrong language that imports cleanly is worse than a rejected one.
     private static readonly Dictionary<string, string> s_languageWords = new(StringComparer.OrdinalIgnoreCase)
     {
         ["en"] = "English",
@@ -62,6 +76,9 @@ public static class CollectionExportPresets
         ["ar"] = "Arabic",
         ["sa"] = "Sanskrit",
         ["ph"] = "Phyrexian",
+        ["qya"] = "Quenya",
+        ["dw"] = "Dwarvish",
+        ["tlh"] = "Klingon",
     };
 
     private static readonly Dictionary<string, string> s_archidektLanguages = new(StringComparer.OrdinalIgnoreCase)
@@ -132,6 +149,7 @@ public static class CollectionExportPresets
             ["Quantity", "Name", "Finish", "Condition", "Language", "Edition Code", "Collector Number", "Scryfall ID"],
             l => [l.Quantity, l.Name, l.Finish == "nonfoil" ? "Normal" : Capital(l.Finish), Map(s_archidektConditions, l.Condition),
                 s_archidektLanguages.GetValueOrDefault(l.Language, l.Language.ToUpperInvariant()), l.SetCode, l.CollectorNumber, l.ScryfallId]),
+        // "Name", not "Simple Name": unverified which one TCGplayer's import needs (see the remarks).
         [Tcgplayer] = new(
             ["Quantity", "Name", "Set Code", "Card Number", "Printing", "Condition", "Language"],
             l => [l.Quantity, l.Name, l.SetCode is { } set ? s_tcgplayerSets.GetValueOrDefault(set, set.ToUpperInvariant()) : null,

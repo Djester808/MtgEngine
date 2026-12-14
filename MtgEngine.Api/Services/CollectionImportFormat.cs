@@ -87,6 +87,13 @@ public sealed class CollectionImportFormat
         ["sanskrit"] = "sa",
         ["ph"] = "ph",
         ["phyrexian"] = "ph",
+        // Scryfall's three fictional languages (scryfall.com/docs/api/languages), so an export of them round-trips.
+        ["qya"] = "qya",
+        ["quenya"] = "qya",
+        ["dw"] = "dw",
+        ["dwarvish"] = "dw",
+        ["tlh"] = "tlh",
+        ["klingon"] = "tlh",
     };
 
     // ManaBox grades on the European scale (mint, near mint, excellent, good, light played,

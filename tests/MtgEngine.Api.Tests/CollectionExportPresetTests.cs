@@ -151,19 +151,53 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
         Assert.Equal(10, lines.Length);
     }
 
-    // Every language the app stores (Scryfall's codes) must come back as itself.
-    private static readonly string[] s_languages = ["en", "es", "fr", "de", "it", "pt", "ja", "ko", "ru", "zhs", "zht", "he", "la", "grc", "ar", "sa", "ph"];
+    // Scryfall's 20 language codes (scryfall.com/docs/api/languages, read 2026-12-14). The first eleven
+    // have each app's spelling from a source; the other nine do not.
+    private static readonly string[] s_sourcedLanguages = ["en", "es", "fr", "de", "it", "pt", "ja", "ko", "ru", "zhs", "zht"];
+    private static readonly string[] s_undocumentedLanguages = ["he", "la", "grc", "ar", "sa", "ph", "qya", "dw", "tlh"];
 
     [Theory]
     [InlineData(CollectionExportPresets.ManaBox)]
     [InlineData(CollectionExportPresets.Moxfield)]
     [InlineData(CollectionExportPresets.Archidekt)]
     [InlineData(CollectionExportPresets.Tcgplayer)]
-    public async Task Preset_imports_every_language_back_as_itself(string preset)
+    public async Task Preset_imports_every_sourced_language_back_as_itself(string preset) =>
+        await AssertLanguagesRoundTripAsync(preset, s_sourcedLanguages);
+
+    // Whether the other apps accept these nine spellings is undocumented (#329 warns the user). This only
+    // proves the export writes them in a spelling our own import reads back, never as another language.
+    [Theory]
+    [InlineData(CollectionExportPresets.ManaBox)]
+    [InlineData(CollectionExportPresets.Moxfield)]
+    [InlineData(CollectionExportPresets.Archidekt)]
+    [InlineData(CollectionExportPresets.Tcgplayer)]
+    public async Task Preset_writes_undocumented_languages_so_our_own_import_reads_them_back_as_themselves(string preset) =>
+        await AssertLanguagesRoundTripAsync(preset, s_undocumentedLanguages);
+
+    // For the nine undocumented languages the word layouts write Scryfall's own name for the language,
+    // copied from scryfall.com/docs/api/languages (read 2026-12-14). This is our choice, not a spelling
+    // Moxfield or TCGplayer documents; it keeps the file readable instead of carrying a bare code.
+    [Theory]
+    [InlineData("he", "Hebrew")]
+    [InlineData("la", "Latin")]
+    [InlineData("grc", "Ancient Greek")]
+    [InlineData("ar", "Arabic")]
+    [InlineData("sa", "Sanskrit")]
+    [InlineData("ph", "Phyrexian")]
+    [InlineData("qya", "Quenya")]
+    [InlineData("dw", "Dwarvish")]
+    [InlineData("tlh", "Klingon")]
+    public void Word_layouts_write_an_undocumented_language_as_scryfalls_name_for_it(string code, string scryfallName)
+    {
+        Assert.Equal(scryfallName, LanguageCell(CollectionExportPresets.Moxfield, code));
+        Assert.Equal(scryfallName, LanguageCell(CollectionExportPresets.Tcgplayer, code));
+    }
+
+    private async Task AssertLanguagesRoundTripAsync(string preset, string[] languages)
     {
         var metadata = new Dictionary<Guid, CollectionCard>();
         var cards = new List<CollectionCardDto>();
-        foreach (var language in s_languages)
+        foreach (var language in languages)
         {
             var row = new CollectionCard { ScryfallId = ImportCatalog.Id(91), OracleId = "o", Quantity = 1, Language = language };
             metadata[row.Id] = row;
@@ -172,17 +206,16 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
         var content = CollectionExportService.Format(new CollectionDetailDto { Cards = [.. cards] }, metadata, preset).Content;
         var bytes = Encoding.UTF8.GetBytes(content);
         var preview = await _importer.PreviewAsync(_collection, Owner, new MemoryStream(bytes), bytes.Length, null, default);
-        Assert.Equal(s_languages.Length, preview.Matched);
+        Assert.Equal(languages.Length, preview.Matched);
         // Rows of one card are ordered by row id, so compare the languages as a set.
-        Assert.Equal(s_languages.Order(), preview.Rows.Select(r => r.Language).Order());
+        Assert.Equal(languages.Order(), preview.Rows.Select(r => r.Language).Order());
     }
 
     // Spellings are each app's own, not the code under test's: Moxfield and TCGplayer use the language word,
-    // Archidekt the two-letter code with JP/KR/CS/CT, ManaBox the Scryfall code with zh_CN/zh_TW. The first
-    // eleven are the maps of MtgCsvHelper's per-site configuration (raw.githubusercontent.com/StepKie/
-    // MtgCsvHelper/develop/MtgCsvHelper/appsettings.json). Its configuration stops there, so the last six
-    // words are the language names on scryfall.com/docs/api/languages, and the Archidekt and ManaBox
-    // spellings of those six follow each app's own pattern: capitals, and the Scryfall code as it is.
+    // Archidekt the two-letter code with JP/KR/CS/CT, ManaBox the Scryfall code with zh_CN/zh_TW. Every row
+    // is copied from the maps of MtgCsvHelper's per-site configuration (raw.githubusercontent.com/StepKie/
+    // MtgCsvHelper/develop/MtgCsvHelper/appsettings.json). Its configuration stops at these eleven, so the
+    // other nine languages have no sourced spelling and are not asserted here.
     [Theory]
     [InlineData("en", "English", "EN", "en")]
     [InlineData("es", "Spanish", "ES", "es")]
