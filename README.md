@@ -96,7 +96,7 @@ whose `detail` reads "Too many requests. Try again in N seconds."
 | `candidate-browse` | user | `rank=synergy`: the `ai` limits, own bucket; other ranks: the `collection-query` limits | `GET /api/cards/candidates` |
 | `import` | user | 5 / min | `POST /api/decks/import` |
 | `forum-write` | user | 10 / min | forum publish, delete, comment, edit, delete comment |
-| `collection-query` | user | 60 / min | `POST /api/collections/{id}/query`, `GET /api/collections/{id}/export` |
+| `collection-query` | user | 60 burst, +30 / 10 s | `POST /api/collections/{id}/query`, `GET /api/collections/{id}/export` |
 
 "Client IP" is the socket peer (`Connection.RemoteIpAddress`); behind a reverse proxy every
 caller shares the proxy's address until forwarded headers are honoured (API-02, #61). A

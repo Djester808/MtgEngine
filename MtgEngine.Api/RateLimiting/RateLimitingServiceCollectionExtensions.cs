@@ -54,11 +54,11 @@ public static class RateLimitingServiceCollectionExtensions
         o.AddPolicy(RateLimitPolicies.PublicRead, ctx => FixedWindow(ClientIp(ctx), limits.PublicRead));
         o.AddPolicy(RateLimitPolicies.Import, ctx => FixedWindow(Caller(ctx), limits.Import));
         o.AddPolicy(RateLimitPolicies.ForumWrite, ctx => FixedWindow(Caller(ctx), limits.ForumWrite));
-        o.AddPolicy(RateLimitPolicies.CollectionQuery, ctx => FixedWindow(Caller(ctx), limits.CollectionQuery));
+        o.AddPolicy(RateLimitPolicies.CollectionQuery, ctx => TokenBucket(Caller(ctx), limits.CollectionQuery));
         o.AddPolicy(RateLimitPolicies.Ai, ctx => TokenBucket(Caller(ctx), limits.Ai));
         o.AddPolicy(RateLimitPolicies.CandidateBrowse, ctx => RanksBySynergy(ctx)
             ? TokenBucket("synergy:" + Caller(ctx), limits.Ai)
-            : FixedWindow("browse:" + Caller(ctx), limits.CollectionQuery));
+            : TokenBucket("browse:" + Caller(ctx), limits.CollectionQuery));
     }
 
     /// <summary>

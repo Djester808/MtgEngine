@@ -26,7 +26,11 @@ public sealed class RateLimitingOptions
 
     public RateLimit ForumWrite { get; set; } = new() { PermitLimit = 10 };
 
-    public RateLimit CollectionQuery { get; set; } = new() { PermitLimit = 60 };
+    /// <summary>
+    /// A burst of 60, then 30 more every ten seconds: sized for search-as-you-type, where each
+    /// debounced keystroke is a query.
+    /// </summary>
+    public TokenBucketLimit CollectionQuery { get; set; } = new() { PermitLimit = 60, TokensPerWindow = 30, Window = TimeSpan.FromSeconds(10) };
 
     /// <summary>A burst of 20, then 10 more each minute.</summary>
     public TokenBucketLimit Ai { get; set; } = new() { PermitLimit = 20, TokensPerWindow = 10 };
@@ -48,7 +52,8 @@ public sealed class RateLimitingOptions
     internal bool IsValid() =>
         new[] { Global, Auth, SeatAuth, PublicRead, Import, ForumWrite, CollectionQuery, Ai }
             .All(l => l.PermitLimit > 0 && l.Window > TimeSpan.Zero)
-        && Ai.TokensPerWindow > 0;
+        && Ai.TokensPerWindow > 0
+        && CollectionQuery.TokensPerWindow > 0;
 }
 
 /// <summary><see cref="PermitLimit"/> requests per <see cref="Window"/>.</summary>

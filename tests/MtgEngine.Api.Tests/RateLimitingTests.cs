@@ -238,6 +238,39 @@ public sealed class RateLimitingTests
         Assert.Equal(HttpStatusCode.BadRequest, (await http.SendAsync(Send(HttpMethod.Post, "/api/decks/import", nissa, new { }))).StatusCode);
     }
 
+    // A request each per-user policy counts and the action then refuses without touching the
+    // model or the store, keyed by the policy it should land in.
+    private static HttpRequestMessage PerUserRequest(string policy, string token) => policy switch
+    {
+        "ai" => Send(HttpMethod.Post, "/api/vision/identify-card", token, new { }),
+        "forum-write" => Send(HttpMethod.Delete, $"/api/forum/{Guid.Empty}/comments/{Guid.Empty}", token),
+        "collection-query" => Send(HttpMethod.Post, $"/api/collections/{Guid.Empty}/query", token, new { }),
+        "candidate-browse:relevance" => Browse(token, "relevance", 0),
+        "candidate-browse:synergy" => Browse(token, "synergy", 0),
+        _ => throw new ArgumentOutOfRangeException(nameof(policy)),
+    };
+
+    // Every test request comes from the same address, so only a second signed-in user can tell
+    // a per-user partition from a per-IP one.
+    [Theory]
+    [InlineData("Ai", "ai")]
+    [InlineData("ForumWrite", "forum-write")]
+    [InlineData("CollectionQuery", "collection-query")]
+    [InlineData("CollectionQuery", "candidate-browse:relevance")]
+    [InlineData("Ai", "candidate-browse:synergy")]
+    public async Task One_user_past_a_per_user_limit_leaves_another_user_untouched(string section, string policy)
+    {
+        using var api = Limited(section, 1, ("RateLimiting:" + section + ":TokensPerWindow", "1"));
+        using var http = api.Client();
+        var jace = await SignInAsync(api, http, "Jace");
+        var nissa = await SignInAsync(api, http, "Nissa");
+
+        await http.SendAsync(PerUserRequest(policy, jace));
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await http.SendAsync(PerUserRequest(policy, jace))).StatusCode);
+
+        Assert.NotEqual(HttpStatusCode.TooManyRequests, (await http.SendAsync(PerUserRequest(policy, nissa))).StatusCode);
+    }
+
     [Fact]
     public async Task Forum_write_rejects_the_write_after_the_limit()
     {
@@ -279,10 +312,14 @@ public sealed class RateLimitingTests
         await AssertTooManyRequestsAsync(await http.SendAsync(ApiFactory.Get("/api/rules/meta")));
     }
 
-    [Fact]
-    public void A_limit_of_zero_stops_startup()
+    [Theory]
+    [InlineData("RateLimiting:Import:PermitLimit", "0")]
+    [InlineData("RateLimiting:Auth:Window", "00:00:00")]
+    [InlineData("RateLimiting:Ai:TokensPerWindow", "0")]
+    [InlineData("RateLimiting:CollectionQuery:TokensPerWindow", "0")]
+    public void A_limit_of_zero_stops_startup(string key, string value)
     {
-        using var api = new ApiFactory(("RateLimiting:Import:PermitLimit", "0"));
+        using var api = new ApiFactory((key, value));
         var error = Assert.ThrowsAny<Exception>(() => api.Client());
         Assert.Contains("RateLimiting", error.ToString(), StringComparison.Ordinal);
     }
