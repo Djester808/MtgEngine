@@ -13,7 +13,15 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
     /// <summary>Oracle ids one row lookup may name; the client asks in pages of this size.</summary>
     public const int MaxLookupIds = 100;
 
-    public async Task<CollectionDetailDto?> PageAsync(Guid id, string owner, CollectionPageQuery query, CancellationToken ct)
+    public async Task<CollectionDetailDto?> PageAsync(Guid id, string owner, CollectionPageQuery query, CancellationToken ct) =>
+        await SnapshotAsync(id, owner, ct) is { } collection ? Project(collection, query, ct) : null;
+
+    /// <summary>The whole-collection half of a page (#115), so a card change can answer with
+    /// the totals the page shows instead of the client refetching the page.</summary>
+    public async Task<CollectionSummaryDto> SummaryAsync(Guid id, string owner, CancellationToken ct) =>
+        await SnapshotAsync(id, owner, ct) is { } collection ? Summarize(collection) : throw new ResourceNotFoundException("Collection not found");
+
+    private async Task<CollectionDetailDto?> SnapshotAsync(Guid id, string owner, CancellationToken ct)
     {
         var revision = await db.Collections.AsNoTracking().Where(c => c.Id == id && c.UserId == owner && !c.IsDeck)
             .Select(c => (DateTime?)c.UpdatedAt).FirstOrDefaultAsync(ct);
@@ -21,12 +29,12 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
             return null;
         var key = (owner, id, revision.Value, lookup.CatalogVersion);
         if (cache?.Get(key) is { } cached)
-            return Project(cached, query, ct);
+            return cached;
         var collection = await collections.GetCollectionAsync(id, owner, ct);
         ct.ThrowIfCancellationRequested();
         if (collection is not null)
             cache?.Set(key, collection);
-        return collection is null ? null : Project(collection, query, ct);
+        return collection;
     }
 
     public async Task<CollectionCardDto[]> LookupAsync(Guid id, string owner, string[] oracleIds, CancellationToken ct)
@@ -59,10 +67,17 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         var units = query.GroupSameCard ? ordered.GroupBy(c => c.OracleId).Select(g => g.ToArray()).ToArray() : ordered.Select(c => new[] { c }).ToArray();
         var page = Math.Clamp(query.Page, 1, Math.Max(1, (int)Math.Ceiling(units.Length / (double)size)));
         var cards = units.Skip((page - 1) * size).Take(size).SelectMany(g => g).ToArray();
+        var summary = Summarize(collection);
+        return collection with { Cards = cards, PageData = new(page, size, units.Length, summary.TotalRows, summary.Valuation, summary.Insights, summary.SetOptions, matcher.Error) };
+    }
+
+    /// <summary>Totals over every row of the collection, whatever the page or filter.</summary>
+    public static CollectionSummaryDto Summarize(CollectionDetailDto collection)
+    {
         var (valuation, insights) = CollectionReadSummary.Build(collection.Cards);
         var sets = collection.Cards.Select(c => c.CardDetails?.SetCode).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase)
             .Order(StringComparer.OrdinalIgnoreCase).Select(s => new CollectionSetOption(s!.ToLowerInvariant(), s.ToUpperInvariant())).ToArray();
-        return collection with { Cards = cards, PageData = new(page, size, units.Length, collection.Cards.Length, valuation, insights, [new("__all", "All Sets"), .. sets], matcher.Error) };
+        return new(collection.Cards.Length, valuation, insights, [new("__all", "All Sets"), .. sets]);
     }
 
     private static bool Matches(CollectionCardDto row, CollectionPageQuery q, OwnedNameMatcher matcher)

@@ -37,6 +37,13 @@ public sealed record CollectionPageData(int Page, int PageSize, int Total, int T
     CollectionValuation Valuation, CollectionInsightDto[] Insights, CollectionSetOption[] SetOptions,
     string? QueryError);
 public sealed record CollectionValuation(decimal Value, int Priced, int Copies);
+/// <summary>The whole-collection half of <see cref="CollectionPageData"/>: what a card change
+/// returns so the client updates the header, value line, Insights and set filter in place (#115).</summary>
+public sealed record CollectionSummaryDto(int TotalRows, CollectionValuation Valuation,
+    CollectionInsightDto[] Insights, CollectionSetOption[] SetOptions);
+/// <summary>A card change on a collection page: the rows as they now stand, the rows that left,
+/// and the new whole-collection summary (#115).</summary>
+public sealed record CollectionCardsChangedDto(CollectionCardDto[] Rows, Guid[] RemovedIds, CollectionSummaryDto Summary);
 public sealed record CollectionSetOption(string Value, string Label);
 public sealed record CollectionInsightPoint(string Label, decimal Value);
 public sealed record CollectionInsightDto(string Title, bool Money, CollectionInsightPoint[] Points, decimal Max);

@@ -211,8 +211,11 @@ public sealed class ControllerErrorEndpointTests : IDisposable
         AssertUndo(edit, "edit", OfferedBriefly, collection);
 
         var remove = await SendAsync("DELETE", $"/api/collections/{collection}/cards/{row}");
-        Assert.Equal(HttpStatusCode.NoContent, remove.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, remove.StatusCode);
         AssertUndo(remove, "remove", OfferedBriefly, collection);
+        var removed = await remove.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal([row], removed.GetProperty("removedIds").EnumerateArray().Select(e => e.GetGuid()));
+        Assert.Equal(0, removed.GetProperty("summary").GetProperty("totalRows").GetInt32());
     }
 
     [Fact]

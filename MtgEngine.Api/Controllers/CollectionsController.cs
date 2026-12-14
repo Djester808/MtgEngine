@@ -174,17 +174,13 @@ public sealed class CollectionsController : ControllerBase
     }
 
     /// <summary>
-    /// Remove a card from a collection by its ID.
+    /// Remove a card from a collection by its ID. Answers with the removed id and the new
+    /// collection summary, so the page updates without refetching (#115).
     /// </summary>
     [HttpDelete("{collectionId:guid}/cards/{cardId:guid}")]
-    public async Task<ActionResult> RemoveCardFromCollection(Guid collectionId, Guid cardId, CancellationToken ct)
-    {
-        var success = OfferUndo(await _changes.RemoveAsync(collectionId, cardId, UserId, ct));
-        if (!success)
-            return NotFound();
-
-        return NoContent();
-    }
+    public async Task<ActionResult<CollectionCardsChangedDto>> RemoveCardFromCollection(Guid collectionId, Guid cardId,
+        [FromServices] CollectionCardChanges cards, CancellationToken ct) =>
+        Ok(OfferUndo(await cards.RemoveAsync(collectionId, cardId, UserId, ct)));
 
     /// <summary>
     /// Move copies of a card into another collection. Omit the quantities to move the
