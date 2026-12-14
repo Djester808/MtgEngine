@@ -11,7 +11,7 @@ namespace MtgEngine.Api.Controllers;
 public sealed class ExploreController(ExploreService service) : ControllerBase
 {
     [HttpGet("search")]
-    public Task<ExploreEntry[]> Search([FromQuery] string q = "", [FromQuery] string kind = "commander") => service.Search(q, kind);
+    public Task<ExploreEntry[]> Search([FromQuery] string q = "", [FromQuery] string kind = "commander", CancellationToken ct = default) => service.Search(q, kind, ct);
 
     [HttpGet("directory")]
     public Task<ExploreDirectory> SearchDirectory([FromServices] ExploreDirectoryService directory, [FromQuery] string q = "", [FromQuery] string? identity = null, [FromQuery] string mode = "within", [FromQuery] string window = "all", [FromQuery] string sort = "decks", [FromQuery] string dir = "desc", [FromQuery] int page = 1, [FromQuery] int pageSize = 40, CancellationToken ct = default) => directory.Search(new(q, identity, mode, window, sort, dir, page, pageSize), ct);

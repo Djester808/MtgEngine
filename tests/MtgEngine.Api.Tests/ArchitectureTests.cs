@@ -155,88 +155,85 @@ public class ArchitectureTests
 
     // ---- Cancellation: a service that cannot take a token cannot forward one ----
 
-    // The service methods that predate the rule. Each is a request the caller cannot cancel
-    // past this point: thread a token through and delete its line. A new method may not join.
-    private static readonly string[] TokenlessServiceMethods =
-    [
-        "IAiCacheService.GetOrCreateAsync",
-        "ICardLookup.GetByNameAsync",
-        "ICardLookup.GetByOracleIdAsync",
-        "ICardLookup.GetByScryfallIdAsync",
-        "ICardLookup.GetLocalByNameAsync",
-        "ICardLookup.GetLocalByOracleIdAsync",
-        "ICardLookup.GetLocalByScryfallIdAsync",
-        "ICardLookup.GetPrintingsAsync",
-        "ICardLookup.GetRulingsAsync",
-        "ICollectionReader.GetCollectionAsync",
-        "ICollectionService.AddCardToCollectionAsync",
-        "ICollectionService.CreateCollectionAsync",
-        "ICollectionService.CreateDeckAsync",
-        "ICollectionService.DeleteCollectionAsync",
-        "ICollectionService.DeleteDeckAsync",
-        "ICollectionService.GetDeckAsync",
-        "ICollectionService.GetUserCollectionsAsync",
-        "ICollectionService.GetUserDecksAsync",
-        "ICollectionService.RemoveCardByOracleAsync",
-        "ICollectionService.RemoveCardFromCollectionAsync",
-        "ICollectionService.UpdateCollectionAsync",
-        "ICollectionService.UpdateCollectionCardAsync",
-        "ICollectionService.UpdateDeckAsync",
-        "ICommanderAnalysis.AnalyseAsync",
-        "ICommanderStatsService.GetCommanderCardsAsync",
-        "ICommanderStatsService.GetCommanderDecksAsync",
-        "ICommanderStatsService.GetCommanderHistoryAsync",
-        "ICommanderStatsService.GetCommanderProfileAsync",
-        "ICommanderStatsService.GetSimilarCommandersAsync",
-        "ICommanderStatsService.GetTopCommandersAsync",
-        "IForumService.AddCommentAsync",
-        "IForumService.DeleteCommentAsync",
-        "IForumService.DeletePostAsync",
-        "IForumService.PublishDeckAsync",
-        "IForumService.UpdateCommentAsync",
-        "IScryfallService.GetCandidatePoolAsync",
-        "IScryfallService.GetLegalCardsByRoleAsync",
-        "IScryfallService.GetRecentCardNamesAsync",
-        "IScryfallService.GetRecentSetCodesAsync",
-        "IScryfallService.GetRecentSetsAsync",
-        "IScryfallService.GetSetsAsync",
-        "IScryfallService.SearchAsync",
-        "IScryfallService.SearchCommandersAsync",
-    ];
+    // A method without a token is a request the caller cannot cancel past that point.
+    [Fact]
+    public void Async_service_methods_take_a_CancellationToken() =>
+        Assert.Empty(MissingCancellationToken(Api, "MtgEngine.Api.Services"));
+
+    // An action without a token cannot pass the client's disconnect on to the service.
+    [Fact]
+    public void Async_controller_actions_take_a_CancellationToken() =>
+        Assert.Empty(ActionsWithoutToken(Api, "MtgEngine.Api.Controllers"));
 
     [Fact]
-    public void Async_service_methods_take_a_CancellationToken()
+    public void The_action_rule_names_each_async_action_without_a_token()
     {
-        var missing = MissingCancellationToken(Api, "MtgEngine.Api.Services");
-
-        var added = missing.Except(TokenlessServiceMethods).ToArray();
-        var fixedSince = TokenlessServiceMethods.Except(missing).ToArray();
-        Assert.True(added.Length == 0 && fixedSince.Length == 0,
-            "Async service methods without a CancellationToken; add one:\n  " + string.Join("\n  ", added)
-            + "\nNow take a token; delete them from TokenlessServiceMethods:\n  " + string.Join("\n  ", fixedSince));
+        Assert.Equal(
+            ["MixedActions.Drops", "MixedActions.DropsValue", "MixedActions.InheritedAsync"],
+            ActionsWithoutToken(typeof(ArchitectureTests).Assembly, "MtgEngine.Api.Tests.ArchitectureFixtures.Actions"));
     }
+
+    /// <summary>
+    /// The async actions of the concrete controllers in <paramref name="ns"/> that take no
+    /// <see cref="CancellationToken"/>, as <c>Controller.Action</c>, sorted. Inherited actions
+    /// count against the controller that serves them; <c>[NonAction]</c> and static methods are not actions.
+    /// </summary>
+    private static string[] ActionsWithoutToken(Assembly assembly, string ns) =>
+        [.. assembly.GetTypes()
+            .Where(t => t.Namespace == ns && !t.IsAbstract && t.IsSubclassOf(typeof(Microsoft.AspNetCore.Mvc.ControllerBase)))
+            .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                .Where(m => m.DeclaringType!.IsSubclassOf(typeof(Microsoft.AspNetCore.Mvc.ControllerBase))
+                    && !m.IsDefined(typeof(Microsoft.AspNetCore.Mvc.NonActionAttribute))
+                    && IsAsync(m.ReturnType)
+                    && !m.GetParameters().Any(p => p.ParameterType == typeof(CancellationToken)))
+                .Select(m => $"{t.Name}.{m.Name}"))
+            .Distinct()
+            .Order(StringComparer.Ordinal)];
 
     [Fact]
     public void The_token_rule_names_each_async_method_without_a_token()
     {
         Assert.Equal(
-            ["IDropsTokens.CountAsync", "IDropsTokens.SaveAsync", "IDropsTokens.StreamAsync"],
+            ["ConcreteService.IdentifyAsync", "ConcreteService.WarmAsync", "IDropsTokens.CountAsync",
+                "IDropsTokens.SaveAsync", "IDropsTokens.StreamAsync", "INestedDropsTokens.LoadAsync"],
             MissingCancellationToken(typeof(ArchitectureTests).Assembly, "MtgEngine.Api.Tests.ArchitectureFixtures.Tokens"));
     }
 
     /// <summary>
-    /// The asynchronous methods of the interfaces in <paramref name="ns"/> that take no
-    /// <see cref="CancellationToken"/>, as <c>Interface.Method</c>, sorted.
+    /// The public asynchronous methods in <paramref name="ns"/> and the namespaces under it
+    /// that take no <see cref="CancellationToken"/>, as <c>Type.Method</c>, sorted.
     /// </summary>
+    /// <remarks>
+    /// Interfaces and classes both count, so a service registered without an interface
+    /// cannot slip past. A class method that implements an interface method is skipped:
+    /// the interface already answers for it, and a framework interface (such as
+    /// <see cref="IAsyncDisposable"/>) is not ours to change.
+    /// </remarks>
     private static string[] MissingCancellationToken(Assembly assembly, string ns) =>
         [.. assembly.GetTypes()
-            .Where(t => t.IsInterface && t.Namespace == ns)
-            .SelectMany(t => t.GetMethods().Select(m => (Type: t, Method: m)))
+            .Where(t => (t.IsInterface || (t.IsClass && !t.IsSubclassOf(typeof(Delegate))))
+                && (t.Namespace == ns || t.Namespace?.StartsWith(ns + ".", StringComparison.Ordinal) == true)
+                && !t.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute)))
+            .SelectMany(t => PublicMethods(t).Select(m => (Type: t, Method: m)))
             .Where(x => IsAsync(x.Method.ReturnType)
                 && !x.Method.GetParameters().Any(p => p.ParameterType == typeof(CancellationToken)))
             .Select(x => $"{x.Type.Name}.{x.Method.Name}")
             .Distinct()
             .Order(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// The public methods a type declares itself, less those that implement an interface.
+    /// </summary>
+    private static IEnumerable<MethodInfo> PublicMethods(Type type)
+    {
+        var declared = type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly);
+        if (type.IsInterface)
+            return declared;
+        var implemented = type.GetInterfaces()
+            .SelectMany(i => type.GetInterfaceMap(i).TargetMethods)
+            .ToHashSet();
+        return declared.Where(m => !implemented.Contains(m));
+    }
 
     private static bool IsAsync(Type type) =>
         type == typeof(Task) || type == typeof(ValueTask)

@@ -171,7 +171,7 @@ public sealed class DeckImportService
 
         ct.ThrowIfCancellationRequested();
         var deck = await _collection.CreateDeckAsync(userId,
-            new CreateDeckRequest(deckName, null, format));
+            new CreateDeckRequest(deckName, null, format), ct);
 
         var unresolved = new List<string>();
         int resolved = 0;
@@ -185,7 +185,7 @@ public sealed class DeckImportService
 
             // The bulk catalogue first. Only a miss may go to the live API, and only while
             // this import and the process-wide allowance both have a lookup left.
-            var def = await _scryfall.GetLocalByNameAsync(name).WaitAsync(ct);
+            var def = await _scryfall.GetLocalByNameAsync(name, ct);
             if (def == null && liveLookupsLeft > 0 && _liveLookups.TryTake())
             {
                 liveLookupsLeft--;
@@ -214,7 +214,7 @@ public sealed class DeckImportService
         if (commanderOracleId != null || format == "commander")
         {
             await _collection.UpdateDeckAsync(deck.Id, userId,
-                new UpdateDeckRequest { Format = format ?? "commander", CommanderOracleId = commanderOracleId });
+                new UpdateDeckRequest { Format = format ?? "commander", CommanderOracleId = commanderOracleId }, ct);
         }
 
         var fullDeck = await _collection.GetDeckAsync(deck.Id, userId, ct) ?? deck;

@@ -129,4 +129,64 @@ namespace MtgEngine.Api.Tests.ArchitectureFixtures.Tokens
         IAsyncEnumerable<int> StreamAsync();
         Task ForwardsAsync(CancellationToken ct);
     }
+
+    // Its tokenless methods are IDropsTokens' to answer for, so they are not named twice.
+    internal sealed class ImplementsDropsTokens : IDropsTokens, IAsyncDisposable
+    {
+        public Task SaveAsync(int id) => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => ValueTask.FromResult(0);
+        public IAsyncEnumerable<int> StreamAsync() => AsyncEnumerable.Empty<int>();
+        public Task ForwardsAsync(CancellationToken ct) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    // A delegate's Invoke is the caller's signature, not a service method.
+    internal delegate Task Emit(string line);
+
+    // A service registered without an interface, as CardVisionService was.
+    internal sealed class ConcreteService
+    {
+        public Task<int> IdentifyAsync(string image) => Task.FromResult(image.Length);
+        public static Task WarmAsync() => Task.CompletedTask;
+        public Task<int> ForwardsAsync(string image, CancellationToken ct) => Task.FromResult(image.Length);
+        public int Count() => 0;
+        private Task HiddenAsync() => Task.CompletedTask;
+        internal Task InternalAsync() => HiddenAsync();
+    }
+}
+
+namespace MtgEngine.Api.Tests.ArchitectureFixtures.Tokens.Nested
+{
+    internal interface INestedDropsTokens
+    {
+        Task LoadAsync();
+    }
+}
+
+// Internal, so MVC never discovers these as real endpoints.
+namespace MtgEngine.Api.Tests.ArchitectureFixtures.Actions
+{
+    using Microsoft.AspNetCore.Mvc;
+
+    internal abstract class BaseActions : ControllerBase
+    {
+        public Task<IActionResult> InheritedAsync() => Task.FromResult<IActionResult>(Ok());
+    }
+
+    internal sealed class MixedActions : BaseActions
+    {
+        public async Task<IActionResult> Drops(int id) { await Task.Yield(); return Ok(id); }
+        public ValueTask<int> DropsValue() => ValueTask.FromResult(0);
+        public Task<IActionResult> Takes(int id, CancellationToken ct) => Task.FromResult<IActionResult>(Ok(id));
+        public IActionResult Sync() => Ok();
+        [NonAction]
+        public Task NotAnAction() => Task.CompletedTask;
+        public static Task StaticHelper() => Task.CompletedTask;
+    }
+
+    // Not a controller: the rule is about actions, not every class in the namespace.
+    internal sealed class Helper
+    {
+        public Task RunAsync() => Task.CompletedTask;
+    }
 }

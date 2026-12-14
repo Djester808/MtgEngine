@@ -86,7 +86,7 @@ public sealed class RefinePreviewTests
         public string? Secondary { get; init; }
         public int Removes { get; private set; }
 
-        public override Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId) =>
+        public override Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
             Task.FromResult<DeckDetailDto?>(new DeckDetailDto
             {
                 Id = deckId,
@@ -108,7 +108,7 @@ public sealed class RefinePreviewTests
             });
 
         public override Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(
-            Guid collectionId, string userId, AddCardToCollectionRequest request)
+            Guid collectionId, string userId, AddCardToCollectionRequest request, CancellationToken ct = default)
         {
             Adds++;
             return Task.FromResult((new CollectionCardDto { OracleId = request.OracleId }, true));
@@ -117,12 +117,12 @@ public sealed class RefinePreviewTests
         public override async Task<bool> ReplaceCardCopiesAsync(Guid deckId, string userId, string outOracleId,
             AddCardToCollectionRequest incoming, CancellationToken ct = default)
         {
-            await AddCardToCollectionAsync(deckId, userId, incoming);
-            return await RemoveCardByOracleAsync(deckId, outOracleId, userId, "main");
+            await AddCardToCollectionAsync(deckId, userId, incoming, ct);
+            return await RemoveCardByOracleAsync(deckId, outOracleId, userId, "main", ct);
         }
 
         public override Task<bool> RemoveCardByOracleAsync(
-            Guid collectionId, string oracleId, string userId, string? board = null)
+            Guid collectionId, string oracleId, string userId, string? board = null, CancellationToken ct = default)
         {
             Removes++;
             return Task.FromResult(true);
@@ -137,7 +137,7 @@ public sealed class RefinePreviewTests
 
     private sealed class NoAnalysis : ICommanderAnalysis
     {
-        public Task<CommanderRequirements> AnalyseAsync(CardDefinition commander) =>
+        public Task<CommanderRequirements> AnalyseAsync(CardDefinition commander, CancellationToken ct) =>
             Task.FromResult(CommanderRequirements.None);
     }
 

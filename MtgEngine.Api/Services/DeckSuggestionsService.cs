@@ -162,7 +162,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         // Deck contents and tags are sorted so that merely reordering cards -- which does
         // not change the request semantically -- still hits the cache. The set codes are
         // part of the key because "latest" means something different once a set ships.
-        var recentForKey = await _scryfall.GetRecentSetsAsync(maxSets: LatestSetCount);
+        var recentForKey = await _scryfall.GetRecentSetsAsync(maxSets: LatestSetCount, ct: ct);
 
         // CommanderName is fully determined by CommanderOracleId, so it is redundant in the
         // key — and including client text in the key is what let one caller poison every
@@ -178,7 +178,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             .Concat(recentForKey.Select(s => s.Code).OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
 
         return await _cache.GetOrCreateAsync(
-            "suggestions", CacheVersionFor(_models), keyParts, () => BuildAsync(request, emit, ct));
+            "suggestions", CacheVersionFor(_models), keyParts, () => BuildAsync(request, emit, ct), ct: ct);
     }
 
     /// <summary>Reports one coarse progress stage. Never throws — a dead client must not fail the build.</summary>
@@ -207,7 +207,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             CommanderText = cmdDef.OracleText ?? string.Empty,
         };
 
-        var recentSets = await _scryfall.GetRecentSetsAsync(maxSets: LatestSetCount);
+        var recentSets = await _scryfall.GetRecentSetsAsync(maxSets: LatestSetCount, ct: ct);
         var recentCodes = new HashSet<string>(
             recentSets.Select(s => s.Code), StringComparer.OrdinalIgnoreCase);
 

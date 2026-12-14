@@ -69,9 +69,9 @@ public sealed class CollectionsController : ControllerBase
     /// Get all collections for the current user.
     /// </summary>
     [HttpGet]
-    public async Task<ActionResult<CollectionDto[]>> GetCollections()
+    public async Task<ActionResult<CollectionDto[]>> GetCollections(CancellationToken ct)
     {
-        var collections = await _collectionService.GetUserCollectionsAsync(UserId);
+        var collections = await _collectionService.GetUserCollectionsAsync(UserId, ct);
         return Ok(collections);
     }
 
@@ -91,9 +91,9 @@ public sealed class CollectionsController : ControllerBase
     /// Get a specific collection with all its cards.
     /// </summary>
     [HttpGet("{collectionId:guid}")]
-    public async Task<ActionResult<CollectionDetailDto>> GetCollection(Guid collectionId)
+    public async Task<ActionResult<CollectionDetailDto>> GetCollection(Guid collectionId, CancellationToken ct)
     {
-        var collection = await _collectionService.GetCollectionAsync(collectionId, UserId);
+        var collection = await _collectionService.GetCollectionAsync(collectionId, UserId, ct);
         if (collection == null)
             return NotFound();
 
@@ -105,9 +105,9 @@ public sealed class CollectionsController : ControllerBase
     /// </summary>
     [HttpPost]
     public async Task<ActionResult<CollectionDetailDto>> CreateCollection(
-        [FromBody] CreateCollectionRequest request)
+        [FromBody] CreateCollectionRequest request, CancellationToken ct)
     {
-        var collection = await _collectionService.CreateCollectionAsync(UserId, request);
+        var collection = await _collectionService.CreateCollectionAsync(UserId, request, ct);
         return CreatedAtAction(nameof(GetCollection), new { collectionId = collection.Id }, collection);
     }
 
@@ -117,9 +117,9 @@ public sealed class CollectionsController : ControllerBase
     [HttpPut("{collectionId:guid}")]
     public async Task<ActionResult<CollectionDetailDto>> UpdateCollection(
         Guid collectionId,
-        [FromBody] UpdateCollectionRequest request)
+        [FromBody] UpdateCollectionRequest request, CancellationToken ct)
     {
-        var collection = await _collectionService.UpdateCollectionAsync(collectionId, UserId, request);
+        var collection = await _collectionService.UpdateCollectionAsync(collectionId, UserId, request, ct);
         return Ok(collection);
     }
 
