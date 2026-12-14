@@ -26,13 +26,13 @@ public sealed class DeletedCollectionPurge(MtgEngineDbContext db, TimeProvider c
     public async Task<int> PurgeAsync(CancellationToken ct)
     {
         var cutoff = clock.GetUtcNow().UtcDateTime.AddDays(-options.Value.RetentionDays);
+        // A null DeletedAt (a live collection) never compares <= cutoff.
+        var expired = db.Collections.IgnoreQueryFilters().Where(c => c.DeletedAt <= cutoff);
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-        var expired = db.Collections.IgnoreQueryFilters().Where(c => c.DeletedAt != null && c.DeletedAt <= cutoff).Select(c => c.Id);
-        var posts = db.ForumPosts.IgnoreQueryFilters().Where(p => expired.Contains(p.DeckId)).Select(p => p.Id);
-        await db.ForumComments.IgnoreQueryFilters().Where(c => posts.Contains(c.ForumPostId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        await db.ForumPosts.IgnoreQueryFilters().Where(p => expired.Contains(p.DeckId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        await db.CollectionCards.IgnoreQueryFilters().Where(c => expired.Contains(c.CollectionId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        var purged = await db.Collections.IgnoreQueryFilters().Where(c => c.DeletedAt != null && c.DeletedAt <= cutoff).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        // ForumPost.DeckId has no foreign key, so the post goes first by hand. Its comments and
+        // the collection's cards go by the database's cascade.
+        await db.ForumPosts.IgnoreQueryFilters().Where(p => expired.Any(c => c.Id == p.DeckId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        var purged = await expired.ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
         return purged;
     }

@@ -62,7 +62,7 @@ public sealed class CollectionSoftDeleteTests : IDisposable
     {
         var now = _clock.GetUtcNow().UtcDateTime;
         var expired = Add("expired", now.AddDays(-31), published: true);
-        var boundary = Add("boundary", now.AddDays(-30));
+        var boundary = Add("boundary", now.AddDays(-30), published: true);
         var recent = Add("recent", now.AddDays(-29), published: true);
         var live = Add("live", published: true);
 
@@ -76,6 +76,29 @@ public sealed class CollectionSoftDeleteTests : IDisposable
         Assert.Equal(["oracle-live", "oracle-recent"], (await _db.CollectionCards.IgnoreQueryFilters().Select(c => c.OracleId).ToArrayAsync()).Order());
         Assert.Equal(new[] { live.Id, recent.Id }.Order(), (await _db.ForumPosts.IgnoreQueryFilters().Select(p => p.DeckId).ToArrayAsync()).Order());
         Assert.Equal(2, await _db.ForumComments.IgnoreQueryFilters().CountAsync());
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(30, true)]
+    public void RetentionMustBeAtLeastOneDay(int days, bool valid) =>
+        Assert.Equal(valid, new DeletedCollectionOptions { RetentionDays = days }.IsValid());
+
+    [Fact]
+    public async Task UndoIsRefusedWhenTheCollectionWasAlreadyBroughtBackAndTouchesNoOtherHiddenCollection()
+    {
+        var binder = Add("binder");
+        var other = Add("other", _clock.GetUtcNow().UtcDateTime.AddDays(-1));
+        var change = await _undo.RunWholeCollectionAsync(Owner, binder.Id, null, () => _collections.DeleteCollectionAsync(binder.Id, Owner), default);
+        await _db.Collections.IgnoreQueryFilters().Where(c => c.Id == binder.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.DeletedAt, (DateTime?)null));
+
+        var refused = await Assert.ThrowsAsync<InvalidResourceStateException>(() => _undo.TryUndoAsync(change.Token, Owner, default));
+
+        Assert.Equal("This collection can no longer be restored.", refused.Message);
+        _db.ChangeTracker.Clear();
+        Assert.NotNull((await _db.Collections.IgnoreQueryFilters().SingleAsync(c => c.Id == other.Id)).DeletedAt);
     }
 
     [Fact]
