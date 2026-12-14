@@ -771,7 +771,7 @@ the vision image are gone; the annotations above replace them.
 
 **Body size.** `Kestrel:Limits:MaxRequestBodySize` (appsettings, 2,097,152 bytes; override with
 `Kestrel__Limits__MaxRequestBodySize`) caps every request body. `[RequestSizeLimit]` sets
-its own limit on two actions: the avatar upload, lower (576 KB), and
+its own limit on three actions: the avatar upload (576 KB) and CSP reports (16 KB, #31), lower, and
 `POST /api/vision/identify-card`, higher (`IdentifyCardRequest.MaxBodyBytes`, 7,016,384 bytes). Past a limit the answer is a 413
 ProblemDetails with the fixed detail "The request body is too large." (`AiExceptionHandler`).
 Tests: `RequestBoundsTests`, `RequestBoundsEndpointTests`, `RequestBodyLimitTests` (real
