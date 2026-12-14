@@ -233,7 +233,8 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     [Fact]
     public async Task A_file_over_2_MB_is_refused_before_it_is_read()
     {
-        var error = await Assert.ThrowsAsync<InvalidRequestException>(
+        // 413, as Kestrel answers a body past the endpoint's limit: one status for "too large".
+        var error = await Assert.ThrowsAsync<RequestTooLargeException>(
             () => _importer.PreviewAsync(_collection, Owner, new MemoryStream(), CollectionImportLimits.MaxFileBytes + 1, null, default));
 
         Assert.Equal("The file is larger than 2 MB. Split it and import each part.", error.Message);
@@ -310,6 +311,26 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
         Assert.Equal(new CollectionImportResultDto(1, 0, 0, 2), result);
         var rows = await RowsAsync();
         Assert.Equal([("main", 2), ("sideboard", 4)], rows.Select(r => (r.Board, r.Quantity)).OrderBy(r => r.Board));
+    }
+
+    // CARD_COLLECTION_FEATURE.md: an unpinned row for the same card is not adopted; the import
+    // creates a pinned row beside it. Adopting it would silently re-pin cards the user owns.
+    [Fact]
+    public async Task An_unpinned_row_of_the_same_card_is_left_alone_and_a_pinned_row_is_made_beside_it()
+    {
+        var unpinned = new CollectionCard(_collection, ImportCatalog.Oracle(5), quantity: 7) { Notes = "binder page 3" };
+        _db.CollectionCards.Add(unpinned);
+        await _db.SaveChangesAsync();
+
+        var result = await CommitAsync(new CollectionImportLine(ImportCatalog.Bolt, "en", "nonfoil", 2));
+
+        Assert.Equal(new CollectionImportResultDto(1, 0, 0, 2), result);
+        var rows = await RowsAsync();
+        Assert.Equal(2, rows.Length);
+        var kept = Assert.Single(rows, r => r.Id == unpinned.Id);
+        Assert.Equal((null, 7, 0, "binder page 3"), (kept.ScryfallId, kept.Quantity, kept.QuantityFoil, kept.Notes));
+        var pinned = Assert.Single(rows, r => r.Id != unpinned.Id);
+        Assert.Equal((ImportCatalog.Bolt, 2, ImportCatalog.Oracle(5)), (pinned.ScryfallId, pinned.Quantity, pinned.OracleId));
     }
 
     [Fact]

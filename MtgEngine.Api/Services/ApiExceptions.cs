@@ -55,6 +55,14 @@ public sealed class InvalidResourceStateException(string message) : Exception(me
 public sealed class InvalidRequestException(string message) : Exception(message);
 
 /// <summary>
+/// An upload is larger than the service accepts, though the request body fitted the endpoint's
+/// limit. Maps to 413, the status Kestrel's own body limit gives, so the caller sees one answer
+/// for "too large" wherever the check ran.
+/// </summary>
+/// <remarks>Same message rule as <see cref="InvalidRequestException"/>: written for the caller.</remarks>
+public sealed class RequestTooLargeException(string message) : Exception(message);
+
+/// <summary>
 /// One life-counter seat's sign-in cannot be used — expired, revoked, already spent, or not a
 /// seat token at all. Maps to 400 with the zero-based <see cref="Seat"/> as a ProblemDetails
 /// extension, so the client can send that one player back through the sign-in.

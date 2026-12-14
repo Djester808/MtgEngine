@@ -72,11 +72,14 @@ public sealed class CollectionImportFormatTests
         Assert.Equal(new CollectionImportCells("Lightning Bolt", "CLB", "Commander Legends", "187", "ae5f9fb1-5a55-4db3-98a1-2628e3598c18", "etched", 4, "zht", "MP"), cells);
     }
 
+    // Each condition theory below lists every spelling the cited source (MtgCsvHelper's
+    // appsettings.json) gives for that export, and the grade each one lands on.
     [Theory]
     [InlineData("mint", "NM")]
     [InlineData("near_mint", "NM")]
     [InlineData("excellent", "LP")]
     [InlineData("good", "MP")]
+    [InlineData("light_played", "MP")]
     [InlineData("played", "HP")]
     [InlineData("poor", "DMG")]
     [InlineData("Near Mint", null)]
@@ -96,16 +99,40 @@ public sealed class CollectionImportFormatTests
     [Theory]
     [InlineData("Mint", "NM")]
     [InlineData("Near Mint", "NM")]
-    [InlineData("Lightly Played", "LP")]
+    [InlineData("Good (Lightly Played)", "LP")]
+    [InlineData("good (lightly played)", "LP")]
     [InlineData("Played", "MP")]
+    [InlineData("Heavily Played", "HP")]
+    [InlineData("Damaged", "DMG")]
+    [InlineData("Lightly Played", "LP")]
+    [InlineData("Excellent", null)]
+    public void Moxfield_conditions_are_its_own_words(string condition, string? expected)
+    {
+        Assert.Equal(expected, Cells(Moxfield, $"1,0,Bolt,clb,{condition},English,foil,,,187,,,").Condition);
+    }
+
+    [Theory]
+    [InlineData("NM", "NM")]
+    [InlineData("LP", "LP")]
+    [InlineData("MP", "MP")]
+    [InlineData("HP", "HP")]
+    [InlineData("D", "DMG")]
+    [InlineData("DMG", "DMG")]
+    public void Archidekt_conditions_are_letters(string condition, string expected)
+    {
+        Assert.Equal(expected, Cells(Archidekt, $"1,Sol Ring,Normal,{condition},,EN,,,,cmr,,,472").Condition);
+    }
+
+    [Theory]
+    [InlineData("Mint", "NM")]
+    [InlineData("Near Mint", "NM")]
+    [InlineData("Lightly Played", "LP")]
     [InlineData("Moderately Played", "MP")]
     [InlineData("Heavily Played", "HP")]
     [InlineData("Damaged", "DMG")]
-    [InlineData("D", "DMG")]
-    [InlineData("Excellent", null)]
-    public void Moxfield_and_tcgplayer_conditions_are_words_or_letters(string condition, string? expected)
+    public void Tcgplayer_conditions_are_words(string condition, string expected)
     {
-        Assert.Equal(expected, Cells(Moxfield, $"1,0,Bolt,clb,{condition},English,foil,,,187,,,").Condition);
+        Assert.Equal(expected, Cells(Tcgplayer, $"1,Sol Ring,Sol Ring,Commander Legends,472,,Normal,{condition},English,Uncommon,1,2").Condition);
     }
 
     [Fact]

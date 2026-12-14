@@ -483,7 +483,7 @@ it is refused with 409 if any of them changed after the import.
 
 | Bound | Value | Past it |
 |---|---|---|
-| File size | 2 MB (`CollectionImportLimits.MaxFileBytes`), the same as the global body cap (#67), so the import has no `[RequestSizeLimit]` of its own | 400, or 413 from Kestrel above the body cap |
+| File size | 2 MB (`CollectionImportLimits.MaxFileBytes`, 2,097,152 bytes) of file. The preview's own `[RequestSizeLimit]` is 2 MB plus 16 KB for the multipart envelope (`MaxPreviewBodyBytes`), so a file of exactly 2 MB is read; the global 2 MB body cap (#67) alone refused one a few hundred bytes under it | 413 `Request too large` either way: `The file is larger than 2 MB. Split it and import each part.` from the service, or `The request body is too large.` from Kestrel past the body limit (`[ReadFormFirst]` stops the form reader from turning that into a 400) |
 | Card rows in a file | 5,000 | 400 `A file can have at most 5,000 card rows. Split it and import each part.` |
 | Lines in a commit | 1–5,000 (`[MaxLength]`), each `quantity` 1–9,999, `finish` nonfoil/foil/etched, `condition` NM/LP/MP/HP/DMG or null | 400 ValidationProblemDetails |
 | Copies of one finish of one printing | 9,999 | 400 |
@@ -495,7 +495,10 @@ code (or set name) and collector number. The catalogue holds English printings, 
 language falls through to the name, set and number and keeps its own `language`. TCGplayer's
 `Simple Name` is preferred over `Name`, which can carry a variant tag such as `(Borderless)`, and its
 `LIST` set code is Scryfall's `plst`. ManaBox grades condition on the European scale (excellent →
-LP, good and light_played → MP, played → HP, poor → DMG). Columns are found by header name,
+LP, good and light_played → MP, played → HP, poor → DMG). Moxfield writes `Good (Lightly Played)` for
+LP and `Played` for MP. A name that is the front face of a multi-face card ("Fire" for "Fire // Ice")
+finds that card through an index built with the catalogue, so a miss costs one lookup, not a scan of
+every name. Columns are found by header name,
 case-insensitively, never by position. Cell text never reaches a log line or a cache key; the log
 gets counts only. The reader (`CsvFile`) handles quoted fields with commas, doubled quotes and line
 breaks, CRLF, LF and CR line ends, blank lines and a byte order mark.

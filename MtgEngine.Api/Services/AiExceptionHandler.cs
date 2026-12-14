@@ -74,6 +74,9 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
             BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge } =>
                 (StatusCodes.Status413PayloadTooLarge, "Request too large", "The request body is too large."),
 
+            RequestTooLargeException e =>
+                (StatusCodes.Status413PayloadTooLarge, "Request too large", e.Message),
+
             // Misconfiguration (e.g. missing API key) -- the service genuinely is
             // unavailable. The exception message holds setup instructions and config
             // paths, so a fixed detail goes to the client and the message to the log.

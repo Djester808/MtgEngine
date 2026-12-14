@@ -110,6 +110,8 @@ public sealed class CollectionImportFormat
         ["near mint"] = "NM",
         ["lp"] = "LP",
         ["lightly played"] = "LP",
+        // Moxfield's own word for LP (MtgCsvHelper's MOXFIELD map). Its "Played" is MP below.
+        ["good (lightly played)"] = "LP",
         ["mp"] = "MP",
         ["moderately played"] = "MP",
         ["played"] = "MP",

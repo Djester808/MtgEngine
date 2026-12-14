@@ -8,8 +8,15 @@ public static class CollectionImportLimits
     /// <summary>Card rows in one file, and lines in one commit.</summary>
     public const int MaxRows = 5000;
 
-    /// <summary>The largest file a preview reads, the same as the request body cap (#67).</summary>
+    /// <summary>The largest file a preview reads: 2 MB, the figure the import sheet tells the user.</summary>
     public const long MaxFileBytes = 2 * 1024 * 1024;
+
+    /// <summary>
+    /// The preview's request body limit: <see cref="MaxFileBytes"/> plus room for the multipart
+    /// envelope (boundaries, part headers, the file name). With the global 2 MB body cap (#67)
+    /// alone, a file a few hundred bytes under 2 MB was refused.
+    /// </summary>
+    public const long MaxPreviewBodyBytes = MaxFileBytes + 16 * 1024;
 
     /// <summary>Printings offered for a row the file does not pin to one.</summary>
     public const int MaxCandidates = 12;

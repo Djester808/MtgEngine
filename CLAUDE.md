@@ -158,6 +158,8 @@ Trust the code for those specifics; fix the doc when you touch the area.
   handler instead.
   - `ResourceNotFoundException` → 404
   - `InvalidResourceStateException` → 409
+  - `InvalidRequestException` → 400 · `RequestTooLargeException` → 413 (the
+    same 413 Kestrel gives past a `[RequestSizeLimit]`)
   - `AiUpstreamException` → 502 · `TaskCanceledException`/`TimeoutException` → 504
   - `ConfigurationException` → 503
   - anything else → framework 500 (a bug — add a mapping or fix the throw site)

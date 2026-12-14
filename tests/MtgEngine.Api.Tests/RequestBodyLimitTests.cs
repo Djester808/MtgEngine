@@ -147,4 +147,47 @@ public sealed class RequestBodyLimitTests : IDisposable
         SecurityHeadersTests.AssertBaseHeaders(pastLimit);
         Assert.Equal("default-src 'none'; frame-ancestors 'none'", SecurityHeadersTests.Single(pastLimit, "Content-Security-Policy"));
     }
+
+    /// <summary>A multipart upload of one CSV file of <paramref name="bytes"/> bytes: a header row, then blank lines.</summary>
+    private async Task<HttpResponseMessage> PreviewImportAsync(string token, Guid collection, int bytes, int extraPart = 0)
+    {
+        var file = Padded("Count,Name\n", bytes);
+        for (var i = "Count,Name\n".Length; i < file.Length; i++)
+            file[i] = (byte)'\n';
+        using var form = new MultipartFormDataContent { { new ByteArrayContent(file), "file", "collection.csv" } };
+        if (extraPart > 0)
+            form.Add(new StringContent(new string('x', extraPart)), "padding");
+        var content = new ByteArrayContent(await form.ReadAsByteArrayAsync());
+        content.Headers.ContentType = form.Headers.ContentType;
+        var request = new HttpRequestMessage(HttpMethod.Post, $"/api/collections/{collection}/import/preview") { Content = content };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.ExpectContinue = true;
+        return await _http.SendAsync(request);
+    }
+
+    // The import sheet says "up to 2 MB" of file. The multipart envelope adds a few hundred bytes,
+    // so the preview has its own limit (CollectionImportLimits.MaxPreviewBodyBytes, 2,113,536) and
+    // a file of exactly 2,097,152 bytes is read. Past 2 MB of file, and past the body limit, the
+    // answer is the same 413 every other endpoint gives, not the form reader's 400.
+    [Fact]
+    public async Task An_import_preview_reads_a_2_MB_file_and_anything_larger_is_a_413()
+    {
+        var token = await TokenAsync();
+        var created = await PostAsync(token, "/api/collections", Encoding.UTF8.GetBytes("""{"name":"Import"}"""));
+        var collection = Guid.Parse(JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!);
+
+        var atLimit = await PreviewImportAsync(token, collection, 2_097_152);
+        var fileTooLarge = await PreviewImportAsync(token, collection, 2_097_153);
+        var bodyTooLarge = await PreviewImportAsync(token, collection, 1024, extraPart: 2_113_536);
+
+        Assert.Equal(HttpStatusCode.OK, atLimit.StatusCode);
+        Assert.Equal(0, JsonDocument.Parse(await atLimit.Content.ReadAsStringAsync()).RootElement.GetProperty("rows").GetArrayLength());
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, fileTooLarge.StatusCode);
+        using (var problem = JsonDocument.Parse(await fileTooLarge.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("Request too large", problem.RootElement.GetProperty("title").GetString());
+            Assert.Equal("The file is larger than 2 MB. Split it and import each part.", problem.RootElement.GetProperty("detail").GetString());
+        }
+        await AssertTooLargeAsync(bodyTooLarge);
+    }
 }
