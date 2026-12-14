@@ -247,6 +247,8 @@ public sealed record DeckDto
     public string? CommanderOracleId { get; init; }
     public string? SecondaryCommanderOracleId { get; init; }
     public int CardCount { get; init; }
+    /// <summary>The deck has a forum post; deleting it removes the post and its comments.</summary>
+    public bool IsPublished { get; init; }
     public DateTime CreatedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
 }

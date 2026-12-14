@@ -7,8 +7,9 @@
     An app or test host rolls forward to the newest installed patch of its major
     version, so the newest patch is the one that runs. A runtime below the floor
     carries a known vulnerability (CVE-2026-128145 affects Microsoft.NETCore.App
-    10.0.0 to 10.0.15), and a floating `10.0.x` SDK request does not by itself
-    promise a patched runtime. This check makes the floor explicit.
+    10.0.0 to 10.0.15). global.json pins an SDK that ships a patched runtime;
+    this check proves the runtime that actually runs meets the floor, so a
+    loosened pin or a runner image change cannot slip an unpatched one through.
 
     Run it locally from the repository root:
         powershell -File tools/ci/assert-dotnet-runtime.ps1 -Minimum 10.0.16
