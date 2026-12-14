@@ -17,6 +17,12 @@ public interface ISeatTokenService
 
     Task<SeatProof?> ReadAsync(string? token, CancellationToken ct);
 
+    /// <summary>
+    /// Whose seat sign-in this is, even if a filing has spent it or the seat signed out — for
+    /// recognising the filer's own retry, never for attributing a seat. Null when unreadable.
+    /// </summary>
+    Task<Guid?> IdentifyAsync(string? token, CancellationToken ct);
+
     Task<int> SpendAsync(IReadOnlyCollection<Guid> tokenIds, CancellationToken ct);
 
     Task RevokeAsync(string? token, CancellationToken ct);
@@ -92,6 +98,27 @@ public sealed class SeatTokenService(MtgEngineDbContext db, TokenService tokens,
             return null;
 
         return new SeatProof(tokenId, userId, proof.Username);
+    }
+
+    /// <summary>
+    /// The account a seat token was issued to, accepting one that has been spent or withdrawn
+    /// but nothing else <see cref="ReadAsync"/> refuses: it must be a seat token, signed by us,
+    /// within its lifetime, with its row present and the account's token version unchanged.
+    /// </summary>
+    public async Task<Guid?> IdentifyAsync(string? token, CancellationToken ct)
+    {
+        if (Validate(token, checkLifetime: true) is not { } claims)
+            return null;
+        var (tokenId, userId, version) = claims;
+
+        var tokenVersion = await db.LifeSeatTokens
+            .AsNoTracking()
+            .Where(t => t.Id == tokenId && t.UserId == userId)
+            .Join(db.Users, t => t.UserId, u => u.Id, (t, u) => (int?)u.TokenVersion)
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+
+        return tokenVersion?.ToString(System.Globalization.CultureInfo.InvariantCulture) == version ? userId : null;
     }
 
     /// <summary>

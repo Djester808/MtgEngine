@@ -1,5 +1,7 @@
+using System.Data.Common;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
@@ -25,6 +27,9 @@ public sealed class LifeMatchServiceTests : IDisposable
     private readonly SeatTokenService _seats;
     private readonly AccountManagementService _accounts;
     private readonly Clock _clock = new();
+    private readonly RaceInterceptor _race = new();
+    private readonly IConfiguration _config;
+    private readonly List<MtgEngineDbContext> _competitors = [];
     private readonly LifeMatchService _sut;
 
     private readonly User _nissa;
@@ -34,7 +39,7 @@ public sealed class LifeMatchServiceTests : IDisposable
     {
         _conn = new SqliteConnection("DataSource=:memory:");
         _conn.Open();
-        var options = new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_conn).Options;
+        var options = new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_conn).AddInterceptors(_race).Options;
         _db = new MtgEngineDbContext(options);
         _db.Database.EnsureCreated();
 
@@ -42,7 +47,7 @@ public sealed class LifeMatchServiceTests : IDisposable
         _jace = AddUser("Jace");
         _db.SaveChanges();
 
-        var config = new ConfigurationBuilder()
+        var config = _config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Jwt:Secret"] = "life-counter-tests-signing-key-long-enough-for-hmac-sha256",
@@ -511,6 +516,220 @@ public sealed class LifeMatchServiceTests : IDisposable
         Assert.Single(await _db.LifeMatches.ToListAsync());
     }
 
+    // ---- A game id sent again ----------------------------------------------------------------
+    //
+    // The id is what makes a retry safe, so it must not also be a way to read a filed game or
+    // to overwrite one: the filed game goes back only to whoever filed it, and only when the
+    // request is that same game.
+
+    private const string ReusedId = "This game id was already used for a different game. Start a new game to file it.";
+
+    private static RecordMatchRequest Game(Guid id, string? nissa = null, string? jace = null, int nissaLife = 12) => new()
+    {
+        ClientMatchId = id,
+        Seats = [Seat(0, "Nissa", nissa, won: true, finalLife: nissaLife), Seat(1, "Jace", jace, reason: "LifeTotal")],
+    };
+
+    [Fact]
+    public async Task A_filed_game_id_sent_by_nobody_is_refused_rather_than_handed_back()
+    {
+        var id = Guid.NewGuid();
+        await _sut.RecordAsync(null, Game(id, jace: await SignIn(_jace)), CancellationToken.None);
+
+        await Assert.ThrowsAsync<AccountAuthenticationException>(() =>
+            _sut.RecordAsync(null, Game(id), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_filed_game_id_sent_by_another_account_is_a_conflict()
+    {
+        var id = Guid.NewGuid();
+        await _sut.RecordAsync(_nissa.Id, Game(id), CancellationToken.None);
+
+        var ex = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+            _sut.RecordAsync(_jace.Id, Game(id), CancellationToken.None));
+
+        Assert.Equal(ReusedId, ex.Message);
+    }
+
+    [Fact]
+    public async Task A_different_game_sent_with_a_used_id_is_a_conflict_not_silently_dropped()
+    {
+        var id = Guid.NewGuid();
+        await _sut.RecordAsync(_nissa.Id, Game(id, nissaLife: 12), CancellationToken.None);
+
+        var ex = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+            _sut.RecordAsync(_nissa.Id, Game(id, nissaLife: 5), CancellationToken.None));
+
+        Assert.Equal(ReusedId, ex.Message);
+        Assert.Equal(12, (await _db.LifeMatchSeats.AsNoTracking().SingleAsync(s => s.Seat == 0)).FinalLife);
+        Assert.Single(await _db.LifeMatches.ToListAsync());
+    }
+
+    // Each field of a filed game that a resend must repeat exactly; changing any one of them
+    // makes it a different game, which the used id must refuse rather than hand back.
+    [Theory]
+    [InlineData("starting life")]
+    [InlineData("seat count")]
+    [InlineData("display name")]
+    [InlineData("who won")]
+    [InlineData("loss reason")]
+    public async Task A_resend_that_differs_in_one_field_is_a_conflict(string field)
+    {
+        var id = Guid.NewGuid();
+        await _sut.RecordAsync(_nissa.Id, Game(id), CancellationToken.None);
+        var nissa = Seat(0, "Nissa", won: true, finalLife: 12);
+        var jace = Seat(1, "Jace", reason: "LifeTotal");
+        var changed = field switch
+        {
+            "starting life" => Game(id) with { StartingLife = 20 },
+            "seat count" => Game(id) with { Seats = [nissa, jace, Seat(2, "Liliana", reason: "LifeTotal")] },
+            "display name" => Game(id) with { Seats = [nissa, Seat(1, "Jace B.", reason: "LifeTotal")] },
+            "who won" => Game(id) with { Seats = [Seat(0, "Nissa", finalLife: 12), jace] },
+            "loss reason" => Game(id) with { Seats = [nissa, Seat(1, "Jace", reason: "Poison")] },
+            _ => throw new ArgumentOutOfRangeException(nameof(field)),
+        };
+
+        var ex = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+            _sut.RecordAsync(_nissa.Id, changed, CancellationToken.None));
+
+        Assert.Equal(ReusedId, ex.Message);
+        Assert.Single(await _db.LifeMatches.ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_used_id_with_a_seat_newly_signed_in_is_a_different_game_and_spends_nothing()
+    {
+        var id = Guid.NewGuid();
+        await _sut.RecordAsync(_nissa.Id, Game(id), CancellationToken.None);
+        var jace = await SignIn(_jace);
+
+        await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+            _sut.RecordAsync(_nissa.Id, Game(id, jace: jace), CancellationToken.None));
+
+        Assert.NotNull(await _seats.ReadAsync(jace, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task An_anonymous_retry_with_the_spent_seat_sign_ins_returns_the_first()
+    {
+        // The table with no app session: the only proof of who filed it is the seat sign-in
+        // that filing spent, and a retry after a lost response carries exactly that.
+        var request = Game(Guid.NewGuid(), jace: await SignIn(_jace));
+
+        var first = await _sut.RecordAsync(null, request, CancellationToken.None);
+        var again = await _sut.RecordAsync(null, request, CancellationToken.None);
+
+        Assert.Equal(first.MatchId, again.MatchId);
+        Assert.Equal(["Jace"], again.AttributedUsernames);
+        Assert.Single(await _db.LifeMatches.ToListAsync());
+    }
+
+    [Fact]
+    public async Task An_anonymous_resend_by_the_same_player_on_a_new_sign_in_gets_their_game_and_spends_nothing()
+    {
+        // The filer is an account, not one token: the same player signing in again and resending
+        // the same game reads back their own game, and the new sign-in stays live for the next one.
+        var id = Guid.NewGuid();
+        var first = await _sut.RecordAsync(null, Game(id, jace: await SignIn(_jace)), CancellationToken.None);
+        var later = await SignIn(_jace);
+
+        var again = await _sut.RecordAsync(null, Game(id, jace: later), CancellationToken.None);
+
+        Assert.Equal(first.MatchId, again.MatchId);
+        Assert.NotNull(await _seats.ReadAsync(later, CancellationToken.None));
+        Assert.Single(await _db.LifeMatches.ToListAsync());
+    }
+
+    [Fact]
+    public async Task An_anonymous_resend_signed_in_as_a_different_player_is_a_conflict()
+    {
+        var id = Guid.NewGuid();
+        await _sut.RecordAsync(null, Game(id, jace: await SignIn(_jace)), CancellationToken.None);
+        var nissa = await SignIn(_nissa);
+
+        var ex = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+            _sut.RecordAsync(null, Game(id, nissa: nissa), CancellationToken.None));
+
+        Assert.Equal(ReusedId, ex.Message);
+    }
+
+    [Fact]
+    public async Task A_seat_token_from_a_changed_password_does_not_identify_the_filer()
+    {
+        var id = Guid.NewGuid();
+        var jace = await SignIn(_jace);
+        await _sut.RecordAsync(null, Game(id, jace: jace), CancellationToken.None);
+        _jace.TokenVersion++;
+        await _db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<AccountAuthenticationException>(() =>
+            _sut.RecordAsync(null, Game(id, jace: jace), CancellationToken.None));
+    }
+
+    // ---- Two filings at once -----------------------------------------------------------------
+    //
+    // The race interceptor runs a competing request to completion at the moment this one
+    // opens its transaction: after it has checked the id and read its sign-ins, before it
+    // spends or saves anything. That is the window the two race branches exist for.
+
+    [Fact]
+    public async Task The_same_game_racing_for_the_same_sign_ins_is_stored_once_and_both_get_it()
+    {
+        var request = Game(Guid.NewGuid(), nissa: await SignIn(_nissa));
+        MatchRecordedDto? competitor = null;
+        _race.Next = async () => competitor = await Competitor().RecordAsync(null, request, CancellationToken.None);
+
+        var ours = await _sut.RecordAsync(null, request, CancellationToken.None);
+
+        Assert.NotNull(competitor);
+        Assert.Equal(competitor.MatchId, ours.MatchId);
+        Assert.Equal(["Nissa"], ours.AttributedUsernames);
+        Assert.Single(await _db.LifeMatches.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Sign_ins_spent_first_by_a_different_game_are_a_conflict_and_file_nothing()
+    {
+        var nissa = await SignIn(_nissa);
+        var ours = Guid.NewGuid();
+        _race.Next = () => Competitor().RecordAsync(null, Game(Guid.NewGuid(), nissa: nissa), CancellationToken.None);
+
+        var ex = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+            _sut.RecordAsync(null, Game(ours, nissa: nissa), CancellationToken.None));
+
+        Assert.Equal("This game was already recorded with these sign-ins.", ex.Message);
+        Assert.False(await _db.LifeMatches.AnyAsync(m => m.ClientMatchId == ours));
+        Assert.Single(await _db.LifeMatches.ToListAsync());
+    }
+
+    [Fact]
+    public async Task The_same_all_guest_game_filed_twice_at_once_is_stored_once()
+    {
+        var request = Game(Guid.NewGuid());
+        MatchRecordedDto? competitor = null;
+        _race.Next = async () => competitor = await Competitor().RecordAsync(_nissa.Id, request, CancellationToken.None);
+
+        var ours = await _sut.RecordAsync(_nissa.Id, request, CancellationToken.None);
+
+        Assert.NotNull(competitor);
+        Assert.Equal(competitor.MatchId, ours.MatchId);
+        Assert.Single(await _db.LifeMatches.ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_different_game_racing_in_on_the_same_id_is_a_conflict()
+    {
+        var id = Guid.NewGuid();
+        _race.Next = () => Competitor().RecordAsync(_nissa.Id, Game(id, nissaLife: 5), CancellationToken.None);
+
+        var ex = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+            _sut.RecordAsync(_nissa.Id, Game(id, nissaLife: 12), CancellationToken.None));
+
+        Assert.Equal(ReusedId, ex.Message);
+        Assert.Equal(5, (await _db.LifeMatchSeats.AsNoTracking().SingleAsync(s => s.Seat == 0)).FinalLife);
+    }
+
     [Theory]
     [InlineData("00:20:00", 20)]
     [InlineData(null, 12 * 60)]
@@ -545,8 +764,42 @@ public sealed class LifeMatchServiceTests : IDisposable
         public Task SendAsync(string address, string subject, string body, CancellationToken ct) => Task.CompletedTask;
     }
 
+    /// <summary>A second request on the same database, as a concurrent filing would be.</summary>
+    private LifeMatchService Competitor()
+    {
+        var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_conn).Options);
+        _competitors.Add(db);
+        return new LifeMatchService(
+            db,
+            new SeatTokenService(db, _tokens, _clock, _config),
+            new AccountManagementService(db, _tokens, new NoMail(), _clock),
+            _clock);
+    }
+
+    /// <summary>Runs <see cref="Next"/> once, just before the service's next transaction opens.</summary>
+    private sealed class RaceInterceptor : DbTransactionInterceptor
+    {
+        public Func<Task>? Next { get; set; }
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Next is { } race)
+            {
+                Next = null;
+                await race();
+            }
+            return result;
+        }
+    }
+
     public void Dispose()
     {
+        foreach (var db in _competitors)
+            db.Dispose();
         _db.Dispose();
         _conn.Dispose();
     }
