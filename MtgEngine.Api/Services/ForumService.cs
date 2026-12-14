@@ -56,7 +56,7 @@ public sealed class ForumService : IForumService
             .Take(Math.Clamp(limit, 1, 200))
             .ToListAsync(ct);
 
-        return await SummariseAsync(posts, ct);
+        return await SummariseAsync(posts, viewerId, ct);
     }
 
     public async Task<ForumPostSummaryDto[]> GetPostsByAuthorAsync(string authorId, CancellationToken ct = default)
@@ -67,19 +67,20 @@ public sealed class ForumService : IForumService
             .OrderByDescending(p => p.PublishedAt)
             .ToListAsync(ct);
 
-        return await SummariseAsync(posts, ct);
+        return await SummariseAsync(posts, viewerId: null, ct);
     }
 
     /// <summary>
     /// Turns posts into summaries, resolving the deck name, cover, card count and comment
-    /// count each one needs.
+    /// count each one needs. The comment count leaves out what <paramref name="viewerId"/> hid
+    /// or blocked, so it matches the comments their detail page shows (MtgEngine#139).
     /// </summary>
     /// <remarks>
     /// Shared by the forum list and the profile rather than written twice. It had already
     /// been written twice — <c>UsersController</c> carried its own copy, which is how the
     /// profile ended up showing a card count that summed only non-foil copies.
     /// </remarks>
-    private async Task<ForumPostSummaryDto[]> SummariseAsync(List<ForumPost> posts, CancellationToken ct)
+    private async Task<ForumPostSummaryDto[]> SummariseAsync(List<ForumPost> posts, string? viewerId, CancellationToken ct)
     {
         if (posts.Count == 0)
             return [];
@@ -101,6 +102,7 @@ public sealed class ForumService : IForumService
         var commentCounts = await _context.ForumComments
             .AsNoTracking()
             .Where(fc => postIds.Contains(fc.ForumPostId))
+            .VisibleTo(_context, viewerId)
             .GroupBy(fc => fc.ForumPostId)
             .Select(g => new { PostId = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.PostId, x => x.Count, ct);
@@ -312,9 +314,7 @@ public sealed class ForumService : IForumService
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Forum post not found");
 
-        // The one thing a blocked member notices (MtgEngine#139). Reading the deck stays open to them.
-        if (await _context.UserBlocks.AnyAsync(b => b.BlockerId == postAuthorId && b.BlockedId == userId, ct))
-            throw new InvalidResourceStateException("You can't comment on this deck.");
+        await EnsureNotBlockedAsync(postAuthorId, userId, ct);
 
         var comment = new ForumComment
         {
@@ -337,6 +337,16 @@ public sealed class ForumService : IForumService
         };
     }
 
+    /// <summary>
+    /// Throws 409 when the deck's author blocked <paramref name="userId"/>: the one thing a
+    /// blocked member notices (MtgEngine#139). Reading the deck stays open to them.
+    /// </summary>
+    private async Task EnsureNotBlockedAsync(string postAuthorId, string userId, CancellationToken ct)
+    {
+        if (await _context.UserBlocks.AnyAsync(b => b.BlockerId == postAuthorId && b.BlockedId == userId, ct))
+            throw new InvalidResourceStateException("You can't comment on this deck.");
+    }
+
     public async Task<ForumCommentDto?> UpdateCommentAsync(Guid postId, Guid commentId, string userId, UpdateCommentRequest request, CancellationToken ct = default)
     {
         var comment = await _context.ForumComments
@@ -344,6 +354,15 @@ public sealed class ForumService : IForumService
 
         if (comment == null)
             return null;
+
+        // Same rule as AddCommentAsync: a member the deck's author blocked cannot rewrite an
+        // older comment on it either, or the block is a create-only gate (MtgEngine#139).
+        var postAuthorId = await _context.ForumPosts
+            .Where(p => p.Id == postId)
+            .Select(p => p.AuthorId)
+            .FirstOrDefaultAsync(ct);
+        if (postAuthorId is not null)
+            await EnsureNotBlockedAsync(postAuthorId, userId, ct);
 
         comment.Content = request.Content;
         comment.UpdatedAt = DateTime.UtcNow;

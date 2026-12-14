@@ -151,6 +151,49 @@ public sealed class ContentSafetyTests : IDisposable
     }
 
     [Fact]
+    public async Task A_blocked_member_cannot_edit_an_older_comment_on_the_blockers_deck()
+    {
+        var post = await PublishAsync(_alice);
+        var older = await CommentAsync(post, _bob, "before the block");
+        await _safety.BlockAsync(Id(_alice), "bob", default);
+
+        var refused = await Assert.ThrowsAsync<InvalidResourceStateException>(
+            () => _forum.UpdateCommentAsync(post, older, Id(_bob), new("after the block")));
+
+        Assert.Equal("You can't comment on this deck.", refused.Message);
+        Assert.Equal("before the block", (await _db.ForumComments.SingleAsync(c => c.Id == older)).Content);
+    }
+
+    [Fact]
+    public async Task An_unblocked_member_can_still_edit_their_comment()
+    {
+        var post = await PublishAsync(_alice);
+        var own = await CommentAsync(post, _bob, "first");
+        await _safety.BlockAsync(Id(_alice), "carol", default);
+
+        var edited = await _forum.UpdateCommentAsync(post, own, Id(_bob), new("second"));
+
+        Assert.Equal("second", edited!.Content);
+    }
+
+    [Fact]
+    public async Task The_list_comment_count_leaves_out_what_the_viewer_hid_or_blocked()
+    {
+        var post = await PublishAsync(_alice);
+        var hidden = await CommentAsync(post, _alice, "hidden");
+        await CommentAsync(post, _alice, "kept");
+        await CommentAsync(post, _carol, "blocked author");
+
+        await _safety.HideAsync(Id(_bob), ContentKind.Comment, hidden, default);
+        await _safety.BlockAsync(Id(_bob), "carol", default);
+
+        var forBob = Assert.Single(await _forum.GetAllPostsAsync(viewerId: Id(_bob)));
+        Assert.Equal(1, forBob.CommentCount);
+        Assert.Equal((await CommentsOnAsync(post, _bob)).Length, forBob.CommentCount);
+        Assert.Equal(3, Assert.Single(await _forum.GetAllPostsAsync()).CommentCount);
+    }
+
+    [Fact]
     public async Task Blocking_someone_who_blocked_you_still_lets_you_comment_on_their_deck()
     {
         var post = await PublishAsync(_alice);
