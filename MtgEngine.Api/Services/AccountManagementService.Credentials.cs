@@ -136,6 +136,7 @@ public sealed partial class AccountManagementService
         // Unfiltered: collections the owner deleted are only hidden until the purge, and they go too (#27).
         var collections = db.Collections.IgnoreQueryFilters().Where(c => c.UserId == owner).Select(c => c.Id);
         var posts = db.ForumPosts.IgnoreQueryFilters().Where(p => p.AuthorId == owner || collections.Contains(p.DeckId)).Select(p => p.Id);
+        await DeleteSafetyRowsAsync(owner, posts, ct).ConfigureAwait(false);
         await db.ForumComments.IgnoreQueryFilters().Where(c => c.AuthorId == owner || posts.Contains(c.ForumPostId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.ForumPosts.IgnoreQueryFilters().Where(p => p.AuthorId == owner || collections.Contains(p.DeckId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.CollectionCards.IgnoreQueryFilters().Where(c => collections.Contains(c.CollectionId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
@@ -160,5 +161,33 @@ public sealed partial class AccountManagementService
         await db.LifeSeatTokens.Where(s => s.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The report, hide and block rows that name the account or its forum contributions
+    /// (MtgEngine#139), in every direction. Runs before the posts and comments go, while their
+    /// ids can still be read. The moderation log stays: it is the record of what was decided.
+    /// </summary>
+    private async Task DeleteSafetyRowsAsync(string owner, IQueryable<Guid> posts, CancellationToken ct)
+    {
+        var postIds = await posts.ToListAsync(ct).ConfigureAwait(false);
+        var commentIds = await db.ForumComments.IgnoreQueryFilters()
+            .Where(c => c.AuthorId == owner || postIds.Contains(c.ForumPostId))
+            .Select(c => c.Id)
+            .ToListAsync(ct).ConfigureAwait(false);
+        var postTargets = postIds.Select(id => id.ToString()).ToList();
+        var commentTargets = commentIds.Select(id => id.ToString()).ToList();
+
+        await db.ContentReports.Where(r => r.ReporterId == owner
+                || (r.Kind == ContentKind.Profile && r.TargetId == owner)
+                || (r.Kind == ContentKind.Post && postTargets.Contains(r.TargetId))
+                || (r.Kind == ContentKind.Comment && commentTargets.Contains(r.TargetId)))
+            .ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await db.HiddenContents.Where(h => h.UserId == owner
+                || (h.Kind == ContentKind.Post && postIds.Contains(h.TargetId))
+                || (h.Kind == ContentKind.Comment && commentIds.Contains(h.TargetId)))
+            .ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await db.UserBlocks.Where(b => b.BlockerId == owner || b.BlockedId == owner)
+            .ExecuteDeleteAsync(ct).ConfigureAwait(false);
     }
 }

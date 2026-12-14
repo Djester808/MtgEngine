@@ -23,6 +23,10 @@ public sealed class MtgEngineDbContext : DbContext
     public DbSet<LifeMatch> LifeMatches => Set<LifeMatch>();
     public DbSet<LifeMatchSeat> LifeMatchSeats => Set<LifeMatchSeat>();
     public DbSet<LifeSeatToken> LifeSeatTokens => Set<LifeSeatToken>();
+    public DbSet<ContentReport> ContentReports => Set<ContentReport>();
+    public DbSet<HiddenContent> HiddenContents => Set<HiddenContent>();
+    public DbSet<UserBlock> UserBlocks => Set<UserBlock>();
+    public DbSet<ModerationAction> ModerationActions => Set<ModerationAction>();
 
     public MtgEngineDbContext(DbContextOptions<MtgEngineDbContext> options)
         : base(options)
@@ -97,11 +101,12 @@ public sealed class MtgEngineDbContext : DbContext
         // A deleted collection or deck is hidden, not removed, until DeletedCollectionPurge runs
         // (issue #27). Its cards, its forum post and that post's comments are hidden with it, so
         // no read anywhere can see them. Undo, the purge and account deletion opt out with
-        // IgnoreQueryFilters.
+        // IgnoreQueryFilters. A post or comment a moderator hid (HiddenAt, MtgEngine#139) drops
+        // out the same way, and a hidden post takes its comments with it.
         modelBuilder.Entity<Collection>().HasQueryFilter(c => c.DeletedAt == null);
         modelBuilder.Entity<CollectionCard>().HasQueryFilter(c => c.Collection.DeletedAt == null);
-        modelBuilder.Entity<ForumPost>().HasQueryFilter(p => Collections.Any(c => c.Id == p.DeckId));
-        modelBuilder.Entity<ForumComment>().HasQueryFilter(c => ForumPosts.Any(p => p.Id == c.ForumPostId));
+        modelBuilder.Entity<ForumPost>().HasQueryFilter(p => p.HiddenAt == null && Collections.Any(c => c.Id == p.DeckId));
+        modelBuilder.Entity<ForumComment>().HasQueryFilter(c => c.HiddenAt == null && ForumPosts.Any(p => p.Id == c.ForumPostId));
         modelBuilder.Entity<Collection>().HasIndex(c => c.DeletedAt);
         // User
         modelBuilder.Entity<User>(entity =>
@@ -387,7 +392,59 @@ public sealed class MtgEngineDbContext : DbContext
             entity.HasOne<User>().WithMany().HasForeignKey(e => e.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 
+        ConfigureContentSafety(modelBuilder);
+    }
 
+    /// <summary>
+    /// Reports, per-member hides, blocks and the moderation log (MtgEngine#139). Enums are
+    /// stored by name, like <c>LossReason</c>. No foreign keys: a target can be a post, a
+    /// comment or a user, and account deletion removes the rows that name the account itself.
+    /// </summary>
+    private static void ConfigureContentSafety(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ContentReport>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.ReporterId).IsRequired().HasMaxLength(256);
+            entity.Property(e => e.Kind).IsRequired().HasConversion<string>().HasMaxLength(16);
+            entity.Property(e => e.TargetId).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.Reason).IsRequired().HasConversion<string>().HasMaxLength(16);
+            entity.Property(e => e.Note).HasMaxLength(500);
+            entity.Property(e => e.CreatedAt).IsRequired();
 
+            // One report per member per target: what makes a retried report a no-op.
+            entity.HasIndex(e => new { e.ReporterId, e.Kind, e.TargetId }).IsUnique();
+            // The moderation queue reads open reports grouped by target.
+            entity.HasIndex(e => new { e.ResolvedAt, e.Kind, e.TargetId });
+        });
+
+        modelBuilder.Entity<HiddenContent>(entity =>
+        {
+            entity.HasKey(e => new { e.UserId, e.Kind, e.TargetId });
+            entity.Property(e => e.UserId).HasMaxLength(256);
+            entity.Property(e => e.Kind).HasConversion<string>().HasMaxLength(16);
+            entity.Property(e => e.HiddenAt).IsRequired();
+        });
+
+        modelBuilder.Entity<UserBlock>(entity =>
+        {
+            entity.HasKey(e => new { e.BlockerId, e.BlockedId });
+            entity.Property(e => e.BlockerId).HasMaxLength(256);
+            entity.Property(e => e.BlockedId).HasMaxLength(256);
+            entity.Property(e => e.CreatedAt).IsRequired();
+            entity.HasIndex(e => e.BlockedId);
+        });
+
+        modelBuilder.Entity<ModerationAction>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.ModeratorId).IsRequired().HasMaxLength(256);
+            entity.Property(e => e.Action).IsRequired().HasConversion<string>().HasMaxLength(16);
+            entity.Property(e => e.Kind).IsRequired().HasConversion<string>().HasMaxLength(16);
+            entity.Property(e => e.TargetId).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.Note).HasMaxLength(500);
+            entity.Property(e => e.CreatedAt).IsRequired();
+            entity.HasIndex(e => e.CreatedAt);
+        });
     }
 }
