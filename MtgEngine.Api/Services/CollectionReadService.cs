@@ -45,7 +45,12 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
     public static CollectionDetailDto Project(CollectionDetailDto collection, CollectionPageQuery query, CancellationToken ct = default)
     {
         var matcher = new OwnedNameMatcher(query.Query, query.MatchCase, query.MatchWord, query.Regex);
-        var matching = collection.Cards.Where(row => { ct.ThrowIfCancellationRequested(); return Matches(row, query, matcher); }).ToArray();
+        // A failed expression (invalid, or one row timed out) stops the scan: one hostile pattern
+        // costs a single 50 ms timeout, not 50 ms per row, and the result is the error alone.
+        var matching = collection.Cards.TakeWhile(_ => matcher.Error is null)
+            .Where(row => { ct.ThrowIfCancellationRequested(); return Matches(row, query, matcher); }).ToArray();
+        if (matcher.Error is not null)
+            matching = [];
         var ordered = CollectionReadOrdering.Group(Order(matching, query), query.Group).ToArray();
         var size = Math.Clamp(query.PageSize, 20, 200);
         var units = query.GroupSameCard ? ordered.GroupBy(c => c.OracleId).Select(g => g.ToArray()).ToArray() : ordered.Select(c => new[] { c }).ToArray();
@@ -124,7 +129,8 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
 }
 
 /// <summary>Original Compleat search semantics: regex takes precedence over whole-token mode.
-/// Invalid patterns and timed-out rows do not match. No browser regex executes.</summary>
+/// Invalid patterns and timed-out rows do not match; <see cref="CollectionReadService.Project"/>
+/// stops at the first <see cref="Error"/> and returns no rows. No browser regex executes.</summary>
 public sealed class OwnedNameMatcher
 {
     private readonly string text;
@@ -153,7 +159,7 @@ public sealed class OwnedNameMatcher
                 return false;
             try
             { return pattern.IsMatch(name); }
-            catch (RegexMatchTimeoutException) { Error = "Some cards were skipped because this expression took too long. Refine your expression."; return false; }
+            catch (RegexMatchTimeoutException) { Error = "This expression took too long to run. Refine your expression."; return false; }
         }
         var comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         if (matchWord)

@@ -110,10 +110,38 @@ public sealed class CollectionReadTests
         Assert.Single(CollectionReadService.Project(col, new() { Query = regex, Regex = true, MatchWord = true }).Cards);
     }
     [Fact]
-    public void Regex_has_no_200_character_limit_and_matches_all_pages()
+    public void Long_regex_alternation_matches_across_all_pages()
     {
-        var query = string.Join('|', Enumerable.Repeat("Does not exist", 30)) + "|(?<=Card )204$";
+        // 165 characters: inside the request's 200-character bound (CollectionPageQuery).
+        var query = string.Join('|', Enumerable.Repeat("Does not exist", 10)) + "|(?<=Card )204$";
         Assert.Single(CollectionReadService.Project(Fixture(), new() { Query = query, Regex = true }).Cards);
+    }
+    private static CollectionDetailDto Named(IEnumerable<string> names) => new()
+    {
+        Cards = names.Select((name, i) => new CollectionCardDto { Id = Guid.NewGuid(), OracleId = "oracle-" + i, Quantity = 1, CardDetails = new CardDto { Name = name } }).ToArray()
+    };
+    [Fact]
+    public void Catastrophic_regex_over_ten_thousand_rows_stops_at_the_first_timeout()
+    {
+        // Each row costs one full 50 ms timeout; scanning them all would take over eight minutes.
+        var col = Named(Enumerable.Repeat(new string('a', 30) + "!", 10_000));
+        var timer = Stopwatch.StartNew();
+        var result = CollectionReadService.Project(col, new() { Query = "^(a+)+$", Regex = true });
+        timer.Stop();
+        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(1), $"took {timer.Elapsed}");
+        Assert.Empty(result.Cards);
+        Assert.Equal(0, result.PageData!.Total);
+        Assert.Equal(10_000, result.PageData.TotalRows);
+        Assert.Contains("took too long", result.PageData.QueryError);
+    }
+    [Fact]
+    public void A_timeout_discards_rows_that_matched_before_it()
+    {
+        var col = Named(["aaaa", "aa", new string('a', 30) + "!", "aaa"]);
+        var result = CollectionReadService.Project(col, new() { Query = "^(a+)+$", Regex = true });
+        Assert.Empty(result.Cards);
+        Assert.Contains("took too long", result.PageData!.QueryError);
+        Assert.Equal(2, CollectionReadService.Project(Named(["aaaa", "aa"]), new() { Query = "^(a+)+$", Regex = true }).PageData!.Total);
     }
     [Fact]
     public void Original_token_case_regex_precedence_and_failure_behavior()
