@@ -38,6 +38,11 @@ jobs:
       - name: .NET runtime floor
         run: ./tools/ci/assert-dotnet-runtime.ps1 -Minimum $env:MIN_DOTNET_RUNTIME
 
+      # The mutation gate's own scripts (tools/mutation, run by mutation.yml).
+      - name: Mutation gate tool tests
+        if: ${{ !cancelled() }}
+        run: node --test tools/mutation/changed-lines.test.js tools/mutation/mutation-report.test.js tools/mutation/gate.test.js
+
       - name: Vulnerable packages (direct and transitive)
         if: ${{ !cancelled() }}
         run: ./tools/ci/check-vulnerable-packages.ps1 -Solution MtgEngine.sln
