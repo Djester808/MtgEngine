@@ -618,7 +618,7 @@ The collection card sheet exposes owned details alongside personal notes. Select
 
 ## Collection export and local value visibility
 
-GET /api/collections/{collectionId}/export?format=csv|text is authenticated and owner-only; deck ids and foreign ids return 404. It exports the full collection, independent of client filters. CSV splits regular and foil quantities into separate rows, preserving printing/oracle IDs, name, set, language, condition, purchase price/currency, original market prices, tags, multiline notes and added time. Prices appear twice: invariant decimal units (purchasePrice, priceUsdAtAdd, ...) and whole cents (purchasePriceCents, priceUsdAtAddCents, ...). Fields are quoted; formula-leading text is neutralized for spreadsheets. Plain text carries quantities and names with *F* for foils. Empty collections export a CSV header or empty text file. Responses use no-store. A read transaction keeps row metadata consistent with quantities. Export shares the per-user `collection-read` rate limit with the collection query (see "Query bounds and rate limit" below).
+GET /api/collections/{collectionId}/export?format=csv|text is authenticated and owner-only; deck ids and foreign ids return 404. It exports the full collection, independent of client filters. CSV splits regular and foil quantities into separate rows, preserving printing/oracle IDs, name, set, language, condition, purchase price/currency, original market prices, tags, multiline notes and added time. Prices appear twice: invariant decimal units (purchasePrice, priceUsdAtAdd, ...) and whole cents (purchasePriceCents, priceUsdAtAddCents, ...). Fields are quoted; formula-leading text is neutralized for spreadsheets. Plain text carries quantities and names with *F* for foils. Empty collections export a CSV header or empty text file. Responses use no-store. A read transaction keeps row metadata consistent with quantities.
 
 The collection header has Export CSV, Export text, and an eye control for its USD market-value summary. Unknown prices are excluded and the priced-copy count is shown. Hide value removes the amount from the rendered content; the preference persists on this device and does not change public collection sharing or the contents of an explicitly requested export.
 
@@ -643,7 +643,7 @@ POST /api/collections/{id}/rows accepts at most 100 oracle IDs and resolves only
 
 Collection regex now executes in .NET with the original Compleat semantics: full lookarounds, backreferences and repeated groups, culture-invariant matching and a 50 ms per-match timeout. The query is capped at 200 characters by request validation (issue #29), the same limit the client applies to its own local regex. Regex overrides the whole-word flag. Whole-word plain searches match punctuation-delimited name tokens. Invalid regex matches nothing. The first match that times out ends the scan: the page is empty (total 0) and the query notice says the expression took too long, so one hostile pattern costs one 50 ms timeout rather than 50 ms per row. `RegexOptions.NonBacktracking` is deliberately not used: it would drop lookarounds and backreferences. A readable query notice replaces browser exceptions, and subsequent valid searches recover normally. The browser does not execute the collection regex.
 
-### Query bounds and rate limit (issue #29)
+### Query bounds (issue #29)
 
 `CollectionPageQuery` is validated before the service runs; a violation is a 400 ValidationProblemDetails naming the field:
 
@@ -663,9 +663,7 @@ Collection regex now executes in .NET with the original Compleat semantics: full
 
 The allow-lists are exactly the values `CollectionReadService.Order` and `CollectionReadOrdering.Group` handle, and exactly what mtg-client offers (`SortBy`, `CardGroupMode`).
 
-The query and export endpoints share the per-user `collection-read` policy (partitioned on the user id, client IP as fallback): a token bucket of 60 with 30 more every 10 seconds, so a burst of 60 and 3 a second sustained. Past it the response is 429 with a numeric `Retry-After` (seconds) and a ProblemDetails body. Every rate-limit policy (`auth`, `ai`, `collection-read`) rejects this way, through `RateLimitRejection`.
-
-Verification: CollectionQueryLimitsTests drives every bound and the 429s through the real pipeline. CollectionReadTests covers bounded pages, global summaries/filtering/order, whole oracle groups, full regex constructs and length, invalid expressions, timeouts, cancellation, row lookup and owner/deck guards. verify:collection-scale checks a real 201-row collection on phone/tablet/desktop and records fetch payloads, three pages, cross-page filtering, complete regex, invalid recovery and no document overflow. verify:parity-port rechecks finish metadata, language quantities, transfer/export and Undo on the same three device sizes.
+Verification: CollectionQueryLimitsTests drives every bound through the real pipeline. Rate limiting of query and export is the `collection-query` policy from issue #65. CollectionReadTests covers bounded pages, global summaries/filtering/order, whole oracle groups, full regex constructs and length, invalid expressions, timeouts, cancellation, row lookup and owner/deck guards. verify:collection-scale checks a real 201-row collection on phone/tablet/desktop and records fetch payloads, three pages, cross-page filtering, complete regex, invalid recovery and no document overflow. verify:parity-port rechecks finish metadata, language quantities, transfer/export and Undo on the same three device sizes.
 
 ## Game lobby deck loading (2026-10-22)
 

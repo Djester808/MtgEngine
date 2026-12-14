@@ -5,9 +5,8 @@ using System.Text.Json;
 namespace MtgEngine.Api.Tests;
 
 /// <summary>
-/// The bounds on <c>POST api/collections/{id}/query</c> and <c>GET .../export</c>, through the
-/// real pipeline: request validation answers 400 ProblemDetails before the service scans
-/// anything, and the per-user <c>collection-read</c> limiter answers 429 with Retry-After.
+/// The bounds on <c>POST api/collections/{id}/query</c>, through the real pipeline: request
+/// validation answers 400 ProblemDetails before the service scans anything.
 /// </summary>
 public sealed class CollectionQueryLimitsTests : IDisposable
 {
@@ -39,9 +38,6 @@ public sealed class CollectionQueryLimitsTests : IDisposable
     private Task<HttpResponseMessage> QueryAsync((string Token, Guid Collection) owner, object body) =>
         _http.SendAsync(ApiFactory.Post($"/api/collections/{owner.Collection}/query", body, owner.Token));
 
-    private Task<HttpResponseMessage> ExportAsync((string Token, Guid Collection) owner) =>
-        _http.SendAsync(ApiFactory.Get($"/api/collections/{owner.Collection}/export?format=csv", owner.Token));
-
     /// <summary>Asserts a 400 ValidationProblemDetails naming <paramref name="field"/>.</summary>
     private static async Task AssertRejectedAsync(HttpResponseMessage response, string field)
     {
@@ -51,18 +47,6 @@ public sealed class CollectionQueryLimitsTests : IDisposable
         Assert.Equal(400, doc.RootElement.GetProperty("status").GetInt32());
         var keys = doc.RootElement.GetProperty("errors").EnumerateObject().Select(p => p.Name).ToArray();
         Assert.Contains(keys, k => string.Equals(k, field, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static async Task AssertTooManyAsync(HttpResponseMessage response, TimeSpan maxWait)
-    {
-        Assert.Equal(HttpStatusCode.TooManyRequests, response.StatusCode);
-        var retryAfter = Assert.Single(response.Headers.GetValues("Retry-After"));
-        var seconds = int.Parse(retryAfter, System.Globalization.CultureInfo.InvariantCulture);
-        Assert.InRange(seconds, 1, (int)maxWait.TotalSeconds);
-        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
-        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        Assert.Equal(429, doc.RootElement.GetProperty("status").GetInt32());
-        Assert.Equal($"Too many requests. Try again in {seconds} s.", doc.RootElement.GetProperty("detail").GetString());
     }
 
     // ---- 400: each bound, with the value at the limit accepted ----
@@ -164,58 +148,5 @@ public sealed class CollectionQueryLimitsTests : IDisposable
         };
 
         Assert.Equal(HttpStatusCode.OK, (await QueryAsync(owner, body)).StatusCode);
-    }
-
-    // ---- 429: one per-user bucket shared by query and export ----
-
-    [Fact]
-    public async Task Query_past_the_burst_is_429_with_retry_after_and_the_bucket_covers_export()
-    {
-        var owner = await OwnerAsync("owner");
-        for (var i = 0; i < 60; i++)
-            Assert.Equal(HttpStatusCode.OK, (await QueryAsync(owner, new { })).StatusCode);
-
-        // A replenishment can land mid-burst; it adds at most 30 more before the bucket empties.
-        HttpResponseMessage rejected;
-        var extra = 0;
-        do
-            rejected = await QueryAsync(owner, new { });
-        while (rejected.StatusCode == HttpStatusCode.OK && ++extra < 100);
-
-        await AssertTooManyAsync(rejected, TimeSpan.FromSeconds(10));
-        await AssertTooManyAsync(await ExportAsync(owner), TimeSpan.FromSeconds(10));
-    }
-
-    [Fact]
-    public async Task Export_past_the_burst_is_429_and_another_user_is_unaffected()
-    {
-        var owner = await OwnerAsync("owner");
-        var other = await OwnerAsync("other");
-        for (var i = 0; i < 60; i++)
-            Assert.Equal(HttpStatusCode.OK, (await ExportAsync(owner)).StatusCode);
-
-        HttpResponseMessage rejected;
-        var extra = 0;
-        do
-            rejected = await ExportAsync(owner);
-        while (rejected.StatusCode == HttpStatusCode.OK && ++extra < 100);
-
-        await AssertTooManyAsync(rejected, TimeSpan.FromSeconds(10));
-        Assert.Equal(HttpStatusCode.OK, (await ExportAsync(other)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await QueryAsync(other, new { })).StatusCode);
-    }
-
-    [Fact]
-    public async Task Existing_auth_policy_rejections_now_carry_retry_after()
-    {
-        // The rejection writer is global: the per-IP credential limit (10 a minute) gets it too.
-        HttpResponseMessage response;
-        var attempts = 0;
-        do
-            response = await _http.SendAsync(ApiFactory.Post("/api/auth/login", new { username = "nobody", password = "wrong-password" }));
-        while (response.StatusCode != HttpStatusCode.TooManyRequests && ++attempts < 20);
-
-        Assert.Equal(10, attempts);
-        await AssertTooManyAsync(response, TimeSpan.FromMinutes(1));
     }
 }

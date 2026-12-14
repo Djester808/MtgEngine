@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
 
@@ -30,7 +29,7 @@ public sealed class CollectionsController : ControllerBase
 
     private T OfferUndo<T>(UndoableChange<T> change, Guid[] collections, string kind) => CollectionUndoHeaders.Apply(Response, change, collections, kind);
 
-    [HttpGet("{collectionId:guid}/export"), EnableRateLimiting("collection-read")]
+    [HttpGet("{collectionId:guid}/export")]
     public async Task<IActionResult> Export(Guid collectionId, [FromServices] CollectionExportService exports, CancellationToken ct, [FromQuery] string format = "csv")
     {
         var file = await exports.ExportAsync(collectionId, UserId, format.ToLowerInvariant(), ct);
@@ -43,7 +42,7 @@ public sealed class CollectionsController : ControllerBase
     public async Task<ActionResult<OwnedPrinting[]>> GetOwned([FromServices] CollectionOwnershipService ownership, CancellationToken ct) =>
         Ok(await ownership.GetAsync(UserId, ct).ConfigureAwait(false));
 
-    [HttpPost("{collectionId:guid}/query"), EnableRateLimiting("collection-read")]
+    [HttpPost("{collectionId:guid}/query")]
     public async Task<ActionResult<CollectionDetailDto>> QueryCollection(Guid collectionId,
         [FromBody] CollectionPageQuery query, [FromServices] CollectionReadService reads, CancellationToken ct)
     {
