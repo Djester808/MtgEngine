@@ -192,6 +192,19 @@ public sealed class RateLimitingTests
     }
 
     [Fact]
+    public async Task With_the_shipped_limits_the_21st_synergy_browse_in_a_minute_is_rejected()
+    {
+        using var api = new ApiFactory();
+        using var http = api.Client();
+        var token = await SignInAsync(api, http, "Jace");
+
+        for (var page = 0; page < 20; page++)
+            Assert.Equal(HttpStatusCode.BadRequest, (await http.SendAsync(Browse(token, "synergy", page * 30))).StatusCode);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await http.SendAsync(Browse(token, "synergy", 600))).StatusCode);
+    }
+
+    [Fact]
     public async Task Relevance_browsing_has_its_own_limit()
     {
         using var api = Limited("CollectionQuery", 2);
