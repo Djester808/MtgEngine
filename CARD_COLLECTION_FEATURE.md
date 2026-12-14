@@ -375,6 +375,39 @@ edit without reloading every card. Cards the catalog cannot resolve still count 
 but are not judged. Tests: `CommanderDeckLegalityTests` (rule by rule),
 `DeckLegalityServiceTests`, `DeckLegalityEndpointTests`, `DeckUpdatePatchTests`.
 
+#### GET /api/decks/{deckId}/export — deck export (#131)
+Writes one of the caller's decks as a file other tools read. `format` is `text` (the default),
+`arena`, `moxfield`, `mtgo` or `csv`, in any case; anything else is a 400 ProblemDetails
+(`Choose text, arena, mtgo, moxfield or csv.`). Owner-only: another user's deck, a deleted deck
+(#249, hidden by the query filter) and a collection id are all 404 `Deck not found`. The response
+is `no-store`, shares the `collection-query` rate limit with the collection export, and its
+`Content-Disposition` names the file after the deck (letters and digits, other runs as one
+hyphen, at most 60 characters, `deck` when nothing is left). `DeckExportService` writes every
+format; the client only fetches and hands the file over.
+
+**Boards and the commander.** A commander is one copy of its main-board row (CR 903.5a), so
+that copy is written in the format's commander place and the rest of the row stays in the deck;
+a foil-only or etched-only row gives the commander that finish. Every format carries the main
+board and the sideboard. The maybeboard is carried by `text`, `moxfield` and `csv`; Arena and
+MTGO have no maybeboard, so those two leave it out and the client says how many cards that is.
+Nothing is exported that the deck does not hold: a commander id with no main-board copy writes
+no Commander line.
+
+| `format` | File | Syntax | Commander | Source |
+|---|---|---|---|---|
+| `text` | `<name>.txt` | `N Name` under `Commander`, `Deck`, `Sideboard`, `Maybeboard` headers, a blank line between sections | `Commander` section | The headers `DeckListParser` reads and DECK-01 (#128) names |
+| `arena` | `<name>-arena.txt` | `About` / `Name <deck name>`, then `Commander`, `Deck` (always written), `Sideboard`; `N Name`, front face only for a multi-face card | `Commander` section | Wizards, [MTG Arena announcements, 19 Feb 2024](https://magic.wizards.com/en/news/mtg-arena/mtg-arena-announcements-february-19-2024) (About/Name, Deck); [Arena companion article](https://mtgarena-support.wizards.com/hc/en-us/articles/360042359531-MTG-Arena-Mechanic-Spotlight-Companion) (sideboard); real Arena exports name DFCs, adventures and split cards by their front face (`Fable of the Mirror-Breaker (NEO) 141`, `Bonecrusher Giant (ELD) 115`, `Discovery (GRN) 223`) |
+| `moxfield` | `<name>-moxfield.txt` | `N Name (SET) number`, one line per finish, `*F*` foil, `*E*` etched; an unpinned row by name only; the same section headers as `text` | `Commander` section | Moxfield publishes no format spec. This is the printing line most deck sites read (`N Name (SET) number`, e.g. ManaBox's import guide) with the `*F*`/`*E*` finish markers deck importers document |
+| `mtgo` | `<name>.dek` | MTGO's XML: `<Deck>` with `NetDeckID`/`PreconstructedDeckID` 0 and one `<Cards CatID Quantity Sideboard Name />` per row, CRLF; a split card (and a Room) as `Refuse/Cooperate`, a double-faced, adventure or flip card by its front face; the catalog keeps no layout, so a one-image card whose first half is a permanent other than a Room counts as adventure or flip | `Sideboard="true"` | Real MTGO `.dek` files (CatID, Quantity, Sideboard, Name; `Refuse/Cooperate`, `Dead/Gone`, `Murderous Rider`, `Nezumi Shortfang`, `Kessig Prowler` in magefree/mage `testdeck.dek`); no real export with a Room was found, so its spelling follows the split rule; CatID is Scryfall's `mtgo_id`, "also known as the Catalog ID", 0 when the printing has none; MTGO keeps a Commander deck's commander in the sideboard |
+| `csv` | `<name>.csv` | `quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId`, one row per row and finish, board `commander`/`main`/`side`/`maybe`, set and number blank when unpinned | `board` = `commander` | RFC 4180; every field goes through `CsvCell`, the same quoting and formula guard (`=`, `+`, `-`, `@`) as the collection export |
+
+**Re-import.** `DeckListParser` reads `text`, `arena` and `moxfield` back to the same names,
+copies and commander: it skips Arena's `About` section (taking its `Name` as the new deck's name
+when the request names none), strips a trailing `*F*`/`*E*`, and accepts any collector number
+(`A-59`, `123★`). Putting the sideboard and maybeboard back on their boards, and reading `.dek`
+and CSV, is DECK-01 (#128). Tests: `DeckExportTests` (each format exactly, commander placement,
+copy totals, re-import), `DeckExportEndpointTests` (owner, deleted, collection, format, headers).
+
 #### POST /api/decks/import — bounds (#28)
 Imports a pasted list (or, until DECK-01 #128 removes it, a Moxfield/Archidekt URL) into a new deck.
 One import is bounded so it cannot stall other users' card lookups:

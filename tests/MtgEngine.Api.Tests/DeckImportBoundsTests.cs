@@ -109,6 +109,40 @@ public sealed class DeckImportBoundsTests : IDisposable
         Enumerable.Range(1, count).Select(i => $"1 {prefix} {i}");
 
     [Fact]
+    public async Task An_unnamed_Arena_import_takes_its_name_from_About_and_reads_a_foil_printing_line()
+    {
+        var importer = await ImporterAsync(new Network(), perImport: 0);
+
+        var result = await importer.ImportAsync(UserId,
+            new ImportDeckRequest("", "About\nName Mono Artifacts\n\nDeck\n1 Sol Ring (LEA) 270 *F*\n"), CancellationToken.None);
+
+        Assert.Equal("Mono Artifacts", result.Deck.Name);
+        Assert.Equal((1, 1), (result.CardsResolved, result.CardsTotal));
+        Assert.Empty(result.UnresolvedCards);
+    }
+
+    [Fact]
+    public async Task A_named_request_keeps_its_own_name_over_the_About_name()
+    {
+        var importer = await ImporterAsync(new Network(), perImport: 0);
+
+        var result = await importer.ImportAsync(UserId,
+            new ImportDeckRequest("Mine", "About\nName Theirs\n\nDeck\n1 Sol Ring\n"), CancellationToken.None);
+
+        Assert.Equal("Mine", result.Deck.Name);
+    }
+
+    [Fact]
+    public async Task An_unnamed_list_with_no_About_section_is_called_Imported_Deck()
+    {
+        var importer = await ImporterAsync(new Network(), perImport: 0);
+
+        var result = await importer.ImportAsync(UserId, new ImportDeckRequest(" ", "1 Sol Ring\n"), CancellationToken.None);
+
+        Assert.Equal("Imported Deck", result.Deck.Name);
+    }
+
+    [Fact]
     public async Task Three_hundred_unknown_names_make_only_the_configured_live_calls()
     {
         var network = new Network();
