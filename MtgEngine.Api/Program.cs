@@ -1,12 +1,11 @@
-using System.Security.Claims;
 using System.Text;
 using System.Text.Json.Serialization;
-using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -228,36 +227,9 @@ builder.Services.AddAuthorization(o =>
 });
 
 // ---- Rate limiting ---------------------------------------
-//
-// Two buckets: credential endpoints are limited per client IP (login is also a CPU
-// sink — each attempt costs a 100k-iteration PBKDF2), and the AI endpoints are
-// limited per user (each request can spend real money at Anthropic).
-builder.Services.AddRateLimiter(o =>
-{
-    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-
-    o.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(
-        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = 10,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-        }));
-
-    o.AddPolicy("ai", ctx => RateLimitPartition.GetTokenBucketLimiter(
-        ctx.User.FindFirstValue(ClaimTypes.NameIdentifier)
-            ?? ctx.Connection.RemoteIpAddress?.ToString()
-            ?? "unknown",
-        _ => new TokenBucketRateLimiterOptions
-        {
-            TokenLimit = 20,
-            TokensPerPeriod = 10,
-            ReplenishmentPeriod = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-            AutoReplenishment = true,
-        }));
-});
+// A per-IP global limiter plus named policies (RateLimiting/RateLimitPolicies.cs); the
+// limits come from the RateLimiting configuration section.
+builder.Services.AddApiRateLimiting(builder.Configuration);
 
 // ---- CORS ------------------------------------------------
 builder.Services.AddCors(opts =>
@@ -293,7 +265,7 @@ app.UseHttpsRedirection();
 app.UseCors("AngularDev");
 app.UseAuthentication();
 app.UseAuthorization();
-// After authentication so the per-user AI partition sees the caller's claims.
+// After authentication so the per-user partitions see the caller's claims.
 app.UseRateLimiter();
 
 app.MapControllers();

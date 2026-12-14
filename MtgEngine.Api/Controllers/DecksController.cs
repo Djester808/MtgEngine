@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Controllers;
@@ -68,6 +69,7 @@ public sealed class DecksController : ControllerBase
         }
     }
 
+    [EnableRateLimiting(RateLimitPolicies.Import)]
     [HttpPost("import")]
     public async Task<ActionResult<ImportDeckResult>> ImportDeck(
         [FromBody] ImportDeckRequest request,
@@ -157,7 +159,7 @@ public sealed class DecksController : ControllerBase
 
     // ---- Deck suggestions ------------------------------------------
 
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("suggestions")]
     public async Task<ActionResult<DeckSuggestionsDto>> GetSuggestions(
         [FromBody] DeckSuggestionsRequest request,
@@ -175,7 +177,7 @@ public sealed class DecksController : ControllerBase
     /// and a provisional "cards" event while building, then a single "final" event with the
     /// validated result (or an "error" event). On a cache hit only "final" is sent.
     /// </summary>
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("suggestions/stream")]
     public async Task GetSuggestionsStream(
         [FromBody] DeckSuggestionsRequest request,
@@ -205,7 +207,7 @@ public sealed class DecksController : ControllerBase
 
     // ---- Mana fine-tune -------------------------------------------
 
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("mana-tune")]
     public async Task<ActionResult<ManaFineTuneDto>> GetManaFineTune(
         [FromBody] ManaFineTuneRequest request,
@@ -217,7 +219,7 @@ public sealed class DecksController : ControllerBase
 
     // ---- AI deck build ---------------------------------------------
 
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("{deckId:guid}/ai-build")]
     public async Task<ActionResult<AiBuildResultDto>> AiBuildDeck(
         Guid deckId,
@@ -239,7 +241,7 @@ public sealed class DecksController : ControllerBase
     /// the player can see all 99 cards — and what was rejected — before committing a write
     /// they would otherwise have to undo by hand.
     /// </remarks>
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("{deckId:guid}/ai-build/plan")]
     public async Task<ActionResult<AiBuildPlanDto>> PlanBuild(
         Guid deckId,
@@ -261,7 +263,7 @@ public sealed class DecksController : ControllerBase
     /// only a valid request becomes an event stream. Events are <c>stage</c>, then
     /// <c>plan</c> (the deck, before it has been judged), then <c>final</c>.
     /// </remarks>
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("{deckId:guid}/ai-build/plan/stream")]
     public async Task PlanBuildStream(
         Guid deckId,
@@ -288,6 +290,7 @@ public sealed class DecksController : ControllerBase
     }
 
     /// <summary>Writes a plan the player accepted. Every card is re-validated on the way in.</summary>
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("{deckId:guid}/ai-build/apply")]
     public async Task<ActionResult<AiBuildResultDto>> ApplyBuildPlan(
         Guid deckId,
@@ -310,7 +313,7 @@ public sealed class DecksController : ControllerBase
     /// Deliberately not under a deck id: this runs before there is a deck to speak of, and
     /// its answer feeds the plan endpoint above.
     /// </remarks>
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("commander-suggestions")]
     public async Task<ActionResult<CommanderSuggestionsDto>> SuggestCommanders(
         [FromBody] CommanderSuggestionRequest request,
@@ -322,7 +325,7 @@ public sealed class DecksController : ControllerBase
     }
 
     /// <summary>Scores every card in a built deck against its commander, in one call.</summary>
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("{deckId:guid}/ai-score")]
     public async Task<ActionResult<DeckScoreDto>> ScoreDeck(
         Guid deckId,
@@ -333,7 +336,7 @@ public sealed class DecksController : ControllerBase
     }
 
     /// <summary>Swaps a built deck's weakest cards for better picks from the legal pool.</summary>
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("{deckId:guid}/ai-refine")]
     public async Task<ActionResult<AiRefineResultDto>> RefineDeck(
         Guid deckId,
@@ -348,9 +351,12 @@ public sealed class DecksController : ControllerBase
     /// Applies swaps the player accepted from a refine preview.
     /// </summary>
     /// <remarks>
-    /// Not rate-limited as an AI route because it asks the model nothing — it is the accept
-    /// half of a preview that already ran. Every swap is still validated server-side.
+    /// It asks the model nothing today — it is the accept half of a preview that already ran,
+    /// and every swap is validated server-side — but it runs on the AI build service, so it
+    /// sits under the AI limit like the build apply above: a model call added to that service
+    /// later is metered from the day it lands. An accept costs one token of the bucket.
     /// </remarks>
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("{deckId:guid}/ai-refine/apply")]
     public async Task<ActionResult<AiRefineResultDto>> ApplyRefineSwaps(
         Guid deckId,
@@ -363,7 +369,7 @@ public sealed class DecksController : ControllerBase
 
     // ---- Synergy scoring -------------------------------------------
 
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("synergy")]
     public async Task<ActionResult<SynergyResultDto>> GetSynergy(
         [FromBody] SynergyRequest request,
@@ -380,7 +386,7 @@ public sealed class DecksController : ControllerBase
     /// Scores a page of cards against a commander in one call. Used by the browse list,
     /// which would otherwise fire one request per row.
     /// </summary>
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("synergy/batch")]
     public async Task<ActionResult<ScoredCardDto[]>> GetSynergyBatch(
         [FromBody] SynergyBatchRequest request,

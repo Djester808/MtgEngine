@@ -1,7 +1,9 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Net.Http.Headers;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Controllers;
@@ -14,6 +16,7 @@ namespace MtgEngine.Api.Controllers;
 /// </remarks>
 [ApiController]
 [AllowAnonymous]
+[EnableRateLimiting(RateLimitPolicies.PublicRead)]
 [Route("api/users")]
 public sealed class UsersController : ControllerBase
 {

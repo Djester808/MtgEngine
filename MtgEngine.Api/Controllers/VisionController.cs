@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Controllers;
@@ -26,7 +27,7 @@ public sealed class VisionController : ControllerBase
 
     public VisionController(CardVisionService vision) => _vision = vision;
 
-    [EnableRateLimiting("ai")]
+    [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("identify-card")]
     public async Task<IActionResult> IdentifyCard([FromBody] IdentifyCardRequest request)
     {

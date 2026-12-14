@@ -77,3 +77,29 @@ dotnet run --project MtgEngine.Api
 The API listens on `https://localhost:7001`; the dev client runs on `http://localhost:4200`.
 
 `CARD_COLLECTION_QUICKSTART.md` walks through exercising the API by hand.
+
+## Rate limits
+
+Every request passes a global limiter, and each endpoint below also carries a named policy
+(`MtgEngine.Api/RateLimiting/`). The limits are configuration: the `RateLimiting` section of
+`appsettings.json`, overridable per environment (`RateLimiting__Import__PermitLimit=10`).
+Past a limit the API answers **429** with `Retry-After` (seconds) and a ProblemDetails body
+whose `detail` reads "Too many requests. Try again in N seconds."
+
+| Policy | Partition | Default | Endpoints |
+|---|---|---|---|
+| global | client IP | 300 / min | every request |
+| `auth` | client IP | 10 / min | `/api/auth/*` except seat sign-in; `/api/account/*` changes |
+| `seat-auth` | client IP | 30 / min | `POST /api/auth/seat-token`, `/seat-token/revoke`, `POST /api/matches` |
+| `public-read` | client IP | 120 / min | anonymous reads: `/api/explore/*`, `/api/commanders/*` (not suggestions), forum list and post, `/api/rules/*`, `/api/users/*`, public collection summary |
+| `ai` | user | 20 burst, +10 / min | every action that can reach the Anthropic API, including the two AI apply routes |
+| `candidate-browse` | user | `rank=synergy`: the `ai` limits, own bucket; other ranks: the `collection-query` limits | `GET /api/cards/candidates` |
+| `import` | user | 5 / min | `POST /api/decks/import` |
+| `forum-write` | user | 10 / min | forum publish, delete, comment, edit, delete comment |
+| `collection-query` | user | 60 burst, +30 / 10 s | `POST /api/collections/{id}/query`, `GET /api/collections/{id}/export` |
+
+"Client IP" is the socket peer (`Connection.RemoteIpAddress`); behind a reverse proxy every
+caller shares the proxy's address until forwarded headers are honoured (API-02, #61). A
+"user" partition falls back to the client IP for a caller with no account.
+`RateLimitCoverageTests` fails when an anonymous endpoint has no policy or an AI-backed one
+is not under `ai` or `candidate-browse` (the policies that meter model calls).

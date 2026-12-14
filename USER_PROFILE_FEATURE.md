@@ -41,6 +41,8 @@ Migration: `20260818141952_UserProfiles`.
 
 ### Public — `UsersController`, `[AllowAnonymous]`
 
+Every endpoint here, and `GET /api/public-collections/{username}/summary`, is rate-limited per client IP under `public-read` (README "Rate limits"); past it, a 429 with `Retry-After`.
+
 | Endpoint | Returns |
 |---|---|
 | `GET /api/users?limit=100` | `PlayerSummaryDto[]` — the community directory, most active first. Capped at `MaxPlayerLimit` (200). |

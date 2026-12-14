@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Controllers;
@@ -28,6 +30,7 @@ public sealed class ForumController : ControllerBase
     // ---- Public read endpoints ----
 
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [HttpGet]
     public async Task<ActionResult<ForumPostSummaryDto[]>> GetPosts([FromQuery] int offset = 0, [FromQuery] int limit = 50, CancellationToken ct = default)
     {
@@ -36,6 +39,7 @@ public sealed class ForumController : ControllerBase
     }
 
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [HttpGet("{postId:guid}")]
     public async Task<ActionResult<ForumPostDetailDto>> GetPost(Guid postId, [FromQuery] int commentOffset = 0, [FromQuery] int commentLimit = 50, CancellationToken ct = default)
     {
@@ -49,6 +53,7 @@ public sealed class ForumController : ControllerBase
 
 
     [Authorize]
+    [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
     [HttpPost]
     public async Task<ActionResult<ForumPostSummaryDto>> PublishDeck([FromBody] PublishDeckRequest request)
     {
@@ -57,6 +62,7 @@ public sealed class ForumController : ControllerBase
     }
 
     [Authorize]
+    [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
     [HttpDelete("{postId:guid}")]
     public async Task<ActionResult> DeletePost(Guid postId)
     {
@@ -67,6 +73,7 @@ public sealed class ForumController : ControllerBase
     }
 
     [Authorize]
+    [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
     [HttpPost("{postId:guid}/comments")]
     public async Task<ActionResult<ForumCommentDto>> AddComment(Guid postId, [FromBody] CreateCommentRequest request)
     {
@@ -78,6 +85,7 @@ public sealed class ForumController : ControllerBase
     }
 
     [Authorize]
+    [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
     [HttpPut("{postId:guid}/comments/{commentId:guid}")]
     public async Task<ActionResult<ForumCommentDto>> UpdateComment(Guid postId, Guid commentId, [FromBody] UpdateCommentRequest request)
     {
@@ -91,6 +99,7 @@ public sealed class ForumController : ControllerBase
     }
 
     [Authorize]
+    [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
     [HttpDelete("{postId:guid}/comments/{commentId:guid}")]
     public async Task<ActionResult> DeleteComment(Guid postId, Guid commentId)
     {

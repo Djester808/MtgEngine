@@ -29,14 +29,22 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
     public const string Password = "ValidPassword!123";
 
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
+    private readonly (string Key, string Value)[] _settings;
 
-    public ApiFactory() => _connection.Open();
+    /// <param name="settings">Configuration overrides for this host, e.g. a low rate limit.</param>
+    public ApiFactory(params (string Key, string Value)[] settings)
+    {
+        _settings = settings;
+        _connection.Open();
+    }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
         builder.UseSetting("Jwt:Secret", new string('k', 64));
         builder.UseSetting("Anthropic:ApiKey", "sk-ant-test-not-a-real-key");
+        foreach (var (key, value) in _settings)
+            builder.UseSetting(key, value);
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IHostedService>();
