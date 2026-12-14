@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -57,7 +58,8 @@ public sealed class CollectionsController : ControllerBase
 
     [HttpPost("{collectionId:guid}/rows")]
     public async Task<ActionResult<CollectionCardDto[]>> LookupCollectionRows(Guid collectionId,
-        [FromBody] string[] oracleIds, [FromServices] CollectionReadService reads, CancellationToken ct)
+        [FromBody, Required, MaxLength(CollectionReadService.MaxLookupIds), CardId] string[] oracleIds,
+        [FromServices] CollectionReadService reads, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
         return Ok(await reads.LookupAsync(collectionId, UserId, oracleIds, ct));
@@ -107,9 +109,6 @@ public sealed class CollectionsController : ControllerBase
     public async Task<ActionResult<CollectionDetailDto>> CreateCollection(
         [FromBody] CreateCollectionRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.Name))
-            return Problem(detail: "Collection name is required", statusCode: StatusCodes.Status400BadRequest);
-
         var collection = await _collectionService.CreateCollectionAsync(UserId, request);
         return CreatedAtAction(nameof(GetCollection), new { collectionId = collection.Id }, collection);
     }
@@ -122,9 +121,6 @@ public sealed class CollectionsController : ControllerBase
         Guid collectionId,
         [FromBody] UpdateCollectionRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.Name))
-            return Problem(detail: "Collection name is required", statusCode: StatusCodes.Status400BadRequest);
-
         try
         {
             var collection = await _collectionService.UpdateCollectionAsync(collectionId, UserId, request);
@@ -159,12 +155,6 @@ public sealed class CollectionsController : ControllerBase
         Guid collectionId,
         [FromBody] AddCardToCollectionRequest request, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.OracleId))
-            return Problem(detail: "OracleId is required", statusCode: StatusCodes.Status400BadRequest);
-
-        if (request.Quantity < 0 || request.QuantityFoil < 0 || request.Quantity + request.QuantityFoil + (request.QuantityEtched ?? 0) < 1)
-            return Problem(detail: "Total quantity must be at least 1 and neither value may be negative", statusCode: StatusCodes.Status400BadRequest);
-
         try
         {
             var change = await _undo.RunAsync(UserId, [collectionId], [request.OracleId], () => _collectionService.AddCardToCollectionAsync(collectionId, UserId, request), true, ct);
@@ -187,9 +177,6 @@ public sealed class CollectionsController : ControllerBase
         Guid cardId,
         [FromBody] UpdateCollectionCardRequest request, CancellationToken ct)
     {
-        if (request.Quantity < 0 || request.QuantityFoil < 0 || request.Quantity + request.QuantityFoil + (request.QuantityEtched ?? 0) < 1)
-            return Problem(detail: "Total quantity must be at least 1 and neither value may be negative", statusCode: StatusCodes.Status400BadRequest);
-
         try
         {
             var oracles = await _undo.OraclesAsync(collectionId, UserId, [cardId], ct);

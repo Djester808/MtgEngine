@@ -744,6 +744,39 @@ The allow-lists are exactly the values `CollectionReadService.Order` and `Collec
 
 Verification: CollectionQueryLimitsTests drives every bound through the real pipeline. Rate limiting of query and export is the `collection-query` policy from issue #65. CollectionReadTests covers bounded pages, global summaries/filtering/order, whole oracle groups, full regex constructs and length, invalid expressions, timeouts, cancellation, row lookup and owner/deck guards. verify:collection-scale checks a real 201-row collection on phone/tablet/desktop and records fetch payloads, three pages, cross-page filtering, complete regex, invalid recovery and no document overflow. verify:parity-port rechecks finish metadata, language quantities, transfer/export and Undo on the same three device sizes.
 
+### Request bounds and body size (issue #67)
+
+Every request model bound from a body or a query string bounds every string and every list it
+carries; `RequestBoundsTests` walks the routed endpoints and fails on any member without a cap.
+A violation is a 400 ValidationProblemDetails naming the field, before any service runs. The
+caps this issue added, beside the ones above and the AI caps of #74:
+
+| Request | Field | Bound |
+|---|---|---|
+| Add card (collection and deck) | `notes` | at most 4000 characters (`CardRowLimits.Notes`) |
+| Add card | `board` | `main`, `side`, `maybe`; anything else used to be filed under main |
+| Add and update card | quantities | `quantity + quantityFoil + quantityEtched` at least 1 (`IValidatableObject`) |
+| Update card | `notes` | at most 4000 characters |
+| Create/update collection, create deck | `name` | required and not blank |
+| Update collection, create/update deck | `coverUri` | null, or an absolute http(s) URL with no quote, bracket, backslash or whitespace (`[HttpUrl]`), because it is rendered into `background-image: url(...)` |
+| Update deck | `tags` | each at most 200 characters (the service keeps the first 60; the client's tag box has no cap) |
+| Card metadata | `tags` | each at most 64 characters |
+| `POST /api/collections/{id}/rows` | body | at most 100 card ids, each a Guid |
+| Identify card | `imageBase64` | required, at most 7,000,000 characters; `mediaType` jpeg/png/gif/webp, any case |
+| Apply build plan | each card | `board` main/side/maybe; ids at most 64, mana cost and type line 200, art URI 2048 characters |
+| Mana fine-tune | `activeColors` | each one character |
+
+The controllers' own checks for blank names, blank comments, missing oracle ids, quantities and
+the vision image are gone; the annotations above replace them.
+
+**Body size.** `Kestrel:Limits:MaxRequestBodySize` (appsettings, 2,097,152 bytes; override with
+`Kestrel__Limits__MaxRequestBodySize`) caps every request body. `[RequestSizeLimit]` sets
+its own limit on three actions: the avatar upload (576 KB) and CSP reports (16 KB, #31), lower, and
+`POST /api/vision/identify-card`, higher (`IdentifyCardRequest.MaxBodyBytes`, 7,016,384 bytes). Past a limit the answer is a 413
+ProblemDetails with the fixed detail "The request body is too large." (`AiExceptionHandler`).
+Tests: `RequestBoundsTests`, `RequestBoundsEndpointTests`, `RequestBodyLimitTests` (real
+Kestrel), `HttpUrlAttributeTests`, `EachStringLengthTests`.
+
 ## Game lobby deck loading (2026-10-22)
 
 GameLobbyDecks reads only Collections whose UserId matches the authenticated caller and
