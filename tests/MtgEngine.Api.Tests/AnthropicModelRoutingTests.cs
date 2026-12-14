@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
-using MtgEngine.Domain.Models;
+using static MtgEngine.Api.Tests.AiFakes;
 
 namespace MtgEngine.Api.Tests;
 
@@ -35,144 +35,11 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     /// <summary>The <c>ModelVersion</c> column is <c>HasMaxLength(64)</c>.</summary>
     private const int VersionColumnLength = 64;
 
-    private const string PickText = "Draw a card for each creature you control.";
-
     private readonly SqliteConnection _conn = new("DataSource=:memory:");
 
     public AnthropicModelRoutingTests() => _conn.Open();
 
     public void Dispose() => _conn.Dispose();
-
-    // ---- Fakes: the Anthropic boundary and the card data ------------------------
-
-    /// <summary>
-    /// Records every request and answers each the way that caller's parser expects, so the
-    /// service runs its whole path instead of stopping at an empty reply.
-    /// </summary>
-    private sealed class Recorder : IAnthropicClient
-    {
-        public List<AnthropicRequest> Requests { get; } = [];
-        public AnthropicRequest? Last => Requests.LastOrDefault();
-
-        public Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
-        {
-            Requests.Add(request);
-            object answer = request.Operation switch
-            {
-                "deck-scoring" => new { scores = new[] { new { name = "card", score = 70, reason = "r" } } },
-                "suggestions" => new
-                {
-                    reasons = new[]
-                    {
-                        new { name = "Pick", reason = "Draws.", cardQuote = "Draw a card for each creature", commanderQuote = "" },
-                    },
-                },
-                "suggestions (doctrine)" => new { checks = Array.Empty<object>() },
-                _ => new { },
-            };
-            return Task.FromResult(JsonSerializer.Serialize(new
-            {
-                content = new[] { new { type = "text", text = JsonSerializer.Serialize(answer) } },
-            }));
-        }
-
-        public Task<string> StreamTextAsync(
-            AnthropicRequest request, Func<string, string, Task> onText,
-            Func<int, Task>? onThinking = null, CancellationToken ct = default) =>
-            SendAsync(request, ct);
-    }
-
-    /// <summary>Never hits: records the version it was asked for, then runs the factory.</summary>
-    private sealed class PassThroughCache : IAiCacheService
-    {
-        public List<string> Versions { get; } = [];
-
-        public Task<T> GetOrCreateAsync<T>(
-            string kind, string modelVersion, IEnumerable<string?> keyParts,
-            Func<Task<T>> factory, TimeSpan? ttl = null)
-        {
-            Versions.Add(modelVersion);
-            return factory();
-        }
-    }
-
-    private sealed class Cards : ICardLookup
-    {
-        public Dictionary<string, CardDefinition> ById { get; } = new(StringComparer.Ordinal);
-
-        public Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
-            Task.FromResult(ById.TryGetValue(oracleId, out var d) ? d : null);
-
-        public Task<CardDefinition?> GetByNameAsync(string name) => Task.FromResult<CardDefinition?>(null);
-
-        public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) => Task.FromResult<CardDefinition?>(null);
-
-        public Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => Task.FromResult<PrintingDto[]>([]);
-
-        public Task<RulingDto[]> GetRulingsAsync(string oracleId) => Task.FromResult<RulingDto[]>([]);
-    }
-
-    /// <summary>The commander, and nothing recent.</summary>
-    private sealed class SuggestionCards : StubScryfallService
-    {
-        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
-            Task.FromResult<CardDefinition?>(oracleId == "cmd" ? Card("cmd") : null);
-
-        public override Task<IReadOnlyList<RecentSetDto>> GetRecentSetsAsync(int monthsBack = 6, int? maxSets = null) =>
-            Task.FromResult<IReadOnlyList<RecentSetDto>>([]);
-
-        public override Task<PrintingDto[]> GetPrintingsAsync(string oracleId) =>
-            Task.FromResult<PrintingDto[]>([]);
-    }
-
-    /// <summary>One card, in the top-synergy pool only.</summary>
-    private sealed class OnePick : ICandidateRanking
-    {
-        public Task<RankedPool> RankAsync(RankRequest request, CancellationToken ct = default) =>
-            throw new NotSupportedException("Suggestions rank all pools in one pass.");
-
-        public Task<IReadOnlyList<RankedPool>> RankManyAsync(
-            IReadOnlyList<RankRequest> requests, CancellationToken ct = default)
-        {
-            var pick = new RankedPool([new RankedCard(Card("Pick", PickText), 80, "r")], 1, 1);
-            var empty = new RankedPool([], 0, 0);
-            return Task.FromResult<IReadOnlyList<RankedPool>>([empty, pick, empty]);
-        }
-    }
-
-    private sealed class Doctrine : ICommanderDoctrine
-    {
-        public string Text => "DOCTRINE";
-        public int ApproximateTokens => 1;
-    }
-
-    private sealed class NoAnalysis : ICommanderAnalysis
-    {
-        public Task<CommanderRequirements> AnalyseAsync(CardDefinition commander) =>
-            Task.FromResult(CommanderRequirements.None);
-    }
-
-    private sealed class NoCollections : StubCollectionService;
-
-    private sealed class NoSynergy : StubSynergyService;
-
-    private sealed class NoEdhrec : IEdhrecPoolService
-    {
-        public Task<IReadOnlyList<EdhrecCard>> GetCommanderPoolAsync(
-            string commanderName, CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<EdhrecCard>>([]);
-    }
-
-    private static CardDefinition Card(string oracleId, string text = "Draw a card.") =>
-        new() { OracleId = oracleId, Name = oracleId, OracleText = text };
-
-    private static Cards CommanderAndCard()
-    {
-        var cards = new Cards();
-        cards.ById["cmd"] = Card("cmd");
-        cards.ById["card"] = Card("card");
-        return cards;
-    }
 
     private MtgEngineDbContext Db()
     {
@@ -180,15 +47,6 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         db.Database.EnsureCreated();
         return db;
     }
-
-    private SynergyService Synergy(Recorder model, IOptions<AnthropicModels> models, MtgEngineDbContext db) =>
-        new(db, new NoCollections(), CommanderAndCard(), model, models, new Doctrine(), new NoAnalysis(),
-            NullLogger<SynergyService>.Instance);
-
-    private static DeckSuggestionsService Suggestions(
-        Recorder model, IAiCacheService cache, IOptions<AnthropicModels> models) =>
-        new(new SuggestionCards(), model, models, cache, new NoSynergy(), new OnePick(), new Doctrine(),
-            new NoEdhrec(), NullLogger<DeckSuggestionsService>.Instance);
 
     private static void AssertRoute(AnthropicRequest? request, string model, string effort)
     {
