@@ -51,18 +51,18 @@ public sealed class ForumController : ControllerBase
     [Authorize]
     [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
     [HttpPost]
-    public async Task<ActionResult<ForumPostSummaryDto>> PublishDeck([FromBody] PublishDeckRequest request)
+    public async Task<ActionResult<ForumPostSummaryDto>> PublishDeck([FromBody] PublishDeckRequest request, CancellationToken ct)
     {
-        var post = await _forum.PublishDeckAsync(UserId, Username, request);
+        var post = await _forum.PublishDeckAsync(UserId, Username, request, ct);
         return Ok(post);
     }
 
     [Authorize]
     [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
     [HttpDelete("{postId:guid}")]
-    public async Task<ActionResult> DeletePost(Guid postId)
+    public async Task<ActionResult> DeletePost(Guid postId, CancellationToken ct)
     {
-        var success = await _forum.DeletePostAsync(postId, UserId);
+        var success = await _forum.DeletePostAsync(postId, UserId, ct);
         if (!success)
             return NotFound();
         return NoContent();
@@ -71,18 +71,18 @@ public sealed class ForumController : ControllerBase
     [Authorize]
     [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
     [HttpPost("{postId:guid}/comments")]
-    public async Task<ActionResult<ForumCommentDto>> AddComment(Guid postId, [FromBody] CreateCommentRequest request)
+    public async Task<ActionResult<ForumCommentDto>> AddComment(Guid postId, [FromBody] CreateCommentRequest request, CancellationToken ct)
     {
-        var comment = await _forum.AddCommentAsync(postId, UserId, Username, request);
+        var comment = await _forum.AddCommentAsync(postId, UserId, Username, request, ct);
         return Ok(comment);
     }
 
     [Authorize]
     [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
     [HttpPut("{postId:guid}/comments/{commentId:guid}")]
-    public async Task<ActionResult<ForumCommentDto>> UpdateComment(Guid postId, Guid commentId, [FromBody] UpdateCommentRequest request)
+    public async Task<ActionResult<ForumCommentDto>> UpdateComment(Guid postId, Guid commentId, [FromBody] UpdateCommentRequest request, CancellationToken ct)
     {
-        var comment = await _forum.UpdateCommentAsync(postId, commentId, UserId, request);
+        var comment = await _forum.UpdateCommentAsync(postId, commentId, UserId, request, ct);
         if (comment == null)
             return NotFound();
         return Ok(comment);
@@ -91,9 +91,9 @@ public sealed class ForumController : ControllerBase
     [Authorize]
     [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
     [HttpDelete("{postId:guid}/comments/{commentId:guid}")]
-    public async Task<ActionResult> DeleteComment(Guid postId, Guid commentId)
+    public async Task<ActionResult> DeleteComment(Guid postId, Guid commentId, CancellationToken ct)
     {
-        var success = await _forum.DeleteCommentAsync(postId, commentId, UserId);
+        var success = await _forum.DeleteCommentAsync(postId, commentId, UserId, ct);
         if (!success)
             return NotFound();
         return NoContent();

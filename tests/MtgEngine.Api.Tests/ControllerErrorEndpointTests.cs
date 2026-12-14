@@ -415,7 +415,7 @@ public sealed class ControllerErrorEndpointTests : IDisposable
     /// <summary>An EF-style failure whose message names a host — what the old catch sent to the client.</summary>
     private sealed class ThrowsOnCreate : StubCollectionService
     {
-        public override Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request) =>
+        public override Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default) =>
             throw new InvalidOperationException($"A second operation was started on this context instance before a previous operation completed ({Secret}).");
     }
 }

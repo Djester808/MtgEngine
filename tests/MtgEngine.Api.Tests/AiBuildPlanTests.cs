@@ -92,11 +92,11 @@ public sealed class AiBuildPlanTests
         public string? Secondary { get; init; }
         public List<string> WrittenOracleIds { get; } = [];
 
-        public override Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId) =>
+        public override Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
             Task.FromResult<DeckDetailDto?>(new DeckDetailDto { Id = deckId, Name = "Deck", Cards = Existing, CommanderOracleId = CommanderOracleId, SecondaryCommanderOracleId = Secondary });
 
         public override Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(
-            Guid collectionId, string userId, AddCardToCollectionRequest request)
+            Guid collectionId, string userId, AddCardToCollectionRequest request, CancellationToken ct = default)
         {
             Writes++;
             WrittenOracleIds.Add(request.OracleId);
