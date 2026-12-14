@@ -10,6 +10,9 @@ namespace MtgEngine.Api.Services;
 public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionReader collections, ICardLookup lookup,
     CollectionReadCache? cache = null)
 {
+    /// <summary>Oracle ids one row lookup may name; the client asks in pages of this size.</summary>
+    public const int MaxLookupIds = 100;
+
     public async Task<CollectionDetailDto?> PageAsync(Guid id, string owner, CollectionPageQuery query, CancellationToken ct)
     {
         var revision = await db.Collections.AsNoTracking().Where(c => c.Id == id && c.UserId == owner && !c.IsDeck)
@@ -28,7 +31,7 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
 
     public async Task<CollectionCardDto[]> LookupAsync(Guid id, string owner, string[] oracleIds, CancellationToken ct)
     {
-        if (oracleIds.Length > 100)
+        if (oracleIds.Length > MaxLookupIds)
             throw new InvalidRequestException("Look up at most 100 cards at once.");
         if (!await db.Collections.AsNoTracking().AnyAsync(c => c.Id == id && c.UserId == owner && !c.IsDeck, ct))
             throw new KeyNotFoundException();

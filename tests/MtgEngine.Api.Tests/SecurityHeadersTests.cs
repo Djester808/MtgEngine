@@ -22,7 +22,7 @@ public sealed class SecurityHeadersTests : IDisposable
 
     public void Dispose() => _api.Dispose();
 
-    private static void AssertBaseHeaders(HttpResponseMessage response)
+    internal static void AssertBaseHeaders(HttpResponseMessage response)
     {
         Assert.Equal("nosniff", Single(response, "X-Content-Type-Options"));
         Assert.Equal("DENY", Single(response, "X-Frame-Options"));
@@ -30,7 +30,7 @@ public sealed class SecurityHeadersTests : IDisposable
         Assert.Equal("camera=(), microphone=(), geolocation=()", Single(response, "Permissions-Policy"));
     }
 
-    private static string? Single(HttpResponseMessage response, string name) =>
+    internal static string? Single(HttpResponseMessage response, string name) =>
         response.Headers.TryGetValues(name, out var values) ? Assert.Single(values) : null;
 
     [Fact]
@@ -167,29 +167,8 @@ public sealed class SecurityHeadersTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
-    [Fact]
-    public async Task A_body_past_the_size_limit_is_a_413_problem_with_a_fixed_detail()
-    {
-        // Kestrel throws this when a body passes [RequestSizeLimit] (16 KB on the report sink).
-        // TestServer does not enforce the limit, so the handler is driven directly; the 413 on
-        // a real Kestrel host is in the PR's runtime evidence.
-        var http = new DefaultHttpContext();
-        http.Request.Path = "/api/csp-reports";
-        http.Response.Body = new MemoryStream();
-        var tooLarge = new BadHttpRequestException(
-            "Request body too large. The max request body size is 16384 bytes.", StatusCodes.Status413PayloadTooLarge);
-
-        var handled = await new AiExceptionHandler(NullLogger<AiExceptionHandler>.Instance)
-            .TryHandleAsync(http, tooLarge, CancellationToken.None);
-
-        Assert.True(handled);
-        Assert.Equal(StatusCodes.Status413PayloadTooLarge, http.Response.StatusCode);
-        http.Response.Body.Position = 0;
-        using var body = await System.Text.Json.JsonDocument.ParseAsync(http.Response.Body);
-        Assert.Equal(413, body.RootElement.GetProperty("status").GetInt32());
-        Assert.Equal("Request too large", body.RootElement.GetProperty("title").GetString());
-        Assert.Equal("The request body is too large.", body.RootElement.GetProperty("detail").GetString());
-    }
+    // The 16 KB [RequestSizeLimit] on the report sink needs real Kestrel (TestServer ignores
+    // it): see RequestBodyLimitTests.
 
     [Fact]
     public async Task A_bad_request_other_than_too_large_is_left_to_the_framework()
