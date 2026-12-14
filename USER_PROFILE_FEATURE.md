@@ -166,6 +166,24 @@ Existing users and PBKDF2 password hashes are preserved. Auth login/register sti
 
 Account routes under /api/account provide email verification/resend, password/email changes, device listing/revocation, sign-out-everywhere and password-confirmed deletion. Recovery is /api/auth/password/forgot and /password/reset. Six-digit codes expire after 10 minutes, allow five attempts and are rate-limited; unknown recovery addresses get the same response. Email SMTP configuration is Email:Smtp:Host/Port/User/Password/UseStartTls and Email:From. Development without SMTP logs messages; production requires delivery configuration.
 
+### Email verification (SHELL-04, #108)
+
+Registration sends a verification code. `POST /api/account/verify-email/resend` answers
+`EmailVerificationResend { sent, retryAfterSeconds }`: `sent` is false inside the one-minute
+per-account cooldown (and for an already verified account), and `retryAfterSeconds` says when
+the next request would send. The caller is always the signed-in owner, so the answer reveals
+nothing about any other address; anonymous recovery keeps its identical response for every
+address. A new code marks every earlier unused one spent. `GET /api/account` carries
+`emailVerified`, read from `User.EmailVerifiedAt` on the server; the client never asserts it.
+`MyProfileDto` deliberately does not repeat it: one account read is the single source.
+
+The client keeps that status in `EmailVerificationService`, loaded whenever a session exists.
+Three places read it: the shell's `app-email-verification-banner` (signed in, unverified,
+not on `/account/security`, until dismissed for the session), the Settings "Account &
+security" card, and `app-email-verification`, the verify/resend form that leads
+`/account/security`. The form counts the server's `retryAfterSeconds` down on the resend
+button and shows its feedback inside the form, next to the control that caused it.
+
 Deletion removes collections, decks, forum contributions and avatar bytes, and anonymizes the account. Shared game-history records can remain. Private money fields never enter public account/profile responses. The browser exposes Account & security from the profile and account menus, plus recovery from sign-in.
 
 ## Username changes and profile deck privacy
