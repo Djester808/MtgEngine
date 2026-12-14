@@ -1,0 +1,103 @@
+name: mutation
+
+# The mutation gate (MtgEngine#172): Stryker.NET on the lines a pull request adds or edits, the
+# score of that code against a threshold, and the surviving mutants posted on the PR.
+# tools/mutation/gate.js does the work and runs the same way locally:
+#   dotnet tool restore
+#   node tools/mutation/gate.js --base origin/master
+#
+# This check is not required. Making it required is a change to the "master gates" ruleset,
+# which is the owner's decision.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  # Lowest passing score of the changed code. Merged PRs scored a median of about 92% before
+  # this gate; an equivalent mutant gets a `mutation-gate equivalent` comment with its reason
+  # rather than a lower number here. No floor for small diffs (see CLAUDE.md). Ratchet up, never down.
+  MUTATION_THRESHOLD: '80'
+  # A change bigger than this is split, or raises the cap here with a reason in the PR.
+  MUTATION_MAX_LINES: '400'
+  # Every Stryker.NET run together. The job's own timeout is the backstop.
+  MUTATION_TIMEOUT_MIN: '15'
+  DOTNET_NOLOGO: '1'
+  DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: '1'
+
+jobs:
+  mutation:
+    # Windows, like build-test: the C# files are CRLF, and the mutate spans count characters.
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The test merge and its first parent, the target tip the change is measured against.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # dotnet-stryker, pinned in .config/dotnet-tools.json.
+      - name: Restore tools
+        run: dotnet tool restore
+
+      - name: Mutation gate
+        run: node tools/mutation/gate.js --base "$(git rev-parse HEAD^1)" --out "$RUNNER_TEMP/mutation-gate"
+
+      - name: Keep the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-report
+          path: ${{ runner.temp }}/mutation-gate/
+          retention-days: 14
+
+  # Posts the summary on the PR, updating one comment rather than adding one per push. It runs
+  # no code from the PR and is the only job with write access. A PR from a fork gets a read-only
+  # token, so it is skipped there; the job summary still carries the result.
+  comment:
+    needs: mutation
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: mutation-report
+
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ ! -f summary.md ]; then
+            printf '<!-- mutation-gate -->\n## Mutation gate: FAIL\n\nThe mutation job ended before it wrote a summary. See %s.\n' "$RUN" >summary.md
+          fi
+          printf '\n[Run log](%s)\n' "$RUN" >>summary.md
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- mutation-gate -->"))) | .id' | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@summary.md >/dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@summary.md >/dev/null
+          fi

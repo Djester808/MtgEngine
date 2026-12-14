@@ -495,6 +495,52 @@ namespace MtgEngine.Api.Migrations
                     b.ToTable("CollectionUndos");
                 });
 
+            modelBuilder.Entity("MtgEngine.Domain.Models.ContentReport", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ReporterId")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ResolvedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TargetId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReporterId", "Kind", "TargetId")
+                        .IsUnique();
+
+                    b.HasIndex("ResolvedAt", "Kind", "TargetId");
+
+                    b.ToTable("ContentReports");
+                });
+
             modelBuilder.Entity("MtgEngine.Domain.Models.ForumComment", b =>
                 {
                     b.Property<Guid>("Id")
@@ -520,6 +566,9 @@ namespace MtgEngine.Api.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<Guid>("ForumPostId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("HiddenAt")
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime>("UpdatedAt")
@@ -561,6 +610,9 @@ namespace MtgEngine.Api.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("HiddenAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("PublishedAt")
                         .HasColumnType("TEXT");
 
@@ -577,6 +629,27 @@ namespace MtgEngine.Api.Migrations
                     b.HasIndex("PublishedAt");
 
                     b.ToTable("ForumPosts");
+                });
+
+            modelBuilder.Entity("MtgEngine.Domain.Models.HiddenContent", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TargetId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("HiddenAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("UserId", "Kind", "TargetId");
+
+                    b.ToTable("HiddenContents");
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.LifeMatch", b =>
@@ -681,6 +754,46 @@ namespace MtgEngine.Api.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("LifeSeatTokens");
+                });
+
+            modelBuilder.Entity("MtgEngine.Domain.Models.ModerationAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ModeratorId")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TargetId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.ToTable("ModerationActions");
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.User", b =>
@@ -797,6 +910,26 @@ namespace MtgEngine.Api.Migrations
                     b.HasKey("UserId");
 
                     b.ToTable("UserAvatars");
+                });
+
+            modelBuilder.Entity("MtgEngine.Domain.Models.UserBlock", b =>
+                {
+                    b.Property<string>("BlockerId")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("BlockedId")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("BlockerId", "BlockedId");
+
+                    b.HasIndex("BlockedId");
+
+                    b.ToTable("UserBlocks");
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.AccountCode", b =>

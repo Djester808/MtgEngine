@@ -11,6 +11,9 @@ public sealed class ForumPost
     public DateTime PublishedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
+    /// <summary>When a moderator hid the post (MtgEngine#139). A hidden post drops out of every public read.</summary>
+    public DateTime? HiddenAt { get; set; }
+
     public ICollection<ForumComment> Comments { get; set; } = [];
 }
 
@@ -24,4 +27,7 @@ public sealed class ForumComment
     public string Content { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+
+    /// <summary>When a moderator hid the comment (MtgEngine#139). A hidden comment drops out of every public read.</summary>
+    public DateTime? HiddenAt { get; set; }
 }

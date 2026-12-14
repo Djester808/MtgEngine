@@ -176,6 +176,9 @@ timestamps, and other users' comments.
 - Code that must see hidden rows (Undo, the purge, account deletion, the username rename
   of forum authors, the commander seeder) uses `IgnoreQueryFilters()`. Deleting an account
   removes its hidden collections too.
+- The same forum filters also drop a post or comment a moderator hid (`HiddenAt`, MtgEngine#139;
+  see "Reporting, hiding and blocking" in `USER_PROFILE_FEATURE.md`), and a hidden post takes
+  its comments with it.
 
 ### Collection Cards Management
 
