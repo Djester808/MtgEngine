@@ -9,7 +9,7 @@ namespace MtgEngine.Api.Controllers;
 
 public sealed record CopyAverageDeckRequest([StringLength(100)] string Variant = "");
 
-[ApiController, Authorize, Route("api/explore/commanders/{oracleId}/average/copy")]
+[ApiController, Authorize, Route("api/explore/commanders/{oracleId:guid}/average/copy")]
 public sealed class ExploreDeckCopyController(ExploreDeckCopyService service) : ControllerBase
 {
     [HttpPost]

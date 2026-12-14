@@ -15,6 +15,10 @@ namespace MtgEngine.Api.Tests;
 /// </summary>
 public sealed class ScryfallCacheTtlTests : IDisposable
 {
+    // Card ids are Guids; the service refuses anything else before it reaches the disk (#30).
+    private const string OracleId = "0c0a0000-0000-4000-8000-000000000001";
+    private const string PrintingId = "0c0a0000-0000-4000-8000-000000000002";
+
     private readonly string _dir =
         Path.Combine(Path.GetTempPath(), "mtg-ttl-tests", Guid.NewGuid().ToString("N"));
 
@@ -77,25 +81,25 @@ public sealed class ScryfallCacheTtlTests : IDisposable
     private static HttpResponseMessage Card(string usd) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(
-            $$$"""{"oracle_id":"oracle-1","name":"Sol Ring","type_line":"Artifact","prices":{"usd":"{{{usd}}}"}}""",
+            $$$"""{"oracle_id":"0c0a0000-0000-4000-8000-000000000001","name":"Sol Ring","type_line":"Artifact","prices":{"usd":"{{{usd}}}"}}""",
             Encoding.UTF8, "application/json"),
     };
 
-    private string CachePath => Path.Combine(_dir, "by-oracle", "oracle-1.json");
+    private string CachePath => Path.Combine(_dir, "by-oracle", OracleId + ".json");
 
     [Fact]
     public async Task StaleRulingsDuringOutageAreRetriedInSameProcess()
     {
         var folder = Path.Combine(_dir, "rulings");
         Directory.CreateDirectory(folder);
-        var path = Path.Combine(folder, "printing.json");
+        var path = Path.Combine(folder, PrintingId + ".json");
         await File.WriteAllTextAsync(path, """{"data":[{"comment":"old"}]}""");
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-2));
         var handler = new StubHandler { Respond = () => new(HttpStatusCode.ServiceUnavailable) };
         using var service = Service(handler);
-        Assert.Equal("old", Assert.Single(await service.GetRulingsByScryfallIdAsync("printing")).Comment);
+        Assert.Equal("old", Assert.Single(await service.GetRulingsByScryfallIdAsync(PrintingId)).Comment);
         handler.Respond = () => new(HttpStatusCode.OK) { Content = new StringContent("""{"data":[{"comment":"new"}]}""") };
-        Assert.Equal("new", Assert.Single(await service.GetRulingsByScryfallIdAsync("printing")).Comment);
+        Assert.Equal("new", Assert.Single(await service.GetRulingsByScryfallIdAsync(PrintingId)).Comment);
         Assert.Equal(2, handler.Calls);
     }
 
@@ -104,13 +108,13 @@ public sealed class ScryfallCacheTtlTests : IDisposable
     {
         var folder = Path.Combine(_dir, "rulings");
         Directory.CreateDirectory(folder);
-        var path = Path.Combine(folder, "printing.json");
+        var path = Path.Combine(folder, PrintingId + ".json");
         await File.WriteAllTextAsync(path, """{"data":[{"comment":"old"}]}""");
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-2));
         var handler = new StubHandler { Respond = () => throw new TaskCanceledException("HTTP timeout") };
         using var service = Service(handler);
-        Assert.Equal("old", Assert.Single(await service.GetRulingsByScryfallIdAsync("printing")).Comment);
-        Assert.Equal("old", Assert.Single(await service.GetRulingsByScryfallIdAsync("printing")).Comment);
+        Assert.Equal("old", Assert.Single(await service.GetRulingsByScryfallIdAsync(PrintingId)).Comment);
+        Assert.Equal("old", Assert.Single(await service.GetRulingsByScryfallIdAsync(PrintingId)).Comment);
         Assert.Equal(2, handler.Calls);
     }
 
@@ -118,7 +122,7 @@ public sealed class ScryfallCacheTtlTests : IDisposable
     {
         var handler = new StubHandler { Respond = () => Card(usd) };
         using var seeder = Service(handler);
-        Assert.NotNull(await seeder.GetByOracleIdAsync("oracle-1"));
+        Assert.NotNull(await seeder.GetByOracleIdAsync(OracleId));
         Assert.True(File.Exists(CachePath));
     }
 
@@ -129,7 +133,7 @@ public sealed class ScryfallCacheTtlTests : IDisposable
 
         var handler = new StubHandler();
         using var sut = Service(handler);
-        var def = await sut.GetByOracleIdAsync("oracle-1");
+        var def = await sut.GetByOracleIdAsync(OracleId);
 
         Assert.Equal(0, handler.Calls);
         Assert.Equal(1.00m, def!.Prices.Usd);
@@ -143,7 +147,7 @@ public sealed class ScryfallCacheTtlTests : IDisposable
 
         var handler = new StubHandler { Respond = () => Card("2.00") };
         using var sut = Service(handler);
-        var def = await sut.GetByOracleIdAsync("oracle-1");
+        var def = await sut.GetByOracleIdAsync(OracleId);
 
         Assert.Equal(1, handler.Calls);
         Assert.Equal(2.00m, def!.Prices.Usd);
@@ -163,11 +167,11 @@ public sealed class ScryfallCacheTtlTests : IDisposable
         };
         using var sut = Service(handler);
 
-        var def = await sut.GetByOracleIdAsync("oracle-1");
+        var def = await sut.GetByOracleIdAsync(OracleId);
         Assert.Equal(1.00m, def!.Prices.Usd); // day-old prices beat "card not found"
 
         // A transient failure must not be cached as fresh — the next call retries.
-        await sut.GetByOracleIdAsync("oracle-1");
+        await sut.GetByOracleIdAsync(OracleId);
         Assert.Equal(2, handler.Calls);
     }
 
@@ -180,8 +184,8 @@ public sealed class ScryfallCacheTtlTests : IDisposable
         };
         using var sut = Service(handler);
 
-        Assert.Null(await sut.GetByOracleIdAsync("oracle-1"));
-        Assert.Null(await sut.GetByOracleIdAsync("oracle-1"));
+        Assert.Null(await sut.GetByOracleIdAsync(OracleId));
+        Assert.Null(await sut.GetByOracleIdAsync(OracleId));
         Assert.Equal(2, handler.Calls);
         Assert.False(File.Exists(CachePath));
     }

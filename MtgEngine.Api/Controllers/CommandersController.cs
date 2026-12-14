@@ -65,7 +65,7 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>Profile + community deck count + top strategy tags for one commander.</summary>
     [AllowAnonymous]
-    [HttpGet("{oracleId}")]
+    [HttpGet("{oracleId:guid}")]
     public async Task<ActionResult<CommanderProfileDto>> GetCommanderProfile(string oracleId)
     {
         var profile = await _stats.GetCommanderProfileAsync(oracleId);
@@ -76,7 +76,7 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>Top cards used in community decks with this commander, sorted by inclusion %.</summary>
     [AllowAnonymous]
-    [HttpGet("{oracleId}/cards")]
+    [HttpGet("{oracleId:guid}/cards")]
     public async Task<ActionResult<CommanderCardsDto>> GetCommanderCards(
         string oracleId,
         [FromQuery] int limit = 100)
@@ -88,7 +88,7 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>Monthly deck-count history for a commander (last N months).</summary>
     [AllowAnonymous]
-    [HttpGet("{oracleId}/history")]
+    [HttpGet("{oracleId:guid}/history")]
     public async Task<ActionResult<CommanderHistoryPointDto[]>> GetCommanderHistory(
         string oracleId,
         [FromQuery] int months = 12)
@@ -100,7 +100,7 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>Commanders whose decks share the most cards with this commander.</summary>
     [AllowAnonymous]
-    [HttpGet("{oracleId}/similar")]
+    [HttpGet("{oracleId:guid}/similar")]
     public async Task<ActionResult<SimilarCommanderDto[]>> GetSimilarCommanders(
         string oracleId,
         [FromQuery] int limit = 6)
@@ -112,7 +112,7 @@ public sealed class CommandersController : ControllerBase
 
     /// <summary>Community decks published for a commander, newest first.</summary>
     [AllowAnonymous]
-    [HttpGet("{oracleId}/decks")]
+    [HttpGet("{oracleId:guid}/decks")]
     public async Task<ActionResult<CommanderDeckDto[]>> GetCommanderDecks(
         string oracleId,
         [FromQuery] int limit = 50)
@@ -125,7 +125,7 @@ public sealed class CommandersController : ControllerBase
     /// <summary>AI-powered card suggestions for a commander (no specific deck required).</summary>
     [Authorize]
     [EnableRateLimiting("ai")]
-    [HttpGet("{oracleId}/suggestions")]
+    [HttpGet("{oracleId:guid}/suggestions")]
     public async Task<ActionResult<DeckSuggestionsDto>> GetCommanderSuggestions(string oracleId)
     {
         var card = await _scryfall.GetByOracleIdAsync(oracleId);
