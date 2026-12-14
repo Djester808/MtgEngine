@@ -93,7 +93,9 @@ public sealed class LifeMatchService : ILifeMatchService
 
         // Idempotent before anything else: a retry after a lost response carries sign-ins the
         // first attempt already spent, and must get the filed game back, not a sign-in error.
-        if (await FindFiledAsync(request.ClientMatchId, ct).ConfigureAwait(false) is { } filed)
+        // But only the filer's own retry of the same game: the id is not a way to read a filed
+        // game, nor to overwrite one.
+        if (await ReplayAsync(callerId, request, ct).ConfigureAwait(false) is { } filed)
             return filed;
 
         var attribution = await ResolveSeatOwnersAsync(seats, ct).ConfigureAwait(false);
@@ -143,7 +145,7 @@ public sealed class LifeMatchService : ILifeMatchService
             // Another request spent one of them first — usually the same game sent twice at
             // once, which the id resolves; anything else is a genuine conflict.
             await transaction.RollbackAsync(ct).ConfigureAwait(false);
-            return await FindFiledAsync(request.ClientMatchId, ct).ConfigureAwait(false)
+            return await ReplayAsync(callerId, request, ct).ConfigureAwait(false)
                 ?? throw new InvalidResourceStateException("This game was already recorded with these sign-ins.");
         }
 
@@ -157,7 +159,7 @@ public sealed class LifeMatchService : ILifeMatchService
             // The same all-guest game filed twice at once: the unique id caught it.
             await transaction.RollbackAsync(ct).ConfigureAwait(false);
             _db.ChangeTracker.Clear();
-            return await FindFiledAsync(request.ClientMatchId, ct).ConfigureAwait(false)
+            return await ReplayAsync(callerId, request, ct).ConfigureAwait(false)
                 ?? throw new InvalidResourceStateException("This game could not be recorded. Try again.");
         }
         await transaction.CommitAsync(ct).ConfigureAwait(false);
@@ -221,10 +223,24 @@ public sealed class LifeMatchService : ILifeMatchService
                 .ToArray());
     }
 
-    /// <summary>The game already filed under this counter id, as filing it returned, or null.</summary>
-    private async Task<MatchRecordedDto?> FindFiledAsync(Guid? clientMatchId, CancellationToken ct)
+    private const string ReusedIdMessage =
+        "This game id was already used for a different game. Start a new game to file it.";
+
+    /// <summary>
+    /// The game already filed under this counter id, as filing it returned — but only to the
+    /// account that filed it, and only for the same game. Null when nothing is filed under it.
+    /// </summary>
+    /// <remarks>
+    /// The filer is established exactly as filing establishes it (the device's account, else the
+    /// first signed-in seat) before anything about the filed game is revealed, so a request with
+    /// neither is a 401 and learns nothing. A retry's seat sign-ins were spent by the filing it
+    /// repeats, so they are identified rather than read as live (<see cref="ISeatTokenService.IdentifyAsync"/>).
+    /// Anything else on a used id — another filer, or a different game — is a 409 rather than
+    /// the old game, so a new game is never silently dropped.
+    /// </remarks>
+    private async Task<MatchRecordedDto?> ReplayAsync(Guid? callerId, RecordMatchRequest request, CancellationToken ct)
     {
-        if (clientMatchId is not { } id)
+        if (request.ClientMatchId is not { } id)
             return null;
 
         var filed = await _db.LifeMatches
@@ -233,16 +249,52 @@ public sealed class LifeMatchService : ILifeMatchService
             .Select(m => new
             {
                 m.Id,
-                Usernames = m.Seats
-                    .Where(s => s.UserId != null)
+                m.RecordedByUserId,
+                m.StartingLife,
+                Seats = m.Seats
                     .OrderBy(s => s.Seat)
-                    .Select(s => _db.Users.Where(u => u.Id == s.UserId).Select(u => u.Username).FirstOrDefault() ?? string.Empty)
+                    .Select(s => new
+                    {
+                        s.Seat,
+                        s.UserId,
+                        s.DisplayName,
+                        s.Won,
+                        s.LossReason,
+                        s.FinalLife,
+                        Username = _db.Users.Where(u => u.Id == s.UserId).Select(u => u.Username).FirstOrDefault(),
+                    })
                     .ToList(),
             })
             .FirstOrDefaultAsync(ct)
             .ConfigureAwait(false);
+        if (filed is null)
+            return null;
 
-        return filed is null ? null : new MatchRecordedDto(filed.Id, [.. filed.Usernames]);
+        var claimed = new Dictionary<int, Guid?>();
+        foreach (var seat in request.Seats)
+            claimed[seat.Seat] = await _seatTokens.IdentifyAsync(seat.Token, ct).ConfigureAwait(false);
+
+        var filer = callerId
+            ?? claimed.Where(kv => kv.Value is not null).OrderBy(kv => kv.Key).Select(kv => kv.Value).FirstOrDefault()
+            ?? throw new AccountAuthenticationException("Sign in, or sign a player in at a seat, to record a game.");
+
+        var sameGame = filer == filed.RecordedByUserId
+            && request.StartingLife == filed.StartingLife
+            && request.Seats.Length == filed.Seats.Count
+            && request.Seats.OrderBy(s => s.Seat).Zip(filed.Seats).All(pair =>
+                pair.First.Seat == pair.Second.Seat
+                && pair.First.DisplayName.Trim() == pair.Second.DisplayName
+                && pair.First.Won == pair.Second.Won
+                && (pair.First.Won ? MatchLossReason.Unspecified : ParseReason(pair.First.LossReason)) == pair.Second.LossReason
+                && pair.First.FinalLife == pair.Second.FinalLife
+                && claimed[pair.First.Seat] == pair.Second.UserId);
+
+        if (!sameGame)
+            throw new InvalidResourceStateException(ReusedIdMessage);
+
+        return new MatchRecordedDto(
+            filed.Id,
+            [.. filed.Seats.Where(s => s.UserId != null).Select(s => s.Username ?? string.Empty)]);
     }
 
     /// <summary>

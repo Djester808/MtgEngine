@@ -31,7 +31,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          # The SDK global.json pins (and therefore its runtime), not whatever
+          # 10.0.x the runner happens to resolve.
+          global-json-file: global.json
 
       - name: .NET runtime floor
         run: ./tools/ci/assert-dotnet-runtime.ps1 -Minimum $env:MIN_DOTNET_RUNTIME

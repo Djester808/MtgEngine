@@ -72,6 +72,16 @@ Filing is **idempotent**: the client sends a `clientMatchId` per game, and a sec
 the same id returns the first one (the same `MatchRecordedDto`) instead of a copy — so a retry
 after a lost response does not hit the spent tokens and does not double-record.
 
+The id is not a way to read or overwrite a filed game. On a used id the filer is worked out
+first, exactly as filing does it (the app's user, else the first signed-in seat): nobody is a
+401 that reveals nothing. The retry's seat sign-ins were spent by the filing it repeats, so they
+are *identified* (`ISeatTokenService.IdentifyAsync`: our signature, a seat token, unexpired, row
+present, token version unchanged — spent or withdrawn is fine) rather than read as live proofs.
+The stored game comes back only when that filer recorded it **and** the request is the same game:
+starting life, and every seat's number, name, result, loss reason, final life and account. A
+different filer or a different game is a **409**, so a new game is never silently dropped. The
+two concurrent-filing branches end in the same check.
+
 ### Where the client keeps them
 
 **Seat sign-ins live in `sessionStorage`** (`mtg.life-counter.seat-sign-ins.v1`), never in

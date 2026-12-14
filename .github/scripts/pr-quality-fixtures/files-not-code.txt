@@ -1,0 +1,10 @@
+MtgEngine.Api/Migrations/20261213182758_LifeSeatTokens.cs
+MtgEngine.Api/Migrations/20261213182758_LifeSeatTokens.Designer.cs
+MtgEngine.Api/Migrations/MtgEngineDbContextModelSnapshot.cs
+tests/MtgEngine.Api.Tests/ApiFactory.cs
+src/app/models/card.d.ts
+src/app/pipes/mana-cost.pipe.spec.ts
+e2e/shoot-states.js
+karma.conf.js
+stryker.config.mjs
+.github/scripts/x.js
