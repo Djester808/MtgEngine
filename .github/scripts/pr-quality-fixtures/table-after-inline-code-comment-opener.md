@@ -1,4 +1,5 @@
 Comments open with `<!--` and close with `-->`. A double span: ``a `<!--` b``.
+A longer run inside a span: `a``` <!-- `.
 ## Quality bar
 
 | # | Point | Verdict | Evidence |
