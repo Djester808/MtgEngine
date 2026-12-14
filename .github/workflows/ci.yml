@@ -27,9 +27,9 @@ jobs:
     # Format and build need a successful restore, and test needs the build, so a
     # failed restore hides those gates until it is fixed.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           # The SDK global.json pins (and therefore its runtime), not whatever
           # 10.0.x the runner happens to resolve.
