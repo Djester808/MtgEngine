@@ -395,8 +395,6 @@ public sealed class DecksController : ControllerBase
             return Problem(detail: "CommanderOracleId is required", statusCode: StatusCodes.Status400BadRequest);
         if (request.CardOracleIds.Length == 0)
             return Ok(Array.Empty<ScoredCardDto>());
-        if (request.CardOracleIds.Length > MaxBatchScoreCards)
-            return BadRequest($"At most {MaxBatchScoreCards} cards can be scored per request.");
 
         // Deck-aware needs a deck; this endpoint scores a loose set of cards, so an
         // explicit "deck-aware" without one falls back to ideal inside the service.
@@ -409,7 +407,4 @@ public sealed class DecksController : ControllerBase
 
         return Ok(result);
     }
-
-    /// <summary>One browse page. Larger batches risk truncating the model's reply.</summary>
-    private const int MaxBatchScoreCards = 40;
 }

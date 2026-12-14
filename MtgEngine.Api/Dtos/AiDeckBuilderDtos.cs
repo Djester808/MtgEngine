@@ -19,6 +19,7 @@ public sealed record CommanderSuggestionRequest
     public string? Brief { get; init; }
 
     /// <summary>WUBRG letters the deck should stay inside, or empty for no constraint.</summary>
+    [MaxLength(6), EachStringLength(1)]
     public string[] Colors { get; init; } = [];
 
     /// <summary>1–5, matching the build's bracket. Shapes how strong a commander to propose.</summary>
@@ -89,6 +90,7 @@ public sealed record CommanderSuggestionsDto
 public sealed record PlannedCardDto
 {
     public string OracleId { get; init; } = string.Empty;
+    [StringLength(AiRequestLimits.CardName)]
     public string Name { get; init; } = string.Empty;
     public string? ScryfallId { get; init; }
     public string? ManaCost { get; init; }

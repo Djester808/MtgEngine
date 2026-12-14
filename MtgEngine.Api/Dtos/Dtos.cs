@@ -353,9 +353,9 @@ public sealed record CandidateCardDto(
 /// <param name="Mode">"ideal" (default) or "deck-aware". See doctrine §10.2.</param>
 public sealed record SynergyBatchRequest(
     [CardId] string CommanderOracleId,
-    [CardId] string[] CardOracleIds,
-    string[]? Focus = null,
-    string? Mode = null);
+    [CardId, MaxLength(AiRequestLimits.BatchCards)] string[] CardOracleIds,
+    [MaxLength(AiRequestLimits.Focus), EachStringLength(AiRequestLimits.Tag)] string[]? Focus = null,
+    [RegularExpression("^(?i:ideal|deck-aware)$")] string? Mode = null);
 
 /// <summary>A page of the browsable candidate pool, with the unpaged total.</summary>
 public sealed record CandidatePoolDto(int Total, CandidateCardDto[] Cards);
@@ -402,10 +402,16 @@ public sealed record PrintingDto
 public sealed record DeckSuggestionsRequest
 {
     [CardId] public string CommanderOracleId { get; init; } = string.Empty;
-    public string CommanderName { get; init; } = string.Empty;
-    public string CommanderText { get; init; } = string.Empty;
+    [StringLength(AiRequestLimits.CardName)] public string CommanderName { get; init; } = string.Empty;
+    [StringLength(AiRequestLimits.CardText)] public string CommanderText { get; init; } = string.Empty;
+
+    [MaxLength(AiRequestLimits.DeckCardNames), EachStringLength(AiRequestLimits.CardName)]
     public string[] DeckCardNames { get; init; } = [];
+
+    [MaxLength(AiRequestLimits.DeckTags), EachStringLength(AiRequestLimits.Tag)]
     public string[] DeckTags { get; init; } = [];
+
+    [MaxLength(AiRequestLimits.FocusTags), EachStringLength(AiRequestLimits.Tag)]
     public string[] SuggestionTags { get; init; } = [];
 }
 
@@ -461,7 +467,7 @@ public sealed record ManaFineTuneRequest
 {
     [Required(AllowEmptyStrings = true), StringLength(30)]
     public string Format { get; init; } = string.Empty;
-    [Required, MaxLength(500)]
+    [Required, MaxLength(AiRequestLimits.DeckCardNames), EachStringLength(AiRequestLimits.CardName)]
     public string[] DeckCardNames { get; init; } = [];
     [Range(0, 500)]
     public int CurrentLands { get; init; }
@@ -496,11 +502,13 @@ public sealed record ManaFineTuneDto
 public sealed record SynergyRequest
 {
     [CardId] public string CommanderOracleId { get; init; } = string.Empty;
-    public string CommanderName { get; init; } = string.Empty;
-    public string CommanderText { get; init; } = string.Empty;
+    [StringLength(AiRequestLimits.CardName)] public string CommanderName { get; init; } = string.Empty;
+    [StringLength(AiRequestLimits.CardText)] public string CommanderText { get; init; } = string.Empty;
     [CardId] public string CardOracleId { get; init; } = string.Empty;
-    public string CardName { get; init; } = string.Empty;
-    public string CardText { get; init; } = string.Empty;
+    [StringLength(AiRequestLimits.CardName)] public string CardName { get; init; } = string.Empty;
+    [StringLength(AiRequestLimits.CardText)] public string CardText { get; init; } = string.Empty;
+
+    [MaxLength(AiRequestLimits.DeckCardNames), EachStringLength(AiRequestLimits.CardName)]
     public string[] DeckCardNames { get; init; } = [];
 }
 
@@ -620,11 +628,12 @@ public sealed record AiApplySwapsRequest
     public int Bracket { get; init; } = 3;
 }
 
+/// <remarks>Bounded because accepted swaps come back from the client in <see cref="AiApplySwapsRequest"/>.</remarks>
 public sealed record CardSwapDto
 {
-    public string Out { get; init; } = string.Empty;
-    public string In { get; init; } = string.Empty;
-    public string Why { get; init; } = string.Empty;
+    [StringLength(AiRequestLimits.CardName)] public string Out { get; init; } = string.Empty;
+    [StringLength(AiRequestLimits.CardName)] public string In { get; init; } = string.Empty;
+    [StringLength(AiRequestLimits.SwapReason)] public string Why { get; init; } = string.Empty;
 }
 
 public sealed record AiRefineResultDto
