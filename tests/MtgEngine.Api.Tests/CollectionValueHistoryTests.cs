@@ -1,9 +1,12 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.Models;
 using MtgEngine.Domain.ValueObjects;
@@ -135,6 +138,130 @@ public sealed class CollectionValueHistoryTests : IDisposable
         await Worker().SnapshotAsync(default);
 
         Assert.Equal([Today.AddDays(-364), Today], (await SnapshotsAsync()).Select(s => s.CapturedAt));
+    }
+
+    [Fact]
+    public async Task WorkerSkipsACollectionDeletedDuringThePassAndRecordsTheRest()
+    {
+        var vanished = await SeedAsync();
+        var kept = await SeedAsync();
+        var services = new ServiceCollection();
+        services.AddDbContext<MtgEngineDbContext>(o => o.UseSqlite(_conn));
+        services.AddSingleton<ICollectionReader>(new VanishingReader(_provider, vanished.Id));
+        using var provider = services.BuildServiceProvider();
+        var worker = new CollectionValueSnapshotWorker(
+            provider.GetRequiredService<IServiceScopeFactory>(), _clock, NullLogger<CollectionValueSnapshotWorker>.Instance);
+
+        Assert.Equal(1, await worker.SnapshotAsync(default));
+
+        Assert.Equal([kept.Id], (await SnapshotsAsync()).Select(s => s.CollectionId));
+    }
+
+    /// <summary>The real reader, except one collection reads as gone, as if deleted after the pass listed it.</summary>
+    private sealed class VanishingReader(IServiceProvider services, Guid vanished) : ICollectionReader
+    {
+        public async Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct)
+        {
+            if (collectionId == vanished)
+                return null;
+            using var scope = services.CreateScope();
+            return await scope.ServiceProvider.GetRequiredService<ICollectionReader>().GetCollectionAsync(collectionId, userId, ct);
+        }
+    }
+
+    [Fact]
+    public async Task WorkerLoopRecordsEachDayOnceAndStopsWhenTheHostStops()
+    {
+        await SeedAsync();
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 14, 0, 30, 0, TimeSpan.Zero));
+        var clock = new TimerCountingClock(time);
+        var log = new ListLogger();
+        using var worker = new CollectionValueSnapshotWorker(_provider.GetRequiredService<IServiceScopeFactory>(), clock, log);
+
+        await worker.StartAsync(default);
+        await clock.WaitForTimersAsync(1); // the startup delay
+        time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(1, clock.Timers);
+        Assert.Empty(await SnapshotsAsync());
+
+        time.Advance(TimeSpan.FromMinutes(1)); // 00:32: the first pass, then a six-hour wait
+        await clock.WaitForTimersAsync(2);
+        Assert.Equal([Today], (await SnapshotsAsync()).Select(s => s.CapturedAt));
+
+        for (var timers = 3; timers <= 5; timers++) // 06:32, 12:32, 18:32: the same UTC day again
+        {
+            time.Advance(TimeSpan.FromHours(6));
+            await clock.WaitForTimersAsync(timers);
+        }
+        Assert.Equal([Today], (await SnapshotsAsync()).Select(s => s.CapturedAt));
+
+        time.Advance(TimeSpan.FromHours(6)); // 00:32 the next day
+        await clock.WaitForTimersAsync(6);
+        Assert.Equal([Today, Today.AddDays(1)], (await SnapshotsAsync()).Select(s => s.CapturedAt));
+        Assert.Equal(
+            ["Collection value snapshot: recorded 1 collections", "Collection value snapshot: recorded 1 collections"],
+            log.Information);
+
+        await worker.StopAsync(default);
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+        time.Advance(TimeSpan.FromDays(2));
+        Assert.Equal(6, clock.Timers); // no pass after the host stopped
+        Assert.Equal(2, (await SnapshotsAsync()).Count);
+    }
+
+    /// <summary>
+    /// Counts the timers the worker asks for. Each pass ends by starting a six-hour delay, so a
+    /// new timer is the signal that the pass before it finished.
+    /// </summary>
+    private sealed class TimerCountingClock(FakeTimeProvider time) : TimeProvider
+    {
+        private int _timers;
+
+        public int Timers => Volatile.Read(ref _timers);
+
+        public override DateTimeOffset GetUtcNow() => time.GetUtcNow();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Interlocked.Increment(ref _timers);
+            return time.CreateTimer(callback, state, dueTime, period);
+        }
+
+        public async Task WaitForTimersAsync(int count)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (Timers < count)
+            {
+                Assert.True(DateTime.UtcNow < deadline, $"The worker asked for {Timers} timers, expected {count}");
+                await Task.Delay(10);
+            }
+        }
+    }
+
+    private sealed class ListLogger : ILogger<CollectionValueSnapshotWorker>
+    {
+        private readonly List<(LogLevel Level, string Message)> _entries = [];
+
+        public IEnumerable<string> Information
+        {
+            get
+            {
+                lock (_entries)
+                    return _entries.Where(e => e.Level == LogLevel.Information).Select(e => e.Message).ToList();
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            lock (_entries)
+                _entries.Add((logLevel, formatter(state, exception)));
+        }
     }
 
     [Theory]
