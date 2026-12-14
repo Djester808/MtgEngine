@@ -251,11 +251,18 @@ the base because deny-by-default returned the same 401).
     the change edits more than `MUTATION_MAX_LINES` source lines, or when Stryker does not finish in
     `MUTATION_TIMEOUT_MIN`, and it posts the score and every surviving mutant on the PR. Run the same command
     before you push (`dotnet tool restore` once, then `node tools/mutation/gate.js --base origin/master`).
-  - **Explain a mutant no test can kill in the code, not in a lower threshold.** Put
-    `// Stryker disable once <Mutator> : <reason>` on the line above it. The gate fails a disable comment
-    with no reason, and lists every ignored mutant with its reason on the PR for the reviewer. Ignores that
-    hold for a whole method name (`ConfigureAwait`, `Log*`) live in `tests/MtgEngine.Api.Tests/stryker-config.json`,
-    which a local `dotnet stryker` reads too.
+  - **Explain a mutant no test can kill in the code, not in a lower threshold.** For an equivalent mutant
+    (it behaves exactly like the original, such as `value < min` → `value <= min` in a clamp), put
+    ``// mutation-gate equivalent `value <= min`: <reason>`` on a line above it. That excuses the one mutant
+    whose replacement is that text; every other mutant on the line still runs and counts. Do not reach for
+    `// Stryker disable once <Mutator> : <reason>` for this: Stryker.NET cannot target one mutant, so it
+    switches off every mutant of that mutator on the line, killable ones included. Keep it for a line no
+    test can reach. The gate fails either comment when it gives no reason, and lists every excused mutant
+    with its reason on the PR for the reviewer. Ignores that hold for a whole method name (`ConfigureAwait`,
+    `Log*`) live in `tests/MtgEngine.Api.Tests/stryker-config.json`, which a local `dotnet stryker` reads too.
+  - The threshold is a plain percentage with no floor for small changes: on a six-mutant diff one
+    unexplained survivor fails it. That is deliberate. An equivalent mutant costs one comment, and a floor
+    would pass exactly the small fix whose test cannot fail, which is what this gate exists to catch.
   - The check is advisory: it is not in the master ruleset's required checks.
 - **Worth having around.** One distinct behaviour per test, a name that states it, deterministic and fast, and
   missed if deleted. No duplicate, tautological or framework-only tests (getters, DI wiring, "should create").
