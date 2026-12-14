@@ -29,6 +29,8 @@
   <ItemGroup Label="Tests">
     <PackageVersion Include="coverlet.collector" Version="6.0.4" />
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.11" />
+    <!-- FakeTimeProvider: drives BackgroundService timer loops without real waits. Same dotnet/extensions line as Http.Resilience. -->
+    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.8.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <!-- The version NetArchTest.Rules already brings; ArchitectureTests reads IL with it directly. -->
     <PackageVersion Include="Mono.Cecil" Version="0.11.3" />

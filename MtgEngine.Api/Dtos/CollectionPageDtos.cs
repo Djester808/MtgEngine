@@ -40,3 +40,10 @@ public sealed record CollectionValuation(decimal Value, int Priced, int Copies);
 public sealed record CollectionSetOption(string Value, string Label);
 public sealed record CollectionInsightPoint(string Label, decimal Value);
 public sealed record CollectionInsightDto(string Title, bool Money, CollectionInsightPoint[] Points, decimal Max);
+
+/// <summary>
+/// What a collection was worth on one day (UTC date), for the owner's value chart (#118).
+/// Owner-only: money is never public, and <c>PublicDtoPrivacyTests</c> keeps this type off
+/// every anonymous response.
+/// </summary>
+public sealed record CollectionValuePointDto(DateTime Date, decimal ValueUsd, int PricedCopies);
