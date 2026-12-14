@@ -86,13 +86,69 @@ public sealed class ScryfallNameCacheTests : IDisposable
     [Fact]
     public async Task A_name_folder_that_cannot_be_emptied_does_not_fail_the_lookup()
     {
+        // Full at start (one file, bound one), so the first lookup tries to empty it. An open
+        // handle with no sharing makes the delete throw, as a locked file would.
+        Directory.CreateDirectory(Path.Combine(_dir, "by-name"));
+        using var locked = new FileStream(Path.Combine(_dir, "by-name", "Locked.json"), FileMode.Create, FileAccess.ReadWrite, FileShare.None);
         var network = new Network(HttpStatusCode.NotFound);
         using var service = Service(network, "1");
-        // An open handle with no sharing makes the delete throw, as a locked file would.
-        using var locked = new FileStream(Path.Combine(_dir, "by-name", "Locked.json"), FileMode.Create, FileAccess.ReadWrite, FileShare.None);
 
         Assert.Null(await service.GetByNameAsync("Alpha", CancellationToken.None));
         Assert.Equal(["Alpha"], network.Names);
+    }
+
+    [Fact]
+    public async Task A_folder_already_full_at_start_is_emptied_before_the_first_write()
+    {
+        PlantNameFiles("Old1", "Old2");
+        var network = new Network(HttpStatusCode.OK);
+        using var service = Service(network, "2");
+
+        await service.GetByNameAsync("Alpha", CancellationToken.None);
+
+        Assert.Equal(["Alpha"], NameFiles());
+    }
+
+    [Fact]
+    public async Task A_lookup_keeps_a_count_of_its_writes_instead_of_listing_the_folder()
+    {
+        var network = new Network(HttpStatusCode.OK);
+        using var service = Service(network, "2");
+        await service.GetByNameAsync("Alpha", CancellationToken.None);
+
+        // Files this service did not write do not move its count. A lookup that listed the
+        // folder would see it full here and empty it.
+        PlantNameFiles("Foreign1", "Foreign2");
+        await service.GetByNameAsync("Beta", CancellationToken.None);
+        Assert.Equal(["Alpha", "Beta", "Foreign1", "Foreign2"], NameFiles());
+
+        // Its own two writes reach the bound, so the next lookup empties the folder.
+        await service.GetByNameAsync("Gamma", CancellationToken.None);
+        Assert.Equal(["Gamma"], NameFiles());
+    }
+
+    [Fact]
+    public async Task A_lookup_served_from_disk_does_not_count_as_a_write()
+    {
+        PlantNameFiles("Alpha");
+        var network = new Network(HttpStatusCode.OK);
+        using var service = Service(network, "2");
+
+        await service.GetByNameAsync("Alpha", CancellationToken.None);
+        await service.GetByNameAsync("Beta", CancellationToken.None);
+
+        Assert.Equal(["Beta"], network.Names);
+        Assert.Equal(["Alpha", "Beta"], NameFiles());
+    }
+
+    private void PlantNameFiles(params string[] names)
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "by-name"));
+        foreach (var name in names)
+        {
+            File.WriteAllText(Path.Combine(_dir, "by-name", name + ".json"),
+                $$"""{"oracle_id":"{{Guid.NewGuid()}}","name":"{{name}}","type_line":"Artifact"}""");
+        }
     }
 
     [Theory]

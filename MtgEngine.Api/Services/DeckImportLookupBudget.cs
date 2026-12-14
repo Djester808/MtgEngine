@@ -32,8 +32,10 @@ public sealed class DeckImportOptions
 /// </para>
 /// <para>
 /// This is a rate, not a concurrency limit, on purpose: one import at a time could still hold
-/// the slot without a break. Sixty a minute is about 7 seconds of the slot's 60, however many
-/// users import at once. A lookup is taken without waiting; when none is left the name is
+/// the slot without a break. A lookup that finds a card the bulk catalogue lacks costs one more
+/// live call for its printings, so sixty lookups a minute is at most 120 calls, about 13 seconds
+/// of the slot's 60, however many users import at once. A lookup is taken without waiting; when
+/// none is left the name is
 /// reported unresolved, so an import never queues behind another.
 /// </para>
 /// </remarks>

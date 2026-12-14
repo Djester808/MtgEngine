@@ -162,6 +162,13 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     /// </summary>
     private readonly int _maxNameEntries;
 
+    /// <summary>
+    /// Files in the by-name folder: counted once at start, then kept by each lookup that adds
+    /// one. A count may run high (a file another process removed), which only empties the
+    /// folder early; it never lets the folder grow past the bound through this service.
+    /// </summary>
+    private int _nameFiles;
+
     private readonly SemaphoreSlim _rateLimiter = new(1, 1);
     private DateTime _lastRequest = DateTime.MinValue;
     private static readonly TimeSpan MinInterval = TimeSpan.FromMilliseconds(110);
@@ -181,6 +188,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         Directory.CreateDirectory(Path.Combine(_cacheDir, "by-oracle"));
         Directory.CreateDirectory(Path.Combine(_cacheDir, "by-name"));
         Directory.CreateDirectory(Path.Combine(_cacheDir, "by-scryfall"));
+        _nameFiles = Directory.EnumerateFiles(Path.Combine(_cacheDir, "by-name")).Take(_maxNameEntries).Count();
     }
 
     // ---- IScryfallService ----------------------------------------
@@ -213,7 +221,11 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
         var encoded = Uri.EscapeDataString(name);
         MakeRoomForName();
-        var (json, transient) = await LoadOrFetchAsync(NamePath(name), $"cards/named?fuzzy={encoded}", ct);
+        var path = NamePath(name);
+        var hadFile = File.Exists(path);
+        var (json, transient) = await LoadOrFetchAsync(path, $"cards/named?fuzzy={encoded}", ct);
+        if (!hadFile && File.Exists(path))
+            Interlocked.Increment(ref _nameFiles);
 
         var def = json is null ? null : CardParser.Parse(json.Value);
         if (!transient)
@@ -351,22 +363,27 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         return await GetRulingsByScryfallIdAsync(printings[0].ScryfallId, ct);
     }
 
-    /// <summary>Empties the by-name folder when it is full, before a lookup may add a file to it.</summary>
+    /// <summary>
+    /// Empties the by-name folder when it is full, before a lookup may add a file to it. Reads
+    /// the running count, so a miss lists the folder only when the folder is actually full.
+    /// </summary>
     private void MakeRoomForName()
     {
+        if (Volatile.Read(ref _nameFiles) < _maxNameEntries)
+            return;
         var folder = Path.Combine(_cacheDir, "by-name");
         try
         {
-            if (Directory.EnumerateFiles(folder).Take(_maxNameEntries).Count() < _maxNameEntries)
-                return;
             foreach (var file in Directory.GetFiles(folder))
                 File.Delete(file);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // A cache that cannot be trimmed is still a cache; the lookup goes on.
+            // A cache that cannot be trimmed is still a cache; the lookup goes on, and the
+            // trim is tried again once the folder has filled up once more.
             _logger.LogWarning(ex, "Could not trim the by-name cache: {Folder}", folder);
         }
+        Interlocked.Exchange(ref _nameFiles, 0);
     }
 
     // ---- Disk helpers --------------------------------------------

@@ -42,13 +42,32 @@ public sealed class DeckImportBoundsTests : IDisposable
     private sealed class Network : HttpMessageHandler
     {
         public int Calls;
-        public Action? OnCall { get; init; }
+
+        /// <summary>
+        /// Runs while the client reads a 404 body, after every check the call itself makes, so
+        /// a cancellation raised here is first seen by whatever the importer does next.
+        /// </summary>
+        public Action? WhileReadingBody { get; init; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
-            OnCall?.Invoke();
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new BodyCallback(WhileReadingBody) });
+        }
+    }
+
+    private sealed class BodyCallback(Action? callback) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context)
+        {
+            callback?.Invoke();
+            return Task.CompletedTask;
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return true;
         }
     }
 
@@ -141,17 +160,24 @@ public sealed class DeckImportBoundsTests : IDisposable
     }
 
     [Fact]
-    public async Task Cancelling_mid_import_stops_the_loop_before_the_next_line()
+    public async Task A_cancelled_import_takes_no_more_of_the_shared_allowance()
     {
+        // The client goes away as the first live lookup finishes; that lookup completes as a
+        // miss. The loop must stop at the next line, before it takes another lookup from the
+        // allowance every import shares. The catalogue read that comes first does not observe
+        // the token, so only the loop's own check stops it there.
         using var abort = new CancellationTokenSource();
-        var network = new Network { OnCall = abort.Cancel };
-        var importer = await ImporterAsync(network);
+        var network = new Network { WhileReadingBody = abort.Cancel };
+        var importer = await ImporterAsync(network, perImport: 2, perMinute: 2);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => importer.ImportAsync(UserId, Paste(["1 Not A Card", "1 Sol Ring", "1 Also Not A Card"]), abort.Token));
-
+            () => importer.ImportAsync(UserId, Paste(["1 Not A Card", "1 Also Not A Card"]), abort.Token));
         Assert.Equal(1, network.Calls);
-        Assert.Equal(0, await _db.CollectionCards.CountAsync());
+
+        // One lookup of the two is still there for the next import.
+        var next = await importer.ImportAsync(UserId, Paste(["1 Third Not A Card"]), CancellationToken.None);
+        Assert.Equal(2, network.Calls);
+        Assert.Equal(["1x Third Not A Card"], next.UnresolvedCards);
     }
 
     [Fact]

@@ -328,16 +328,19 @@ One import is bounded so it cannot stall other users' card lookups:
 Names resolve against the bulk catalogue first (`GetLocalByNameAsync`, which also matches a
 double-faced card by its front face). Only a miss may use the live API, and only while both
 allowances have a lookup left; a lookup is never waited for, so an import does not queue behind
-another. Every live call in the process shares `ScryfallService`'s single slot at 110 ms a call,
-and sixty a minute keeps imports to about 7 seconds of that slot's minute however many users
-import at once. The request's `CancellationToken` reaches the loop, the catalogue and live
-lookups and every database write: a client that disconnects stops the import at the next line.
+another. Every live call in the process shares `ScryfallService`'s single slot at 110 ms a call.
+A lookup that finds a card the catalogue lacks costs one more live call for its printings, so
+sixty lookups a minute is at most 120 calls, about 13 seconds of that slot's minute, however many
+users import at once. The request's `CancellationToken` reaches the loop, the catalogue and live
+lookups and every database write: a client that disconnects stops the import at the next line,
+before it takes another lookup from the shared allowance.
 A cancelled import can still leave the deck it had created so far; one transaction for the whole
 import is DECK-01 (#128).
 
 The live-API cache keyed by name holds at most `ScryfallCache:MaxNameEntries` (default 5,000)
 names in memory and as many files in `card-cache/by-name`; when either is full it is emptied
-before the next name is kept. Names are free text, so before this every distinct junk name
+before the next name is kept. The folder is listed once at start and then counted as lookups
+write to it, so a cache miss lists the folder only when it is full and is being emptied. Names are free text, so before this every distinct junk name
 stayed in memory for the life of the process. Tests: `DeckImportBoundsTests`,
 `ScryfallNameCacheTests`.
 
