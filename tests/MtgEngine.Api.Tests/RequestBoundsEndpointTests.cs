@@ -216,6 +216,18 @@ public sealed class RequestBoundsEndpointTests : IDisposable
         Assert.Contains(ReachedService.Detail, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("POST", "cards", """{"oracleId":"00037840-6089-42ec-8c5c-281f9f474504","quantity":0}""")]
+    [InlineData("PUT", "cards/" + Any, """{"quantity":0,"quantityFoil":0,"quantityEtched":0}""")]
+    public async Task A_card_row_with_no_copies_says_so(string method, string path, string json)
+    {
+        var response = await SendAsync(method, $"/api/collections/{Any}/{path}", json);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("Total quantity must be at least 1.", problem.RootElement.GetProperty("errors").GetProperty("Quantity")[0].GetString());
+    }
+
     [Fact]
     public async Task A_row_lookup_takes_100_card_ids_and_refuses_101_or_a_non_id()
     {

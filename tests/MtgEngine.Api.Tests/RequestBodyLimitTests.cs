@@ -83,6 +83,7 @@ public sealed class RequestBodyLimitTests : IDisposable
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
         using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal(413, problem.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal("Request too large", problem.RootElement.GetProperty("title").GetString());
         Assert.Equal("The request body is too large.", problem.RootElement.GetProperty("detail").GetString());
     }
 

@@ -39,12 +39,9 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger) : IEx
                 (StatusCodes.Status400BadRequest, "Invalid request", e.Message),
 
             // Kestrel throws this when a body passes MaxRequestBodySize (#67). Its message names
-            // server limits, so a fixed detail goes back; any other bad-request status keeps its code.
+            // server limits, so a fixed detail goes back.
             BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge } =>
                 (StatusCodes.Status413PayloadTooLarge, "Request too large", "The request body is too large."),
-
-            BadHttpRequestException e =>
-                (e.StatusCode, "Bad request", "The request could not be read."),
 
             // Upstream detail is logged, not returned: it can echo request content.
             AiUpstreamException =>
