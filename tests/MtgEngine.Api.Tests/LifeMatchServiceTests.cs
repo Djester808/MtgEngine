@@ -598,6 +598,24 @@ public sealed class LifeMatchServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_resend_of_the_same_game_as_typed_returns_the_first()
+    {
+        // The counter sends names as typed and may send a reason for the winner; the stored
+        // game has the name trimmed and no reason for a winner. A retry must still match it.
+        var asTyped = new RecordMatchRequest
+        {
+            ClientMatchId = Guid.NewGuid(),
+            Seats = [Seat(0, " Nissa ", won: true, reason: "Poison", finalLife: 12), Seat(1, "Jace", reason: "LifeTotal")],
+        };
+
+        var first = await _sut.RecordAsync(_nissa.Id, asTyped, CancellationToken.None);
+        var again = await _sut.RecordAsync(_nissa.Id, asTyped, CancellationToken.None);
+
+        Assert.Equal(first.MatchId, again.MatchId);
+        Assert.Single(await _db.LifeMatches.ToListAsync());
+    }
+
+    [Fact]
     public async Task A_used_id_with_a_seat_newly_signed_in_is_a_different_game_and_spends_nothing()
     {
         var id = Guid.NewGuid();
