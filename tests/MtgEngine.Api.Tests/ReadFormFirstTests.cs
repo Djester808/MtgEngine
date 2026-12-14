@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using MtgEngine.Api.Errors;
 
 namespace MtgEngine.Api.Tests;
@@ -16,6 +17,18 @@ namespace MtgEngine.Api.Tests;
 public sealed class ReadFormFirstTests
 {
     private const string Boundary = "b";
+    private const string UploadPath = "/api/collections/1/import/preview";
+
+    /// <summary>The services the filter builds its ProblemDetails from, as the app registers them.</summary>
+    private static readonly IServiceProvider Services =
+        new ServiceCollection().AddLogging().AddProblemDetails().AddMvcCore().Services.BuildServiceProvider();
+
+    /// <summary>The RFC 9110 section MVC names for each status this filter answers with.</summary>
+    private static readonly Dictionary<int, string> ExpectedType = new()
+    {
+        [StatusCodes.Status400BadRequest] = "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+        [StatusCodes.Status408RequestTimeout] = "https://tools.ietf.org/html/rfc9110#section-15.5.9",
+    };
 
     /// <summary>A request body that hands out <paramref name="prefix"/> and then throws <paramref name="failure"/>.</summary>
     private sealed class FailingBody(byte[] prefix, Exception failure) : Stream
@@ -55,8 +68,9 @@ public sealed class ReadFormFirstTests
 
     private static async Task<(IActionResult? Result, bool Ran)> RunAsync(Stream body)
     {
-        var http = new DefaultHttpContext();
+        var http = new DefaultHttpContext { RequestServices = Services };
         http.Request.Method = "POST";
+        http.Request.Path = UploadPath;
         http.Request.ContentType = $"multipart/form-data; boundary={Boundary}";
         http.Request.Body = body;
         var context = new ResourceExecutingContext(
@@ -76,9 +90,15 @@ public sealed class ReadFormFirstTests
     {
         var objectResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal(status, objectResult.StatusCode);
+        Assert.Equal(["application/problem+json"], objectResult.ContentTypes);
         var problem = Assert.IsType<ProblemDetails>(objectResult.Value);
         Assert.Equal(status, problem.Status);
+        Assert.Equal("Upload unreadable", problem.Title);
         Assert.Equal(detail, problem.Detail);
+        // The same shape as every other error from the API: type, instance and traceId.
+        Assert.Equal(ExpectedType[status], problem.Type);
+        Assert.Equal(UploadPath, problem.Instance);
+        Assert.False(string.IsNullOrEmpty(problem.Extensions["traceId"] as string));
     }
 
     private static byte[] Start => Encoding.ASCII.GetBytes($"--{Boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.csv\"\r\n\r\nCount,Name\r\n");
@@ -108,6 +128,26 @@ public sealed class ReadFormFirstTests
         var body = new MemoryStream(Encoding.ASCII.GetBytes($"--{Boundary}\r\nnot a header line\r\n\r\nx\r\n--{Boundary}--\r\n"));
 
         var (result, ran) = await RunAsync(body);
+
+        Assert.False(ran);
+        AssertUnreadable(result, 400, "The upload could not be read. Please choose the file again.");
+    }
+
+    [Fact]
+    public async Task A_body_that_stops_before_its_closing_boundary_is_a_400_with_a_fixed_detail()
+    {
+        // A complete request whose multipart body has no closing "--b--": the reader runs out
+        // of stream and throws an IOException, which was a bare 500.
+        var (result, ran) = await RunAsync(new MemoryStream(Start));
+
+        Assert.False(ran);
+        AssertUnreadable(result, 400, "The upload could not be read. Please choose the file again.");
+    }
+
+    [Fact]
+    public async Task A_body_with_no_boundary_line_is_a_400_with_a_fixed_detail()
+    {
+        var (result, ran) = await RunAsync(new MemoryStream(Encoding.ASCII.GetBytes("garbage with no boundary at all\r\n")));
 
         Assert.False(ran);
         AssertUnreadable(result, 400, "The upload could not be read. Please choose the file again.");
