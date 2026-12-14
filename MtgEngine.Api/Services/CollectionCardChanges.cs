@@ -33,7 +33,6 @@ public sealed class CollectionCardChanges(UndoableCollectionChanges changes, Col
         var offer = await changes.RemoveAsync(collectionId, cardId, owner, ct);
         if (!offer.Change.Value)
             throw new ResourceNotFoundException("Collection card not found");
-        ct.ThrowIfCancellationRequested();
         return Rebind(offer, await reads.ChangedAsync(collectionId, owner, [], [cardId], ct));
     }
 
@@ -41,7 +40,6 @@ public sealed class CollectionCardChanges(UndoableCollectionChanges changes, Col
     public async Task<CollectionBulkResponse> BulkAsync(Guid collectionId, string owner, CollectionBulkRequest request, CancellationToken ct)
     {
         var result = await metadata.BulkAsync(collectionId, owner, request, ct);
-        ct.ThrowIfCancellationRequested();
         var ids = request.CardIds.Distinct().ToArray();
         var changed = request.Action == "remove"
             ? await reads.ChangedAsync(collectionId, owner, [], ids, ct)
@@ -65,11 +63,8 @@ public sealed class CollectionCardChanges(UndoableCollectionChanges changes, Col
         return Rebind(offer, offer.Change.Value with { Summary = await SummaryAsync(collectionId, owner, ct) });
     }
 
-    private Task<CollectionSummaryDto?> SummaryAsync(Guid collectionId, string owner, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        return reads.SummaryAsync(collectionId, owner, ct);
-    }
+    private Task<CollectionSummaryDto?> SummaryAsync(Guid collectionId, string owner, CancellationToken ct) =>
+        reads.SummaryAsync(collectionId, owner, ct);
 
     private static UndoOffer<TResult> Rebind<T, TResult>(UndoOffer<T> offer, TResult value) =>
         new(new UndoableChange<TResult>(value, offer.Change.Token, offer.Change.ExpiresAt), offer.Collections, offer.Kind);
