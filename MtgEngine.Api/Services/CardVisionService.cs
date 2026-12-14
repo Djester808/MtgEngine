@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Options;
 
 namespace MtgEngine.Api.Services;
 
@@ -39,17 +40,18 @@ public sealed record CardVisionResult
 public sealed class CardVisionService
 {
     private readonly IAnthropicClient _anthropic;
+    private readonly AnthropicModels _models;
     private readonly ICardLookup _scryfall;
     private readonly ILogger<CardVisionService> _logger;
 
-    private const string ModelId = "claude-sonnet-4-6";
-
     public CardVisionService(
         IAnthropicClient anthropic,
+        IOptions<AnthropicModels> models,
         ICardLookup scryfall,
         ILogger<CardVisionService> logger)
     {
         _anthropic = anthropic;
+        _models = models.Value;
         _scryfall = scryfall;
         _logger = logger;
     }
@@ -57,11 +59,14 @@ public sealed class CardVisionService
     public async Task<CardVisionResult> IdentifyCardAsync(
         string imageBase64, string mediaType)
     {
-        // This is transcription, not generation, so sampling stays pinned at the client's
-        // default temperature of 0: repeated scans of the same card must not drift.
+        // Transcription, not generation. No temperature is sent (no current model accepts a
+        // non-default one), so repeat scans are kept steady by low effort and by verifying
+        // the name against Scryfall below, not by sampling.
         var request = new AnthropicRequest(
-            ModelId,
-            MaxTokens: 128,
+            _models.CardVision,
+            // Was 128 for a three-field JSON answer on a non-thinking model. The 5.5 models
+            // think by default and bill it here, so 128 would be spent before the answer.
+            MaxTokens: 2048,
             Messages:
             [
                 new
@@ -99,6 +104,9 @@ public sealed class CardVisionService
                 },
             ])
         {
+            // Low: reading printed text off a photo needs little reasoning, and this is the
+            // latency-sensitive call a player waits on with the camera up.
+            Effort = "low",
             Operation = "vision",
         };
 

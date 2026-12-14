@@ -111,6 +111,10 @@ builder.Services.AddSingleton<IComprehensiveRules, ComprehensiveRules>();
 // hold a prompt and a model id rather than an HttpClient.
 builder.Services.AddSingleton<IAnthropicClient, AnthropicClient>();
 
+// Which model each AI role runs on. Validated at boot, like the key above: a missing id
+// would otherwise first appear as a 400 from the provider on whichever request needed it.
+builder.Services.AddAnthropicModels();
+
 // Game execution is absent while the foundation models are rebuilt.
 
 builder.Services.AddScoped<CommanderDeckAdmission>();

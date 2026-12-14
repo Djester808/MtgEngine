@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
+using MtgEngine.Domain.ValueObjects;
 
 namespace MtgEngine.Api.Services.Community;
 
@@ -75,7 +76,8 @@ public sealed class ExploreService(IScryfallService cards, IHttpClientFactory cl
 
     public async Task<ExplorePage> Page(string oracleId, string kind, string key, CancellationToken ct)
     {
-        if (!Guid.TryParse(oracleId, out _))
+        // The card lookup canonicalises the id itself, so only its shape is checked here.
+        if (!CardId.TryParse(oracleId, out _))
             throw new InvalidRequestException("Choose a valid card.");
         var subject = await cards.GetByOracleIdAsync(oracleId, ct) ?? throw new ResourceNotFoundException("Card not found.");
         if (kind != "card" && !CommanderRules.IsCommanderEligible(subject))

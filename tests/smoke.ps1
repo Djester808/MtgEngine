@@ -14,7 +14,7 @@
     Root URL of the running API. Defaults to the Kestrel HTTPS endpoint in appsettings.json.
 
 .PARAMETER SkipExpensive
-    Skip the ai-build case (~99 Scryfall lookups + a 6000-token Sonnet call).
+    Skip the ai-build case (~99 Scryfall lookups + a deck build on the Build role, a thinking model with a 32000-token ceiling).
 
 .EXAMPLE
     .\tests\smoke.ps1

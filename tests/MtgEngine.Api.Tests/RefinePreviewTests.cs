@@ -152,10 +152,12 @@ public sealed class RefinePreviewTests
     private sealed class OneSwap : IAnthropicClient
     {
         public int Calls { get; private set; }
+        public AnthropicRequest? Last { get; private set; }
 
         public Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
         {
             Calls++;
+            Last = request;
             return Task.FromResult(JsonSerializer.Serialize(new
             {
                 content = new[]
@@ -182,7 +184,7 @@ public sealed class RefinePreviewTests
         var cards = new Cards { Known = [Card("Weak Card"), Card("Strong Card")] };
 
         return (
-            new AiBuildService(cards, deck, new NoEdhrec(), model, new Doctrine(), new NoAnalysis(),
+            new AiBuildService(cards, deck, new NoEdhrec(), model, TestModels.Options, new Doctrine(), new NoAnalysis(),
                 NullLogger<AiBuildService>.Instance),
             deck,
             model);
@@ -199,6 +201,16 @@ public sealed class RefinePreviewTests
         Assert.Equal(0, deck.Removes);
         Assert.Single(result.Swaps);
         Assert.Equal("Strong Card", result.Swaps[0].In);
+    }
+
+    [Fact]
+    public async Task Refine_runs_on_its_configured_role_at_medium_effort_with_no_temperature()
+    {
+        var (sut, _, model) = Build();
+
+        await sut.RefineDeckAsync(DeckId, UserId, new AiRefineRequest { Preview = true });
+
+        TestModels.AssertShape(model.Last, "fake-refine", "medium");
     }
 
     [Fact]
@@ -268,7 +280,7 @@ public sealed class RefinePreviewTests
     {
         var deck = new CountingDeck { Secondary = "oracle-weak-card" };
         var cards = new Cards { Known = [Card("Weak Card"), Card("Strong Card")] };
-        var sut = new AiBuildService(cards, deck, new NoEdhrec(), new OneSwap(), new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
+        var sut = new AiBuildService(cards, deck, new NoEdhrec(), new OneSwap(), TestModels.Options, new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
         var result = await sut.ApplySwapsAsync(DeckId, UserId, new AiApplySwapsRequest { Swaps = [new() { Out = "Weak Card", In = "Strong Card" }] });
         Assert.Empty(result.Swaps);
         Assert.Equal(0, deck.Adds);
@@ -279,7 +291,7 @@ public sealed class RefinePreviewTests
     {
         var deck = new CountingDeck { Foil = 2, Etched = 3 };
         var cards = new Cards { Known = [Card("Weak Card"), Card("Strong Card")] };
-        var sut = new AiBuildService(cards, deck, new NoEdhrec(), new OneSwap(), new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
+        var sut = new AiBuildService(cards, deck, new NoEdhrec(), new OneSwap(), TestModels.Options, new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
         var result = await sut.RefineDeckAsync(DeckId, UserId, new AiRefineRequest { Preview = true });
         Assert.Equal(6, result.DeckSizeBefore);
         Assert.Equal(6, result.DeckSizeAfter);

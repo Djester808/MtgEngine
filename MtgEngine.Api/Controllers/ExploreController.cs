@@ -19,14 +19,14 @@ public sealed class ExploreController(ExploreService service) : ControllerBase
     [HttpGet("commanders")]
     public Task<ExploreDirectory> Directory(CancellationToken ct) => service.Directory(ct);
 
-    [HttpGet("commanders/{oracleId}")]
+    [HttpGet("commanders/{oracleId:guid}")]
     public Task<ExplorePage> Commander(string oracleId, [FromQuery] string variant = "", CancellationToken ct = default) =>
         service.Page(oracleId, "commander", variant, ct);
 
-    [HttpGet("commanders/{oracleId}/average")]
+    [HttpGet("commanders/{oracleId:guid}/average")]
     public Task<ExplorePage> Average(string oracleId, [FromQuery] string variant = "", CancellationToken ct = default) =>
         service.Page(oracleId, "average", variant, ct);
 
-    [HttpGet("cards/{oracleId}")]
+    [HttpGet("cards/{oracleId:guid}")]
     public Task<ExplorePage> Card(string oracleId, CancellationToken ct) => service.Page(oracleId, "card", "", ct);
 }

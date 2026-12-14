@@ -83,7 +83,7 @@ public sealed class CardsController : ControllerBase
     [EnableRateLimiting(RateLimitPolicies.CandidateBrowse)]
     [HttpGet("candidates")]
     public async Task<ActionResult<CandidatePoolDto>> Candidates(
-        [FromQuery] string commanderOracleId,
+        [FromQuery, CardId] string commanderOracleId,
         [FromServices] CandidateBrowseService browse,
         [FromQuery] string? q = null,
         [FromQuery] string? scope = null,
@@ -124,7 +124,7 @@ public sealed class CardsController : ControllerBase
         return Ok(sets);
     }
 
-    [HttpGet("{oracleId}")]
+    [HttpGet("{oracleId:guid}")]
     public async Task<ActionResult<CardDto>> GetCard(string oracleId)
     {
         var card = await _scryfall.GetByOracleIdAsync(oracleId);
@@ -133,14 +133,14 @@ public sealed class CardsController : ControllerBase
         return Ok(MapToDto(card));
     }
 
-    [HttpGet("{oracleId}/printings")]
+    [HttpGet("{oracleId:guid}/printings")]
     public async Task<ActionResult<PrintingDto[]>> GetPrintings(string oracleId)
     {
         var printings = await _scryfall.GetPrintingsAsync(oracleId);
         return Ok(printings);
     }
 
-    [HttpGet("{oracleId}/rulings")]
+    [HttpGet("{oracleId:guid}/rulings")]
     public async Task<ActionResult<RulingDto[]>> GetRulings(string oracleId)
     {
         var rulings = await _scryfall.GetRulingsAsync(oracleId);
@@ -151,9 +151,9 @@ public sealed class CardsController : ControllerBase
     /// Daily price history for one printing. Empty until the printing has spent time in
     /// a collection — snapshots are only recorded for owned printings.
     /// </summary>
-    [HttpGet("printings/{scryfallId}/price-history")]
+    [HttpGet("printings/{scryfallId:guid}/price-history")]
     public async Task<ActionResult<PricePointDto[]>> GetPriceHistory(
-        [StringLength(256)] string scryfallId,
+        string scryfallId,
         [FromQuery][Range(1, PriceHistoryService.MaxDays)] int days = 90,
         CancellationToken ct = default)
     {
@@ -166,9 +166,9 @@ public sealed class CardsController : ControllerBase
     /// not the card's. Empty until the card is touched after history recording shipped;
     /// nothing reconstructs changes made before that.
     /// </summary>
-    [HttpGet("{oracleId}/history")]
+    [HttpGet("{oracleId:guid}/history")]
     public async Task<ActionResult<CardHistoryEntryDto[]>> GetHistory(
-        [StringLength(256)] string oracleId,
+        string oracleId,
         [FromQuery][Range(1, CardHistoryService.MaxLimit)] int limit = 100,
         CancellationToken ct = default)
     {

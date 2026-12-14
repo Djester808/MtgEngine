@@ -224,8 +224,7 @@ public sealed record AiApplyPlanRequest
     [Required, RegularExpression("^(budget|mid|any)$")]
     public string PriceRange { get; init; } = "any";
 
-    [Required]
-    [StringLength(64)]
+    [Required, CardId]
     public string CommanderOracleId { get; init; } = string.Empty;
 
     [Range(1, 5)]
