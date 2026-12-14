@@ -258,8 +258,8 @@ the base because deny-by-default returned the same 401).
     mutants need two comments, and every other mutant on the line still runs and counts. Do not reach for
     `// Stryker disable once <Mutator> : <reason>` for this: Stryker.NET cannot target one mutant, so it
     switches off every mutant of that mutator on the line, killable ones included. Keep it for a line no
-    test can reach. Only the `once` form is accepted on a changed line; a plain `Stryker disable` runs to
-    the end of the file and fails the gate. The gate also fails either comment when it gives no reason,
+    test can reach. On a changed line the comment must open with `Stryker disable once` and be the only
+    `Stryker disable` on the line; a plain `Stryker disable` runs to the end of the file and fails the gate. The gate also fails either comment when it gives no reason,
     fails a change whose every mutant is excused (nothing was measured), and lists every excused mutant
     with its reason on the PR for the reviewer. Ignores that hold for a whole method name (`ConfigureAwait`,
     `Log*`) live in `tests/MtgEngine.Api.Tests/stryker-config.json`, which a local `dotnet stryker` reads too.

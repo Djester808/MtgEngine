@@ -273,6 +273,21 @@ describe('mutation-gate equivalent', () => {
     assert.equal(result.score, 50);
   });
 
+  test('does not excuse a mutant whose replacement differs from the one the marker names', () => {
+    const result = evaluateOn([on3('Survived', 'value >= min')]);
+    assert.equal(result.ignored.length, 0);
+    assert.deepEqual(
+      result.undetected.map((m) => m.replacement),
+      ['value >= min'],
+    );
+    assert.equal(result.pass, false);
+  });
+
+  test('matches the replacement with its whitespace squashed', () => {
+    const result = evaluateOn([on3('Survived', 'value  <=\n min')]);
+    assert.equal(result.ignored.length, 1);
+  });
+
   test('reads a marker written at the end of the mutant line itself', () => {
     const text = [
       'function clamp() {',
@@ -404,32 +419,60 @@ describe('disable comments', () => {
   });
 
   for (const [file, good, wide] of [
-    ['src/x.ts', 'next-line', ['all', 'once all', 'EqualityOperator']],
-    ['Api/X.cs', 'once', ['all', 'next-line all', 'Equality']],
+    [
+      'src/x.ts',
+      'next-line',
+      [
+        '// Stryker disable all: legacy',
+        '// Stryker disable once all: legacy',
+        '// Stryker disable EqualityOperator: legacy',
+        '// Stryker disable all: legacy; see Stryker disable next-line',
+        '// Stryker disable next-line all: x /* Stryker disable all: y */',
+        '// note: Stryker disable next-line all: legacy',
+      ],
+    ],
+    [
+      'Api/X.cs',
+      'once',
+      [
+        '// Stryker disable all: legacy',
+        '// Stryker disable next-line all: legacy',
+        '// Stryker disable Equality: legacy',
+        '// Stryker disable all: legacy; see Stryker disable once',
+        '// Stryker disable once all: x /* Stryker disable all: y */',
+        '// note: Stryker disable once all: legacy',
+      ],
+    ],
   ]) {
-    for (const form of wide) {
-      test(`fails a file-wide \`Stryker disable ${form}\` on a changed line of ${file}`, () => {
-        const text = `a\n// Stryker disable ${form}: legacy\nb\n`;
+    for (const comment of wide) {
+      test(`fails \`${comment}\` on a changed line of ${file}`, () => {
+        const text = `a\n${comment}\nb\n`;
         const result = run({
           changed: { base: 'abc', files: { [file]: [[2, 2]] }, lineCount: 1 },
           readSource: () => text,
         });
         assert.equal(result.pass, false);
         assert.deepEqual(result.problems, [
-          `\`${file}:2\` has a \`Stryker disable\` comment that is not the single-line ` +
-            `\`Stryker disable ${good}\` form; it would turn mutation off for the rest of the file.`,
+          `\`${file}:2\` has a \`Stryker disable\` that is not one comment opening with ` +
+            `\`Stryker disable ${good}\`; Stryker would turn mutation off for the rest of the file.`,
         ]);
       });
     }
 
-    test(`accepts \`Stryker disable ${good}\` with a reason in ${file}`, () => {
-      const text = `a\n// Stryker disable ${good} all: logging only\nb\n`;
-      const result = run({
-        changed: { base: 'abc', files: { [file]: [[2, 2]] }, lineCount: 1 },
-        readSource: () => text,
+    for (const comment of [
+      `// Stryker disable ${good} all: logging only`,
+      `x(); //Stryker disable ${good} Equality: logging only`,
+      `/* Stryker disable ${good} all: logging only */`,
+    ]) {
+      test(`accepts \`${comment}\` in ${file}`, () => {
+        const text = `a\n${comment}\nb\n`;
+        const result = run({
+          changed: { base: 'abc', files: { [file]: [[2, 2]] }, lineCount: 1 },
+          readSource: () => text,
+        });
+        assert.deepEqual(result.problems, []);
       });
-      assert.deepEqual(result.problems, []);
-    });
+    }
   }
 
   test('ignores a file-wide disable on an unchanged line', () => {

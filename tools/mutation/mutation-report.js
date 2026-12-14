@@ -18,8 +18,9 @@
 //   // Stryker disable once Equality : <reason>                   (Stryker.NET)
 //     Stryker's own switch. Neither tool can target one mutant: it turns off every mutant of
 //     that mutator on the line, killable ones included. Use it for a line no test can reach.
-//     Only these single-line forms are accepted on a changed line; a plain `Stryker disable`
-//     turns mutation off for the rest of the file and fails the gate.
+//     Only these single-line forms are accepted on a changed line, as the directive that opens
+//     the comment and the only `Stryker disable` on the line; a plain `Stryker disable` turns
+//     mutation off for the rest of the file and fails the gate.
 // A change whose every mutant is excused fails too: nothing was measured.
 // Stryker's own filters (STRYKER_FILTER) are bookkeeping, not excuses.
 
@@ -38,10 +39,13 @@ const COMMENT_REACH = 3;
 const EQUIVALENT = /mutation-gate\s+equivalent\s+`([^`]*)`\s*(?::\s*(.*))?$/i;
 // Any comment that excuses a mutant; the text after it must carry a reason.
 const EXCUSE = /(Stryker\s+disable|mutation-gate\s+equivalent)\b(.*)$/i;
-// The single-line `Stryker disable` form each tool understands; any other form runs to the end
-// of the file (or to a `Stryker restore`).
+// The single-line `Stryker disable` form each tool understands, as the directive that opens the
+// comment (Stryker reads only that; the reason after it is free text). Any other form runs to
+// the end of the file (or to a `Stryker restore`).
+const SINGLE_LINE_FORM = (path) => (/\.cs$/i.test(path) ? 'once' : 'next-line');
 const SINGLE_LINE_DISABLE = (path) =>
-  /\.cs$/i.test(path) ? /Stryker\s+disable\s+once\b/i : /Stryker\s+disable\s+next-line\b/i;
+  new RegExp(`(?:\\/\\/|\\/\\*)\\s*Stryker\\s+disable\\s+${SINGLE_LINE_FORM(path)}\\b`, 'i');
+const ANY_DISABLE = /Stryker\s+disable\b/gi;
 const squash = (text) => String(text).replace(/\s+/g, ' ').trim();
 
 const toSlash = (p) => p.replace(/\\/g, '/');
@@ -164,7 +168,11 @@ function unreasonedDisables(changedFiles, readSource) {
   return found;
 }
 
-/** `Stryker disable` comments on changed lines that are not their tool's single-line form. */
+/**
+ * Changed lines holding a `Stryker disable` that is not exactly one comment opening with the
+ * tool's single-line form. A second `Stryker disable` anywhere on the line (in the reason, say)
+ * fails it too, so the allowed form in free text cannot vouch for a wide directive.
+ */
 function wideDisables(changedFiles, readSource) {
   const found = [];
   for (const [path, ranges] of Object.entries(changedFiles)) {
@@ -172,8 +180,10 @@ function wideDisables(changedFiles, readSource) {
     if (text == null) continue;
     const single = SINGLE_LINE_DISABLE(path);
     text.split(/\r?\n/).forEach((content, i) => {
-      if (/Stryker\s+disable\b/i.test(content) && inRanges(ranges, i + 1) && !single.test(content)) {
-        found.push({ path, line: i + 1, form: /\.cs$/i.test(path) ? 'once' : 'next-line' });
+      const disables = (content.match(ANY_DISABLE) ?? []).length;
+      if (disables === 0 || !inRanges(ranges, i + 1)) return;
+      if (disables > 1 || !single.test(content)) {
+        found.push({ path, line: i + 1, form: SINGLE_LINE_FORM(path) });
       }
     });
   }
@@ -229,8 +239,8 @@ function evaluate({ changed, reports, threshold, maxLines, timeoutMinutes, runne
   }
   for (const w of wideDisables(changed.files, readSource)) {
     problems.push(
-      `${code(`${w.path}:${w.line}`, 200)} has a \`Stryker disable\` comment that is not the ` +
-        `single-line \`Stryker disable ${w.form}\` form; it would turn mutation off for the rest of the file.`,
+      `${code(`${w.path}:${w.line}`, 200)} has a \`Stryker disable\` that is not one comment opening with ` +
+        `\`Stryker disable ${w.form}\`; Stryker would turn mutation off for the rest of the file.`,
     );
   }
 
