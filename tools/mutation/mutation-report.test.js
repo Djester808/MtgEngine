@@ -133,9 +133,62 @@ describe('ignores', () => {
     });
     assert.equal(result.score, 100);
     assert.equal(result.ignored.length, 1);
-    assert.match(result.markdown, /Ignored mutants \(check each reason\) \(1\)/);
+    assert.match(result.markdown, /Excused mutants \(check each reason\) \(1\)/);
     assert.match(result.markdown, /equivalent: the page does not scroll/);
   });
+
+  test('reads the reason from the disable comment above when Stryker.NET does not report it', () => {
+    const source = [
+      'void A() {',
+      '    // Stryker disable once Equality : value == min returns min either way',
+      '',
+      '    if (value < min)',
+      '        return min;',
+      '    // Stryker disable once all',
+      '    Log(x);',
+    ].join('\n');
+    const at = (line) => ({
+      ...mutant(line, 'Ignored', { statusReason: 'Ignored via code comment.' }),
+    });
+    const result = run({
+      changed: changed([[1, 7]]),
+      reports: [{ files: { 'src/x.ts': { source, mutants: [at(4), at(7), at(1)] } } }],
+    });
+    assert.deepEqual(
+      result.ignored.map((m) => [m.line, m.reason]),
+      [
+        [1, 'Ignored via code comment.'],
+        [4, 'value == min returns min either way'],
+        [7, 'Ignored via code comment.'],
+      ],
+    );
+  });
+
+  for (const [title, lines] of [
+    ['more than three lines up', ['// Stryker disable once all : far away', '', '', '', 'x < y']],
+    [
+      'behind a nearer comment that gives none',
+      ['// Stryker disable once all : outer', '// Stryker disable once all', 'x < y'],
+    ],
+  ])
+    test(`does not borrow the reason of a disable comment ${title}`, () => {
+      const source = lines.join('\n');
+      const last = lines.length;
+      const result = run({
+        changed: changed([[1, last]]),
+        reports: [
+          {
+            files: {
+              'src/x.ts': {
+                source,
+                mutants: [mutant(last, 'Ignored', { statusReason: 'Ignored via code comment.' })],
+              },
+            },
+          },
+        ],
+      });
+      assert.equal(result.ignored[0].reason, 'Ignored via code comment.');
+    });
 
   test("drops Stryker's own filtered mutants without listing them as ignores", () => {
     const result = run({
@@ -147,9 +200,111 @@ describe('ignores', () => {
       ],
     });
     assert.equal(result.ignored.length, 0);
-    assert.doesNotMatch(result.markdown, /Ignored mutants/);
+    assert.doesNotMatch(result.markdown, /Excused mutants/);
   });
 
+  test('reads a disable reason written on the mutant line itself', () => {
+    const source = 'x < y // Stryker disable once all : same line';
+    const result = run({
+      changed: changed([[1, 1]]),
+      reports: [
+        {
+          files: {
+            'src/x.ts': {
+              source,
+              mutants: [mutant(1, 'Ignored', { statusReason: 'Ignored via code comment.' })],
+            },
+          },
+        },
+      ],
+    });
+    assert.equal(result.ignored[0].reason, 'same line');
+  });
+
+  test("keeps Stryker's own reason for an ignore that did not come from a comment", () => {
+    const source = '// Stryker disable once all : a comment nearby\nLog(x);';
+    const result = run({
+      changed: changed([[1, 2]]),
+      reports: [
+        {
+          files: {
+            'src/x.ts': {
+              source,
+              mutants: [mutant(2, 'Ignored', { statusReason: 'Removed by method filter' })],
+            },
+          },
+        },
+      ],
+    });
+    assert.equal(result.ignored[0].reason, 'Removed by method filter');
+  });
+});
+
+describe('mutation-gate equivalent', () => {
+  const source = [
+    'function clamp() {',
+    '  // mutation-gate equivalent `value <= min`: value == min returns min either way',
+    '  if (value < min) return min;',
+    '}',
+  ].join('\n');
+  const on3 = (status, replacement) =>
+    mutant(3, status, { replacement, mutatorName: 'EqualityOperator' });
+  const evaluateOn = (mutants, text = source) =>
+    run({
+      changed: changed([[1, 4]]),
+      reports: [{ files: { 'src/x.ts': { source: text, mutants } } }],
+      readSource: () => text,
+    });
+
+  test('excuses only the surviving mutant it names, and counts the rest', () => {
+    const result = evaluateOn([
+      on3('Survived', 'value <= min'),
+      on3('Survived', 'value >= min'),
+      on3('Killed', 'false'),
+    ]);
+    assert.deepEqual(
+      result.ignored.map((m) => [m.replacement, m.reason]),
+      [['value <= min', 'equivalent: value == min returns min either way']],
+    );
+    assert.deepEqual(
+      result.undetected.map((m) => m.replacement),
+      ['value >= min'],
+    );
+    assert.equal(result.score, 50);
+  });
+
+  test('reads a marker written at the end of the mutant line itself', () => {
+    const text = [
+      'function clamp() {',
+      '',
+      '  if (value < min) return min; // mutation-gate equivalent `value <= min`: same line',
+      '}',
+    ].join('\n');
+    const result = evaluateOn([on3('Survived', 'value <= min')], text);
+    assert.equal(result.ignored[0].reason, 'equivalent: same line');
+  });
+
+  test('leaves a mutant a test killed as killed', () => {
+    const result = evaluateOn([on3('Killed', 'value <= min')]);
+    assert.equal(result.counts.killed, 1);
+    assert.equal(result.ignored.length, 0);
+  });
+
+  test('fails a marker with no reason, even when the mutant text holds a colon', () => {
+    const text = source.replace(
+      '`value <= min`: value == min returns min either way',
+      '`a ? b : c`',
+    );
+    const result = evaluateOn([on3('Survived', 'a ? b : c')], text);
+    assert.equal(result.pass, false);
+    assert.match(
+      result.problems.at(-1),
+      /src\/x\.ts:2 has a `mutation-gate equivalent` comment with no reason/,
+    );
+  });
+});
+
+describe('disable comments', () => {
   test('fails a Stryker disable comment on a changed line that gives no reason', () => {
     const text =
       'a\n// Stryker disable next-line all\nb\n// Stryker disable once all : equivalent, logging only\n';
