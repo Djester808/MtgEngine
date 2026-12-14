@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -58,6 +59,17 @@ public sealed class DecksController : ControllerBase
         // Merge patch; a blank name is refused by the service as InvalidRequestException (400).
         var deck = await _service.UpdateDeckAsync(deckId, UserId, request, ct);
         return Ok(deck);
+    }
+
+    /// <summary>The caller's deck as a file: text, arena, mtgo (.dek), moxfield or csv.</summary>
+    [EnableRateLimiting(RateLimitPolicies.CollectionQuery)]
+    [HttpGet("{deckId:guid}/export")]
+    public async Task<IActionResult> Export(Guid deckId, [FromServices] DeckExportService exports, CancellationToken ct,
+        [FromQuery, StringLength(16)] string format = "text")
+    {
+        var file = await exports.ExportAsync(deckId, UserId, format.ToLowerInvariant(), ct);
+        Response.Headers.CacheControl = "no-store";
+        return File(System.Text.Encoding.UTF8.GetBytes(file.Content), file.ContentType, file.FileName);
     }
 
     [EnableRateLimiting(RateLimitPolicies.Import)]

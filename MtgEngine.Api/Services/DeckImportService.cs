@@ -24,7 +24,8 @@ public static class DeckListParser
     public record ParseResult(
         string? DetectedFormat,
         string? CommanderName,
-        IReadOnlyList<(int Qty, string Name)> Cards);
+        IReadOnlyList<(int Qty, string Name)> Cards,
+        string? DeckName = null);
 
     public static ParseResult Parse(string text)
     {
@@ -32,13 +33,15 @@ public static class DeckListParser
         var cards = new List<(int, string)>();
         string? commanderName = null;
         string? format = null;
+        string? deckName = null;
         bool inCommanderSection = false;
+        bool inAboutSection = false;
 
         foreach (var rawLine in lines)
         {
             var line = rawLine.Trim();
             if (string.IsNullOrEmpty(line))
-            { inCommanderSection = false; continue; }
+            { inCommanderSection = false; inAboutSection = false; continue; }
             if (line.StartsWith("//", StringComparison.Ordinal) || line.StartsWith('#'))
                 continue;
 
@@ -47,13 +50,25 @@ public static class DeckListParser
             if (SectionHeaders.Contains(headerKey))
             {
                 inCommanderSection = headerKey.Equals("Commander", StringComparison.OrdinalIgnoreCase);
+                inAboutSection = headerKey.Equals("About", StringComparison.OrdinalIgnoreCase);
                 if (inCommanderSection)
                     format ??= "commander";
                 continue;
             }
 
-            // Strip trailing set/collector notation: " (M21) 148a" or " (M21)"
-            var cleaned = Regex.Replace(line, @"\s+\([A-Za-z0-9]+\)(\s+\d+[a-z]?)?$", "").Trim();
+            // MTG Arena's About section holds the deck's name ("Name Mono-Red Aggro"), not cards.
+            if (inAboutSection)
+            {
+                // Capped at CreateDeckRequest's 200 characters, which nothing checks on this path.
+                if (deckName is null && line.StartsWith("Name ", StringComparison.OrdinalIgnoreCase))
+                    deckName = line[5..].Trim() is { Length: > 200 } longName ? longName[..200] : line[5..].Trim();
+                continue;
+            }
+
+            // Strip a trailing finish marker (*F* foil, *E* etched), then set/collector
+            // notation: " (M21) 148a", " (NEO) A-232", " (SLD) 123★" or " (M21)"
+            var cleaned = Regex.Replace(line, @"\s+\*[FE]\*$", "");
+            cleaned = Regex.Replace(cleaned, @"\s+\([A-Za-z0-9]+\)(\s+\S+)?$", "").Trim();
 
             // Commander marker (*CMDR* or [Commander])
             bool isCommanderCard =
@@ -90,7 +105,7 @@ public static class DeckListParser
                 commanderName = name;
         }
 
-        return new ParseResult(format, commanderName, cards);
+        return new ParseResult(format, commanderName, cards, deckName);
     }
 }
 
@@ -152,7 +167,7 @@ public sealed class DeckImportService
         var format = detectedFormat ?? parsed.DetectedFormat;
         var deckName = !string.IsNullOrWhiteSpace(request.Name)
             ? request.Name.Trim()
-            : (detectedName ?? "Imported Deck");
+            : (detectedName ?? parsed.DeckName ?? "Imported Deck");
 
         ct.ThrowIfCancellationRequested();
         var deck = await _collection.CreateDeckAsync(userId,
