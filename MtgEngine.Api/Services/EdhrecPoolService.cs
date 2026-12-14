@@ -61,7 +61,8 @@ public sealed class EdhrecPoolService : IEdhrecPoolService
                 PoolVersion,
                 [commanderName],
                 () => FetchAsync(commanderName, ct),
-                CacheTtl);
+                CacheTtl,
+                ct);
 
             return cached ?? [];
         }

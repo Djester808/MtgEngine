@@ -365,8 +365,8 @@ public sealed class AiBuildService : IAiBuildService
         int mainSlotsLeft = Math.Max(0, (string.IsNullOrEmpty(existingDeck.SecondaryCommanderOracleId) ? 99 : 98) - existingMainCount);
 
         // Fetch cards from recent sets to feed the LLM as candidates
-        var recentSetCodes = await _scryfall.GetRecentSetCodesAsync(maxSets: RecentSetCount);
-        var recentCardNames = await _scryfall.GetRecentCardNamesAsync(recentSetCodes, cmdColors);
+        var recentSetCodes = await _scryfall.GetRecentSetCodesAsync(maxSets: RecentSetCount, ct: ct);
+        var recentCardNames = await _scryfall.GetRecentCardNamesAsync(recentSetCodes, cmdColors, ct: ct);
 
         // Commander-specific candidate pool, hard-filtered before the model ever sees it.
         // Constraining selection to legal cards beats instructing the model to respect
@@ -1314,7 +1314,7 @@ public sealed class AiBuildService : IAiBuildService
         // before the first frame is this, and it scans the whole legal pool.
         var poolWatch = System.Diagnostics.Stopwatch.StartNew();
         var commanderName = commander.Name;
-        var legalByRole = await _scryfall.GetLegalCardsByRoleAsync(cmdColors, bracket, maxUsd);
+        var legalByRole = await _scryfall.GetLegalCardsByRoleAsync(cmdColors, bracket, maxUsd, ct);
         var legal = legalByRole.SelectMany(kv => kv.Value).ToArray();
         if (legal.Length == 0)
             return CandidatePool.Empty;
@@ -1437,7 +1437,7 @@ public sealed class AiBuildService : IAiBuildService
             try
             {
                 var (flagged, _) = await _scryfall.GetCandidatePoolAsync(
-                    cmdColors, commander, gameChangersOnly: true, limit: MaxGameChangers);
+                    cmdColors, commander, gameChangersOnly: true, limit: MaxGameChangers, ct: ct);
                 gameChangers = [.. flagged
                     .Select(d => d.Name)
                     .Distinct(StringComparer.OrdinalIgnoreCase)

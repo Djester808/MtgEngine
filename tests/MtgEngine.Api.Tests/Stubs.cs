@@ -67,6 +67,56 @@ public abstract class StubScryfallService : IScryfallService
     public virtual Task<CardDefinition[]> SearchCommandersAsync(
         string? nameQuery, int limit = 100, string? setCode = null) =>
         NotStubbed<Task<CardDefinition[]>>(nameof(SearchCommandersAsync));
+
+    // The service takes a token; a stub's answer is immediate, so it honours one that is
+    // already cancelled and hands the rest to the override above. A test about cancelling
+    // mid-call writes its own fake.
+    private static Task<T> Honour<T>(Func<Task<T>> answer, CancellationToken ct) =>
+        ct.IsCancellationRequested ? Task.FromCanceled<T>(ct) : answer();
+
+    Task<CardDefinition?> ICardLookup.GetByOracleIdAsync(string oracleId, CancellationToken ct) =>
+        Honour(() => GetByOracleIdAsync(oracleId), ct);
+
+    Task<CardDefinition?> ICardLookup.GetByNameAsync(string name, CancellationToken ct) =>
+        Honour(() => GetByNameAsync(name), ct);
+
+    Task<CardDefinition?> ICardLookup.GetByScryfallIdAsync(string scryfallId, CancellationToken ct) =>
+        Honour(() => GetByScryfallIdAsync(scryfallId), ct);
+
+    Task<PrintingDto[]> ICardLookup.GetPrintingsAsync(string oracleId, CancellationToken ct) =>
+        Honour(() => GetPrintingsAsync(oracleId), ct);
+
+    Task<RulingDto[]> ICardLookup.GetRulingsAsync(string oracleId, CancellationToken ct) =>
+        Honour(() => GetRulingsAsync(oracleId), ct);
+
+    Task<SetSummaryDto[]> IScryfallService.GetSetsAsync(string? filterQuery, CancellationToken ct) =>
+        Honour(() => GetSetsAsync(filterQuery), ct);
+
+    Task<CardDefinition[]> IScryfallService.SearchAsync(string query, int limit, int offset, string sortBy,
+        string sortDir, bool matchCase, bool matchWord, bool useRegex, CancellationToken ct) =>
+        Honour(() => SearchAsync(query, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex), ct);
+
+    Task<IReadOnlySet<string>> IScryfallService.GetRecentSetCodesAsync(int monthsBack, int? maxSets, CancellationToken ct) =>
+        Honour(() => GetRecentSetCodesAsync(monthsBack, maxSets), ct);
+
+    Task<IReadOnlyList<RecentSetDto>> IScryfallService.GetRecentSetsAsync(int monthsBack, int? maxSets, CancellationToken ct) =>
+        Honour(() => GetRecentSetsAsync(monthsBack, maxSets), ct);
+
+    Task<string[]> IScryfallService.GetRecentCardNamesAsync(IReadOnlySet<string> setCodes, IReadOnlySet<ManaColor> commanderColors,
+        IReadOnlySet<string>? allowedRarities, bool debutOnly, CancellationToken ct) =>
+        Honour(() => GetRecentCardNamesAsync(setCodes, commanderColors, allowedRarities, debutOnly), ct);
+
+    Task<(CardDefinition[] Cards, int Total)> IScryfallService.GetCandidatePoolAsync(IReadOnlySet<ManaColor> commanderColors,
+        CardDefinition? commander, string? query, IReadOnlySet<string>? setCodes, bool gameChangersOnly, CardType types,
+        int? cmcMin, int? cmcMax, int limit, int offset, CancellationToken ct) =>
+        Honour(() => GetCandidatePoolAsync(commanderColors, commander, query, setCodes, gameChangersOnly, types, cmcMin, cmcMax, limit, offset), ct);
+
+    Task<IReadOnlyDictionary<CardRole, string[]>> IScryfallService.GetLegalCardsByRoleAsync(
+        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd, CancellationToken ct) =>
+        Honour(() => GetLegalCardsByRoleAsync(commanderColors, bracket, maxUsd), ct);
+
+    Task<CardDefinition[]> IScryfallService.SearchCommandersAsync(string? nameQuery, int limit, string? setCode, CancellationToken ct) =>
+        Honour(() => SearchCommandersAsync(nameQuery, limit, setCode), ct);
 }
 
 /// <inheritdoc cref="StubScryfallService"/>
@@ -98,38 +148,38 @@ public abstract class StubCollectionService : ICollectionService
     private static T NotStubbed<T>(string member) =>
         throw new NotSupportedException($"{member} was called but this test did not stub it.");
 
-    public virtual Task<CollectionDto[]> GetUserCollectionsAsync(string userId) =>
+    public virtual Task<CollectionDto[]> GetUserCollectionsAsync(string userId, CancellationToken ct = default) =>
         NotStubbed<Task<CollectionDto[]>>(nameof(GetUserCollectionsAsync));
 
-    public virtual Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId) =>
+    public virtual Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct = default) =>
         NotStubbed<Task<CollectionDetailDto?>>(nameof(GetCollectionAsync));
 
     public virtual Task<string[]> GetOwnedOracleIdsAsync(string userId, CancellationToken ct = default) =>
         NotStubbed<Task<string[]>>(nameof(GetOwnedOracleIdsAsync));
 
-    public virtual Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request) =>
+    public virtual Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request, CancellationToken ct = default) =>
         NotStubbed<Task<CollectionDetailDto>>(nameof(CreateCollectionAsync));
 
     public virtual Task<CollectionDetailDto> UpdateCollectionAsync(
-        Guid collectionId, string userId, UpdateCollectionRequest request) =>
+        Guid collectionId, string userId, UpdateCollectionRequest request, CancellationToken ct = default) =>
         NotStubbed<Task<CollectionDetailDto>>(nameof(UpdateCollectionAsync));
 
-    public virtual Task<bool> DeleteCollectionAsync(Guid collectionId, string userId) =>
+    public virtual Task<bool> DeleteCollectionAsync(Guid collectionId, string userId, CancellationToken ct = default) =>
         NotStubbed<Task<bool>>(nameof(DeleteCollectionAsync));
 
     public virtual Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(
-        Guid collectionId, string userId, AddCardToCollectionRequest request) =>
+        Guid collectionId, string userId, AddCardToCollectionRequest request, CancellationToken ct = default) =>
         NotStubbed<Task<(CollectionCardDto, bool)>>(nameof(AddCardToCollectionAsync));
 
     public virtual Task<CollectionCardDto> UpdateCollectionCardAsync(
-        Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request) =>
+        Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct = default) =>
         NotStubbed<Task<CollectionCardDto>>(nameof(UpdateCollectionCardAsync));
 
-    public virtual Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId) =>
+    public virtual Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct = default) =>
         NotStubbed<Task<bool>>(nameof(RemoveCardFromCollectionAsync));
 
     public virtual Task<bool> RemoveCardByOracleAsync(
-        Guid collectionId, string oracleId, string userId, string? board = null) =>
+        Guid collectionId, string oracleId, string userId, string? board = null, CancellationToken ct = default) =>
         NotStubbed<Task<bool>>(nameof(RemoveCardByOracleAsync));
 
     public virtual Task<MoveCardResultDto> MoveCardAsync(
@@ -144,19 +194,19 @@ public abstract class StubCollectionService : ICollectionService
         Guid targetCollectionId, string userId, MergeCollectionsRequest request, CancellationToken ct = default) =>
         NotStubbed<Task<MergeCollectionsResultDto>>(nameof(MergeCollectionsAsync));
 
-    public virtual Task<DeckDto[]> GetUserDecksAsync(string userId) =>
+    public virtual Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct = default) =>
         NotStubbed<Task<DeckDto[]>>(nameof(GetUserDecksAsync));
 
-    public virtual Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId) =>
+    public virtual Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
         NotStubbed<Task<DeckDetailDto?>>(nameof(GetDeckAsync));
 
-    public virtual Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request) =>
+    public virtual Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default) =>
         NotStubbed<Task<DeckDetailDto>>(nameof(CreateDeckAsync));
 
-    public virtual Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request) =>
+    public virtual Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request, CancellationToken ct = default) =>
         NotStubbed<Task<DeckDetailDto>>(nameof(UpdateDeckAsync));
 
-    public virtual Task<bool> DeleteDeckAsync(Guid deckId, string userId) =>
+    public virtual Task<bool> DeleteDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
         NotStubbed<Task<bool>>(nameof(DeleteDeckAsync));
 
     public virtual Task<DeckLegalityDto?> GetDeckLegalityAsync(Guid deckId, string userId, CancellationToken ct) =>

@@ -28,7 +28,7 @@ public sealed class CommanderTribeTests
     {
         public Task<T> GetOrCreateAsync<T>(
             string kind, string modelVersion, IEnumerable<string?> keyParts,
-            Func<Task<T>> factory, TimeSpan? ttl = null) => factory();
+            Func<Task<T>> factory, TimeSpan? ttl = null, CancellationToken ct = default) => factory();
     }
 
     /// <summary>Returns whatever tribes the test says the model extracted.</summary>
@@ -82,7 +82,7 @@ public sealed class CommanderTribeTests
             + "Whenever you complete a dungeon, create a 2/2 green Wolf creature token.",
             "Human", "Elf", "Ranger");
 
-        var result = await Sut().AnalyseAsync(varis);
+        var result = await Sut().AnalyseAsync(varis, CancellationToken.None);
 
         Assert.Empty(result.Tribes);
     }
@@ -97,7 +97,7 @@ public sealed class CommanderTribeTests
             "Whenever another Wolf you control enters, put two +1/+1 counters on this creature.",
             "Wolf");
 
-        var result = await Sut("Wolf").AnalyseAsync(chief);
+        var result = await Sut("Wolf").AnalyseAsync(chief, CancellationToken.None);
 
         Assert.Equal(["Wolf"], result.Tribes);
     }
@@ -112,7 +112,7 @@ public sealed class CommanderTribeTests
             "Whenever another Wolf you control enters, put two +1/+1 counters on this creature.",
             "Wolf");
 
-        var result = await Sut("Wolf", "Sliver").AnalyseAsync(chief);
+        var result = await Sut("Wolf", "Sliver").AnalyseAsync(chief, CancellationToken.None);
 
         Assert.Equal(["Wolf"], result.Tribes);
     }
@@ -126,7 +126,7 @@ public sealed class CommanderTribeTests
             "Wolves you control get +1/+1.",
             "Human");
 
-        var result = await Sut("Wolf").AnalyseAsync(lord);
+        var result = await Sut("Wolf").AnalyseAsync(lord, CancellationToken.None);
 
         Assert.Equal(["Wolf"], result.Tribes);
     }
@@ -140,7 +140,7 @@ public sealed class CommanderTribeTests
             "Whenever a creature enters the battlefield under your control, draw a card.",
             "Human");
 
-        var result = await Sut("Battle").AnalyseAsync(c);
+        var result = await Sut("Battle").AnalyseAsync(c, CancellationToken.None);
 
         Assert.Empty(result.Tribes);
     }

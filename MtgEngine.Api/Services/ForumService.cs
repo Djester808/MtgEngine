@@ -16,11 +16,11 @@ public interface IForumService
     Task<ForumPostSummaryDto[]> GetPostsByAuthorAsync(string authorId, CancellationToken ct = default);
 
     Task<ForumPostDetailDto?> GetPostAsync(Guid postId, int commentOffset = 0, int commentLimit = 50, CancellationToken ct = default);
-    Task<ForumPostSummaryDto> PublishDeckAsync(string userId, string username, PublishDeckRequest request);
-    Task<bool> DeletePostAsync(Guid postId, string userId);
-    Task<ForumCommentDto> AddCommentAsync(Guid postId, string userId, string username, CreateCommentRequest request);
-    Task<ForumCommentDto?> UpdateCommentAsync(Guid postId, Guid commentId, string userId, UpdateCommentRequest request);
-    Task<bool> DeleteCommentAsync(Guid postId, Guid commentId, string userId);
+    Task<ForumPostSummaryDto> PublishDeckAsync(string userId, string username, PublishDeckRequest request, CancellationToken ct = default);
+    Task<bool> DeletePostAsync(Guid postId, string userId, CancellationToken ct = default);
+    Task<ForumCommentDto> AddCommentAsync(Guid postId, string userId, string username, CreateCommentRequest request, CancellationToken ct = default);
+    Task<ForumCommentDto?> UpdateCommentAsync(Guid postId, Guid commentId, string userId, UpdateCommentRequest request, CancellationToken ct = default);
+    Task<bool> DeleteCommentAsync(Guid postId, Guid commentId, string userId, CancellationToken ct = default);
 }
 
 public sealed class ForumService : IForumService
@@ -191,20 +191,20 @@ public sealed class ForumService : IForumService
         };
     }
 
-    public async Task<ForumPostSummaryDto> PublishDeckAsync(string userId, string username, PublishDeckRequest request)
+    public async Task<ForumPostSummaryDto> PublishDeckAsync(string userId, string username, PublishDeckRequest request, CancellationToken ct = default)
     {
         var deck = await _context.Collections
             .AsNoTracking()
             .Where(c => c.Id == request.DeckId && c.UserId == userId && c.IsDeck)
             .Include(c => c.Cards)
-            .FirstOrDefaultAsync()
+            .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Deck not found");
 
         // Compute color identity from all cards
         var colorSet = new HashSet<string>();
         foreach (var card in deck.Cards)
         {
-            var cardDef = await _scryfall.GetByOracleIdAsync(card.OracleId);
+            var cardDef = await _scryfall.GetByOracleIdAsync(card.OracleId, ct);
             if (cardDef == null)
                 continue;
             foreach (var color in cardDef.ColorIdentity)
@@ -227,7 +227,7 @@ public sealed class ForumService : IForumService
 
         // Upsert: update description if post already exists for this deck
         var existing = await _context.ForumPosts
-            .FirstOrDefaultAsync(p => p.DeckId == request.DeckId);
+            .FirstOrDefaultAsync(p => p.DeckId == request.DeckId, ct);
 
         ForumPost post;
         if (existing != null)
@@ -250,7 +250,7 @@ public sealed class ForumService : IForumService
             _context.ForumPosts.Add(post);
         }
 
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
 
         var cardCount = deck.Cards.Sum(c => c.Quantity + c.QuantityFoil + c.QuantityEtched);
 
@@ -265,27 +265,27 @@ public sealed class ForumService : IForumService
             Description = post.Description,
             ColorIdentity = colorIdentity,
             CardCount = cardCount,
-            CommentCount = await _context.ForumComments.CountAsync(c => c.ForumPostId == post.Id),
+            CommentCount = await _context.ForumComments.CountAsync(c => c.ForumPostId == post.Id, ct),
             PublishedAt = post.PublishedAt,
         };
     }
 
-    public async Task<bool> DeletePostAsync(Guid postId, string userId)
+    public async Task<bool> DeletePostAsync(Guid postId, string userId, CancellationToken ct = default)
     {
         var post = await _context.ForumPosts
-            .FirstOrDefaultAsync(p => p.Id == postId && p.AuthorId == userId);
+            .FirstOrDefaultAsync(p => p.Id == postId && p.AuthorId == userId, ct);
 
         if (post == null)
             return false;
 
         _context.ForumPosts.Remove(post);
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
         return true;
     }
 
-    public async Task<ForumCommentDto> AddCommentAsync(Guid postId, string userId, string username, CreateCommentRequest request)
+    public async Task<ForumCommentDto> AddCommentAsync(Guid postId, string userId, string username, CreateCommentRequest request, CancellationToken ct = default)
     {
-        var postExists = await _context.ForumPosts.AnyAsync(p => p.Id == postId);
+        var postExists = await _context.ForumPosts.AnyAsync(p => p.Id == postId, ct);
         if (!postExists)
             throw new ResourceNotFoundException("Forum post not found");
 
@@ -298,7 +298,7 @@ public sealed class ForumService : IForumService
         };
 
         _context.ForumComments.Add(comment);
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
 
         return new ForumCommentDto
         {
@@ -310,17 +310,17 @@ public sealed class ForumService : IForumService
         };
     }
 
-    public async Task<ForumCommentDto?> UpdateCommentAsync(Guid postId, Guid commentId, string userId, UpdateCommentRequest request)
+    public async Task<ForumCommentDto?> UpdateCommentAsync(Guid postId, Guid commentId, string userId, UpdateCommentRequest request, CancellationToken ct = default)
     {
         var comment = await _context.ForumComments
-            .FirstOrDefaultAsync(c => c.Id == commentId && c.ForumPostId == postId && c.AuthorId == userId);
+            .FirstOrDefaultAsync(c => c.Id == commentId && c.ForumPostId == postId && c.AuthorId == userId, ct);
 
         if (comment == null)
             return null;
 
         comment.Content = request.Content;
         comment.UpdatedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
 
         return new ForumCommentDto
         {
@@ -332,16 +332,16 @@ public sealed class ForumService : IForumService
         };
     }
 
-    public async Task<bool> DeleteCommentAsync(Guid postId, Guid commentId, string userId)
+    public async Task<bool> DeleteCommentAsync(Guid postId, Guid commentId, string userId, CancellationToken ct = default)
     {
         var comment = await _context.ForumComments
-            .FirstOrDefaultAsync(c => c.Id == commentId && c.ForumPostId == postId && c.AuthorId == userId);
+            .FirstOrDefaultAsync(c => c.Id == commentId && c.ForumPostId == postId && c.AuthorId == userId, ct);
 
         if (comment == null)
             return false;
 
         _context.ForumComments.Remove(comment);
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
         return true;
     }
 

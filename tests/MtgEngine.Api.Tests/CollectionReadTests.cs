@@ -12,7 +12,7 @@ public sealed class CollectionReadTests
     private sealed class CountingReader : ICollectionReader
     {
         public int Reads;
-        public Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId)
+        public Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct = default)
         {
             Reads++;
             return Task.FromResult<CollectionDetailDto?>(Fixture());

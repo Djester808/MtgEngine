@@ -681,23 +681,48 @@ Handles all business logic:
 
 ### Key Methods
 
+Every method takes the request's `CancellationToken` and passes it to its EF queries, saves
+and card lookups (#68). The token is **required** on `ICollectionReader`/`ICollectionService`:
+a call through the interface that omits it does not compile, including inside the undo
+runner's lambdas in `UndoableCollectionChanges`, where CA2016 cannot see it. (The concrete
+`CollectionService` still defaults it for direct callers in tests; #281 removes that.)
+
+How it is checked:
+- `ArchitectureTests` fails on a service method or a controller action that takes no token.
+- `DatabaseCancellationTests` covers the collection, deck, forum and commander-stats routes
+  one by one. For each, it holds the first SQL command of the read or write until the
+  request's token fires, then shows that a cancelled write stored nothing. It checks the
+  first command only; a later command in the same request is covered by the compiler and
+  CA2016, not by the test.
+- Writes that run inside the undo runner (delete, edit and remove card, add, move, merge)
+  also roll back as a unit: the runner's transaction takes the token.
+
 ```csharp
 // Collections
-Task<CollectionDto[]> GetUserCollectionsAsync(string userId)
-Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId)
-Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request)
-Task<CollectionDetailDto> UpdateCollectionAsync(Guid collectionId, string userId, UpdateCollectionRequest request)
-Task<bool> DeleteCollectionAsync(Guid collectionId, string userId)
+Task<CollectionDto[]> GetUserCollectionsAsync(string userId, CancellationToken ct)
+Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct)
+Task<string[]> GetOwnedOracleIdsAsync(string userId, CancellationToken ct)
+Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request, CancellationToken ct)
+Task<CollectionDetailDto> UpdateCollectionAsync(Guid collectionId, string userId, UpdateCollectionRequest request, CancellationToken ct)
+Task<bool> DeleteCollectionAsync(Guid collectionId, string userId, CancellationToken ct)
 
 // Collection Cards
-Task<CollectionCardDto> AddCardToCollectionAsync(Guid collectionId, string userId, AddCardToCollectionRequest request)
-Task<CollectionCardDto?> GetCollectionCardAsync(Guid collectionId, Guid cardId, string userId)
-Task<CollectionCardDto> UpdateCollectionCardAsync(Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request)
-Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId)
-Task<bool> RemoveCardByOracleAsync(Guid collectionId, string oracleId, string userId)
+Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(Guid collectionId, string userId, AddCardToCollectionRequest request, CancellationToken ct)
+Task<CollectionCardDto> UpdateCollectionCardAsync(Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct)
+Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct)
+Task<bool> RemoveCardByOracleAsync(Guid collectionId, string oracleId, string userId, string? board, CancellationToken ct)
+Task<bool> ReplaceCardCopiesAsync(Guid deckId, string userId, string outOracleId, AddCardToCollectionRequest incoming, CancellationToken ct)
+Task<MoveCardResultDto> MoveCardAsync(Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct)
+Task<MoveCardsResultDto> MoveCardsAsync(Guid collectionId, string userId, MoveCardsRequest request, CancellationToken ct)
+Task<MergeCollectionsResultDto> MergeCollectionsAsync(Guid targetCollectionId, string userId, MergeCollectionsRequest request, CancellationToken ct)
 
-// Deck Building
-Task<CardDto[]> GetAvailableCardsForDeckAsync(Guid collectionId, string userId)
+// Decks
+Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct)
+Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct)
+Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct)
+Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request, CancellationToken ct)
+Task<bool> DeleteDeckAsync(Guid deckId, string userId, CancellationToken ct)
+Task<DeckLegalityDto?> GetDeckLegalityAsync(Guid deckId, string userId, CancellationToken ct)
 ```
 
 ### CardHistoryService

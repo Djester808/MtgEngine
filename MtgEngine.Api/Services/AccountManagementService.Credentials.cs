@@ -8,11 +8,14 @@ namespace MtgEngine.Api.Services;
 
 public sealed partial class AccountManagementService
 {
-    private async Task IssueCodeAsync(User user, string purpose, CancellationToken ct)
+    private static readonly TimeSpan CodeCooldown = TimeSpan.FromMinutes(1);
+
+    /// <summary>Sends a fresh code unless one went out within <see cref="CodeCooldown"/>; true when it sent.</summary>
+    private async Task<bool> IssueCodeAsync(User user, string purpose, CancellationToken ct)
     {
-        var recent = await db.AccountCodes.AnyAsync(c => c.UserId == user.Id && c.Purpose == purpose && c.CreatedAt > Now.AddMinutes(-1), ct).ConfigureAwait(false);
+        var recent = await db.AccountCodes.AnyAsync(c => c.UserId == user.Id && c.Purpose == purpose && c.CreatedAt > Now - CodeCooldown, ct).ConfigureAwait(false);
         if (recent)
-            return;
+            return false;
         var code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
         await db.AccountCodes.Where(c => c.UserId == user.Id && c.Purpose == purpose && c.UsedAt == null)
             .ExecuteUpdateAsync(c => c.SetProperty(x => x.UsedAt, Now), ct).ConfigureAwait(false);
@@ -27,6 +30,7 @@ public sealed partial class AccountManagementService
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await email.SendAsync(user.Email, purpose == "verify" ? "Verify your Compleat email" : "Reset your Compleat password",
             $"Your Compleat code is {code}. It expires in 10 minutes. If you did not request this, ignore this message.", ct).ConfigureAwait(false);
+        return true;
     }
 
     private async Task<bool> RedeemCodeAsync(Guid id, string purpose, string code, CancellationToken ct)
@@ -42,11 +46,16 @@ public sealed partial class AccountManagementService
         return correct && changed == 1;
     }
 
-    public async Task ResendAsync(Guid id, CancellationToken ct)
+    public async Task<EmailVerificationResend> ResendAsync(Guid id, CancellationToken ct)
     {
         var user = await LoadAsync(id, ct).ConfigureAwait(false);
-        if (!user.EmailVerifiedAt.HasValue)
-            await IssueCodeAsync(user, "verify", ct).ConfigureAwait(false);
+        if (user.EmailVerifiedAt.HasValue)
+            return new(false, 0);
+        var sent = await IssueCodeAsync(user, "verify", ct).ConfigureAwait(false);
+        var last = await db.AccountCodes.Where(c => c.UserId == id && c.Purpose == "verify")
+            .MaxAsync(c => (DateTime?)c.CreatedAt, ct).ConfigureAwait(false);
+        var wait = last is { } at ? at + CodeCooldown - Now : TimeSpan.Zero;
+        return new(sent, Math.Max(0, (int)Math.Ceiling(wait.TotalSeconds)));
     }
 
     public async Task VerifyAsync(Guid id, string code, CancellationToken ct)

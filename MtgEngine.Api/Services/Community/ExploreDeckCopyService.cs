@@ -18,7 +18,7 @@ public sealed class ExploreDeckCopyService(ExploreService explore, ICollectionSe
         var name = page.Subject.Name + " — Average" + (variant.Length > 0 ? " (" + variant + ")" : "");
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var deck = await collections.CreateDeckAsync(userId, new(name[..Math.Min(200, name.Length)],
-            page.Subject.ImageUriArtCrop, "commander", page.Subject.OracleId));
+            page.Subject.ImageUriArtCrop, "commander", page.Subject.OracleId), ct);
         foreach (var entry in entries)
         {
             ct.ThrowIfCancellationRequested();

@@ -47,8 +47,7 @@ public sealed record CommanderRequirements(
 /// </remarks>
 public interface ICommanderAnalysis
 {
-    Task<CommanderRequirements> AnalyseAsync(CardDefinition commander);
-    Task<CommanderRequirements> AnalyseAsync(CardDefinition commander, CancellationToken ct) => AnalyseAsync(commander).WaitAsync(ct);
+    Task<CommanderRequirements> AnalyseAsync(CardDefinition commander, CancellationToken ct);
 }
 
 public sealed class CommanderAnalysis : ICommanderAnalysis
@@ -79,8 +78,6 @@ public sealed class CommanderAnalysis : ICommanderAnalysis
         _logger = logger;
     }
 
-    public Task<CommanderRequirements> AnalyseAsync(CardDefinition commander) => AnalyseAsync(commander, CancellationToken.None);
-
     public async Task<CommanderRequirements> AnalyseAsync(CardDefinition commander, CancellationToken ct)
     {
         var text = commander.OracleText ?? string.Empty;
@@ -90,7 +87,7 @@ public sealed class CommanderAnalysis : ICommanderAnalysis
             return new CommanderRequirements([], [.. commander.Subtypes], [], commander.ColorIdentity);
 
         var extracted = await _cache.GetOrCreateAsync(
-            "commander-reqs", CacheVersionFor(_models), [commander.OracleId], () => CallAsync(commander, text, ct));
+            "commander-reqs", CacheVersionFor(_models), [commander.OracleId], () => CallAsync(commander, text, ct), ct: ct);
 
         // `= []` initializers only cover ABSENT properties — an explicit `"key": null`
         // in the model's reply overwrites them with null, and this value is cached, so
