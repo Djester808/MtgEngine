@@ -245,6 +245,18 @@ the base because deny-by-default returned the same 401).
   - To run only the relevant tests, put `"test-case-filter"` in a `stryker-config.json` under
     `"stryker-config"`. The installed `dotnet-stryker` (5.0) has no `--test-case-filter` command-line flag.
   Report the mutation score of the changed code; kill every surviving mutant with an assertion or explain it.
+  - **CI measures it on every pull request.** The `mutation` workflow runs `node tools/mutation/gate.js`:
+    Stryker.NET over the lines the PR adds or edits in `MtgEngine.Api` and `MtgEngine.Domain` (migrations
+    excluded), spans computed for you. It fails when that code scores below `MUTATION_THRESHOLD` (80%), when
+    the change edits more than `MUTATION_MAX_LINES` source lines, or when Stryker does not finish in
+    `MUTATION_TIMEOUT_MIN`, and it posts the score and every surviving mutant on the PR. Run the same command
+    before you push (`dotnet tool restore` once, then `node tools/mutation/gate.js --base origin/master`).
+  - **Explain a mutant no test can kill in the code, not in a lower threshold.** Put
+    `// Stryker disable once <Mutator> : <reason>` on the line above it. The gate fails a disable comment
+    with no reason, and lists every ignored mutant with its reason on the PR for the reviewer. Ignores that
+    hold for a whole method name (`ConfigureAwait`, `Log*`) live in `tests/MtgEngine.Api.Tests/stryker-config.json`,
+    which a local `dotnet stryker` reads too.
+  - The check is advisory: it is not in the master ruleset's required checks.
 - **Worth having around.** One distinct behaviour per test, a name that states it, deterministic and fast, and
   missed if deleted. No duplicate, tautological or framework-only tests (getters, DI wiring, "should create").
   Delete the ones a change makes redundant.
