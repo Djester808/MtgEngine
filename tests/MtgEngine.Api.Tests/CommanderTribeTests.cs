@@ -70,7 +70,7 @@ public sealed class CommanderTribeTests
     };
 
     private static CommanderAnalysis Sut(params string[] extracted) =>
-        new(new NoCache(), new Extracts(extracted), NullLogger<CommanderAnalysis>.Instance);
+        new(new NoCache(), new Extracts(extracted), TestModels.Options, NullLogger<CommanderAnalysis>.Instance);
 
     [Fact]
     public async Task A_commanders_own_types_are_not_a_tribe_unless_its_text_says_so()

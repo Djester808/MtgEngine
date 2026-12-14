@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
 using MtgEngine.Domain.Models;
@@ -32,24 +33,13 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
 {
     private readonly IScryfallService _scryfall;
     private readonly IAnthropicClient _anthropic;
+    private readonly AnthropicModels _models;
     private readonly IAiCacheService _cache;
     private readonly ISynergyService _synergy;
     private readonly ICandidateRanking _ranking;
     private readonly ICommanderDoctrine _doctrine;
     private readonly IEdhrecPoolService _edhrec;
     private readonly ILogger<DeckSuggestionsService> _logger;
-
-    private const string ModelId = "claude-haiku-4-5-20251001";
-
-    /// <summary>
-    /// The critique/judge pass runs on a stronger model than the scorer and reason writer.
-    /// It is the correctness gate — it must catch subtle rules errors like a type-restricted
-    /// commander ability ("a Wizard you control") being credited to a card that lacks the
-    /// type. Haiku missed those even with the card's full text and type line in front of it;
-    /// this is one call per generation, so the extra cost is bounded. Same id the vision
-    /// service already uses successfully.
-    /// </summary>
-    private const string JudgeModelId = "claude-sonnet-4-6";
 
     /// <summary>
     /// How many of the newest sets count as "latest" for the latestSet category.
@@ -59,7 +49,10 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     private const int LatestSetCount = 3;
 
 
-    /// <summary>Bump when the model or the prompt changes, to invalidate cached responses.</summary>
+    /// <summary>
+    /// Bump the suffix when the prompt changes, to invalidate cached responses. A model
+    /// change in configuration turns it over by itself.
+    /// </summary>
     // v2: gameChangers grounded in the official Scryfall list.
     // v3: response carries rejection diagnostics; v2 payloads would deserialise with
     //     an empty Diagnostics block and misreport nothing as having been rejected.
@@ -119,11 +112,19 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     //      fall back to the Scryfall pool.
     // v24: the EDHREC pool drops basic lands, matching the Scryfall pool. Basics are the mana
     //      base, not a suggestion, and are never scored or shown as a synergy pick.
-    private const string CacheVersion = "claude-sonnet-4-6-judge-suggestions-v24";
+    // v25: both passes move to configured 5.5 models that think by default, with an explicit
+    //      effort and ceilings sized for thinking. The version now carries every model that
+    //      shapes the cached answer: the reason writer and the judge, and the synergy scores
+    //      the ranking puts on each card -- which in turn read the commander analysis.
+    private static string CacheVersionFor(AnthropicModels models) =>
+        ModelCacheVersion.For(
+            "judge-suggestions-v25",
+            models.DeckSuggestions, models.SuggestionsJudge, models.Synergy, models.CommanderAnalysis);
 
     public DeckSuggestionsService(
         IScryfallService scryfall,
         IAnthropicClient anthropic,
+        IOptions<AnthropicModels> models,
         IAiCacheService cache,
         ISynergyService synergy,
         ICandidateRanking ranking,
@@ -133,6 +134,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     {
         _scryfall = scryfall;
         _anthropic = anthropic;
+        _models = models.Value;
         _cache = cache;
         _synergy = synergy;
         _ranking = ranking;
@@ -176,7 +178,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             .Concat(recentForKey.Select(s => s.Code).OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
 
         return await _cache.GetOrCreateAsync(
-            "suggestions", CacheVersion, keyParts, () => BuildAsync(request, emit, ct));
+            "suggestions", CacheVersionFor(_models), keyParts, () => BuildAsync(request, emit, ct));
     }
 
     /// <summary>Reports one coarse progress stage. Never throws — a dead client must not fail the build.</summary>
@@ -562,7 +564,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             """;
 
         // Each entry now carries two verbatim quotes as well as the sentence.
-        var parsed = await CallJsonAsync<ReasonPassJson>(prompt, maxTokens: 4000, ct: ct);
+        var parsed = await CallJsonAsync<ReasonPassJson>(SuggestionPass.Reasons, prompt, ct);
 
         var byName = cards.ToDictionary(c => c.Name, c => c.Card!.OracleText!, StringComparer.OrdinalIgnoreCase);
         var commanderText = Normalize(request.CommanderText ?? string.Empty);
@@ -695,8 +697,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
 
         try
         {
-            var parsed = await CallJsonAsync<CritiquePassJson>(
-                prompt, maxTokens: 3000, withDoctrine: true, modelId: JudgeModelId, ct: ct);
+            var parsed = await CallJsonAsync<CritiquePassJson>(SuggestionPass.Judge, prompt, ct);
 
             int corrected = 0, unusable = 0;
             foreach (var check in parsed?.Checks ?? [])
@@ -864,22 +865,52 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         return pick.Length <= 110 ? pick : pick[..107].TrimEnd() + "…";
     }
 
-    /// <summary>One deterministic JSON-in, JSON-out call to the model.</summary>
-    /// <param name="withDoctrine">
-    /// Sends the deckbuilding doctrine as a cached system prefix. The judge needs it: it
-    /// checks claims against card text and knows no format rules on its own, so it passed
-    /// "tutors your commander" — true of the card's text, impossible in Commander, where
-    /// the commander starts in the command zone rather than the library (doctrine §1.1).
-    /// </param>
-    private async Task<T?> CallJsonAsync<T>(
-        string prompt, int maxTokens, bool withDoctrine = false, string? modelId = null, CancellationToken ct = default)
+    /// <summary>The two model passes a suggestion build makes.</summary>
+    private enum SuggestionPass
     {
-        var request = new AnthropicRequest(
-            modelId ?? ModelId,
-            MaxTokens: maxTokens,
+        /// <summary>Writes a grounded reason for every candidate.</summary>
+        Reasons,
+
+        /// <summary>
+        /// The critique: checks those reasons against the card text and the doctrine.
+        /// </summary>
+        /// <remarks>
+        /// It is the correctness gate — it must catch subtle rules errors like a type-restricted
+        /// commander ability ("a Wizard you control") being credited to a card that lacks the
+        /// type. The small model missed those even with the card's full text and type line in
+        /// front of it, so this runs on its own, stronger role; it is one call per generation,
+        /// so the extra cost is bounded.
+        /// </remarks>
+        Judge,
+    }
+
+    /// <summary>The request one pass sends: its model, effort, ceiling and system prefix.</summary>
+    /// <remarks>
+    /// Every model here thinks by default and bills that thinking out of <c>max_tokens</c>,
+    /// so each ceiling is the answer plus room to reason: the answer budget scaled by 1.3 for
+    /// the 5.5 tokenizer (it counts about 30% more tokens for the same text), with headroom
+    /// on top. Without it the reply is cut mid-JSON and parses to an empty list.
+    /// <para>
+    /// Only the judge gets the doctrine, as a cached system prefix. It checks claims against
+    /// card text and knows no format rules on its own, so it passed "tutors your commander" —
+    /// true of the card's text, impossible in Commander, where the commander starts in the
+    /// command zone rather than the library (doctrine §1.1).
+    /// </para>
+    /// </remarks>
+    private AnthropicRequest RequestFor(SuggestionPass pass, string prompt)
+    {
+        bool judge = pass == SuggestionPass.Judge;
+        return new AnthropicRequest(
+            judge ? _models.SuggestionsJudge : _models.DeckSuggestions,
+            // Reasons: was 4000 on a non-thinking model. Judge: was 3000, now reasoning at
+            // medium effort, so its ceiling carries more thinking room.
+            MaxTokens: judge ? 12000 : 8000,
             Messages: [new { role = "user", content = prompt }])
         {
-            System = withDoctrine
+            // Reasons is a high-volume writing pass: low effort keeps thinking short and the
+            // budget on the answer. The judge is the correctness gate, so it reasons more.
+            Effort = judge ? "medium" : "low",
+            System = judge
                 ?
                 [
                     new
@@ -890,11 +921,13 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
                     },
                 ]
                 : null,
-            Operation = withDoctrine ? "suggestions (doctrine)" : "suggestions",
+            Operation = judge ? "suggestions (doctrine)" : "suggestions",
         };
-
-        return AnthropicResponse.DeserializeJson<T>(await _anthropic.SendAsync(request, ct));
     }
+
+    /// <summary>One JSON-in, JSON-out call to the model for one pass.</summary>
+    private async Task<T?> CallJsonAsync<T>(SuggestionPass pass, string prompt, CancellationToken ct) =>
+        AnthropicResponse.DeserializeJson<T>(await _anthropic.SendAsync(RequestFor(pass, prompt), ct));
 
     private sealed class ReasonPassJson
     {
