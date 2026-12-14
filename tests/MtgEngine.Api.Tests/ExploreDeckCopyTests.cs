@@ -17,7 +17,7 @@ public sealed class ExploreDeckCopyTests
         private readonly Dictionary<string, CardDefinition> _cards = [];
         public bool Missing { get; init; }
         public bool FailDuringWrite { get; init; }
-        public Task<CardDefinition?> GetLocalByNameAsync(string name)
+        public Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct = default)
         {
             if (Missing)
                 return Task.FromResult<CardDefinition?>(null);
@@ -42,7 +42,7 @@ public sealed class ExploreDeckCopyTests
     }
     private sealed class Cache : IAiCacheService
     {
-        public Task<T> GetOrCreateAsync<T>(string kind, string modelVersion, IEnumerable<string?> keyParts, Func<Task<T>> factory, TimeSpan? ttl = null) => factory();
+        public Task<T> GetOrCreateAsync<T>(string kind, string modelVersion, IEnumerable<string?> keyParts, Func<Task<T>> factory, TimeSpan? ttl = null, CancellationToken ct = default) => factory();
     }
     private sealed class Upstream : HttpMessageHandler, IHttpClientFactory
     {

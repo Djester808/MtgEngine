@@ -113,7 +113,7 @@ public sealed class AiBuildPlanTests
     /// <summary>No tribe: these tests are about the plan/apply split, not theming.</summary>
     private sealed class NoAnalysis : ICommanderAnalysis
     {
-        public Task<CommanderRequirements> AnalyseAsync(CardDefinition commander) =>
+        public Task<CommanderRequirements> AnalyseAsync(CardDefinition commander, CancellationToken ct) =>
             Task.FromResult(CommanderRequirements.None);
     }
 

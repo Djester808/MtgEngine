@@ -94,16 +94,16 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     // without back-filling here.
 
     /// <summary>Optional display metadata, never a network lookup or a startup wait.</summary>
-    public Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId) =>
-        Task.FromResult(Volatile.Read(ref _catalog)._byOracleId.GetValueOrDefault(CardId.Normalize(oracleId)));
+    public Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId, CancellationToken ct = default) =>
+        ct.IsCancellationRequested
+            ? Task.FromCanceled<CardDefinition?>(ct)
+            : Task.FromResult(Volatile.Read(ref _catalog)._byOracleId.GetValueOrDefault(CardId.Normalize(oracleId)));
 
-    public Task<CardDefinition?> GetByOracleIdAsync(string oracleId) => GetByOracleIdAsync(oracleId, CancellationToken.None);
-
-    public async Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct)
+    public async Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default)
     {
         // The catalog is keyed by Scryfall's spelling; any Guid form finds the same card.
         oracleId = CardId.Normalize(oracleId);
-        await WaitReadyAsync().WaitAsync(ct);
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byOracleId.TryGetValue(oracleId, out var def))
             return def;
@@ -111,9 +111,11 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return await _api.GetByOracleIdAsync(oracleId, ct);
     }
 
-    public async Task<CardDefinition?> GetLocalByNameAsync(string name)
+    public async Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct = default)
     {
-        await WaitReadyAsync();
+        await WaitReadyAsync(ct);
+        // A ready catalogue does not wait at all; the front-face scan below is the work to skip.
+        ct.ThrowIfCancellationRequested();
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byName.TryGetValue(name, out var oracleId) && catalog._byOracleId.TryGetValue(oracleId, out var exact))
             return exact;
@@ -122,11 +124,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return match.Value is not null && catalog._byOracleId.TryGetValue(match.Value, out var face) ? face : null;
     }
 
-    public Task<CardDefinition?> GetByNameAsync(string name) => GetByNameAsync(name, CancellationToken.None);
-
-    public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct)
+    public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default)
     {
-        await WaitReadyAsync().WaitAsync(ct);
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byName.TryGetValue(name, out var oracleId) && catalog._byOracleId.TryGetValue(oracleId, out var def))
             return def;
@@ -134,19 +134,19 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return await _api.GetByNameAsync(name, ct);
     }
 
-    public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) => GetByScryfallIdAsync(scryfallId, CancellationToken.None);
-
-    public async Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct)
+    public async Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default)
     {
-        await WaitReadyAsync().WaitAsync(ct);
-        if (await GetLocalByScryfallIdAsync(scryfallId).ConfigureAwait(false) is { } printed)
+        await WaitReadyAsync(ct);
+        if (await GetLocalByScryfallIdAsync(scryfallId, ct).ConfigureAwait(false) is { } printed)
             return printed;
         _logger.LogDebug("ScryfallId miss, falling back to API: {Id}", scryfallId);
         return await _api.GetByScryfallIdAsync(scryfallId, ct);
     }
 
-    public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId)
+    public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct = default)
     {
+        if (ct.IsCancellationRequested)
+            return Task.FromCanceled<CardDefinition?>(ct);
         scryfallId = CardId.Normalize(scryfallId);
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byScryfallId.TryGetValue(scryfallId, out var entry)
@@ -157,12 +157,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return Task.FromResult<CardDefinition?>(null);
     }
 
-    public Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => GetPrintingsAsync(oracleId, CancellationToken.None);
-
-    public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct)
+    public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default)
     {
         oracleId = CardId.Normalize(oracleId);
-        await WaitReadyAsync().WaitAsync(ct);
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._printingsByOracleId.TryGetValue(oracleId, out var printings))
             return printings;
@@ -170,12 +168,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return await _api.GetPrintingsAsync(oracleId, ct);
     }
 
-    public Task<RulingDto[]> GetRulingsAsync(string oracleId) => GetRulingsAsync(oracleId, CancellationToken.None);
-
-    public async Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct)
+    public async Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default)
     {
         oracleId = CardId.Normalize(oracleId);
-        await WaitReadyAsync().WaitAsync(ct);
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         // Use the first known Scryfall ID for this oracle entry so we call the right rulings endpoint.
         if (catalog._printingsByOracleId.TryGetValue(oracleId, out var prints) && prints.Length > 0)
@@ -183,9 +179,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return await _api.GetRulingsAsync(oracleId, ct); // fallback: let ScryfallService resolve it
     }
 
-    public async Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null)
+    public async Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, CancellationToken ct = default)
     {
-        await WaitReadyAsync();
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
 
         IEnumerable<KeyValuePair<string, List<string>>> source = catalog._bySetCode;
@@ -294,15 +290,15 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// window is a poor proxy: Magic ships many products a month, so six months can mean
     /// twenty-plus sets, and the genuinely new cards get lost among them.
     /// </param>
-    public async Task<IReadOnlySet<string>> GetRecentSetCodesAsync(int monthsBack = 6, int? maxSets = null)
+    public async Task<IReadOnlySet<string>> GetRecentSetCodesAsync(int monthsBack = 6, int? maxSets = null, CancellationToken ct = default)
     {
-        var sets = await GetRecentSetsAsync(monthsBack, maxSets);
+        var sets = await GetRecentSetsAsync(monthsBack, maxSets, ct);
         return new HashSet<string>(sets.Select(s => s.Code), StringComparer.OrdinalIgnoreCase);
     }
 
-    public async Task<IReadOnlyList<RecentSetDto>> GetRecentSetsAsync(int monthsBack = 6, int? maxSets = null)
+    public async Task<IReadOnlyList<RecentSetDto>> GetRecentSetsAsync(int monthsBack = 6, int? maxSets = null, CancellationToken ct = default)
     {
-        await WaitReadyAsync();
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
 
         // Walk newest-first and record why each set was passed over. When the answer is
@@ -370,9 +366,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// <summary>Cached list of every Commander-legal commander, built once on first use.</summary>
 
     public async Task<CardDefinition[]> SearchCommandersAsync(
-        string? nameQuery, int limit = 100, string? setCode = null)
+        string? nameQuery, int limit = 100, string? setCode = null, CancellationToken ct = default)
     {
-        await WaitReadyAsync();
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
 
         catalog.Commanders ??= catalog._byOracleId.Values
@@ -476,9 +472,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         CommanderRules.IsCommanderEligible(d);
 
     public async Task<IReadOnlyDictionary<CardRole, string[]>> GetLegalCardsByRoleAsync(
-        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd = null)
+        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd = null, CancellationToken ct = default)
     {
-        await WaitReadyAsync();
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
 
         var legal = catalog._byOracleId.Values
@@ -677,9 +673,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         int? cmcMin = null,
         int? cmcMax = null,
         int limit = 50,
-        int offset = 0)
+        int offset = 0,
+        CancellationToken ct = default)
     {
-        await WaitReadyAsync();
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
 
         IEnumerable<CardDefinition> pool;
@@ -868,9 +865,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         IReadOnlySet<string> setCodes,
         IReadOnlySet<ManaColor> commanderColors,
         IReadOnlySet<string>? allowedRarities = null,
-        bool debutOnly = false)
+        bool debutOnly = false,
+        CancellationToken ct = default)
     {
-        await WaitReadyAsync();
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var names = new List<string>(256);
@@ -918,9 +916,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return [.. names];
     }
 
-    public async Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false)
+    public async Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, CancellationToken ct = default)
     {
-        await WaitReadyAsync();
+        await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         var q = query.Trim();
         if (q.Length < 2)
@@ -978,8 +976,13 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             oracleIds = catalog._byOracleId.Keys;
         }
 
+        // A regex over ~35k names can run for seconds; the scan stops when the caller does.
         var filtered = oracleIds
-            .Select(oid => catalog._byOracleId.TryGetValue(oid, out var d) ? d : null)
+            .Select(oid =>
+            {
+                ct.ThrowIfCancellationRequested();
+                return catalog._byOracleId.TryGetValue(oid, out var d) ? d : null;
+            })
             .Where(d => d is not null).Cast<CardDefinition>()
             .Where(d => (nameFilter is null && oracleFilter is null)
                      || (nameFilter is not null && MatchesName(d.Name, nameFilter, matchCase, matchWord, useRegex, nameRegex))
@@ -1062,11 +1065,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// the API as before. Daily rebuilds never re-block: the old indexes stay readable
     /// until the replacements are swapped in.
     /// </summary>
-    private async Task WaitReadyAsync()
+    private async Task WaitReadyAsync(CancellationToken ct)
     {
         if (_ready)
             return;
-        await Task.WhenAny(_readySignal.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+        // The delay is the request's own: a caller that leaves stops waiting, and its timer
+        // goes with it rather than running out the thirty seconds.
+        await Task.WhenAny(_readySignal.Task, Task.Delay(TimeSpan.FromSeconds(30), ct));
+        ct.ThrowIfCancellationRequested();
     }
 
     internal async Task RebuildIndexesAsync()

@@ -10,11 +10,13 @@ public sealed class ExploreService(IScryfallService cards, IHttpClientFactory cl
 {
     public sealed record CachedPage(string? Json, DateTimeOffset FetchedAt);
 
-    public async Task<ExploreEntry[]> Search(string query, string kind)
+    public async Task<ExploreEntry[]> Search(string query, string kind, CancellationToken ct)
     {
         if (query.Length > 200 || kind is not ("card" or "commander"))
             throw new InvalidRequestException("Choose a valid card search.");
-        var matches = kind == "commander" ? await cards.SearchCommandersAsync(query, 60) : await cards.SearchAsync(query, 60);
+        var matches = kind == "commander"
+            ? await cards.SearchCommandersAsync(query, 60, ct: ct)
+            : await cards.SearchAsync(query, 60, ct: ct);
         return [.. matches.Select(c => new ExploreEntry(c.Name, DomainMapper.ToDto(c), Kind: kind))];
     }
 
@@ -42,13 +44,13 @@ public sealed class ExploreService(IScryfallService cards, IHttpClientFactory cl
                     throw;
                 throw new CommunityDataException("EDHREC could not be read. Please retry.");
             }
-        }, TimeSpan.FromHours(24)) ?? throw new CommunityDataException("EDHREC could not be read. Please retry.");
+        }, TimeSpan.FromHours(24), ct) ?? throw new CommunityDataException("EDHREC could not be read. Please retry.");
     }
 
     private async Task<ExploreEntry> Entry(string name, double? synergy = null, int? decks = null,
-        int? potential = null, double? trend = null, int quantity = 1, string kind = "card")
+        int? potential = null, double? trend = null, int quantity = 1, string kind = "card", CancellationToken ct = default)
     {
-        var card = await cards.GetLocalByNameAsync(name);
+        var card = await cards.GetLocalByNameAsync(name, ct);
         return new(name, card is null ? null : DomainMapper.ToDto(card), synergy, decks, potential,
             potential > 0 && decks is not null ? (double)decks / potential : null, trend, quantity, kind);
     }
@@ -67,7 +69,7 @@ public sealed class ExploreService(IScryfallService cards, IHttpClientFactory cl
             using var doc = JsonDocument.Parse(cached.Json);
             var rows = EdhrecTopCommandersParser.Parse(doc);
             foreach (var row in rows)
-                entries.Add((await Entry(row.Name, decks: row.DeckCount, kind: "commander")) with { Rank = row.Rank });
+                entries.Add((await Entry(row.Name, decks: row.DeckCount, kind: "commander", ct: ct)) with { Rank = row.Rank });
             if (rows.Length < 100)
                 break;
         }
@@ -127,12 +129,12 @@ public sealed class ExploreService(IScryfallService cards, IHttpClientFactory cl
             {
                 var deck = EdhrecAverageDeckParser.Parse(doc);
                 foreach (var commander in deck.Commanders)
-                    commanders.Add(await Entry(commander.N, kind: "commander"));
+                    commanders.Add(await Entry(commander.N, kind: "commander", ct: ct));
                 foreach (var section in deck.Sections)
                 {
                     var entries = new List<ExploreEntry>();
                     foreach (var row in section.Cards)
-                        entries.Add(await Entry(row.N, quantity: row.Q));
+                        entries.Add(await Entry(row.N, quantity: row.Q, ct: ct));
                     sections.Add(new(section.Type, section.Type, [.. entries]));
                 }
             }
@@ -154,11 +156,11 @@ public sealed class ExploreService(IScryfallService cards, IHttpClientFactory cl
                 {
                     var entries = new List<ExploreEntry>();
                     foreach (var row in section.Entries)
-                        entries.Add(await Entry(row.N, row.S, row.D, row.P, row.T, kind: kind == "card" && (section.Tag.Contains("commander", StringComparison.OrdinalIgnoreCase) || section.Header.Contains("commander", StringComparison.OrdinalIgnoreCase)) ? "commander" : "card"));
+                        entries.Add(await Entry(row.N, row.S, row.D, row.P, row.T, kind: kind == "card" && (section.Tag.Contains("commander", StringComparison.OrdinalIgnoreCase) || section.Header.Contains("commander", StringComparison.OrdinalIgnoreCase)) ? "commander" : "card", ct: ct));
                     sections.Add(new(section.Tag, section.Header, [.. entries]));
                 }
                 foreach (var row in related)
-                    similar.Add(await Entry(row.N, kind: kind == "card" ? "card" : "commander"));
+                    similar.Add(await Entry(row.N, kind: kind == "card" ? "card" : "commander", ct: ct));
             }
         }
         charts = [.. charts, .. ExploreDeckShape.Read([.. sections], kind == "average")];

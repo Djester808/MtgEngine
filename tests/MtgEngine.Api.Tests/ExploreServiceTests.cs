@@ -17,7 +17,7 @@ public sealed class ExploreServiceTests
     private sealed class MemoryCache : IAiCacheService
     {
         private readonly Dictionary<string, object> _items = [];
-        public async Task<T> GetOrCreateAsync<T>(string kind, string modelVersion, IEnumerable<string?> keyParts, Func<Task<T>> factory, TimeSpan? ttl = null)
+        public async Task<T> GetOrCreateAsync<T>(string kind, string modelVersion, IEnumerable<string?> keyParts, Func<Task<T>> factory, TimeSpan? ttl = null, CancellationToken ct = default)
         {
             var key = string.Join("|", keyParts);
             if (_items.TryGetValue(key, out var hit))

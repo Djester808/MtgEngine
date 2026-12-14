@@ -5,11 +5,11 @@ namespace MtgEngine.Api.Services;
 
 public sealed class CommanderBrowseService(IScryfallService cards, ICommanderStatsService stats)
 {
-    public async Task<CommanderSummaryDto[]> SearchAsync(string? q, int limit, string? set)
+    public async Task<CommanderSummaryDto[]> SearchAsync(string? q, int limit, string? set, CancellationToken ct)
     {
         limit = Math.Clamp(limit, 1, 200);
 
-        var matches = await cards.SearchCommandersAsync(q, limit, set);
+        var matches = await cards.SearchCommandersAsync(q, limit, set, ct);
         if (matches.Length == 0)
             return [];
 

@@ -18,15 +18,15 @@ public class CollectionEntryMappingTests
         public Dictionary<string, CardDefinition> ByScryfallId { get; } = new();
         public Dictionary<string, CardDefinition> ByOracleId { get; } = new();
 
-        public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) =>
+        public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default) =>
             Task.FromResult(ByScryfallId.TryGetValue(scryfallId, out var d) ? d : null);
 
-        public Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
+        public Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default) =>
             Task.FromResult(ByOracleId.TryGetValue(oracleId, out var d) ? d : null);
 
-        public Task<CardDefinition?> GetByNameAsync(string name) => throw new NotSupportedException();
-        public Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => throw new NotSupportedException();
-        public Task<RulingDto[]> GetRulingsAsync(string oracleId) => throw new NotSupportedException();
+        public Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<CardDefinition[]> SearchAsync(
             string query, int limit = 20, int offset = 0, string sortBy = "name",
             string sortDir = "asc", bool matchCase = false, bool matchWord = false,

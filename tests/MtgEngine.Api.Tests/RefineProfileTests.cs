@@ -119,7 +119,7 @@ public sealed class RefineProfileTests
 
     private sealed class NoAnalysis : ICommanderAnalysis
     {
-        public Task<CommanderRequirements> AnalyseAsync(CardDefinition commander) =>
+        public Task<CommanderRequirements> AnalyseAsync(CardDefinition commander, CancellationToken ct) =>
             Task.FromResult(CommanderRequirements.None);
     }
 

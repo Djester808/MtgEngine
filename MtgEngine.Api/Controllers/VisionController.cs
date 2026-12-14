@@ -23,11 +23,11 @@ public sealed class VisionController : ControllerBase
     [EnableRateLimiting(RateLimitPolicies.Ai)]
     [RequestSizeLimit(IdentifyCardRequest.MaxBodyBytes)]
     [HttpPost("identify-card")]
-    public async Task<IActionResult> IdentifyCard([FromBody] IdentifyCardRequest request)
+    public async Task<IActionResult> IdentifyCard([FromBody] IdentifyCardRequest request, CancellationToken ct)
     {
         // Returned as-is: cardName/setName are Scryfall-verified, and setName is null
         // when the printing could not be determined rather than a model guess.
-        var result = await _vision.IdentifyCardAsync(request.ImageBase64, request.MediaType ?? "image/jpeg");
+        var result = await _vision.IdentifyCardAsync(request.ImageBase64, request.MediaType ?? "image/jpeg", ct);
         return Ok(result);
     }
 }
