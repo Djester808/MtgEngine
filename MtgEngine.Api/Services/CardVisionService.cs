@@ -56,9 +56,25 @@ public sealed class CardVisionService
         _logger = logger;
     }
 
-    public async Task<CardVisionResult> IdentifyCardAsync(
-        string imageBase64, string mediaType, CancellationToken ct)
+    /// <summary>
+    /// Retries one scan may spend on a transient provider failure, so a scan is at most
+    /// <c>MaxRetries + 1</c> billed calls.
+    /// </summary>
+    /// <remarks>
+    /// Below the pipeline's default of three on purpose. A player is holding a card up to the
+    /// camera and can simply scan again; the deck build behind the default is minutes of work
+    /// that would be lost. One retry rides out a single 429 or 529 without letting a struggling
+    /// provider turn one scan into four bills.
+    /// </remarks>
+    public const int MaxRetries = 1;
+
+    /// <exception cref="ContentTooLargeException">The frame is past <see cref="CardScanImage"/>'s caps.</exception>
+    /// <exception cref="InvalidRequestException">The frame is not a readable image.</exception>
+    public async Task<CardVisionResult> IdentifyCardAsync(string imageBase64, CancellationToken ct)
     {
+        // Checked before anything is billed, and the type the model is told is the sniffed one.
+        var mediaType = CardScanImage.ReadMediaType(imageBase64);
+
         // Transcription, not generation. No temperature is sent (no current model accepts a
         // non-default one), so repeat scans are kept steady by low effort and by verifying
         // the name against Scryfall below, not by sampling.
@@ -108,6 +124,7 @@ public sealed class CardVisionService
             // latency-sensitive call a player waits on with the camera up.
             Effort = "low",
             Operation = "vision",
+            MaxRetries = MaxRetries,
         };
 
         // A provider failure throws out of SendAsync and surfaces as a 502, same as every

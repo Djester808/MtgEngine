@@ -13,14 +13,14 @@ using static MtgEngine.Api.Tests.AiRequestLimitsEndpointTests;
 namespace MtgEngine.Api.Tests;
 
 /// <summary>
-/// The global request body limit (#67): 2 MB on every endpoint, with the card scanner raised
-/// to fit one camera frame and the CSP report sink lowered to 16 KB (#226). Past a limit the answer is a 413 ProblemDetails, not a bare 500.
+/// The global request body limit (#67): 2 MB on every endpoint, with the card scanner held to
+/// one downscaled camera frame (#125) and the CSP report sink lowered to 16 KB (#226). Past a limit the answer is a 413 ProblemDetails, not a bare 500.
 /// </summary>
 /// <remarks>
 /// The test server ignores Kestrel's limits, so this host runs on real Kestrel, on a free
 /// loopback port (the appsettings endpoints are pointed away from 7001 and 5001). Bodies are
 /// padded with JSON whitespace to an exact byte count. The numbers are literals on purpose:
-/// 2,097,152 is the configured <c>Kestrel:Limits:MaxRequestBodySize</c> and 7,016,384 is
+/// 2,097,152 is the configured <c>Kestrel:Limits:MaxRequestBodySize</c> and 1,414,488 is
 /// <c>IdentifyCardRequest.MaxBodyBytes</c>.
 /// <para>
 /// Every body is sent with <c>Expect: 100-continue</c>, as an HTTP client should for a large
@@ -111,15 +111,15 @@ public sealed class RequestBodyLimitTests : IDisposable
     }
 
     [Fact]
-    public async Task The_card_scanner_takes_a_body_past_2_MB_up_to_its_own_limit()
+    public async Task The_card_scanner_takes_a_body_up_to_its_own_limit_below_2_MB()
     {
         var token = await TokenAsync();
-        var frame = JsonSerializer.Serialize(new { imageBase64 = new string('x', 7_000_000) });
+        var frame = JsonSerializer.Serialize(new { imageBase64 = TestImages.ScanFrame });
 
-        var atLimit = await PostAsync(token, "/api/vision/identify-card", Padded(frame, 7_016_384));
-        var pastLimit = await PostAsync(token, "/api/vision/identify-card", Padded(frame, 7_016_385));
+        var atLimit = await PostAsync(token, "/api/vision/identify-card", Padded(frame, 1_414_488));
+        var pastLimit = await PostAsync(token, "/api/vision/identify-card", Padded(frame, 1_414_489));
 
-        // Past validation to the (stand-in) vision model: the global 2 MB limit did not apply.
+        // Past validation and the frame check to the (stand-in) vision model.
         Assert.Equal(HttpStatusCode.NotFound, atLimit.StatusCode);
         Assert.Contains(ReachedService.Detail, await atLimit.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         await AssertTooLargeAsync(pastLimit);
@@ -189,5 +189,93 @@ public sealed class RequestBodyLimitTests : IDisposable
             Assert.Equal("The file is larger than 2 MB. Split it and import each part.", problem.RootElement.GetProperty("detail").GetString());
         }
         await AssertTooLargeAsync(bodyTooLarge);
+    }
+
+    private async Task<Guid> ImportCollectionAsync(string token)
+    {
+        var created = await PostAsync(token, "/api/collections", Encoding.UTF8.GetBytes("""{"name":"Import"}"""));
+        return Guid.Parse(JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!);
+    }
+
+    private static void AssertUnreadable(HttpStatusCode status, string response, string detail)
+    {
+        // The framework's own text quotes the body or names Kestrel internals: never sent.
+        Assert.StartsWith($"HTTP/1.1 {(int)status} ", response, StringComparison.Ordinal);
+        using var problem = JsonDocument.Parse(response[(response.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..]);
+        Assert.Equal((int)status, problem.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal(detail, problem.RootElement.GetProperty("detail").GetString());
+    }
+
+    /// <summary>
+    /// Sends a preview request by hand: the headers, then <paramref name="body"/>, then either
+    /// half-closes the connection (a body that ended early) or holds it open (a stalled upload),
+    /// and returns everything the server wrote back.
+    /// </summary>
+    private async Task<string> RawPreviewAsync(string token, Guid collection, int contentLength, string body, bool halfClose)
+    {
+        using var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        await socket.ConnectAsync(_http.BaseAddress!.Host, _http.BaseAddress.Port);
+        var head =
+            $"POST /api/collections/{collection}/import/preview HTTP/1.1\r\n" +
+            $"Host: {_http.BaseAddress.Authority}\r\n" +
+            $"Authorization: Bearer {token}\r\n" +
+            "Content-Type: multipart/form-data; boundary=b\r\n" +
+            $"Content-Length: {contentLength}\r\n\r\n";
+        await socket.SendAsync(Encoding.ASCII.GetBytes(head + body));
+        if (halfClose)
+            socket.Shutdown(System.Net.Sockets.SocketShutdown.Send);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var received = new List<byte>();
+        var buffer = new byte[4096];
+        int read;
+        while ((read = await socket.ReceiveAsync(buffer, System.Net.Sockets.SocketFlags.None, timeout.Token)) > 0)
+        {
+            received.AddRange(buffer.AsSpan(0, read).ToArray());
+            var text = Encoding.UTF8.GetString([.. received]);
+            var split = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            // One ProblemDetails body is all that comes back; stop once it is complete.
+            if (split >= 0 && text.EndsWith('}'))
+                return text;
+        }
+        return Encoding.UTF8.GetString([.. received]);
+    }
+
+    // [ReadFormFirst] reads the form before binding does, so a broken upload now throws inside
+    // the pipeline. Each one is the caller's 4xx with a fixed detail, never a bare 500.
+    [Fact]
+    public async Task A_malformed_multipart_preview_is_a_400_with_a_fixed_detail()
+    {
+        var token = await TokenAsync();
+        var collection = await ImportCollectionAsync(token);
+        const string body = "--b\r\nnot a header line\r\n\r\nCount,Name\r\n--b--\r\n";
+
+        var response = await RawPreviewAsync(token, collection, Encoding.ASCII.GetByteCount(body), body, halfClose: false);
+
+        AssertUnreadable(HttpStatusCode.BadRequest, response, "The upload could not be read. Please choose the file again.");
+    }
+
+    [Fact]
+    public async Task A_preview_body_that_ends_early_is_a_400_with_a_fixed_detail()
+    {
+        var token = await TokenAsync();
+        var collection = await ImportCollectionAsync(token);
+
+        var response = await RawPreviewAsync(token, collection, 1000, "--b\r\nContent-Disposition: form-data; name=\"file\"", halfClose: true);
+
+        AssertUnreadable(HttpStatusCode.BadRequest, response, "The upload could not be read. Please try again.");
+    }
+
+    // Kestrel's minimum body data rate (240 B/s after a 5 s grace) ends a stalled upload with a
+    // 408. Holds the connection open with a few bytes sent; takes about six seconds.
+    [Fact]
+    public async Task A_stalled_preview_upload_is_a_408_with_a_fixed_detail()
+    {
+        var token = await TokenAsync();
+        var collection = await ImportCollectionAsync(token);
+
+        var response = await RawPreviewAsync(token, collection, 100_000, "--b\r\n", halfClose: false);
+
+        AssertUnreadable(HttpStatusCode.RequestTimeout, response, "The upload could not be read. Please try again.");
     }
 }

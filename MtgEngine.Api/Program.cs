@@ -95,10 +95,12 @@ builder.Services.AddScoped<ILifeMatchService, LifeMatchService>();
 // The AI services are scoped, so their key guard would not fire until the first
 // AI request. Validate eagerly here so a misconfigured deployment fails at boot.
 SecretConfig.AnthropicApiKey(builder.Configuration);
+// The key goes wherever Anthropic:BaseUrl points, so the address is checked at boot too.
+var anthropicBaseUrl = AnthropicEndpoint.BaseUrl(builder.Configuration);
 
 builder.Services.AddHttpClient("AnthropicApi", client =>
 {
-    client.BaseAddress = new Uri("https://api.anthropic.com/");
+    client.BaseAddress = anthropicBaseUrl;
     // The resilience pipeline owns all timeouts (per-attempt and total). A finite
     // HttpClient.Timeout here would cancel the whole pipeline mid-retry.
     client.Timeout = Timeout.InfiniteTimeSpan;
@@ -109,6 +111,8 @@ builder.Services.AddHttpClient("AnthropicApi", client =>
 builder.Services.AddExceptionHandler<AiExceptionHandler>();
 // Every problem passes through here, whichever writer made it: one 404 shape for all three.
 builder.Services.AddProblemDetails(o => o.CustomizeProblemDetails = NotFoundProblem.Apply);
+// The streamed AI endpoints: their keep-alive and their typed error event.
+builder.Services.AddSingleton<SseStream>();
 
 // Singleton: the doctrine is read from disk once and is immutable thereafter. Every AI
 // pass reasons from this one copy, which is the whole point -- when the passes each held

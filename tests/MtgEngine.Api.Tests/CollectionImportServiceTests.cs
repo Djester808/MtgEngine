@@ -234,7 +234,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     public async Task A_file_over_2_MB_is_refused_before_it_is_read()
     {
         // 413, as Kestrel answers a body past the endpoint's limit: one status for "too large".
-        var error = await Assert.ThrowsAsync<RequestTooLargeException>(
+        var error = await Assert.ThrowsAsync<ContentTooLargeException>(
             () => _importer.PreviewAsync(_collection, Owner, new MemoryStream(), CollectionImportLimits.MaxFileBytes + 1, null, default));
 
         Assert.Equal("The file is larger than 2 MB. Split it and import each part.", error.Message);

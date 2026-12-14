@@ -47,7 +47,7 @@ public sealed class CollectionImportService(
         if (file is null || length == 0)
             throw new InvalidRequestException("Choose a CSV file to import.");
         if (length > CollectionImportLimits.MaxFileBytes)
-            throw new RequestTooLargeException("The file is larger than 2 MB. Split it and import each part.");
+            throw new ContentTooLargeException("The file is larger than 2 MB. Split it and import each part.");
 
         List<CsvRecord> records;
         using (var reader = new StreamReader(file, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
