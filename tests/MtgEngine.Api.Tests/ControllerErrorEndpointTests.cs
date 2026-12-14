@@ -243,6 +243,67 @@ public sealed class ControllerErrorEndpointTests : IDisposable
         AssertUndo(many, "move", OfferedBriefly, from, to);
     }
 
+    // ---- A card row needs one copy, counted on the row the update leaves (#234) ----
+
+    /// <summary>A collection holding one etched copy of <see cref="Card"/>, and that row's id.</summary>
+    private async Task<(Guid Collection, Guid Row)> EtchedOnlyRowAsync()
+    {
+        var collection = await CreateAsync("/api/collections");
+        var add = await SendAsync("POST", $"/api/collections/{collection}/cards", new { oracleId = Card, quantity = 0, quantityFoil = 0, quantityEtched = 1 });
+        Assert.Equal(HttpStatusCode.Created, add.StatusCode);
+        return (collection, (await add.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
+    }
+
+    private async Task<JsonElement> StoredRowAsync(Guid collection, Guid row)
+    {
+        var detail = await (await SendAsync("GET", $"/api/collections/{collection}")).Content.ReadFromJsonAsync<JsonElement>();
+        return detail.GetProperty("cards").EnumerateArray().Single(c => c.GetProperty("id").GetGuid() == row);
+    }
+
+    [Fact]
+    public async Task Saving_notes_on_an_etched_only_row_without_its_etched_count_keeps_the_copy_and_stores_the_notes()
+    {
+        var (collection, row) = await EtchedOnlyRowAsync();
+
+        // What the collection screen's notes save sends: no quantityEtched.
+        var save = await SendAsync("PUT", $"/api/collections/{collection}/cards/{row}", new { quantity = 0, quantityFoil = 0, notes = "Signed", updateNotes = true });
+
+        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+        var stored = await StoredRowAsync(collection, row);
+        Assert.Equal("Signed", stored.GetProperty("notes").GetString());
+        Assert.Equal(1, stored.GetProperty("quantityEtched").GetInt32());
+    }
+
+    [Fact]
+    public async Task Setting_all_three_counts_to_zero_is_a_400_and_leaves_the_row()
+    {
+        var (collection, row) = await EtchedOnlyRowAsync();
+
+        var problem = await ProblemAsync(
+            await SendAsync("PUT", $"/api/collections/{collection}/cards/{row}", new { quantity = 0, quantityFoil = 0, quantityEtched = 0, notes = "Gone", updateNotes = true }),
+            HttpStatusCode.BadRequest);
+
+        Assert.Equal("Total quantity must be at least 1.", problem.GetProperty("errors").GetProperty("Quantity")[0].GetString());
+        var stored = await StoredRowAsync(collection, row);
+        Assert.Equal(1, stored.GetProperty("quantityEtched").GetInt32());
+        Assert.Null(stored.TryGetProperty("notes", out var notes) ? notes.GetString() : null);
+    }
+
+    [Fact]
+    public async Task Zeroing_a_row_with_no_etched_copies_without_naming_etched_is_a_400_from_the_service()
+    {
+        var collection = await CreateAsync("/api/collections");
+        var add = await SendAsync("POST", $"/api/collections/{collection}/cards", new { oracleId = Card, quantity = 2 });
+        var row = (await add.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var problem = await ProblemAsync(
+            await SendAsync("PUT", $"/api/collections/{collection}/cards/{row}", new { quantity = 0, quantityFoil = 0 }),
+            HttpStatusCode.BadRequest);
+
+        Assert.Equal("Total quantity must be at least one and no finish may be negative.", Detail(problem));
+        Assert.Equal(2, (await StoredRowAsync(collection, row)).GetProperty("quantity").GetInt32());
+    }
+
     private static readonly TimeSpan OfferedForAnHour = TimeSpan.FromHours(1);
     private static readonly TimeSpan OfferedBriefly = TimeSpan.FromSeconds(5);
 
