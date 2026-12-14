@@ -186,6 +186,77 @@ public sealed class AccountManagementTests : IDisposable
     }
 
     [Fact]
+    public async Task Resend_inside_the_cooldown_sends_nothing_and_says_how_long_to_wait()
+    {
+        await Register();
+        var user = await _db.Users.SingleAsync();
+        Assert.Equal("Verify your Compleat email", _mail.Subject);
+
+        _clock.Advance(TimeSpan.FromSeconds(20));
+        // Another account's newer code is not this account's cooldown.
+        await _accounts.RegisterAsync(new("Chandra", "chandra@example.test", "ValidPassword!123", true), "Test browser", default);
+        Assert.Equal(new EmailVerificationResend(false, 40), await _accounts.ResendAsync(user.Id, default));
+        _clock.Advance(TimeSpan.FromSeconds(39));
+        Assert.Equal(new EmailVerificationResend(false, 1), await _accounts.ResendAsync(user.Id, default));
+        Assert.Equal(2, _mail.Count); // the two registrations
+
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(new EmailVerificationResend(true, 60), await _accounts.ResendAsync(user.Id, default));
+        Assert.Equal(3, _mail.Count);
+    }
+
+    [Fact]
+    public async Task Resend_for_a_verified_account_sends_nothing()
+    {
+        await Register();
+        var user = await _db.Users.SingleAsync();
+        await _accounts.VerifyAsync(user.Id, _mail.Code, default);
+        _clock.Advance(TimeSpan.FromMinutes(5));
+
+        Assert.Equal(new EmailVerificationResend(false, 0), await _accounts.ResendAsync(user.Id, default));
+        Assert.Equal(1, _mail.Count);
+    }
+
+    [Fact]
+    public async Task A_resent_code_replaces_the_previous_one()
+    {
+        await Register();
+        var user = await _db.Users.SingleAsync();
+        var first = _mail.Code;
+        _clock.Advance(TimeSpan.FromMinutes(2));
+        await _accounts.RegisterAsync(new("Chandra", "chandra@example.test", "ValidPassword!123", true), "Test browser", default);
+        var chandra = (await _db.Users.SingleAsync(u => u.Username == "Chandra")).Id;
+        await _accounts.ResendAsync(user.Id, default);
+        // The earlier code is spent, not merely outranked by the newer one; nobody else's is.
+        Assert.Equal(1, await _db.AccountCodes.CountAsync(c => c.UserId == user.Id && c.UsedAt == null));
+        Assert.Equal(1, await _db.AccountCodes.CountAsync(c => c.UserId == chandra && c.UsedAt == null));
+
+        await Assert.ThrowsAsync<InvalidRequestException>(() => _accounts.VerifyAsync(user.Id, first, default));
+        await _accounts.VerifyAsync(user.Id, _mail.Code, default);
+        Assert.True((await _accounts.GetAsync(user.Id, default)).EmailVerified);
+    }
+
+    [Fact]
+    public async Task A_code_is_accepted_until_the_moment_it_expires()
+    {
+        await Register();
+        var user = await _db.Users.SingleAsync();
+        _clock.Advance(TimeSpan.FromMinutes(10) - TimeSpan.FromSeconds(1));
+        await _accounts.VerifyAsync(user.Id, _mail.Code, default);
+        Assert.True((await _accounts.GetAsync(user.Id, default)).EmailVerified);
+    }
+
+    [Fact]
+    public async Task A_code_is_refused_at_the_moment_it_expires()
+    {
+        await Register();
+        var user = await _db.Users.SingleAsync();
+        _clock.Advance(TimeSpan.FromMinutes(10));
+        await Assert.ThrowsAsync<InvalidRequestException>(() => _accounts.VerifyAsync(user.Id, _mail.Code, default));
+        Assert.False((await _accounts.GetAsync(user.Id, default)).EmailVerified);
+    }
+
+    [Fact]
     public async Task Reset_codes_are_single_use_and_revoke_existing_access()
     {
         await Register();
@@ -194,6 +265,7 @@ public sealed class AccountManagementTests : IDisposable
         await _accounts.ForgotAsync("missing@example.test", default);
         Assert.Equal(1, _mail.Count);
         await _accounts.ForgotAsync(user.Email, default);
+        Assert.Equal("Reset your Compleat password", _mail.Subject);
         var request = new ResetAccountPasswordRequest(user.Email, _mail.Code, "ReplacementPassword!123");
         await _accounts.ResetAsync(request, default);
         Assert.False(await _accounts.ValidateAsync(Principal(user.Id, family), default));
@@ -234,10 +306,12 @@ public sealed class AccountManagementTests : IDisposable
     private sealed class Mailbox : IAccountEmailSender
     {
         public string Code { get; private set; } = "";
+        public string Subject { get; private set; } = "";
         public int Count { get; private set; }
         public Task SendAsync(string address, string subject, string body, CancellationToken ct)
         {
             Count++;
+            Subject = subject;
             Code = Regex.Match(body, "[0-9]{6}", RegexOptions.None, TimeSpan.FromSeconds(1)).Value;
             return Task.CompletedTask;
         }
