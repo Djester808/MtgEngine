@@ -154,6 +154,21 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
     private readonly string _cacheDir;
 
+    /// <summary>
+    /// Most names the by-name cache holds, in memory and on disk (#28). Names are free text:
+    /// every distinct junk name used to add an entry for the life of the process, and every
+    /// fuzzy match a file for good. A full cache is emptied and starts again, so the names
+    /// still in use come back on their next lookup. Ids need no bound: only Scryfall mints them.
+    /// </summary>
+    private readonly int _maxNameEntries;
+
+    /// <summary>
+    /// Files in the by-name folder: counted once at start, then kept by each lookup that adds
+    /// one. A count may run high (a file another process removed), which only empties the
+    /// folder early; it never lets the folder grow past the bound through this service.
+    /// </summary>
+    private int _nameFiles;
+
     private readonly SemaphoreSlim _rateLimiter = new(1, 1);
     private DateTime _lastRequest = DateTime.MinValue;
     private static readonly TimeSpan MinInterval = TimeSpan.FromMilliseconds(110);
@@ -166,10 +181,14 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         _logger = logger;
         _cacheDir = config["ScryfallCache:Directory"]
                      ?? Path.Combine(AppContext.BaseDirectory, "card-cache");
+        _maxNameEntries = config.GetValue("ScryfallCache:MaxNameEntries", 5_000);
+        if (_maxNameEntries <= 0)
+            throw new ConfigurationException("ScryfallCache:MaxNameEntries must be above zero.");
 
         Directory.CreateDirectory(Path.Combine(_cacheDir, "by-oracle"));
         Directory.CreateDirectory(Path.Combine(_cacheDir, "by-name"));
         Directory.CreateDirectory(Path.Combine(_cacheDir, "by-scryfall"));
+        _nameFiles = Directory.EnumerateFiles(Path.Combine(_cacheDir, "by-name")).Take(_maxNameEntries).Count();
     }
 
     // ---- IScryfallService ----------------------------------------
@@ -201,11 +220,20 @@ public sealed class ScryfallService : ICardLookup, IDisposable
             return mem;
 
         var encoded = Uri.EscapeDataString(name);
-        var (json, transient) = await LoadOrFetchAsync(NamePath(name), $"cards/named?fuzzy={encoded}", ct);
+        MakeRoomForName();
+        var path = NamePath(name);
+        var hadFile = File.Exists(path);
+        var (json, transient) = await LoadOrFetchAsync(path, $"cards/named?fuzzy={encoded}", ct);
+        if (!hadFile && File.Exists(path))
+            Interlocked.Increment(ref _nameFiles);
 
         var def = json is null ? null : CardParser.Parse(json.Value);
         if (!transient)
+        {
+            if (_byName.Count >= _maxNameEntries)
+                _byName.Clear();
             _byName[name] = new CachedDef(def, DateTime.UtcNow);
+        }
         if (def is not null && !transient)
         {
             _byOracleId[def.OracleId] = new CachedDef(def, DateTime.UtcNow);
@@ -333,6 +361,29 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         if (printings.Length == 0)
             return [];
         return await GetRulingsByScryfallIdAsync(printings[0].ScryfallId, ct);
+    }
+
+    /// <summary>
+    /// Empties the by-name folder when it is full, before a lookup may add a file to it. Reads
+    /// the running count, so a miss lists the folder only when the folder is actually full.
+    /// </summary>
+    private void MakeRoomForName()
+    {
+        if (Volatile.Read(ref _nameFiles) < _maxNameEntries)
+            return;
+        var folder = Path.Combine(_cacheDir, "by-name");
+        try
+        {
+            foreach (var file in Directory.GetFiles(folder))
+                File.Delete(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A cache that cannot be trimmed is still a cache; the lookup goes on, and the
+            // trim is tried again once the folder has filled up once more.
+            _logger.LogWarning(ex, "Could not trim the by-name cache: {Folder}", folder);
+        }
+        Interlocked.Exchange(ref _nameFiles, 0);
     }
 
     // ---- Disk helpers --------------------------------------------

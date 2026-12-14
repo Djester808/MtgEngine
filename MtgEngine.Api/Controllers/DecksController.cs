@@ -71,13 +71,14 @@ public sealed class DecksController : ControllerBase
     [HttpPost("import")]
     public async Task<ActionResult<ImportDeckResult>> ImportDeck(
         [FromBody] ImportDeckRequest request,
-        [FromServices] DeckImportService importer)
+        [FromServices] DeckImportService importer,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Text) && string.IsNullOrWhiteSpace(request.Url))
             return Problem(detail: "Either 'text' or 'url' is required.", statusCode: StatusCodes.Status400BadRequest);
         try
         {
-            var result = await importer.ImportAsync(UserId, request);
+            var result = await importer.ImportAsync(UserId, request, ct);
             return Ok(result);
         }
         catch (InvalidOperationException ex)
