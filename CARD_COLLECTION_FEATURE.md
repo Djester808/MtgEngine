@@ -301,13 +301,15 @@ Content-Type: application/json
   `secondaryCommanderOracleId`, `notes`. `tags: null` clears the tags, the same as `tags: []`.
 - `name` cannot be cleared. Absent keeps it; present as null or blank is a 400 ProblemDetails
   (`Deck name is required`).
-- Commanders only exist where the format has them (#129). After the patch is applied, a deck
-  whose format is not `commander` (CR 903.3) or `brawl` (CR 903.12c, which keeps the
-  Commander partner rules: CR 903.12a, 702.124a) loses **both** `commanderOracleId` and
-  `secondaryCommanderOracleId`, whatever the body said. `POST /api/decks` applies the same
-  rule. This is the one rule for every screen: the deck list's format modal and the deck
-  detail's format menu both send only the format. Oathbreaker is not in the Comprehensive
-  Rules, so it has no commander here.
+- Commanders only exist where the format has them (#129). When the body carries `format`
+  (any value, `null` included), a deck whose resulting format is not `commander` (CR 903.3)
+  or `brawl` (CR 903.12c, which keeps the Commander partner rules: CR 903.12a, 702.124a)
+  loses **both** `commanderOracleId` and `secondaryCommanderOracleId`, whatever else the
+  body said. A body without `format` (a rename, a tag or cover edit) never touches the
+  commanders, so a deck saved before this rule keeps its stored commander until its format
+  is next set. `POST /api/decks` always applies the rule. This is the one rule for every
+  screen: the deck list's format modal and the deck detail's format menu both send only the
+  format. Oathbreaker is not in the Comprehensive Rules, so it has no commander here.
 - The response carries `legality` (below).
 - Tags are trimmed, blank tags dropped, each capped at 60 characters and the list at 50.
 - Unknown or unowned deck → 404.
@@ -331,12 +333,13 @@ main board only (CR 903.5e: no sideboard), counting nonfoil, foil and etched cop
 | `IneligibleCommander` | CR 903.3, 903.3a (`CommanderRules.IsCommanderEligible`) |
 | `IncompatiblePair` | CR 702.124 (`CommanderPairPolicy`) |
 | card `TooManyCopies` | CR 903.5b by English name; basic lands exempt; "A deck can have any number of / up to N cards named X" lifts the limit for X (CR 101.1, 113.6n) |
-| card `ColorIdentity` | CR 903.5c, 903.5d; two commanders combine identities (CR 702.124c); with no commander nothing is judged (CR 903.4f) |
+| card `ColorIdentity` | CR 903.5c, 903.5d; two commanders combine identities (CR 702.124c); with no commander nothing is judged (CR 903.4f). `outsideColors` names the offending colours as `W`/`U`/`B`/`R`/`G` letters (identity colours and a land's basic land types, once each, WUBRG order); it is empty for every other card |
 | card `Banned` / `NotLegal` | Scryfall's `commander` legality: only `legal` is legal. Format lists are not game rules (CR 100.6) and card text cannot change them (CR 113.6n) |
 
 ```json
 { "isLegal": false, "cardCount": 99, "issues": ["DeckSize"],
-  "cards": [{ "oracleId": "...", "name": "...", "copies": 2, "issues": ["TooManyCopies"] }] }
+  "cards": [{ "oracleId": "...", "name": "...", "copies": 2, "issues": ["TooManyCopies"], "outsideColors": [] },
+            { "oracleId": "...", "name": "Rakdos Charm", "copies": 1, "issues": ["ColorIdentity"], "outsideColors": ["R"] }] }
 ```
 
 `legality` is on every `DeckDetailDto` (GET, PUT, POST) and is null when the format is not

@@ -974,7 +974,7 @@ public sealed class CollectionService : ICollectionService
 
     /// <summary>
     /// Merge patch: only the fields present in the request change (see <see cref="UpdateDeckRequest"/>).
-    /// A deck always keeps a name, and commanders only exist where the format has them.
+    /// A deck always keeps a name, and a format change keeps commanders only where the format has them.
     /// </summary>
     public async Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request)
     {
@@ -996,7 +996,10 @@ public sealed class CollectionService : ICollectionService
             deck.CommanderOracleId = CardId.Normalize(request.CommanderOracleId);
         if (request.HasSecondaryCommanderOracleId)
             deck.SecondaryCommanderOracleId = CardId.Normalize(request.SecondaryCommanderOracleId);
-        KeepCommandersOnlyWhereTheFormatHasThem(deck);
+        // Only a format change applies the rule: a rename or tag edit never touches the
+        // commanders a deck already stores.
+        if (request.HasFormat)
+            KeepCommandersOnlyWhereTheFormatHasThem(deck);
         if (request.HasTags)
             // Normalize: the DTO caps the count; bound each tag's length here so one giant
             // tag can't slip past a per-element gap in model validation.

@@ -253,6 +253,56 @@ public sealed class CommanderDeckLegalityTests
         Assert.Equal([CardLegalityIssue.ColorIdentity], IssuesOf(Evaluate(LeaderDeck((dual, 1))), "Taiga-ish"));
     }
 
+    private static ManaColorDto[] OutsideOf(DeckLegalityDto legality, string oracleId) =>
+        legality.Cards.Single(c => c.OracleId == oracleId).OutsideColors;
+
+    [Fact] // CR 702.124c, 903.5c: Thrasios (G/U) + Tymna (W/B) is WUBG; Rakdos Charm (B/R) is outside by red only.
+    public void Cr702_124c_outside_colors_are_measured_against_both_partners()
+    {
+        var thrasios = Card("Thrasios", CardType.Creature, ["Legendary"], [ManaColor.Green, ManaColor.Blue], "Partner");
+        var tymna = Card("Tymna", CardType.Creature, ["Legendary"], [ManaColor.White, ManaColor.Black], "Partner");
+        var charm = Card("Rakdos Charm", CardType.Instant, colors: [ManaColor.Black, ManaColor.Red]);
+        var forest = Card("Forest", CardType.Land, ["Basic"], [ManaColor.Green], subtypes: ["Forest"]);
+
+        var legality = Evaluate([(thrasios, 1), (tymna, 1), (charm, 1), (forest, 97)], "Thrasios", "Tymna");
+
+        Assert.Equal([CardLegalityIssue.ColorIdentity], IssuesOf(legality, "Rakdos Charm"));
+        Assert.Equal([ManaColorDto.R], OutsideOf(legality, "Rakdos Charm"));
+    }
+
+    [Fact] // CR 903.5c, 903.5d: identity colours and basic land types are merged, once each, in WUBRG order.
+    public void Cr903_5d_outside_colors_merge_land_types_once_in_wubrg_order()
+    {
+        var land = Card("odd land", CardType.Land, colors: [ManaColor.Green, ManaColor.Red, ManaColor.Colorless],
+            subtypes: ["Forest", "Plains", "Mountain"]);
+
+        Assert.Equal([ManaColorDto.W, ManaColorDto.G], OutsideOf(Evaluate(LeaderDeck((land, 1))), "odd land"));
+    }
+
+    [Fact] // CR 903.5d applies to lands only, so a non-land with a land subtype adds no colour.
+    public void Cr903_5d_a_non_land_subtype_adds_no_outside_color()
+    {
+        var spirit = Card("Island Spirit", CardType.Creature, colors: [ManaColor.Black], subtypes: ["Island"]);
+
+        Assert.Equal([ManaColorDto.B], OutsideOf(Evaluate(LeaderDeck((spirit, 1))), "Island Spirit"));
+    }
+
+    [Fact] // A card listed for another reason (CR 100.6) has no outside colours to show.
+    public void A_card_inside_the_identity_lists_no_outside_colors()
+    {
+        var card = Card("card", CardType.Creature, colors: [ManaColor.Red], legality: "banned");
+
+        Assert.Empty(OutsideOf(Evaluate(LeaderDeck((card, 1))), "card"));
+    }
+
+    [Fact] // CR 903.4f: with no commander the identity is undefined, so no colour is called outside it.
+    public void Cr903_4f_no_commander_lists_no_outside_colors()
+    {
+        var card = Card("card", CardType.Creature, colors: [ManaColor.Blue], legality: "banned");
+
+        Assert.Empty(OutsideOf(Evaluate(LeaderDeck((card, 1)), commander: null), "card"));
+    }
+
     [Fact] // CR 903.5c.
     public void Cr903_5c_a_card_outside_the_commanders_color_identity_is_reported()
     {

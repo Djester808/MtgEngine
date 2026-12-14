@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Mapping;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
@@ -51,10 +52,12 @@ public static partial class CommanderDeckLegality
                 cardIssues.Add(legality);
             if (copiesByName[card.Name] > CopyLimit(card))
                 cardIssues.Add(CardLegalityIssue.TooManyCopies);
-            if (identity is not null && OutsideIdentity(card, identity))
+            ManaColor[] outside = identity is null ? [] : OutsideIdentity(card, identity);
+            if (outside.Length > 0)
                 cardIssues.Add(CardLegalityIssue.ColorIdentity);
             if (cardIssues.Count > 0)
-                cards.Add(new DeckLegalityCardDto(card.OracleId, card.Name, copies, [.. cardIssues]));
+                cards.Add(new DeckLegalityCardDto(card.OracleId, card.Name, copies, [.. cardIssues],
+                    [.. outside.Select(color => DomainMapper.ToDto(color))]));
         }
 
         return new DeckLegalityDto(issues.Count == 0 && cards.Count == 0, cardCount, [.. issues], [.. cards]);
@@ -106,10 +109,20 @@ public static partial class CommanderDeckLegality
             : CardLegalityIssue.NotLegal;
     }
 
-    /// <summary>CR 903.5c (colour identity) and 903.5d (basic land types).</summary>
-    private static bool OutsideIdentity(CardDefinition card, HashSet<ManaColor> identity) =>
-        card.ColorIdentity.Any(color => color != ManaColor.Colorless && !identity.Contains(color))
-        || (card.IsLand && card.Subtypes.Any(type => BasicLandColor(type) is { } color && !identity.Contains(color)));
+    /// <summary>
+    /// The colours outside the identity: CR 903.5c (colour identity) and 903.5d (a land's basic
+    /// land types), each colour once, in WUBRG order.
+    /// </summary>
+    private static ManaColor[] OutsideIdentity(CardDefinition card, HashSet<ManaColor> identity)
+    {
+        var landColors = card.IsLand
+            ? card.Subtypes.Select(BasicLandColor).OfType<ManaColor>()
+            : [];
+        return [.. card.ColorIdentity.Concat(landColors)
+            .Where(color => color != ManaColor.Colorless && !identity.Contains(color))
+            .Distinct()
+            .Order()];
+    }
 
     private static ManaColor? BasicLandColor(string type) => type switch
     {

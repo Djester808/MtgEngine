@@ -134,6 +134,35 @@ public sealed class DeckUpdatePatchTests : IAsyncDisposable
         Assert.Null(deck.SecondaryCommanderOracleId);
     }
 
+    // Decks saved before the format rule can be in a non-Commander format and still name a
+    // commander. Only a format change applies the rule; a rename, tag or cover edit does not.
+    [Theory]
+    [InlineData("oathbreaker", """{"name":"Renamed only"}""")]
+    [InlineData("modern", """{"tags":["kept"]}""")]
+    [InlineData(null, """{"coverUri":null}""")]
+    public async Task An_edit_without_a_format_keeps_a_stored_commander(string? storedFormat, string json)
+    {
+        await _db.Collections.Where(c => c.Id == _deckId)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.Format, storedFormat));
+
+        var deck = await Patch(json);
+
+        Assert.Equal("commander-oracle", deck.CommanderOracleId);
+        Assert.Equal("partner-oracle", deck.SecondaryCommanderOracleId);
+    }
+
+    [Fact] // The same legacy deck loses them once a format is actually sent.
+    public async Task Sending_a_format_to_a_legacy_deck_applies_the_rule()
+    {
+        await _db.Collections.Where(c => c.Id == _deckId)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.Format, "oathbreaker"));
+
+        var deck = await Patch("""{"format":"oathbreaker","name":"Renamed"}""");
+
+        Assert.Null(deck.CommanderOracleId);
+        Assert.Null(deck.SecondaryCommanderOracleId);
+    }
+
     [Theory]
     [InlineData("commander")]
     [InlineData("brawl")]

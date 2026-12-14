@@ -36,7 +36,17 @@ public enum CardLegalityIssue
 }
 
 /// <summary>One main-deck card with at least one legality issue.</summary>
-public sealed record DeckLegalityCardDto(string OracleId, string Name, int Copies, CardLegalityIssue[] Issues);
+/// <param name="OutsideColors">
+/// The colours that put the card outside the commanders' combined identity (CR 903.5c, 903.5d,
+/// 702.124c), in WUBRG order, as the same W/U/B/R/G letters a card's colour identity uses.
+/// Empty unless <see cref="CardLegalityIssue.ColorIdentity"/> is listed.
+/// </param>
+public sealed record DeckLegalityCardDto(
+    string OracleId,
+    string Name,
+    int Copies,
+    CardLegalityIssue[] Issues,
+    ManaColorDto[] OutsideColors);
 
 /// <summary>
 /// The server's Commander legality verdict for a deck (CR 903). Present only when the deck's format
