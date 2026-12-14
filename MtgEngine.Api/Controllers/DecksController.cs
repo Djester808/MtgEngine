@@ -91,12 +91,15 @@ public sealed class DecksController : ControllerBase
         }
     }
 
+    /// <summary>Deletes a deck. It is hidden with its forum discussion, not removed, and the response offers Undo.</summary>
     [HttpDelete("{deckId:guid}")]
-    public async Task<ActionResult> DeleteDeck(Guid deckId)
+    public async Task<ActionResult> DeleteDeck(Guid deckId, CancellationToken ct)
     {
-        var success = await _service.DeleteDeckAsync(deckId, UserId);
-        if (!success)
-            return NotFound();
+        async Task<bool> Delete() => await _service.DeleteDeckAsync(deckId, UserId) ? true : throw new ResourceNotFoundException("Deck not found.");
+        if (_undo is null)
+            await Delete();
+        else
+            CollectionUndoHeaders.Apply(Response, await _undo.RunWholeCollectionAsync(UserId, deckId, null, Delete, ct), [deckId], "delete");
         return NoContent();
     }
 

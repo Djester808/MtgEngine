@@ -196,6 +196,13 @@ builder.Services.AddScoped<CollectionOwnershipService>();
 builder.Services.AddScoped<CollectionMutationUndoService>();
 builder.Services.AddScoped<PublicCollectionService>();
 builder.Services.AddHostedService<CollectionUndoCleanupWorker>();
+// Deleted collections and decks stay hidden for the retention window so Undo can restore them (#27).
+builder.Services.AddOptions<DeletedCollectionOptions>()
+    .Bind(builder.Configuration.GetSection(DeletedCollectionOptions.SectionName))
+    .Validate(o => o.IsValid(), "DeletedCollections:RetentionDays must be at least 1.")
+    .ValidateOnStart();
+builder.Services.AddScoped<DeletedCollectionPurge>();
+builder.Services.AddHostedService<DeletedCollectionPurgeWorker>();
 builder.Services.AddScoped<IAccountEmailSender, AccountEmailSender>();
 builder.Services.AddSingleton(TimeProvider.System);
 

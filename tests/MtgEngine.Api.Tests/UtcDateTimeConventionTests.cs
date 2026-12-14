@@ -82,9 +82,12 @@ public sealed class UtcDateTimeConventionTests : IDisposable
     [Fact]
     public async Task ForumPost_timestamps_come_back_utc()
     {
+        // A post is only readable while its deck is (#27).
+        var deck = new Collection("user-1", "Deck", isDeck: true);
+        _db.Collections.Add(deck);
         _db.ForumPosts.Add(new ForumPost
         {
-            DeckId = Guid.NewGuid(),
+            DeckId = deck.Id,
             AuthorId = "user-1",
             AuthorUsername = "someone",
         });
