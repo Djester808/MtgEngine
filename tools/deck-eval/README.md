@@ -107,7 +107,10 @@ that reads a finished list rather than building anything.
 Low effort lost 42% of the actionable findings, in every case. Sonnet held the total but
 collapsed on one case, whose findings fell from 10 to 4; a second sample would have settled
 whether that was variance, and it was not obtainable. Both were reverted, and the numbers
-live in `AiBuildService.AssessModelId` so nobody pays for them twice.
+live on the `Assess` role in `AnthropicModels` so nobody pays for them twice. Those
+numbers are from the generation before the 5.5 models; the role can now be moved without
+a build, for example `Anthropic__Models__Assess=<model id>` in the API's environment
+before a `run.js` pass.
 
 It also found a flaw in itself, which is worth knowing before reading any comparison:
 

@@ -83,6 +83,7 @@ public class ManaFineTuneGroundingTests
         var cards = new FakeCardLookup();
         var service = new ManaFineTuneService(
             new ThrowingAnthropicClient(),
+            TestModels.Options,
             new StubDoctrine(),
             new ThrowingCacheService(),
             cards,

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
@@ -33,11 +34,9 @@ public sealed class CommanderSuggestionService : ICommanderSuggestionService
     private readonly IScryfallService _scryfall;
     private readonly ICollectionService _collection;
     private readonly IAnthropicClient _anthropic;
+    private readonly AnthropicModels _models;
     private readonly ICommanderDoctrine _doctrine;
     private readonly ILogger<CommanderSuggestionService> _logger;
-
-    /// <summary>See <see cref="AiBuildService"/> for why this model, and what it forbids.</summary>
-    private const string ModelId = "claude-opus-5";
 
     /// <summary>
     /// Output ceiling. Thinking is billed against it, so it is sized for both halves.
@@ -54,9 +53,10 @@ public sealed class CommanderSuggestionService : ICommanderSuggestionService
 
     /// <summary>Reasoning effort, capped so the ceiling above covers the answer too.</summary>
     /// <remarks>
-    /// Opus 5 reasons adaptively and expands to fill whatever ceiling it is given; a
-    /// <c>thinking.budget_tokens</c> is rejected outright by that model. Effort is the knob
-    /// it accepts.
+    /// The 5.5 models reason adaptively and expand to fill whatever ceiling they are given;
+    /// a <c>thinking.budget_tokens</c> is rejected outright. Effort is the knob they accept.
+    /// Runs on the <see cref="AnthropicModels.CommanderSuggestion"/> role, the flagship by
+    /// default for the same reason as the deck build.
     /// </remarks>
     private const string Effort = "medium";
 
@@ -81,12 +81,14 @@ public sealed class CommanderSuggestionService : ICommanderSuggestionService
         IScryfallService scryfall,
         ICollectionService collection,
         IAnthropicClient anthropic,
+        IOptions<AnthropicModels> models,
         ICommanderDoctrine doctrine,
         ILogger<CommanderSuggestionService> logger)
     {
         _scryfall = scryfall;
         _collection = collection;
         _anthropic = anthropic;
+        _models = models.Value;
         _doctrine = doctrine;
         _logger = logger;
     }
@@ -443,7 +445,7 @@ public sealed class CommanderSuggestionService : ICommanderSuggestionService
             """{"commanders":[{"name":"","commanderQuote":"","reason":"","archetype":"","plan":""}]}""");
 
         var response = await _anthropic.SendAsync(
-            new AnthropicRequest(ModelId, MaxTokens, [new { role = "user", content = sb.ToString() }])
+            new AnthropicRequest(_models.CommanderSuggestion, MaxTokens, [new { role = "user", content = sb.ToString() }])
             {
                 // The doctrine is the same text on every call, so it is worth a cache
                 // breakpoint; the pool and the brief below it are not.
@@ -456,8 +458,6 @@ public sealed class CommanderSuggestionService : ICommanderSuggestionService
                         cache_control = new { type = "ephemeral" },
                     },
                 ],
-                // Null rather than 0: this model rejects the sampling parameters outright.
-                Temperature = null,
                 Effort = Effort,
                 Operation = "commander suggestions",
             },

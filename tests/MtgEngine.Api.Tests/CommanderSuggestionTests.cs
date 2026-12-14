@@ -103,7 +103,7 @@ public sealed class CommanderSuggestionTests
 
     private static CommanderSuggestionService Build(
         Cards cards, ScriptedModel model, Collections? collections = null) =>
-        new(cards, collections ?? new Collections(), model, new Doctrine(),
+        new(cards, collections ?? new Collections(), model, TestModels.Options, new Doctrine(),
             NullLogger<CommanderSuggestionService>.Instance);
 
     // ---- Grounding ----------------------------------------------------------
@@ -325,7 +325,7 @@ public sealed class CommanderSuggestionTests
     }
 
     [Fact]
-    public async Task Temperature_is_omitted_because_this_model_rejects_it()
+    public async Task Runs_on_the_configured_role_at_medium_effort_with_no_temperature()
     {
         // Sending temperature at all - including 0 - is a 400 on the thinking models.
         var cards = new Cards { Pool = { Commander("Green Legend", [ManaColor.Green]) } };
@@ -334,7 +334,7 @@ public sealed class CommanderSuggestionTests
 
         await sut.SuggestAsync("u1", new CommanderSuggestionRequest());
 
-        Assert.Null(model.Last!.Temperature);
+        TestModels.AssertShape(model.Last, "fake-cmdr-suggest", "medium");
     }
 
     /// <summary>
