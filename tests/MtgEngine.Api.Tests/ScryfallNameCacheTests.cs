@@ -81,6 +81,10 @@ public sealed class ScryfallNameCacheTests : IDisposable
 
         await service.GetByNameAsync("Gamma", CancellationToken.None);
         Assert.Equal(["Gamma"], NameFiles());
+
+        // The count starts again from the emptied folder, so the next name is kept beside it.
+        await service.GetByNameAsync("Delta", CancellationToken.None);
+        Assert.Equal(["Delta", "Gamma"], NameFiles());
     }
 
     [Fact]
