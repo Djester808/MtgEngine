@@ -3,6 +3,7 @@ using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
 using MtgEngine.Domain.Models;
+using MtgEngine.Domain.ValueObjects;
 
 namespace MtgEngine.Api.Services;
 
@@ -268,6 +269,8 @@ public sealed class CollectionService : ICollectionService
         string userId,
         AddCardToCollectionRequest request, CancellationToken ct)
     {
+        // Stored rows and catalog keys use one spelling, so any Guid form finds the same row.
+        request = request with { OracleId = CardId.Normalize(request.OracleId), ScryfallId = CardId.Normalize(request.ScryfallId) };
         // Verify collection exists and belongs to user
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
@@ -402,6 +405,7 @@ public sealed class CollectionService : ICollectionService
         string userId,
         UpdateCollectionCardRequest request)
     {
+        request = request with { ScryfallId = CardId.Normalize(request.ScryfallId) };
         var card = await _context.CollectionCards
             .Where(cc => cc.Id == cardId && cc.CollectionId == collectionId)
             .FirstOrDefaultAsync()
@@ -891,8 +895,8 @@ public sealed class CollectionService : ICollectionService
         var deck = new Collection(userId, request.Name, isDeck: true, coverUri: request.CoverUri)
         {
             Format = request.Format,
-            CommanderOracleId = request.CommanderOracleId,
-            SecondaryCommanderOracleId = request.SecondaryCommanderOracleId,
+            CommanderOracleId = CardId.Normalize(request.CommanderOracleId),
+            SecondaryCommanderOracleId = CardId.Normalize(request.SecondaryCommanderOracleId),
         };
         _context.Collections.Add(deck);
         await _context.SaveChangesAsync();
@@ -932,9 +936,9 @@ public sealed class CollectionService : ICollectionService
         if (request.HasFormat)
             deck.Format = request.Format;
         if (request.HasCommanderOracleId)
-            deck.CommanderOracleId = request.CommanderOracleId;
+            deck.CommanderOracleId = CardId.Normalize(request.CommanderOracleId);
         if (request.HasSecondaryCommanderOracleId)
-            deck.SecondaryCommanderOracleId = request.SecondaryCommanderOracleId;
+            deck.SecondaryCommanderOracleId = CardId.Normalize(request.SecondaryCommanderOracleId);
         if (deck.Format != "commander")
             deck.SecondaryCommanderOracleId = null;
         if (request.HasTags)

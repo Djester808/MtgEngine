@@ -161,8 +161,8 @@ public sealed record UpdateCollectionRequest(
 // Validation attributes on positional records must target the constructor
 // parameter (no `property:` prefix) — MVC throws at bind time otherwise.
 public sealed record AddCardToCollectionRequest(
-    string OracleId,
-    string? ScryfallId = null,
+    [CardId] string OracleId,
+    [CardId] string? ScryfallId = null,
     // Same bound as UpdateCollectionCardRequest — a card must be addable at any quantity
     // it can later be updated to (collections legitimately hold thousands of a common).
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity = 1,
@@ -175,7 +175,7 @@ public sealed record AddCardToCollectionRequest(
 public sealed record UpdateCollectionCardRequest(
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil,
-    string? ScryfallId = null,
+    [CardId] string? ScryfallId = null,
     string? Notes = null,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null,
     bool UpdateNotes = false
@@ -273,8 +273,8 @@ public sealed record CreateDeckRequest(
     [StringLength(200, MinimumLength = 1)] string Name,
     [StringLength(2048)] string? CoverUri = null,
     [StringLength(40)] string? Format = null,
-    [StringLength(64)] string? CommanderOracleId = null,
-    [StringLength(64)] string? SecondaryCommanderOracleId = null);
+    [CardId] string? CommanderOracleId = null,
+    [CardId] string? SecondaryCommanderOracleId = null);
 /// <summary>
 /// Body of PUT /api/decks/{id}, applied as a merge patch: a property absent from the JSON
 /// leaves the deck's value alone, a property present as null clears it. System.Text.Json
@@ -293,10 +293,10 @@ public sealed class UpdateDeckRequest
     [StringLength(40)]
     public string? Format { get; init { field = value; HasFormat = true; } }
 
-    [StringLength(64)]
+    [CardId]
     public string? CommanderOracleId { get; init { field = value; HasCommanderOracleId = true; } }
 
-    [StringLength(64)]
+    [CardId]
     public string? SecondaryCommanderOracleId { get; init { field = value; HasSecondaryCommanderOracleId = true; } }
 
     [MaxLength(50)]
@@ -348,8 +348,8 @@ public sealed record CandidateCardDto(
 /// </param>
 /// <param name="Mode">"ideal" (default) or "deck-aware". See doctrine §10.2.</param>
 public sealed record SynergyBatchRequest(
-    string CommanderOracleId,
-    string[] CardOracleIds,
+    [CardId] string CommanderOracleId,
+    [CardId] string[] CardOracleIds,
     string[]? Focus = null,
     string? Mode = null);
 
@@ -397,7 +397,7 @@ public sealed record PrintingDto
 
 public sealed record DeckSuggestionsRequest
 {
-    public string CommanderOracleId { get; init; } = string.Empty;
+    [CardId] public string CommanderOracleId { get; init; } = string.Empty;
     public string CommanderName { get; init; } = string.Empty;
     public string CommanderText { get; init; } = string.Empty;
     public string[] DeckCardNames { get; init; } = [];
@@ -491,10 +491,10 @@ public sealed record ManaFineTuneDto
 
 public sealed record SynergyRequest
 {
-    public string CommanderOracleId { get; init; } = string.Empty;
+    [CardId] public string CommanderOracleId { get; init; } = string.Empty;
     public string CommanderName { get; init; } = string.Empty;
     public string CommanderText { get; init; } = string.Empty;
-    public string CardOracleId { get; init; } = string.Empty;
+    [CardId] public string CardOracleId { get; init; } = string.Empty;
     public string CardName { get; init; } = string.Empty;
     public string CardText { get; init; } = string.Empty;
     public string[] DeckCardNames { get; init; } = [];
@@ -540,7 +540,7 @@ public sealed record DeckScoreDto
 
 public sealed record AiBuildRequest
 {
-    public string CommanderOracleId { get; init; } = string.Empty;
+    [CardId] public string CommanderOracleId { get; init; } = string.Empty;
 
     /// <summary>1–5. Validated: an out-of-range value would disable the game-changer gate.</summary>
     [System.ComponentModel.DataAnnotations.Range(1, 5)]

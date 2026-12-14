@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
@@ -61,26 +62,19 @@ public sealed class AiBuildService : IAiBuildService
     private readonly ICollectionService _collection;
     private readonly IEdhrecPoolService _edhrec;
     private readonly IAnthropicClient _anthropic;
+    private readonly AnthropicModels _models;
     private readonly ICommanderDoctrine _doctrine;
     private readonly ICommanderAnalysis _analysis;
     private readonly ILogger<AiBuildService> _logger;
 
-    /// <summary>
-    /// The model every AI pass in this service runs on.
-    /// </summary>
-    /// <remarks>
-    /// Building a legal, coherent 99 from a large candidate pool against the doctrine is the
-    /// most reasoning-heavy thing this app asks of a model, so it runs on the current
-    /// flagship rather than the mid tier.
-    /// <para>
-    /// Two constraints travel with that choice and are easy to undo by accident:
-    /// the sampling parameters are removed on this model — sending <c>temperature</c> at all
-    /// is a 400, which is why every request here sets <c>Temperature = null</c> — and thinking
-    /// is on by default, sharing <c>max_tokens</c> with the visible answer. A ceiling sized
-    /// for the answer alone truncates the response mid-list.
-    /// </para>
-    /// </remarks>
-    private const string ModelId = "claude-opus-5";
+    // The build, refine and assessment passes each run on their own role in
+    // AnthropicModels (configuration section Anthropic:Models), all on the flagship by
+    // default. Building a legal, coherent 99 from a large candidate pool against the
+    // doctrine is the most reasoning-heavy thing this app asks of a model, so it does not
+    // run on the mid tier. Two constraints travel with that choice and are easy to undo by
+    // accident: no temperature is sent (see AnthropicRequest), and thinking is on by
+    // default, sharing max_tokens with the visible answer. A ceiling sized for the answer
+    // alone truncates the response mid-list.
 
     /// <summary>
     /// Output ceiling for the build call.
@@ -132,34 +126,6 @@ public sealed class AiBuildService : IAiBuildService
     /// useful output is the wrong way round. Measured by tools/deck-eval.
     /// </remarks>
     private const string AssessEffort = "medium";
-
-    /// <summary>
-    /// Model for the assessment. Deliberately the same one that built the deck.
-    /// </summary>
-    /// <remarks>
-    /// Named rather than inlined because two attempts to make this call cheaper were
-    /// measured and neither held up, and the next person to have the idea should find the
-    /// numbers here rather than pay for them again. Both were run through tools/deck-eval
-    /// over the same three cases; the assessment is 46% of a build's wall clock (57.6s of
-    /// 125s) so the idea is a reasonable one.
-    /// <para>
-    /// <b>Opus at low effort</b> — 57.6s to 23.5s, and findings carrying an actionable fix
-    /// went 12 to 7 across the three cases, down in every one. Too consistent to be noise.
-    /// </para>
-    /// <para>
-    /// <b>Sonnet at medium effort</b> — 57.6s to about 36s, and actionable fixes held in
-    /// aggregate (12 to 11) but collapsed on one case, whose findings fell from 10 to 4.
-    /// A second sample of that case would have settled whether it was variance; it was not
-    /// obtainable, so the call stays where it is rather than ship on one bad data point.
-    /// </para>
-    /// <para>
-    /// Both experiments are cheap to redo — see tools/deck-eval/README.md — and the thing
-    /// they buy is worth little: the plan is streamed to the player before this call runs,
-    /// so nobody is waiting on it. It is the critique that would get worse, and the
-    /// critique's whole value is the part that says what to change.
-    /// </para>
-    /// </remarks>
-    private const string AssessModelId = ModelId;
 
     /// <summary>
     /// Spare candidates requested alongside the main deck, used to backfill slots lost
@@ -269,6 +235,7 @@ public sealed class AiBuildService : IAiBuildService
         ICollectionService collection,
         IEdhrecPoolService edhrec,
         IAnthropicClient anthropic,
+        IOptions<AnthropicModels> models,
         ICommanderDoctrine doctrine,
         ICommanderAnalysis analysis,
         ILogger<AiBuildService> logger)
@@ -277,6 +244,7 @@ public sealed class AiBuildService : IAiBuildService
         _collection = collection;
         _edhrec = edhrec;
         _anthropic = anthropic;
+        _models = models.Value;
         _doctrine = doctrine;
         _analysis = analysis;
         _logger = logger;
@@ -892,12 +860,11 @@ public sealed class AiBuildService : IAiBuildService
                 """;
 
             var respJson = await _anthropic.SendAsync(new AnthropicRequest(
-                AssessModelId,
+                _models.Assess,
                 MaxTokens: AssessMaxTokens,
                 Messages: [new { role = "user", content = prompt }])
             {
                 System = DoctrinePrefix(),
-                Temperature = null,
                 Effort = AssessEffort,
                 Operation = "AI build assessment",
             }, ct);
@@ -1275,12 +1242,11 @@ public sealed class AiBuildService : IAiBuildService
             """;
 
         var respJson = await _anthropic.SendAsync(new AnthropicRequest(
-            ModelId,
+            _models.Refine,
             MaxTokens: RefineMaxTokens,
             Messages: [new { role = "user", content = prompt }])
         {
             System = DoctrinePrefix(),
-            Temperature = null,
             Effort = RefineEffort,
             Operation = "AI refine",
         }, ct);
@@ -1639,7 +1605,7 @@ public sealed class AiBuildService : IAiBuildService
         // byte-identical prompt, which is what makes prompt caching possible.
         // Note this does not make the *deck* reproducible: measured output overlap
         // between two identical requests is ~50%, because the API does not guarantee
-        // identical completions at temperature = 0.
+        // identical completions for identical input.
         var recentSpotlight = DeterministicSample.Take(
             recentCardNames, 60, $"{commanderName}|{bracket}|{priceRange}");
 
@@ -1825,7 +1791,7 @@ public sealed class AiBuildService : IAiBuildService
         }
 
         var buildRequest = new AnthropicRequest(
-            ModelId,
+            _models.Build,
             MaxTokens: BuildMaxTokens,
             Messages:
             [
@@ -1847,8 +1813,6 @@ public sealed class AiBuildService : IAiBuildService
             ])
         {
             System = DoctrinePrefix(),
-            // Null, not zero: this model rejects the sampling parameters outright.
-            Temperature = null,
             Effort = BuildEffort,
             Operation = "AI build",
         };

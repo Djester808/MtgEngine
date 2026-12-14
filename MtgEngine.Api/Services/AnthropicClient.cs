@@ -6,7 +6,13 @@ namespace MtgEngine.Api.Services;
 /// <summary>
 /// One call to the Anthropic Messages API.
 /// </summary>
-/// <param name="Model">Model id, e.g. <c>claude-haiku-4-5-20251001</c>.</param>
+/// <remarks>
+/// There is deliberately no <c>temperature</c>. Opus 5.5 rejects the sampling parameters
+/// outright, and Sonnet 5.5 and Haiku 5.5 reject any value but the default — <c>0</c>
+/// included — so a request that set one would be a 400 on every model this app runs.
+/// Repeatability comes from a byte-stable prompt and a low <see cref="Effort"/>, not sampling.
+/// </remarks>
+/// <param name="Model">Model id, read from <see cref="AnthropicModels"/> for the caller's role.</param>
 /// <param name="MaxTokens">Output ceiling for this call.</param>
 /// <param name="Messages">
 /// The <c>messages</c> array, as objects shaped like the wire format. Left loosely typed
@@ -15,22 +21,6 @@ namespace MtgEngine.Api.Services;
 /// </param>
 public sealed record AnthropicRequest(string Model, int MaxTokens, IReadOnlyList<object> Messages)
 {
-    /// <summary>
-    /// Sampling temperature, or null to omit the parameter entirely.
-    /// </summary>
-    /// <remarks>
-    /// Defaults to zero because every caller that predates thinking models wants the most
-    /// repeatable answer it can get, and omitting the field would silently move them to the
-    /// API default of 1.0.
-    /// <para>
-    /// **Null is not the same as zero here.** Claude Opus 5 and the other thinking models
-    /// removed the sampling parameters: sending <c>temperature</c> at all — including
-    /// <c>0</c> — is a 400. Those callers set this to null so the key is left out of the
-    /// payload, and steer with the prompt instead.
-    /// </para>
-    /// </remarks>
-    public double? Temperature { get; init; } = 0;
-
     /// <summary>
     /// How hard the model may think before answering — <c>low</c>, <c>medium</c>,
     /// <c>high</c>, <c>xhigh</c> or <c>max</c> — or null to take the provider default.
@@ -42,8 +32,8 @@ public sealed record AnthropicRequest(string Model, int MaxTokens, IReadOnlyList
     /// object; the parse failed, the caller read it as zero candidates, and the user was
     /// shown an empty deck with no error. Lowering effort leaves room for the answer.
     /// <para>
-    /// This is the thinking control Opus 5 accepts. A <c>thinking.budget_tokens</c> is
-    /// rejected outright by that model — it reasons adaptively and is steered by effort —
+    /// This is the thinking control the 5.5 models accept. A <c>thinking.budget_tokens</c> is
+    /// rejected outright by them — they reason adaptively and are steered by effort —
     /// so there is deliberately no token-budget knob here.
     /// </para>
     /// </remarks>
@@ -148,33 +138,40 @@ public sealed class AnthropicClient : IAnthropicClient
             "Anthropic {Operation} completed in {Elapsed}ms", request.Operation,
             callWatch.ElapsedMilliseconds);
         LogCacheUsage(request.Operation, body);
-        WarnIfTruncated(request, body);
+        WarnIfIncomplete(request, body);
         return body;
     }
 
     /// <summary>
-    /// Logs a warning when the model ran out of budget before finishing its answer.
+    /// Logs a warning when the model stopped before giving a usable answer: it ran out of
+    /// budget, or it refused.
     /// </summary>
     /// <remarks>
-    /// A truncated answer is a 200 with a body that happens to be unfinished, so it reaches
-    /// the caller looking like a valid — but empty or short — result. Every caller here asks
-    /// for JSON, and half an object deserialises to nothing, which is then reported as the
-    /// model having found nothing. Naming it at the point it happens keeps the diagnosis
-    /// from having to start three layers away.
+    /// Both are a 200 with a body that happens to be unfinished or empty, so they reach the
+    /// caller looking like a valid — but empty or short — result. Every caller here asks
+    /// for JSON, and half an object or none deserialises to nothing, which is then reported
+    /// as the model having found nothing. Naming it at the point it happens keeps the
+    /// diagnosis from having to start three layers away.
     /// </remarks>
-    private void WarnIfTruncated(AnthropicRequest request, string body)
+    private void WarnIfIncomplete(AnthropicRequest request, string body)
     {
         try
         {
             using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.TryGetProperty("stop_reason", out var sr)
-                && sr.ValueKind == JsonValueKind.String
-                && sr.ValueEquals("max_tokens"))
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("stop_reason", out var sr) || sr.ValueKind != JsonValueKind.String)
+                return;
+
+            if (sr.ValueEquals("max_tokens"))
             {
                 _logger.LogWarning(
                     "Anthropic {Operation} truncated at max_tokens (budget {Budget}, "
                     + "effort {Effort}). The answer is incomplete.",
                     request.Operation, request.MaxTokens, request.Effort);
+            }
+            else if (sr.ValueEquals("refusal"))
+            {
+                WarnRefused(request, RefusalCategory(root));
             }
         }
         catch (JsonException)
@@ -182,6 +179,22 @@ public sealed class AnthropicClient : IAnthropicClient
             // Not our concern here; the caller's own parse reports an unusable body.
         }
     }
+
+    /// <summary>The <c>stop_details.category</c> a refusal carries, if any.</summary>
+    /// <param name="holder">The element holding <c>stop_details</c>: the response, or a stream delta.</param>
+    private static string? RefusalCategory(JsonElement holder) =>
+        holder.TryGetProperty("stop_details", out var details)
+        && details.ValueKind == JsonValueKind.Object
+        && details.TryGetProperty("category", out var category)
+        && category.ValueKind == JsonValueKind.String
+            ? category.GetString()
+            : null;
+
+    /// <summary>One warning for a refusal, the same from the buffered and streaming paths.</summary>
+    private void WarnRefused(AnthropicRequest request, string? category) =>
+        _logger.LogWarning(
+            "Anthropic {Operation} was refused (category {Category}). There is no answer to use.",
+            request.Operation, category ?? "(none)");
 
     public async Task<string> StreamTextAsync(
         AnthropicRequest request,
@@ -222,6 +235,7 @@ public sealed class AnthropicClient : IAnthropicClient
         // caller's deserialiser returns default, and the build reports "0 candidates" with
         // nothing anywhere saying why.
         string stopReason = "(none)";
+        string? refusalCategory = null;
         int outputTokens = 0;
         using var stream = await resp.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -252,6 +266,8 @@ public sealed class AnthropicClient : IAnthropicClient
                         && sr.ValueKind == JsonValueKind.String)
                     {
                         stopReason = sr.GetString() ?? stopReason;
+                        // Read from the delta, and from the frame itself in case it rides there.
+                        refusalCategory = RefusalCategory(md) ?? RefusalCategory(root);
                     }
                     if (root.TryGetProperty("usage", out var us)
                         && us.TryGetProperty("output_tokens", out var ot)
@@ -319,6 +335,10 @@ public sealed class AnthropicClient : IAnthropicClient
                 + "(budget {Budget}), {Chars} chars of text, {Thinking} chars of thinking",
                 request.Operation, outputTokens, request.MaxTokens, full.Length, thinkingChars);
         }
+        else if (stopReason == "refusal")
+        {
+            WarnRefused(request, refusalCategory);
+        }
         else
         {
             _logger.LogInformation(
@@ -348,11 +368,6 @@ public sealed class AnthropicClient : IAnthropicClient
             ["max_tokens"] = request.MaxTokens,
             ["messages"] = request.Messages,
         };
-
-        // Omitted rather than sent as null: the thinking models reject the key's presence,
-        // not just a non-default value.
-        if (request.Temperature is { } temperature)
-            payload["temperature"] = temperature;
 
         if (request.Effort is { } effort)
             payload["output_config"] = new Dictionary<string, object> { ["effort"] = effort };
