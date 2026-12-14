@@ -162,3 +162,31 @@ namespace MtgEngine.Api.Tests.ArchitectureFixtures.Tokens.Nested
         Task LoadAsync();
     }
 }
+
+// Internal, so MVC never discovers these as real endpoints.
+namespace MtgEngine.Api.Tests.ArchitectureFixtures.Actions
+{
+    using Microsoft.AspNetCore.Mvc;
+
+    internal abstract class BaseActions : ControllerBase
+    {
+        public Task<IActionResult> InheritedAsync() => Task.FromResult<IActionResult>(Ok());
+    }
+
+    internal sealed class MixedActions : BaseActions
+    {
+        public async Task<IActionResult> Drops(int id) { await Task.Yield(); return Ok(id); }
+        public ValueTask<int> DropsValue() => ValueTask.FromResult(0);
+        public Task<IActionResult> Takes(int id, CancellationToken ct) => Task.FromResult<IActionResult>(Ok(id));
+        public IActionResult Sync() => Ok();
+        [NonAction]
+        public Task NotAnAction() => Task.CompletedTask;
+        public static Task StaticHelper() => Task.CompletedTask;
+    }
+
+    // Not a controller: the rule is about actions, not every class in the namespace.
+    internal sealed class Helper
+    {
+        public Task RunAsync() => Task.CompletedTask;
+    }
+}

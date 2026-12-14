@@ -155,48 +155,40 @@ public class ArchitectureTests
 
     // ---- Cancellation: a service that cannot take a token cannot forward one ----
 
-    // The service methods that predate the rule. Each is a request the caller cannot cancel
-    // past this point: thread a token through and delete its line. A new method may not join.
-    private static readonly string[] TokenlessServiceMethods =
-    [
-        "ICollectionReader.GetCollectionAsync",
-        "ICollectionService.AddCardToCollectionAsync",
-        "ICollectionService.CreateCollectionAsync",
-        "ICollectionService.CreateDeckAsync",
-        "ICollectionService.DeleteCollectionAsync",
-        "ICollectionService.DeleteDeckAsync",
-        "ICollectionService.GetDeckAsync",
-        "ICollectionService.GetUserCollectionsAsync",
-        "ICollectionService.GetUserDecksAsync",
-        "ICollectionService.RemoveCardByOracleAsync",
-        "ICollectionService.RemoveCardFromCollectionAsync",
-        "ICollectionService.UpdateCollectionAsync",
-        "ICollectionService.UpdateCollectionCardAsync",
-        "ICollectionService.UpdateDeckAsync",
-        "ICommanderStatsService.GetCommanderCardsAsync",
-        "ICommanderStatsService.GetCommanderDecksAsync",
-        "ICommanderStatsService.GetCommanderHistoryAsync",
-        "ICommanderStatsService.GetCommanderProfileAsync",
-        "ICommanderStatsService.GetSimilarCommandersAsync",
-        "ICommanderStatsService.GetTopCommandersAsync",
-        "IForumService.AddCommentAsync",
-        "IForumService.DeleteCommentAsync",
-        "IForumService.DeletePostAsync",
-        "IForumService.PublishDeckAsync",
-        "IForumService.UpdateCommentAsync",
-    ];
+    // A method without a token is a request the caller cannot cancel past that point.
+    [Fact]
+    public void Async_service_methods_take_a_CancellationToken() =>
+        Assert.Empty(MissingCancellationToken(Api, "MtgEngine.Api.Services"));
+
+    // An action without a token cannot pass the client's disconnect on to the service.
+    [Fact]
+    public void Async_controller_actions_take_a_CancellationToken() =>
+        Assert.Empty(ActionsWithoutToken(Api, "MtgEngine.Api.Controllers"));
 
     [Fact]
-    public void Async_service_methods_take_a_CancellationToken()
+    public void The_action_rule_names_each_async_action_without_a_token()
     {
-        var missing = MissingCancellationToken(Api, "MtgEngine.Api.Services");
-
-        var added = missing.Except(TokenlessServiceMethods).ToArray();
-        var fixedSince = TokenlessServiceMethods.Except(missing).ToArray();
-        Assert.True(added.Length == 0 && fixedSince.Length == 0,
-            "Async service methods without a CancellationToken; add one:\n  " + string.Join("\n  ", added)
-            + "\nNow take a token; delete them from TokenlessServiceMethods:\n  " + string.Join("\n  ", fixedSince));
+        Assert.Equal(
+            ["MixedActions.Drops", "MixedActions.DropsValue", "MixedActions.InheritedAsync"],
+            ActionsWithoutToken(typeof(ArchitectureTests).Assembly, "MtgEngine.Api.Tests.ArchitectureFixtures.Actions"));
     }
+
+    /// <summary>
+    /// The async actions of the concrete controllers in <paramref name="ns"/> that take no
+    /// <see cref="CancellationToken"/>, as <c>Controller.Action</c>, sorted. Inherited actions
+    /// count against the controller that serves them; <c>[NonAction]</c> and static methods are not actions.
+    /// </summary>
+    private static string[] ActionsWithoutToken(Assembly assembly, string ns) =>
+        [.. assembly.GetTypes()
+            .Where(t => t.Namespace == ns && !t.IsAbstract && t.IsSubclassOf(typeof(Microsoft.AspNetCore.Mvc.ControllerBase)))
+            .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                .Where(m => m.DeclaringType!.IsSubclassOf(typeof(Microsoft.AspNetCore.Mvc.ControllerBase))
+                    && !m.IsDefined(typeof(Microsoft.AspNetCore.Mvc.NonActionAttribute))
+                    && IsAsync(m.ReturnType)
+                    && !m.GetParameters().Any(p => p.ParameterType == typeof(CancellationToken)))
+                .Select(m => $"{t.Name}.{m.Name}"))
+            .Distinct()
+            .Order(StringComparer.Ordinal)];
 
     [Fact]
     public void The_token_rule_names_each_async_method_without_a_token()

@@ -9,12 +9,12 @@ namespace MtgEngine.Api.Services;
 
 public interface ICommanderStatsService
 {
-    Task<CommanderSummaryDto[]> GetTopCommandersAsync(int limit = 50, int sinceMonths = 0);
-    Task<CommanderProfileDto?> GetCommanderProfileAsync(string oracleId);
-    Task<CommanderCardsDto> GetCommanderCardsAsync(string oracleId, int limit = 100);
-    Task<CommanderHistoryPointDto[]> GetCommanderHistoryAsync(string oracleId, int months = 12);
-    Task<SimilarCommanderDto[]> GetSimilarCommandersAsync(string oracleId, int limit = 6);
-    Task<CommanderDeckDto[]> GetCommanderDecksAsync(string oracleId, int limit = 50);
+    Task<CommanderSummaryDto[]> GetTopCommandersAsync(int limit = 50, int sinceMonths = 0, CancellationToken ct = default);
+    Task<CommanderProfileDto?> GetCommanderProfileAsync(string oracleId, CancellationToken ct = default);
+    Task<CommanderCardsDto> GetCommanderCardsAsync(string oracleId, int limit = 100, CancellationToken ct = default);
+    Task<CommanderHistoryPointDto[]> GetCommanderHistoryAsync(string oracleId, int months = 12, CancellationToken ct = default);
+    Task<SimilarCommanderDto[]> GetSimilarCommandersAsync(string oracleId, int limit = 6, CancellationToken ct = default);
+    Task<CommanderDeckDto[]> GetCommanderDecksAsync(string oracleId, int limit = 50, CancellationToken ct = default);
 }
 
 public sealed class CommanderStatsService : ICommanderStatsService
@@ -30,7 +30,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
         _scryfall = scryfall;
     }
 
-    public async Task<CommanderSummaryDto[]> GetTopCommandersAsync(int limit = 50, int sinceMonths = 0)
+    public async Task<CommanderSummaryDto[]> GetTopCommandersAsync(int limit = 50, int sinceMonths = 0, CancellationToken ct = default)
     {
         // Join ForumPosts → Collections to get (commanderOracleId, deckCount)
         var posts = _context.ForumPosts.AsQueryable();
@@ -50,13 +50,13 @@ public sealed class CommanderStatsService : ICommanderStatsService
             .Select(g => new { OracleId = g.Key, DeckCount = g.Count() })
             .OrderByDescending(x => x.DeckCount)
             .Take(limit)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var results = new List<CommanderSummaryDto>(grouped.Count);
         for (int i = 0; i < grouped.Count; i++)
         {
             var item = grouped[i];
-            var card = await _scryfall.GetByOracleIdAsync(item.OracleId);
+            var card = await _scryfall.GetByOracleIdAsync(item.OracleId, ct);
             if (card == null)
                 continue;
 
@@ -76,9 +76,9 @@ public sealed class CommanderStatsService : ICommanderStatsService
         return [.. results];
     }
 
-    public async Task<CommanderProfileDto?> GetCommanderProfileAsync(string oracleId)
+    public async Task<CommanderProfileDto?> GetCommanderProfileAsync(string oracleId, CancellationToken ct = default)
     {
-        var card = await _scryfall.GetByOracleIdAsync(oracleId);
+        var card = await _scryfall.GetByOracleIdAsync(oracleId, ct);
         if (card == null)
             return null;
 
@@ -89,7 +89,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
                 fp => fp.DeckId,
                 c => c.Id,
                 (fp, c) => fp.Id)
-            .CountAsync();
+            .CountAsync(ct);
 
         // Rank: how many commanders have more decks
         var rank = await _context.ForumPosts
@@ -101,7 +101,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
             .GroupBy(x => x.CommanderOracleId!)
             .Select(g => new { OracleId = g.Key, Count = g.Count() })
             .Where(x => x.Count > deckCount)
-            .CountAsync() + 1;
+            .CountAsync(ct) + 1;
 
         // Top tags from decks published with this commander
         var deckIds = await _context.ForumPosts
@@ -109,12 +109,12 @@ public sealed class CommanderStatsService : ICommanderStatsService
                 _context.Collections.Where(c => c.IsDeck && c.CommanderOracleId == oracleId),
                 fp => fp.DeckId, c => c.Id,
                 (fp, c) => c.Id)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var tagGroups = await _context.Collections
             .Where(c => deckIds.Contains(c.Id))
             .Select(c => c.Tags)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var tagCounts = tagGroups
             .SelectMany(tags => tags)
@@ -140,7 +140,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
         };
     }
 
-    public async Task<CommanderCardsDto> GetCommanderCardsAsync(string oracleId, int limit = 100)
+    public async Task<CommanderCardsDto> GetCommanderCardsAsync(string oracleId, int limit = 100, CancellationToken ct = default)
     {
         // All published-deck IDs for this commander
         var deckIds = await _context.ForumPosts
@@ -149,7 +149,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
                 fp => fp.DeckId, c => c.Id,
                 (fp, c) => c.Id)
             .Distinct()
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var totalDecks = deckIds.Count;
         if (totalDecks == 0)
@@ -168,12 +168,12 @@ public sealed class CommanderStatsService : ICommanderStatsService
             })
             .OrderByDescending(x => x.DeckCount)
             .Take(limit)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var entries = new List<CommanderCardEntryDto>(cardCounts.Count);
         foreach (var item in cardCounts)
         {
-            var cardDef = await _scryfall.GetByOracleIdAsync(item.OracleId);
+            var cardDef = await _scryfall.GetByOracleIdAsync(item.OracleId, ct);
             if (cardDef == null)
                 continue;
             if (cardDef.CardTypes.HasFlag(MtgEngine.Domain.Enums.CardType.Land))
@@ -196,7 +196,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
         };
     }
 
-    public async Task<CommanderHistoryPointDto[]> GetCommanderHistoryAsync(string oracleId, int months = 12)
+    public async Task<CommanderHistoryPointDto[]> GetCommanderHistoryAsync(string oracleId, int months = 12, CancellationToken ct = default)
     {
         var cutoff = DateTime.UtcNow.AddMonths(-months);
 
@@ -206,7 +206,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
                 fp => fp.DeckId, c => c.Id,
                 (fp, c) => fp.PublishedAt)
             .Where(d => d >= cutoff)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         // Group by year-month and compute cumulative total
         var byMonth = dates
@@ -228,7 +228,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
         return [.. result];
     }
 
-    public async Task<SimilarCommanderDto[]> GetSimilarCommandersAsync(string oracleId, int limit = 6)
+    public async Task<SimilarCommanderDto[]> GetSimilarCommandersAsync(string oracleId, int limit = 6, CancellationToken ct = default)
     {
         // Get the oracle IDs of cards used in this commander's decks
         var deckIds = await _context.ForumPosts
@@ -237,7 +237,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
                 fp => fp.DeckId, c => c.Id,
                 (fp, c) => c.Id)
             .Distinct()
-            .ToListAsync();
+            .ToListAsync(ct);
 
         if (deckIds.Count == 0)
             return [];
@@ -246,7 +246,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
             .Where(cc => deckIds.Contains(cc.CollectionId) && cc.Board == "main" && cc.OracleId != oracleId)
             .Select(cc => cc.OracleId)
             .Distinct()
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var ourSet = ourCards.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -258,7 +258,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
                 (fp, c) => new { c.CommanderOracleId, c.Id })
             .GroupBy(x => x.CommanderOracleId!)
             .Select(g => new { OracleId = g.Key, DeckIds = g.Select(x => x.Id).ToList() })
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var scored = new List<(string OracleId, int SharedCards, int DeckCount)>();
         foreach (var cmd in otherCommanders)
@@ -267,7 +267,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
                 .Where(cc => cmd.DeckIds.Contains(cc.CollectionId) && cc.Board == "main")
                 .Select(cc => cc.OracleId)
                 .Distinct()
-                .ToListAsync();
+                .ToListAsync(ct);
 
             var shared = theirCards.Count(c => ourSet.Contains(c));
             if (shared > 0)
@@ -280,7 +280,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
         int rank = 1;
         foreach (var item in top)
         {
-            var card = await _scryfall.GetByOracleIdAsync(item.OracleId);
+            var card = await _scryfall.GetByOracleIdAsync(item.OracleId, ct);
             if (card == null)
                 continue;
             results.Add(new SimilarCommanderDto
@@ -299,7 +299,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
         return [.. results];
     }
 
-    public async Task<CommanderDeckDto[]> GetCommanderDecksAsync(string oracleId, int limit = 50)
+    public async Task<CommanderDeckDto[]> GetCommanderDecksAsync(string oracleId, int limit = 50, CancellationToken ct = default)
     {
         var rows = await _context.ForumPosts
             .Join(
@@ -319,7 +319,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
                 })
             .OrderByDescending(x => x.PublishedAt)
             .Take(limit)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var deckIds = rows.Select(r => r.DeckId).ToList();
         // Count copies across all boards, matching the app-wide definition used by the deck
@@ -329,7 +329,7 @@ public sealed class CommanderStatsService : ICommanderStatsService
             .Where(cc => deckIds.Contains(cc.CollectionId))
             .GroupBy(cc => cc.CollectionId)
             .Select(g => new { DeckId = g.Key, Count = g.Sum(cc => cc.Quantity + cc.QuantityFoil + cc.QuantityEtched) })
-            .ToListAsync();
+            .ToListAsync(ct);
         var countMap = cardCounts.ToDictionary(x => x.DeckId, x => x.Count);
 
         return [.. rows.Select(r =>

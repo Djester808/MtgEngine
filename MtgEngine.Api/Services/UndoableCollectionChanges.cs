@@ -27,7 +27,7 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
     public async Task<UndoOffer<bool>> DeleteCollectionAsync(Guid collectionId, string owner, CancellationToken ct)
     {
         var change = await undo.RunWholeCollectionAsync(owner, collectionId, null,
-            async () => await collections.DeleteCollectionAsync(collectionId, owner) ? true : throw new ResourceNotFoundException("Collection not found."), ct);
+            async () => await collections.DeleteCollectionAsync(collectionId, owner, ct) ? true : throw new ResourceNotFoundException("Collection not found."), ct);
         return new(change, [collectionId], "delete");
     }
 
@@ -35,7 +35,7 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
     public async Task<UndoOffer<bool>> DeleteDeckAsync(Guid deckId, string owner, CancellationToken ct)
     {
         var change = await undo.RunWholeCollectionAsync(owner, deckId, null,
-            async () => await collections.DeleteDeckAsync(deckId, owner) ? true : throw new ResourceNotFoundException("Deck not found."), ct);
+            async () => await collections.DeleteDeckAsync(deckId, owner, ct) ? true : throw new ResourceNotFoundException("Deck not found."), ct);
         return new(change, [deckId], "delete");
     }
 
@@ -63,7 +63,7 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
         Guid[] ids = [collectionId];
         var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct);
         var change = await undo.RunAsync(owner, ids, oracles,
-            () => collections.UpdateCollectionCardAsync(collectionId, cardId, owner, request), addition: false, ct);
+            () => collections.UpdateCollectionCardAsync(collectionId, cardId, owner, request, ct), addition: false, ct);
         return new(change, ids, "edit");
     }
 
@@ -72,7 +72,7 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
         Guid[] ids = [collectionId];
         var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct);
         var change = await undo.RunAsync(owner, ids, oracles,
-            () => collections.RemoveCardFromCollectionAsync(collectionId, cardId, owner), addition: false, ct);
+            () => collections.RemoveCardFromCollectionAsync(collectionId, cardId, owner, ct), addition: false, ct);
         return new(change, ids, "remove");
     }
 

@@ -88,7 +88,7 @@ public sealed class RefineProfileTests
     /// <summary>A deck of two lands and one creature, one of the lands held four deep.</summary>
     private sealed class SavedDeck : StubCollectionService
     {
-        public override Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId) =>
+        public override Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
             Task.FromResult<DeckDetailDto?>(new DeckDetailDto
             {
                 Id = deckId,
