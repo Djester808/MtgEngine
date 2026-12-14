@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Text.Json;
 
@@ -124,13 +125,12 @@ public sealed class AnthropicClient : IAnthropicClient
         httpReq.Headers.Add("x-api-key", _apiKey);
         httpReq.Headers.Add("anthropic-version", ApiVersion);
 
-        var resp = await http.SendAsync(httpReq, ct);
+        using var resp = await http.SendAsync(httpReq, ct);
         var body = await resp.Content.ReadAsStringAsync(ct);
 
         if (!resp.IsSuccessStatusCode)
         {
-            _logger.LogError(
-                "Anthropic {Operation} {Status}: {Body}", request.Operation, resp.StatusCode, body);
+            LogFailedStatus(request, resp.StatusCode, body);
             throw new AiUpstreamException("Anthropic", resp.StatusCode, body);
         }
 
@@ -190,6 +190,15 @@ public sealed class AnthropicClient : IAnthropicClient
             ? category.GetString()
             : null;
 
+    /// <summary>A non-success status, logged the same from the buffered and streaming paths.</summary>
+    /// <remarks>
+    /// A 429 is the provider asking for less traffic, not a fault here, so it is a warning.
+    /// </remarks>
+    private void LogFailedStatus(AnthropicRequest request, HttpStatusCode status, string body) =>
+        _logger.Log(
+            status == HttpStatusCode.TooManyRequests ? LogLevel.Warning : LogLevel.Error,
+            "Anthropic {Operation} {Status}: {Body}", request.Operation, status, body);
+
     /// <summary>One warning for a refusal, the same from the buffered and streaming paths.</summary>
     private void WarnRefused(AnthropicRequest request, string? category) =>
         _logger.LogWarning(
@@ -222,8 +231,7 @@ public sealed class AnthropicClient : IAnthropicClient
         if (!resp.IsSuccessStatusCode)
         {
             var error = await resp.Content.ReadAsStringAsync(ct);
-            _logger.LogError(
-                "Anthropic {Operation} {Status}: {Body}", request.Operation, resp.StatusCode, error);
+            LogFailedStatus(request, resp.StatusCode, error);
             throw new AiUpstreamException("Anthropic", resp.StatusCode, error);
         }
 
@@ -257,6 +265,12 @@ public sealed class AnthropicClient : IAnthropicClient
             {
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
+
+                // The provider failed after the 200 (overloaded, an internal error). What was
+                // assembled so far is not an answer: returning it would hand the caller half a
+                // deck as if the model had finished.
+                if (root.TryGetProperty("type", out var ft) && ft.GetString() == "error")
+                    throw new AiUpstreamException("Anthropic", resp.StatusCode, json);
 
                 if (root.TryGetProperty("type", out var mt)
                     && mt.GetString() == "message_delta")

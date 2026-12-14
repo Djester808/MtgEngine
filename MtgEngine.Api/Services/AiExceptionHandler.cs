@@ -24,7 +24,40 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
     public async ValueTask<bool> TryHandleAsync(
         HttpContext http, Exception exception, CancellationToken ct)
     {
-        var (status, title, detail) = exception switch
+        var (status, title, detail) = Describe(exception);
+        if (status == 0)
+            return false; // not ours; let the default handler produce a 500
+
+        LogFailure(logger, http.Request.Path, exception, status);
+
+        http.Response.StatusCode = status;
+        var problem = new ProblemDetails
+        {
+            Status = status,
+            Title = title,
+            Detail = detail,
+            Instance = http.Request.Path,
+        };
+        // Which seat to send back through the sign-in; the client reads it, not the wording.
+        if (exception is SeatSignInException seat)
+            problem.Extensions["seat"] = seat.Seat;
+        // The exception is deliberately not passed on: a writer that renders it would put
+        // the message this handler exists to keep back into the response.
+        return await problems.TryWriteAsync(new ProblemDetailsContext { HttpContext = http, ProblemDetails = problem });
+    }
+
+    /// <summary>
+    /// The status, title and caller-safe detail for an exception this API maps; status 0 for
+    /// anything else.
+    /// </summary>
+    /// <remarks>
+    /// Shared with <see cref="SseStream"/>, whose failures arrive after the response has
+    /// started and so cannot become an HTTP status: they go out as an <c>error</c> event
+    /// carrying the same three fields, so a stream and an ordinary call describe one failure
+    /// the same way.
+    /// </remarks>
+    internal static (int Status, string Title, string Detail) Describe(Exception exception) =>
+        exception switch
         {
             Community.CommunityDataException =>
                 (StatusCodes.Status502BadGateway, "Community data unavailable", "EDHREC could not be read. Please retry."),
@@ -85,38 +118,26 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
             _ => (0, string.Empty, string.Empty),
         };
 
-        if (status == 0)
-            return false; // not ours; let the default handler produce a 500
-
+    /// <summary>
+    /// One log line for a mapped failure: the upstream body for an AI failure, the exception
+    /// for anything else at 500 and above, and a short line for a caller's own mistake.
+    /// </summary>
+    internal static void LogFailure(ILogger logger, PathString path, Exception exception, int status)
+    {
         if (exception is AiUpstreamException up)
         {
             logger.LogError(exception,
                 "AI upstream failure on {Path}: {Status} {Body}",
-                http.Request.Path, (int)up.UpstreamStatus, Truncate(up.UpstreamBody, 2000));
+                path, (int)up.UpstreamStatus, Truncate(up.UpstreamBody, 2000));
         }
         else if (status >= 500)
         {
-            logger.LogError(exception, "Request failed on {Path}", http.Request.Path);
+            logger.LogError(exception, "Request failed on {Path}", path);
         }
         else
         {
-            logger.LogInformation("{Status} on {Path}: {Message}", status, http.Request.Path, exception.Message);
+            logger.LogInformation("{Status} on {Path}: {Message}", status, path, exception.Message);
         }
-
-        http.Response.StatusCode = status;
-        var problem = new ProblemDetails
-        {
-            Status = status,
-            Title = title,
-            Detail = detail,
-            Instance = http.Request.Path,
-        };
-        // Which seat to send back through the sign-in; the client reads it, not the wording.
-        if (exception is SeatSignInException seat)
-            problem.Extensions["seat"] = seat.Seat;
-        // The exception is deliberately not passed on: a writer that renders it would put
-        // the message this handler exists to keep back into the response.
-        return await problems.TryWriteAsync(new ProblemDetailsContext { HttpContext = http, ProblemDetails = problem });
     }
 
     private static string Truncate(string s, int max) =>

@@ -97,7 +97,9 @@ SecretConfig.AnthropicApiKey(builder.Configuration);
 
 builder.Services.AddHttpClient("AnthropicApi", client =>
 {
-    client.BaseAddress = new Uri("https://api.anthropic.com/");
+    // Anthropic:BaseUrl (env Anthropic__BaseUrl) points a run at a local stand-in instead
+    // of the paid service. The API key is sent to whatever it names.
+    client.BaseAddress = new Uri(builder.Configuration["Anthropic:BaseUrl"] ?? "https://api.anthropic.com/");
     // The resilience pipeline owns all timeouts (per-attempt and total). A finite
     // HttpClient.Timeout here would cancel the whole pipeline mid-retry.
     client.Timeout = Timeout.InfiniteTimeSpan;
@@ -107,6 +109,8 @@ builder.Services.AddHttpClient("AnthropicApi", client =>
 // reports failure identically instead of each action repeating its own try/catch.
 builder.Services.AddExceptionHandler<AiExceptionHandler>();
 builder.Services.AddProblemDetails();
+// The streamed AI endpoints: their keep-alive and their typed error event.
+builder.Services.AddSingleton<SseStream>();
 
 // Singleton: the doctrine is read from disk once and is immutable thereafter. Every AI
 // pass reasons from this one copy, which is the whole point -- when the passes each held

@@ -152,6 +152,7 @@ public sealed class DecksController : ControllerBase
     public async Task GetSuggestionsStream(
         [FromBody] DeckSuggestionsRequest request,
         [FromServices] IDeckSuggestionsService suggestionsService,
+        [FromServices] SseStream sse,
         CancellationToken ct)
     {
         // Validation failures are ordinary HTTP errors — only a valid request becomes
@@ -170,7 +171,7 @@ public sealed class DecksController : ControllerBase
             return;
         }
 
-        await SseResponse.RunAsync(Response,
+        await sse.RunAsync(Response,
             emit => suggestionsService.GetSuggestionsStreamAsync(request, emit, ct),
             "Failed to generate suggestions.", ct);
     }
@@ -231,7 +232,8 @@ public sealed class DecksController : ControllerBase
     /// <remarks>
     /// Mirrors <c>suggestions/stream</c>: validation failures are ordinary HTTP errors, and
     /// only a valid request becomes an event stream. Events are <c>stage</c>, then
-    /// <c>plan</c> (the deck, before it has been judged), then <c>final</c>.
+    /// <c>plan</c> (the deck, before it has been judged), then <c>final</c>. A failure after
+    /// that point is an <c>error</c> event carrying <c>status</c>, <c>title</c> and <c>detail</c>.
     /// </remarks>
     [EnableRateLimiting(RateLimitPolicies.Ai)]
     [HttpPost("{deckId:guid}/ai-build/plan/stream")]
@@ -239,6 +241,7 @@ public sealed class DecksController : ControllerBase
         Guid deckId,
         [FromBody] AiBuildRequest request,
         [FromServices] IAiBuildService aiBuildService,
+        [FromServices] SseStream sse,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.CommanderOracleId))
@@ -254,7 +257,7 @@ public sealed class DecksController : ControllerBase
             return;
         }
 
-        await SseResponse.RunAsync(Response,
+        await sse.RunAsync(Response,
             emit => aiBuildService.PlanDeckStreamAsync(deckId, UserId, request, (name, value) => emit(name, value), ct),
             "Failed to build the deck.", ct);
     }
