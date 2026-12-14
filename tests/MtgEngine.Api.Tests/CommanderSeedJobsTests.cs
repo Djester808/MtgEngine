@@ -1,5 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Tests;
@@ -9,7 +9,7 @@ namespace MtgEngine.Api.Tests;
 /// counts clamped, the next job allowed after a seed that failed, and the queue drained by the
 /// hosted worker rather than a fire-and-forget task. EDHREC is the boundary faked.
 /// </summary>
-public sealed class CommanderSeedJobsTests
+public sealed class CommanderSeedJobsTests : IDisposable
 {
     private sealed class FakeSeeder : ICommanderSeeder
     {
@@ -33,13 +33,16 @@ public sealed class CommanderSeedJobsTests
     }
 
     private readonly FakeSeeder _seeder = new();
+    private readonly LogCapture _logs = new();
     private readonly CommanderSeedJobs _jobs;
 
     public CommanderSeedJobsTests()
     {
         var services = new ServiceCollection().AddScoped<ICommanderSeeder>(_ => _seeder).BuildServiceProvider();
-        _jobs = new CommanderSeedJobs(services.GetRequiredService<IServiceScopeFactory>(), NullLogger<CommanderSeedJobs>.Instance);
+        _jobs = new CommanderSeedJobs(services.GetRequiredService<IServiceScopeFactory>(), _logs.For<CommanderSeedJobs>());
     }
+
+    public void Dispose() => _logs.Dispose();
 
     private async Task RunQueuedAsync()
     {
@@ -60,6 +63,7 @@ public sealed class CommanderSeedJobsTests
         Assert.Equal(new CommanderSeedRequest(expectedCommanders, expectedDecks), queued);
         await RunQueuedAsync();
         Assert.Equal([(expectedCommanders, expectedDecks)], _seeder.Seeds);
+        Assert.Contains(_logs.Entries, e => e.Level == LogLevel.Information && e.Message == "Seed complete: seeded");
     }
 
     [Fact]
@@ -83,6 +87,7 @@ public sealed class CommanderSeedJobsTests
 
         await RunQueuedAsync();
 
+        Assert.Contains(_logs.Entries, e => e.Level == LogLevel.Error && e.Message == "Seed task failed" && e.Exception is HttpRequestException);
         _seeder.Fail = null;
         Assert.Equal("cleared 1", await _jobs.TryClearAsync(default));
     }

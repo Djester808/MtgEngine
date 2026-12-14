@@ -26,7 +26,7 @@ public sealed class UndoableCardChanges(ICollectionService collections, Collecti
     {
         Guid[] ids = [collectionId];
         var change = await undo.RunAsync(owner, ids, [request.OracleId],
-            () => collections.AddCardToCollectionAsync(collectionId, owner, request, ct), addition: true, ct).ConfigureAwait(false);
+            () => collections.AddCardToCollectionAsync(collectionId, owner, request, ct), addition: true, ct);
         return new(change, ids, "add");
     }
 
@@ -34,18 +34,18 @@ public sealed class UndoableCardChanges(ICollectionService collections, Collecti
         Guid collectionId, Guid cardId, string owner, UpdateCollectionCardRequest request, CancellationToken ct)
     {
         Guid[] ids = [collectionId];
-        var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct).ConfigureAwait(false);
+        var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct);
         var change = await undo.RunAsync(owner, ids, oracles,
-            () => collections.UpdateCollectionCardAsync(collectionId, cardId, owner, request), addition: false, ct).ConfigureAwait(false);
+            () => collections.UpdateCollectionCardAsync(collectionId, cardId, owner, request), addition: false, ct);
         return new(change, ids, "edit");
     }
 
     public async Task<UndoOffer<bool>> RemoveAsync(Guid collectionId, Guid cardId, string owner, CancellationToken ct)
     {
         Guid[] ids = [collectionId];
-        var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct).ConfigureAwait(false);
+        var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct);
         var change = await undo.RunAsync(owner, ids, oracles,
-            () => collections.RemoveCardFromCollectionAsync(collectionId, cardId, owner), addition: false, ct).ConfigureAwait(false);
+            () => collections.RemoveCardFromCollectionAsync(collectionId, cardId, owner), addition: false, ct);
         return new(change, ids, "remove");
     }
 
@@ -53,9 +53,9 @@ public sealed class UndoableCardChanges(ICollectionService collections, Collecti
         Guid collectionId, Guid cardId, string owner, MoveCardRequest request, CancellationToken ct)
     {
         Guid[] ids = [collectionId, request.TargetCollectionId];
-        var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct).ConfigureAwait(false);
+        var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct);
         var change = await undo.RunAsync(owner, ids, oracles,
-            () => collections.MoveCardAsync(collectionId, cardId, owner, request, ct), addition: false, ct).ConfigureAwait(false);
+            () => collections.MoveCardAsync(collectionId, cardId, owner, request, ct), addition: false, ct);
         return new(change, ids, "move");
     }
 
@@ -63,9 +63,9 @@ public sealed class UndoableCardChanges(ICollectionService collections, Collecti
         Guid collectionId, string owner, MoveCardsRequest request, CancellationToken ct)
     {
         Guid[] ids = [collectionId, request.TargetCollectionId];
-        var oracles = await undo.OraclesAsync(collectionId, owner, request.CardIds, ct).ConfigureAwait(false);
+        var oracles = await undo.OraclesAsync(collectionId, owner, request.CardIds, ct);
         var change = await undo.RunAsync(owner, ids, oracles,
-            () => collections.MoveCardsAsync(collectionId, owner, request, ct), addition: false, ct).ConfigureAwait(false);
+            () => collections.MoveCardsAsync(collectionId, owner, request, ct), addition: false, ct);
         return new(change, ids, "move");
     }
 }

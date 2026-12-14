@@ -28,8 +28,7 @@ public sealed class CommanderSeedJobs(IServiceScopeFactory scopes, ILogger<Comma
     public const int MaxCommanders = 200;
     public const int MaxDecksEach = 20;
 
-    private readonly Channel<CommanderSeedRequest> _queue =
-        Channel.CreateUnbounded<CommanderSeedRequest>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Channel<CommanderSeedRequest> _queue = Channel.CreateUnbounded<CommanderSeedRequest>();
     private int _busy;
 
     internal ChannelReader<CommanderSeedRequest> Pending => _queue.Reader;
@@ -52,7 +51,7 @@ public sealed class CommanderSeedJobs(IServiceScopeFactory scopes, ILogger<Comma
         try
         {
             using var scope = scopes.CreateScope();
-            return await scope.ServiceProvider.GetRequiredService<ICommanderSeeder>().ClearSeedAsync(ct).ConfigureAwait(false);
+            return await scope.ServiceProvider.GetRequiredService<ICommanderSeeder>().ClearSeedAsync(ct);
         }
         finally
         {
@@ -67,7 +66,7 @@ public sealed class CommanderSeedJobs(IServiceScopeFactory scopes, ILogger<Comma
         {
             using var scope = scopes.CreateScope();
             var result = await scope.ServiceProvider.GetRequiredService<ICommanderSeeder>()
-                .SeedAsync(request.Commanders, request.DecksEach, ct).ConfigureAwait(false);
+                .SeedAsync(request.Commanders, request.DecksEach, ct);
             logger.LogInformation("Seed complete: {Result}", result);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -90,7 +89,7 @@ public sealed class CommanderSeedWorker(CommanderSeedJobs jobs) : BackgroundServ
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await foreach (var request in jobs.Pending.ReadAllAsync(stoppingToken).ConfigureAwait(false))
-            await jobs.RunAsync(request, stoppingToken).ConfigureAwait(false);
+        await foreach (var request in jobs.Pending.ReadAllAsync(stoppingToken))
+            await jobs.RunAsync(request, stoppingToken);
     }
 }

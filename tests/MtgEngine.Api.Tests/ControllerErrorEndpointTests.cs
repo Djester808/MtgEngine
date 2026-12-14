@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
@@ -34,6 +35,7 @@ public sealed class ControllerErrorEndpointTests : IDisposable
 
     private readonly ApiFactory _api = new();
     private readonly DeckSite _site = new();
+    private readonly LogCapture _logs = new();
     private WebApplicationFactory<Program> _host;
     private HttpClient _http;
     private string? _token;
@@ -50,6 +52,7 @@ public sealed class ControllerErrorEndpointTests : IDisposable
             services.RemoveAll<ICardLookup>();
             services.AddSingleton<ICardLookup, NoCards>();
             services.AddHttpClient("DeckImport").ConfigurePrimaryHttpMessageHandler(() => _site);
+            services.AddSingleton<ILoggerProvider>(_logs);
             extra(services);
         }));
         var http = host.CreateClient(new WebApplicationFactoryClientOptions
@@ -75,6 +78,7 @@ public sealed class ControllerErrorEndpointTests : IDisposable
         _host.Dispose();
         _api.Dispose();
         _site.Dispose();
+        _logs.Dispose();
     }
 
     private sealed record TokenBody(string Token);
@@ -184,7 +188,7 @@ public sealed class ControllerErrorEndpointTests : IDisposable
 
         var add = await SendAsync("POST", $"/api/collections/{collection}/cards", new { oracleId = Card, quantity = 1 });
         Assert.Equal(HttpStatusCode.Created, add.StatusCode);
-        AssertUndo(add, "add", collection);
+        AssertUndo(add, "add", OfferedForAnHour, collection);
         var row = (await add.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
 
         var again = await SendAsync("POST", $"/api/collections/{collection}/cards", new { oracleId = Card, quantity = 1 });
@@ -193,11 +197,11 @@ public sealed class ControllerErrorEndpointTests : IDisposable
 
         var edit = await SendAsync("PUT", $"/api/collections/{collection}/cards/{row}", new { quantity = 3 });
         Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
-        AssertUndo(edit, "edit", collection);
+        AssertUndo(edit, "edit", OfferedBriefly, collection);
 
         var remove = await SendAsync("DELETE", $"/api/collections/{collection}/cards/{row}");
         Assert.Equal(HttpStatusCode.NoContent, remove.StatusCode);
-        AssertUndo(remove, "remove", collection);
+        AssertUndo(remove, "remove", OfferedBriefly, collection);
     }
 
     [Fact]
@@ -208,7 +212,7 @@ public sealed class ControllerErrorEndpointTests : IDisposable
         var add = await SendAsync("POST", $"/api/decks/{deck}/cards", new { oracleId = Card, quantity = 1 });
 
         Assert.Equal(HttpStatusCode.Created, add.StatusCode);
-        AssertUndo(add, "add", deck);
+        AssertUndo(add, "add", OfferedForAnHour, deck);
     }
 
     [Fact]
@@ -221,17 +225,23 @@ public sealed class ControllerErrorEndpointTests : IDisposable
 
         var one = await SendAsync("POST", $"/api/collections/{from}/cards/{row}/move", new { targetCollectionId = to, quantity = 1 });
         Assert.Equal(HttpStatusCode.OK, one.StatusCode);
-        AssertUndo(one, "move", from, to);
+        AssertUndo(one, "move", OfferedBriefly, from, to);
 
         var many = await SendAsync("POST", $"/api/collections/{from}/cards/move", new { targetCollectionId = to, cardIds = new[] { row } });
         Assert.Equal(HttpStatusCode.OK, many.StatusCode);
-        AssertUndo(many, "move", from, to);
+        AssertUndo(many, "move", OfferedBriefly, from, to);
     }
 
-    private static void AssertUndo(HttpResponseMessage response, string kind, params Guid[] collections)
+    private static readonly TimeSpan OfferedForAnHour = TimeSpan.FromHours(1);
+    private static readonly TimeSpan OfferedBriefly = TimeSpan.FromSeconds(5);
+
+    private static void AssertUndo(HttpResponseMessage response, string kind, TimeSpan offeredFor, params Guid[] collections)
     {
         Assert.True(Guid.TryParse(response.Headers.GetValues("X-Compleat-Undo").Single(), out _));
-        Assert.True(DateTime.TryParse(response.Headers.GetValues("X-Compleat-Undo-Expires").Single(), out _));
+        // Round-trip format, and the window the kind is offered for: an add for an hour, the rest for seconds.
+        var expires = DateTime.ParseExact(response.Headers.GetValues("X-Compleat-Undo-Expires").Single(), "O",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.InRange(expires.ToUniversalTime() - DateTime.UtcNow, offeredFor - TimeSpan.FromMinutes(1), offeredFor);
         Assert.Equal(string.Join(",", collections), response.Headers.GetValues("X-Compleat-Undo-Collections").Single());
         Assert.Equal(kind, response.Headers.GetValues("X-Compleat-Undo-Kind").Single());
     }
@@ -254,21 +264,24 @@ public sealed class ControllerErrorEndpointTests : IDisposable
     [Fact]
     public async Task A_deck_the_site_does_not_have_is_a_400_without_the_sites_own_words()
     {
-        _site.Answer = () => new HttpResponseMessage(HttpStatusCode.NotFound) { ReasonPhrase = $"Missing on {Secret}", Content = new StringContent("{}") };
+        _site.Answer = () => new HttpResponseMessage(HttpStatusCode.NotFound) { ReasonPhrase = $"Missing on {Secret}", Content = new StringContent(new string('b', 2001)) };
 
         var problem = await ProblemAsync(await ImportAsync(url: "https://moxfield.com/decks/abc"), HttpStatusCode.BadRequest);
 
         Assert.Equal("Failed to fetch deck: Moxfield returned 404 for that deck URL.", Detail(problem));
+        // The site's words go to the log, its body cut at 2,000 characters.
+        Assert.Contains(Warnings(), m => m == $"Moxfield returned 404 Missing on {Secret} for deck abc: {new string('b', 2000)}...");
     }
 
     [Fact]
     public async Task An_archidekt_deck_the_site_does_not_have_is_a_400_in_the_same_words()
     {
-        _site.Answer = () => new HttpResponseMessage(HttpStatusCode.NotFound) { ReasonPhrase = $"Missing on {Secret}", Content = new StringContent("{}") };
+        _site.Answer = () => new HttpResponseMessage(HttpStatusCode.NotFound) { ReasonPhrase = $"Missing on {Secret}", Content = new StringContent(new string('b', 2000)) };
 
         var problem = await ProblemAsync(await ImportAsync(url: "https://archidekt.com/decks/123"), HttpStatusCode.BadRequest);
 
         Assert.Equal("Failed to fetch deck: Archidekt returned 404 for that deck URL.", Detail(problem));
+        Assert.Contains(Warnings(), m => m == $"Archidekt returned 404 Missing on {Secret} for deck 123: {new string('b', 2000)}");
     }
 
     [Theory]
@@ -284,6 +297,7 @@ public sealed class ControllerErrorEndpointTests : IDisposable
         Assert.Equal("The deck site could not be read. Please retry, or paste the list as text.", Detail(problem));
         Assert.DoesNotContain(Secret, problem.GetRawText());
         Assert.DoesNotContain("String", problem.GetRawText());
+        AssertSiteFailureLogged("Moxfield");
     }
 
     [Fact]
@@ -294,6 +308,7 @@ public sealed class ControllerErrorEndpointTests : IDisposable
         var problem = await ProblemAsync(await ImportAsync(url: "https://archidekt.com/decks/123"), HttpStatusCode.BadGateway);
 
         Assert.Equal("The deck site could not be read. Please retry, or paste the list as text.", Detail(problem));
+        AssertSiteFailureLogged("Archidekt");
     }
 
     [Fact]
@@ -305,6 +320,16 @@ public sealed class ControllerErrorEndpointTests : IDisposable
 
         Assert.Equal("The deck site could not be read. Please retry, or paste the list as text.", Detail(problem));
         Assert.DoesNotContain(Secret, problem.GetRawText());
+        Assert.Contains(_logs.Entries, e => e.Exception is HttpRequestException { Message: var m } && m.Contains(Secret));
+    }
+
+    private string[] Warnings() => [.. _logs.Entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Message)];
+
+    /// <summary>The cause logged by the importer, and the site named on the exception the handler logs.</summary>
+    private void AssertSiteFailureLogged(string site)
+    {
+        Assert.Contains(_logs.Entries, e => e.Level == LogLevel.Warning && e.Message == $"{site} could not be read for a deck import" && e.Exception is not null);
+        Assert.Contains(_logs.Entries, e => e.Level == LogLevel.Error && e.Exception is DeckSourceException { Message: var m } && m == $"{site} could not be read.");
     }
 
     [Fact]

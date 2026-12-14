@@ -18,7 +18,7 @@ public sealed class PreferencesService(MtgEngineDbContext db) : IPreferencesServ
 {
     public async Task<UserPreferencesDto?> GetAsync(Guid userId, CancellationToken ct)
     {
-        var user = await db.Users.FindAsync([userId], ct).ConfigureAwait(false);
+        var user = await db.Users.FindAsync([userId], ct);
         if (user is null)
             return null;
         if (string.IsNullOrEmpty(user.PreferencesJson))
@@ -36,11 +36,11 @@ public sealed class PreferencesService(MtgEngineDbContext db) : IPreferencesServ
 
     public async Task<UserPreferencesDto?> ReplaceAsync(Guid userId, UserPreferencesDto preferences, CancellationToken ct)
     {
-        var user = await db.Users.FindAsync([userId], ct).ConfigureAwait(false);
+        var user = await db.Users.FindAsync([userId], ct);
         if (user is null)
             return null;
         user.PreferencesJson = JsonSerializer.Serialize(preferences);
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await db.SaveChangesAsync(ct);
         return preferences;
     }
 }
