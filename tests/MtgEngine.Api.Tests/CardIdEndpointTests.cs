@@ -113,7 +113,7 @@ public sealed class CardIdEndpointTests : IDisposable
     [Fact]
     public async Task DeckCommanderInAnyGuidSpellingIsStoredCanonically()
     {
-        var created = await SendAsync(HttpMethod.Post, "/api/decks", new { name = "Deck", commanderOracleId = UpperCase, secondaryCommanderOracleId = Braced });
+        var created = await SendAsync(HttpMethod.Post, "/api/decks", new { name = "Deck", format = "commander", commanderOracleId = UpperCase, secondaryCommanderOracleId = Braced });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var deck = (await created.Content.ReadFromJsonAsync<DeckBody>())!;
         Assert.Equal((RealId, RealId), (deck.CommanderOracleId, deck.SecondaryCommanderOracleId));
