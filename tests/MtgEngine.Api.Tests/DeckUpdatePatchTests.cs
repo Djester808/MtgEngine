@@ -194,7 +194,7 @@ public sealed class DeckUpdatePatchTests : IAsyncDisposable
             _ => Guid.NewGuid(),
         };
 
-        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+        await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
             _service.UpdateDeckAsync(id, "owner", JsonSerializer.Deserialize<UpdateDeckRequest>("""{"name":"Hijacked"}""", Web)!));
 
         var names = await _db.Collections.AsNoTracking().Select(c => c.Name).ToListAsync();

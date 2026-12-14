@@ -174,7 +174,7 @@ public sealed class SecurityHeadersTests : IDisposable
     public async Task A_bad_request_other_than_too_large_is_left_to_the_framework()
     {
         var http = new DefaultHttpContext();
-        var handled = await new AiExceptionHandler(NullLogger<AiExceptionHandler>.Instance)
+        var handled = await new AiExceptionHandler(NullLogger<AiExceptionHandler>.Instance, _api.Services.GetRequiredService<IProblemDetailsService>())
             .TryHandleAsync(http, new BadHttpRequestException("Malformed", StatusCodes.Status400BadRequest), CancellationToken.None);
 
         Assert.False(handled);

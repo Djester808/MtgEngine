@@ -34,7 +34,7 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         if (oracleIds.Length > MaxLookupIds)
             throw new InvalidRequestException("Look up at most 100 cards at once.");
         if (!await db.Collections.AsNoTracking().AnyAsync(c => c.Id == id && c.UserId == owner && !c.IsDeck, ct))
-            throw new KeyNotFoundException();
+            throw new ResourceNotFoundException("Collection not found");
         var rows = await db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == id && oracleIds.Contains(c.OracleId)).ToArrayAsync(ct);
         var result = new List<CollectionCardDto>();
         foreach (var row in rows)

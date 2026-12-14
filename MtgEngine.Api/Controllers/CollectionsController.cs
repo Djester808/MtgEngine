@@ -18,19 +18,17 @@ namespace MtgEngine.Api.Controllers;
 public sealed class CollectionsController : ControllerBase
 {
     private readonly ICollectionService _collectionService;
-    private readonly CollectionMutationUndoService _undo;
+    private readonly UndoableCardChanges _changes;
 
-    private string UserId =>
-        User.FindFirstValue(ClaimTypes.NameIdentifier)
-        ?? throw new InvalidOperationException("User ID claim missing from token");
+    private string UserId => User.RequiredClaim(ClaimTypes.NameIdentifier);
 
-    public CollectionsController(ICollectionService collectionService, CollectionMutationUndoService undo)
+    public CollectionsController(ICollectionService collectionService, UndoableCardChanges changes)
     {
         _collectionService = collectionService;
-        _undo = undo;
+        _changes = changes;
     }
 
-    private T OfferUndo<T>(UndoableChange<T> change, Guid[] collections, string kind) => CollectionUndoHeaders.Apply(Response, change, collections, kind);
+    private T OfferUndo<T>(UndoOffer<T> offer) => CollectionUndoHeaders.Apply(Response, offer);
 
     [EnableRateLimiting(RateLimitPolicies.CollectionQuery)]
     [HttpGet("{collectionId:guid}/export")]
@@ -121,15 +119,8 @@ public sealed class CollectionsController : ControllerBase
         Guid collectionId,
         [FromBody] UpdateCollectionRequest request)
     {
-        try
-        {
-            var collection = await _collectionService.UpdateCollectionAsync(collectionId, UserId, request);
-            return Ok(collection with { Cards = [] });
-        }
-        catch (KeyNotFoundException)
-        {
-            return NotFound();
-        }
+        var collection = await _collectionService.UpdateCollectionAsync(collectionId, UserId, request);
+        return Ok(collection with { Cards = [] });
     }
 
     /// <summary>
@@ -155,17 +146,9 @@ public sealed class CollectionsController : ControllerBase
         Guid collectionId,
         [FromBody] AddCardToCollectionRequest request, CancellationToken ct)
     {
-        try
-        {
-            var change = await _undo.RunAsync(UserId, [collectionId], [request.OracleId], () => _collectionService.AddCardToCollectionAsync(collectionId, UserId, request), true, ct);
-            var (card, created) = OfferUndo(change, [collectionId], "add");
-            // 201 only for a genuinely new row; incrementing an existing one is a 200.
-            return created ? StatusCode(StatusCodes.Status201Created, card) : Ok(card);
-        }
-        catch (KeyNotFoundException)
-        {
-            return Problem(detail: "Collection not found", statusCode: StatusCodes.Status404NotFound);
-        }
+        var (card, created) = OfferUndo(await _changes.AddAsync(collectionId, UserId, request, ct));
+        // 201 only for a genuinely new row; incrementing an existing one is a 200.
+        return created ? StatusCode(StatusCodes.Status201Created, card) : Ok(card);
     }
 
     /// <summary>
@@ -177,17 +160,7 @@ public sealed class CollectionsController : ControllerBase
         Guid cardId,
         [FromBody] UpdateCollectionCardRequest request, CancellationToken ct)
     {
-        try
-        {
-            var oracles = await _undo.OraclesAsync(collectionId, UserId, [cardId], ct);
-            var change = await _undo.RunAsync(UserId, [collectionId], oracles, () => _collectionService.UpdateCollectionCardAsync(collectionId, cardId, UserId, request), false, ct);
-            var card = OfferUndo(change, [collectionId], "edit");
-            return Ok(card);
-        }
-        catch (KeyNotFoundException)
-        {
-            return NotFound();
-        }
+        return Ok(OfferUndo(await _changes.UpdateAsync(collectionId, cardId, UserId, request, ct)));
     }
 
     /// <summary>
@@ -196,9 +169,7 @@ public sealed class CollectionsController : ControllerBase
     [HttpDelete("{collectionId:guid}/cards/{cardId:guid}")]
     public async Task<ActionResult> RemoveCardFromCollection(Guid collectionId, Guid cardId, CancellationToken ct)
     {
-        var oracles = await _undo.OraclesAsync(collectionId, UserId, [cardId], ct);
-        var change = await _undo.RunAsync(UserId, [collectionId], oracles, () => _collectionService.RemoveCardFromCollectionAsync(collectionId, cardId, UserId), false, ct);
-        var success = OfferUndo(change, [collectionId], "remove");
+        var success = OfferUndo(await _changes.RemoveAsync(collectionId, cardId, UserId, ct));
         if (!success)
             return NotFound();
 
@@ -217,10 +188,7 @@ public sealed class CollectionsController : ControllerBase
         [FromBody] MoveCardRequest request,
         CancellationToken ct)
     {
-        var oracles = await _undo.OraclesAsync(collectionId, UserId, [cardId], ct);
-        var ids = new[] { collectionId, request.TargetCollectionId };
-        var change = await _undo.RunAsync(UserId, ids, oracles, () => _collectionService.MoveCardAsync(collectionId, cardId, UserId, request, ct), false, ct);
-        return Ok(OfferUndo(change, ids, "move"));
+        return Ok(OfferUndo(await _changes.MoveAsync(collectionId, cardId, UserId, request, ct)));
     }
 
     /// <summary>
@@ -232,10 +200,7 @@ public sealed class CollectionsController : ControllerBase
         [FromBody] MoveCardsRequest request,
         CancellationToken ct)
     {
-        var oracles = await _undo.OraclesAsync(collectionId, UserId, request.CardIds, ct);
-        var ids = new[] { collectionId, request.TargetCollectionId };
-        var change = await _undo.RunAsync(UserId, ids, oracles, () => _collectionService.MoveCardsAsync(collectionId, UserId, request, ct), false, ct);
-        return Ok(OfferUndo(change, ids, "move"));
+        return Ok(OfferUndo(await _changes.MoveManyAsync(collectionId, UserId, request, ct)));
     }
 
     /// <summary>

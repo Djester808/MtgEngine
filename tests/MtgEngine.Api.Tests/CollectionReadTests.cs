@@ -185,7 +185,7 @@ public sealed class CollectionReadTests
         var service = new CollectionReadService(db, new CollectionService(db, lookup, new CardHistoryService(db)), lookup);
         Assert.Null(await service.PageAsync(col.Id, "stranger", new(), default));
         Assert.Null(await service.PageAsync(deck.Id, "owner", new(), default));
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => service.LookupAsync(col.Id, "stranger", ["wanted"], default));
+        await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.LookupAsync(col.Id, "stranger", ["wanted"], default));
         Assert.Equal("wanted", Assert.Single(await service.LookupAsync(col.Id, "owner", ["wanted"], default)).OracleId);
         Assert.Equal(2, (await service.PageAsync(col.Id, "owner", new(), default))!.PageData!.TotalRows);
     }

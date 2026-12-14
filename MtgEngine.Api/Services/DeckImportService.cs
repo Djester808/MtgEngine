@@ -213,15 +213,57 @@ public sealed class DeckImportService
     {
         var moxfield = Regex.Match(url, @"moxfield\.com/decks/([A-Za-z0-9_-]+)");
         if (moxfield.Success)
-            return await FetchMoxfieldAsync(moxfield.Groups[1].Value, ct);
+            return await ReadSiteAsync("Moxfield", () => FetchMoxfieldAsync(moxfield.Groups[1].Value, ct));
 
         var archidekt = Regex.Match(url, @"archidekt\.com/decks/(\d+)");
         if (archidekt.Success)
-            return await FetchArchidektAsync(archidekt.Groups[1].Value, ct);
+            return await ReadSiteAsync("Archidekt", () => FetchArchidektAsync(archidekt.Groups[1].Value, ct));
 
-        throw new InvalidOperationException(
+        throw new InvalidRequestException(
             "Unsupported deck URL. Paste a Moxfield or Archidekt link, " +
             "or use the Text tab to paste a deck list directly.");
+    }
+
+    /// <summary>
+    /// One failure rule for every deck site: a site that cannot be reached, or whose body is
+    /// not the deck it describes, is a <see cref="DeckSourceException"/> (502).
+    /// </summary>
+    /// <remarks>
+    /// The causes are a socket or DNS error (<see cref="HttpRequestException"/>), a body that is
+    /// not JSON (<see cref="JsonException"/>), or JSON of the wrong shape — <see cref="JsonElement"/>
+    /// throws <see cref="InvalidOperationException"/> for a value of the wrong kind and
+    /// <see cref="FormatException"/> for a number that does not fit. Every one of those messages
+    /// describes the site or its payload, so it is logged here and never returned. Cancellation
+    /// passes through untouched.
+    /// </remarks>
+    private async Task<T> ReadSiteAsync<T>(string site, Func<Task<T>> read)
+    {
+        try
+        {
+            return await read();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException or FormatException)
+        {
+            _logger.LogWarning(ex, "{Site} could not be read for a deck import", site);
+            throw new DeckSourceException($"{site} could not be read.", ex);
+        }
+    }
+
+    /// <summary>
+    /// A site that answered but has no such deck is the caller's URL at fault: 400, naming the
+    /// site and the status code. The site's reason phrase and body are its own words and go to
+    /// the log only.
+    /// </summary>
+    private async Task EnsureDeckFoundAsync(string site, HttpResponseMessage resp, string deckId, CancellationToken ct)
+    {
+        if (resp.IsSuccessStatusCode)
+            return;
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        _logger.LogWarning(
+            "{Site} returned {Status} {Reason} for deck {DeckId}: {Body}",
+            site, (int)resp.StatusCode, resp.ReasonPhrase, deckId, body.Length > 2000 ? body[..2000] + "..." : body);
+        throw new InvalidRequestException(
+            $"Failed to fetch deck: {site} returned {(int)resp.StatusCode} for that deck URL.");
     }
 
     private async Task<(string Text, string? Name, string? Format, string? CommanderName)>
@@ -234,19 +276,7 @@ public sealed class DeckImportService
         request.Headers.Add("Origin", "https://moxfield.com");
         request.Headers.Add("Referer", "https://moxfield.com/");
         var resp = await client.SendAsync(request, ct);
-
-        if (!resp.IsSuccessStatusCode)
-        {
-            // The body is logged, never returned — the controller surfaces this
-            // exception's message to the client, and upstream error payloads can echo
-            // request content or provider internals.
-            var body = await resp.Content.ReadAsStringAsync(ct);
-            _logger.LogWarning(
-                "Moxfield returned {Status} for deck {DeckId}: {Body}",
-                (int)resp.StatusCode, deckId, body.Length > 2000 ? body[..2000] + "..." : body);
-            throw new HttpRequestException(
-                $"Moxfield returned {(int)resp.StatusCode} {resp.ReasonPhrase} for that deck URL.");
-        }
+        await EnsureDeckFoundAsync("Moxfield", resp, deckId, ct);
 
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;
@@ -298,7 +328,7 @@ public sealed class DeckImportService
     {
         var client = _httpFactory.CreateClient("DeckImport");
         var resp = await client.GetAsync($"https://archidekt.com/api/decks/{deckId}/small/", ct);
-        resp.EnsureSuccessStatusCode();
+        await EnsureDeckFoundAsync("Archidekt", resp, deckId, ct);
 
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;

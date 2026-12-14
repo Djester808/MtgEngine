@@ -1,9 +1,8 @@
 using System.Security.Claims;
-using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Controllers;
 
@@ -12,52 +11,30 @@ namespace MtgEngine.Api.Controllers;
 [Route("api/preferences")]
 public sealed class PreferencesController : ControllerBase
 {
-    private readonly MtgEngineDbContext _db;
+    private readonly IPreferencesService _preferences;
 
     // TryParse, not Parse: a token whose subject claim is not a Guid is an auth
     // problem (401), not a FormatException 500.
     private Guid? UserId =>
         Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
 
-    public PreferencesController(MtgEngineDbContext db) => _db = db;
+    public PreferencesController(IPreferencesService preferences) => _preferences = preferences;
 
     [HttpGet]
-    public async Task<ActionResult<UserPreferencesDto>> GetPreferences()
+    public async Task<ActionResult<UserPreferencesDto>> GetPreferences(CancellationToken ct)
     {
         if (UserId is not { } userId)
             return Unauthorized();
-        var user = await _db.Users.FindAsync(userId);
-        if (user == null)
-            return NotFound();
-
-        UserPreferencesDto prefs;
-        try
-        {
-            prefs = string.IsNullOrEmpty(user.PreferencesJson)
-                ? new UserPreferencesDto()
-                : JsonSerializer.Deserialize<UserPreferencesDto>(user.PreferencesJson)
-                  ?? new UserPreferencesDto();
-        }
-        catch (JsonException)
-        {
-            // A corrupt stored blob resets to defaults rather than 500ing forever.
-            prefs = new UserPreferencesDto();
-        }
-
-        return Ok(prefs);
+        var prefs = await _preferences.GetAsync(userId, ct);
+        return prefs is null ? NotFound() : Ok(prefs);
     }
 
     [HttpPut]
-    public async Task<ActionResult<UserPreferencesDto>> UpdatePreferences([FromBody] UserPreferencesDto request)
+    public async Task<ActionResult<UserPreferencesDto>> UpdatePreferences([FromBody] UserPreferencesDto request, CancellationToken ct)
     {
         if (UserId is not { } userId)
             return Unauthorized();
-        var user = await _db.Users.FindAsync(userId);
-        if (user == null)
-            return NotFound();
-
-        user.PreferencesJson = JsonSerializer.Serialize(request);
-        await _db.SaveChangesAsync();
-        return Ok(request);
+        var prefs = await _preferences.ReplaceAsync(userId, request, ct);
+        return prefs is null ? NotFound() : Ok(prefs);
     }
 }

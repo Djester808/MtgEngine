@@ -188,7 +188,7 @@ public sealed class CollectionService : ICollectionService
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
             .FirstOrDefaultAsync()
-            ?? throw new KeyNotFoundException("Collection not found");
+            ?? throw new ResourceNotFoundException("Collection not found");
 
         collection.Name = request.Name;
         collection.Description = request.Description;
@@ -275,7 +275,7 @@ public sealed class CollectionService : ICollectionService
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
             .FirstOrDefaultAsync(ct)
-            ?? throw new KeyNotFoundException("Collection not found");
+            ?? throw new ResourceNotFoundException("Collection not found");
 
         var board = NormalizeBoard(request.Board);
         var language = CollectionMetadataService.NormalizeLanguage(request.Language);
@@ -409,13 +409,13 @@ public sealed class CollectionService : ICollectionService
         var card = await _context.CollectionCards
             .Where(cc => cc.Id == cardId && cc.CollectionId == collectionId)
             .FirstOrDefaultAsync()
-            ?? throw new KeyNotFoundException("Collection card not found");
+            ?? throw new ResourceNotFoundException("Collection card not found");
 
         // Verify collection belongs to user
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
             .FirstOrDefaultAsync()
-            ?? throw new KeyNotFoundException("Collection not found");
+            ?? throw new ResourceNotFoundException("Collection not found");
 
         var etched = request.QuantityEtched ?? card.QuantityEtched;
         if (request.Quantity < 0 || request.QuantityFoil < 0 || etched < 0 || request.Quantity + request.QuantityFoil + etched < 1)
@@ -927,7 +927,7 @@ public sealed class CollectionService : ICollectionService
         var deck = await _context.Collections
             .Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck)
             .FirstOrDefaultAsync()
-            ?? throw new KeyNotFoundException("Deck not found");
+            ?? throw new ResourceNotFoundException("Deck not found");
 
         if (request.HasName)
             deck.Name = request.Name!;
