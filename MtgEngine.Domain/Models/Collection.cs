@@ -20,6 +20,13 @@ public sealed class Collection
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>
+    /// Set when the owner deletes the collection or deck. Until the purge window ends the row,
+    /// its cards and its forum discussion stay in the database, hidden from every read, so
+    /// Undo can bring them back.
+    /// </summary>
+    public DateTime? DeletedAt { get; set; }
+
+    /// <summary>
     /// Cards owned in this collection
     /// </summary>
     public ICollection<CollectionCard> Cards { get; set; } = [];

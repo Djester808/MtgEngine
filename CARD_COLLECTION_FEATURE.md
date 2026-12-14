@@ -151,11 +151,31 @@ Content-Type: application/json
 **Response**: `CollectionDetailDto` (200 OK)
 
 #### DELETE /api/collections/{collectionId}
-Delete a collection and all its cards.
+Delete a collection and all its cards. `DELETE /api/decks/{deckId}` behaves the same way.
 ```http
 DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000
 ```
-**Response**: 204 No Content
+**Response**: 204 No Content, with the Undo headers (`X-Compleat-Undo-Kind: delete`, a
+five-second expiry). See "Delete is undoable" below.
+
+#### Delete is undoable (MtgEngine#27)
+A delete **hides** the collection rather than removing its rows: it sets
+`Collection.DeletedAt` and records a `Removed` history event per row. Global query filters
+make a hidden collection invisible everywhere: its cards, its owned-oracle ids, its
+forum post and every comment on that post (both are filtered by their deck being visible).
+A hidden deck's discussion therefore drops out of the forum list, the post page (404),
+public profiles and comment history, and comes back unchanged on Undo — the same ids,
+timestamps, and other users' comments.
+
+- **Undo** is `POST /api/collections/undo/{token}`, the same mechanism as edit/move:
+  owner-scoped, single-use, five seconds. It clears `DeletedAt` and records `Added`
+  events. A stranger gets 404; a spent or expired token gets 409.
+- **Purge**: `DeletedCollectionPurgeWorker` runs hourly and permanently deletes
+  collections hidden for longer than `DeletedCollections:RetentionDays` (default 30,
+  at least 1), with their cards, posts and comments, in one transaction.
+- Code that must see hidden rows (Undo, the purge, account deletion, the username rename
+  of forum authors, the commander seeder) uses `IgnoreQueryFilters()`. Deleting an account
+  removes its hidden collections too.
 
 ### Collection Cards Management
 
@@ -251,7 +271,13 @@ Content-Type: application/json
 { "sourceCollectionId": "guid", "deleteSource": false }
 ```
 **Response**: `MergeCollectionsResultDto` — `{ cardsMoved, cardsFolded, copiesTransferred,
-sourceDeleted, target }`.
+sourceDeleted, target }`. `target` is the collection header with an empty `cards` array;
+the client refetches its page. Rename (`PUT /api/collections/{id}`) answers the same way,
+so neither resolves every card.
+
+A merge returns the Undo headers (`X-Compleat-Undo-Kind: merge`, five seconds, both
+collection ids). Undo puts every row back where it was and, when `deleteSource` was
+true, un-hides the source. It is refused with 409 if either collection changed since.
 
 **Transfer semantics (both endpoints)**
 - Copies fold into the destination row for the same **(OracleId, ScryfallId, Board)**;
@@ -511,8 +537,9 @@ untyped result it cannot see into.
 
 ### Audited mutation and read boundaries
 
-All collection/deck deletion paths remove published posts and comments in the same
-transaction, including a merge that deletes its source. Because deleting a published
+All collection/deck deletion paths, including a merge that deletes its source, hide
+published posts and comments with the deck in the same transaction; Undo brings them
+back and the purge removes them (see "Delete is undoable"). Because deleting a published
 deck takes its discussion with it, the deck list row (`GET /api/decks`, `DeckDto`) carries
 `isPublished` so the client's delete confirmation can say so before anything is sent. Adopting an unspecified
 printing adds nonfoil, foil and etched quantities consistently. Bulk moves preload

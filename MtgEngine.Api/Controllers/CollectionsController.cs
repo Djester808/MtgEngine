@@ -124,7 +124,7 @@ public sealed class CollectionsController : ControllerBase
         try
         {
             var collection = await _collectionService.UpdateCollectionAsync(collectionId, UserId, request);
-            return Ok(collection with { Cards = [] });
+            return Ok(collection);
         }
         catch (KeyNotFoundException)
         {
@@ -133,15 +133,14 @@ public sealed class CollectionsController : ControllerBase
     }
 
     /// <summary>
-    /// Delete a collection.
+    /// Delete a collection. It is hidden, not removed, and the response offers Undo.
     /// </summary>
     [HttpDelete("{collectionId:guid}")]
-    public async Task<ActionResult> DeleteCollection(Guid collectionId)
+    public async Task<ActionResult> DeleteCollection(Guid collectionId, CancellationToken ct)
     {
-        var success = await _collectionService.DeleteCollectionAsync(collectionId, UserId);
-        if (!success)
-            return NotFound();
-
+        var change = await _undo.RunWholeCollectionAsync(UserId, collectionId, null,
+            async () => await _collectionService.DeleteCollectionAsync(collectionId, UserId) ? true : throw new ResourceNotFoundException("Collection not found."), ct);
+        OfferUndo(change, [collectionId], "delete");
         return NoContent();
     }
 
@@ -239,7 +238,8 @@ public sealed class CollectionsController : ControllerBase
     }
 
     /// <summary>
-    /// Merge another collection into this one, folding matching printings together.
+    /// Merge another collection into this one, folding matching printings together. The
+    /// response offers Undo, which also brings back a source the merge deleted.
     /// </summary>
     [HttpPost("{collectionId:guid}/merge")]
     public async Task<ActionResult<MergeCollectionsResultDto>> MergeCollections(
@@ -247,7 +247,8 @@ public sealed class CollectionsController : ControllerBase
         [FromBody] MergeCollectionsRequest request,
         CancellationToken ct)
     {
-        var result = await _collectionService.MergeCollectionsAsync(collectionId, UserId, request, ct);
-        return Ok(result with { Target = result.Target with { Cards = [] } });
+        var change = await _undo.RunWholeCollectionAsync(UserId, request.SourceCollectionId, collectionId,
+            () => _collectionService.MergeCollectionsAsync(collectionId, UserId, request, ct), ct);
+        return Ok(OfferUndo(change, [collectionId, request.SourceCollectionId], "merge"));
     }
 }

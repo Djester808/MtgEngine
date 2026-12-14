@@ -181,10 +181,10 @@ public sealed class CommanderDeckSeeder
         var deleted = postIds.Count;
 
         // Delete forum posts (cascades to comments)
-        await _db.ForumPosts.Where(f => f.AuthorId == userId).ExecuteDeleteAsync(ct);
+        await _db.ForumPosts.IgnoreQueryFilters().Where(f => f.AuthorId == userId).ExecuteDeleteAsync(ct);
 
-        // Delete collections + cascade to CollectionCards
-        await _db.Collections.Where(c => c.UserId == userId).ExecuteDeleteAsync(ct);
+        // Delete collections + cascade to CollectionCards, deleted ones included (#27)
+        await _db.Collections.IgnoreQueryFilters().Where(c => c.UserId == userId).ExecuteDeleteAsync(ct);
 
         return $"Cleared {deleted} seeded decks.";
     }

@@ -25,7 +25,7 @@ public sealed partial class CollectionMoveMergeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task EveryCollectionDeletionPathRemovesPublishedDiscussion(bool merge)
+    public async Task EveryCollectionDeletionPathHidesPublishedDiscussionWithoutRemovingIt(bool merge)
     {
         var source = NewCollection("Published");
         source.IsDeck = true;
@@ -41,6 +41,10 @@ public sealed partial class CollectionMoveMergeTests
         Assert.Empty(await _db.ForumPosts.ToArrayAsync());
         Assert.Empty(await _db.ForumComments.ToArrayAsync());
         Assert.False(await _db.Collections.AnyAsync(c => c.Id == source.Id));
+        // Hidden until Undo or the purge (#27), not gone.
+        Assert.Single(await _db.ForumPosts.IgnoreQueryFilters().ToArrayAsync());
+        Assert.Single(await _db.ForumComments.IgnoreQueryFilters().ToArrayAsync());
+        Assert.NotNull((await _db.Collections.IgnoreQueryFilters().SingleAsync(c => c.Id == source.Id)).DeletedAt);
     }
 
     [Fact]
