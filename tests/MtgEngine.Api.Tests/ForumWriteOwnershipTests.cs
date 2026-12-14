@@ -7,7 +7,7 @@ namespace MtgEngine.Api.Tests;
 
 /// <summary>
 /// Only a post's or comment's author can change it. Another signed-in user, or the author
-/// naming a comment that is not on that post, gets 404 and changes nothing.
+/// naming their own comment under a post it is not on, gets 404 and changes nothing.
 /// </summary>
 public sealed class ForumWriteOwnershipTests : IDisposable
 {
@@ -56,7 +56,10 @@ public sealed class ForumWriteOwnershipTests : IDisposable
         return _http.SendAsync(request);
     }
 
-    private Task<string> CommentTextAsync() => _api.WithDbAsync(db => db.ForumComments.Select(c => c.Content).SingleAsync());
+    private Task<string> CommentTextAsync(Guid comment) =>
+        _api.WithDbAsync(db => db.ForumComments.Where(c => c.Id == comment).Select(c => c.Content).SingleAsync());
+
+    private Task<bool> CommentExistsAsync(Guid comment) => _api.WithDbAsync(db => db.ForumComments.AnyAsync(c => c.Id == comment));
 
     [Fact]
     public async Task Only_the_author_can_edit_a_comment()
@@ -64,16 +67,20 @@ public sealed class ForumWriteOwnershipTests : IDisposable
         var author = await SignInAsync("Jace");
         var stranger = await SignInAsync("Liliana");
         var (post, comment) = await PostWithCommentAsync(author);
+        var (_, elsewhere) = await PostWithCommentAsync(author);
 
         var byStranger = await SendAsync(HttpMethod.Put, $"/api/forum/{post}/comments/{comment}", stranger, new { content = "Vandalised" });
-        var unknownComment = await SendAsync(HttpMethod.Put, $"/api/forum/{post}/comments/{Guid.NewGuid()}", author, new { content = "Elsewhere" });
+        // The author's own comment, but named under a post it is not on.
+        var wrongPost = await SendAsync(HttpMethod.Put, $"/api/forum/{post}/comments/{elsewhere}", author, new { content = "Moved" });
         Assert.Equal(HttpStatusCode.NotFound, byStranger.StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, unknownComment.StatusCode);
-        Assert.Equal("Nice list", await CommentTextAsync());
+        Assert.Equal(HttpStatusCode.NotFound, wrongPost.StatusCode);
+        Assert.Equal("Nice list", await CommentTextAsync(comment));
+        Assert.Equal("Nice list", await CommentTextAsync(elsewhere));
 
         var byAuthor = await SendAsync(HttpMethod.Put, $"/api/forum/{post}/comments/{comment}", author, new { content = "Edited" });
         Assert.Equal(HttpStatusCode.OK, byAuthor.StatusCode);
-        Assert.Equal("Edited", await CommentTextAsync());
+        Assert.Equal("Edited", await CommentTextAsync(comment));
+        Assert.Equal("Nice list", await CommentTextAsync(elsewhere));
     }
 
     [Fact]
@@ -82,16 +89,20 @@ public sealed class ForumWriteOwnershipTests : IDisposable
         var author = await SignInAsync("Jace");
         var stranger = await SignInAsync("Liliana");
         var (post, comment) = await PostWithCommentAsync(author);
+        var (_, elsewhere) = await PostWithCommentAsync(author);
 
         var byStranger = await SendAsync(HttpMethod.Delete, $"/api/forum/{post}/comments/{comment}", stranger);
-        var unknownComment = await SendAsync(HttpMethod.Delete, $"/api/forum/{post}/comments/{Guid.NewGuid()}", author);
+        // The author's own comment, but named under a post it is not on.
+        var wrongPost = await SendAsync(HttpMethod.Delete, $"/api/forum/{post}/comments/{elsewhere}", author);
         Assert.Equal(HttpStatusCode.NotFound, byStranger.StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, unknownComment.StatusCode);
-        Assert.Equal(1, await _api.WithDbAsync(db => db.ForumComments.CountAsync()));
+        Assert.Equal(HttpStatusCode.NotFound, wrongPost.StatusCode);
+        Assert.True(await CommentExistsAsync(comment));
+        Assert.True(await CommentExistsAsync(elsewhere));
 
         var byAuthor = await SendAsync(HttpMethod.Delete, $"/api/forum/{post}/comments/{comment}", author);
         Assert.Equal(HttpStatusCode.NoContent, byAuthor.StatusCode);
-        Assert.Equal(0, await _api.WithDbAsync(db => db.ForumComments.CountAsync()));
+        Assert.False(await CommentExistsAsync(comment));
+        Assert.True(await CommentExistsAsync(elsewhere));
     }
 
     [Fact]

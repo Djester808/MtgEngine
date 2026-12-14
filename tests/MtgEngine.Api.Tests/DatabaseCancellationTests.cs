@@ -110,17 +110,28 @@ public sealed class DatabaseCancellationTests : IDisposable
         }
 
         /// <summary>A deck holding one copy of one card; returns the deck and the card row.</summary>
-        public async Task<(Guid Deck, Guid Card)> DeckWithOneCardAsync()
+        public Task<(Guid Holder, Guid Card)> DeckWithOneCardAsync() =>
+            WithOneCardAsync("/api/decks", new { name = "Atraxa", format = "commander" });
+
+        /// <summary>A collection holding one copy of one card; returns the collection and the card row.</summary>
+        public Task<(Guid Holder, Guid Card)> CollectionWithOneCardAsync() =>
+            WithOneCardAsync("/api/collections", new { name = "Binder" });
+
+        private async Task<(Guid Holder, Guid Card)> WithOneCardAsync(string path, object body)
         {
-            var deck = await CreateAsync("/api/decks", new { name = "Atraxa", format = "commander" });
-            var card = new CollectionCard(deck, Commander, null, 1, 0, null, "main");
+            var holder = await CreateAsync(path, body);
+            var card = new CollectionCard(holder, Commander, null, 1, 0, null, "main");
             await ReadAsync(async db =>
             {
                 db.CollectionCards.Add(card);
                 return await db.SaveChangesAsync();
             });
-            return (deck, card.Id);
+            return (holder, card.Id);
         }
+
+        /// <summary>How many collections and decks are hidden (soft-deleted).</summary>
+        public Task<int> HiddenAsync() =>
+            ReadAsync(db => db.Collections.IgnoreQueryFilters().CountAsync(c => c.DeletedAt != null));
 
         /// <summary>A published deck with one comment on it; returns the post and the comment.</summary>
         public async Task<(Guid Post, Guid Comment)> PostWithOneCommentAsync()
@@ -287,6 +298,64 @@ public sealed class DatabaseCancellationTests : IDisposable
 
         await host.LeaveWhileHeldAsync(held, "DELETE FROM \"CollectionCards\"",
             new HttpRequestMessage(HttpMethod.Delete, $"/api/decks/{deck}/cards/{card}"));
+
+        Assert.Equal(1, await host.ReadAsync(db => db.CollectionCards.CountAsync()));
+    }
+
+    // The four routes below run their change inside the undo runner's lambda, where CA2016
+    // cannot see an omitted token; these tests are what catches one.
+
+    [Fact]
+    public async Task A_client_that_leaves_while_a_collection_is_deleted_keeps_the_collection()
+    {
+        var held = new HeldCommand();
+        var host = await StartAsync(held);
+        var (collection, _) = await host.CollectionWithOneCardAsync();
+
+        await host.LeaveWhileHeldAsync(held, "UPDATE \"Collections\"",
+            new HttpRequestMessage(HttpMethod.Delete, $"/api/collections/{collection}"));
+
+        Assert.Equal(0, await host.HiddenAsync());
+    }
+
+    [Fact]
+    public async Task A_client_that_leaves_while_a_deck_is_deleted_keeps_the_deck()
+    {
+        var held = new HeldCommand();
+        var host = await StartAsync(held);
+        var (deck, _) = await host.DeckWithOneCardAsync();
+
+        await host.LeaveWhileHeldAsync(held, "UPDATE \"Collections\"",
+            new HttpRequestMessage(HttpMethod.Delete, $"/api/decks/{deck}"));
+
+        Assert.Equal(0, await host.HiddenAsync());
+    }
+
+    [Fact]
+    public async Task A_client_that_leaves_while_a_collection_card_is_updated_keeps_the_old_count()
+    {
+        var held = new HeldCommand();
+        var host = await StartAsync(held);
+        var (collection, card) = await host.CollectionWithOneCardAsync();
+
+        await host.LeaveWhileHeldAsync(held, "UPDATE \"CollectionCards\"",
+            new HttpRequestMessage(HttpMethod.Put, $"/api/collections/{collection}/cards/{card}")
+            {
+                Content = JsonContent.Create(new { quantity = 3, quantityFoil = 0 }),
+            });
+
+        Assert.Equal(1, await host.ReadAsync(db => db.CollectionCards.Select(c => c.Quantity).SingleAsync()));
+    }
+
+    [Fact]
+    public async Task A_client_that_leaves_while_a_collection_card_is_removed_keeps_the_card()
+    {
+        var held = new HeldCommand();
+        var host = await StartAsync(held);
+        var (collection, card) = await host.CollectionWithOneCardAsync();
+
+        await host.LeaveWhileHeldAsync(held, "DELETE FROM \"CollectionCards\"",
+            new HttpRequestMessage(HttpMethod.Delete, $"/api/collections/{collection}/cards/{card}"));
 
         Assert.Equal(1, await host.ReadAsync(db => db.CollectionCards.CountAsync()));
     }

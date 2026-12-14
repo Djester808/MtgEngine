@@ -7,25 +7,27 @@ using MtgEngine.Domain.ValueObjects;
 
 namespace MtgEngine.Api.Services;
 
+// The token is required on these interfaces, not optional: CA2016 cannot see a call inside a
+// lambda that has no token of its own (the undo runner's), so only the compiler catches an omission.
 public interface ICollectionReader
 {
-    Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct = default);
+    Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct);
 }
 
 public interface ICollectionService : ICollectionReader
 {
     // Collections (IsDeck = false only)
-    Task<CollectionDto[]> GetUserCollectionsAsync(string userId, CancellationToken ct = default);
+    Task<CollectionDto[]> GetUserCollectionsAsync(string userId, CancellationToken ct);
 
     /// <summary>
     /// Every oracle id the user owns a copy of, across all their collections. Decks are
     /// excluded: a card being *in* a deck is not evidence of owning it, which is the
     /// whole point of the caller's question.
     /// </summary>
-    Task<string[]> GetOwnedOracleIdsAsync(string userId, CancellationToken ct = default);
-    Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request, CancellationToken ct = default);
-    Task<CollectionDetailDto> UpdateCollectionAsync(Guid collectionId, string userId, UpdateCollectionRequest request, CancellationToken ct = default);
-    Task<bool> DeleteCollectionAsync(Guid collectionId, string userId, CancellationToken ct = default);
+    Task<string[]> GetOwnedOracleIdsAsync(string userId, CancellationToken ct);
+    Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request, CancellationToken ct);
+    Task<CollectionDetailDto> UpdateCollectionAsync(Guid collectionId, string userId, UpdateCollectionRequest request, CancellationToken ct);
+    Task<bool> DeleteCollectionAsync(Guid collectionId, string userId, CancellationToken ct);
 
     // Shared card management (used by both collections and decks).
     // Created distinguishes a new row (201) from an increment of an existing one (200).
@@ -33,18 +35,18 @@ public interface ICollectionService : ICollectionReader
         Guid collectionId,
         string userId,
         AddCardToCollectionRequest request,
-        CancellationToken ct = default);
+        CancellationToken ct);
     Task<CollectionCardDto> UpdateCollectionCardAsync(
         Guid collectionId,
         Guid cardId,
         string userId,
         UpdateCollectionCardRequest request,
-        CancellationToken ct = default);
-    Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct = default);
+        CancellationToken ct);
+    Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct);
 
     /// <summary>Atomically exchanges one main-board copy, preserving the remaining copies.</summary>
     Task<bool> ReplaceCardCopiesAsync(Guid deckId, string userId, string outOracleId,
-        AddCardToCollectionRequest incoming, CancellationToken ct = default) =>
+        AddCardToCollectionRequest incoming, CancellationToken ct) =>
         throw new NotSupportedException("This collection provider does not support atomic swaps.");
 
     /// <summary>
@@ -52,29 +54,29 @@ public interface ICollectionService : ICollectionReader
     /// scope the removal to one board; null removes across all boards.
     /// </summary>
     Task<bool> RemoveCardByOracleAsync(
-        Guid collectionId, string oracleId, string userId, string? board = null, CancellationToken ct = default);
+        Guid collectionId, string oracleId, string userId, string? board, CancellationToken ct);
 
     /// <summary>
     /// Moves copies of one card row into another collection, folding into the matching
     /// printing there when one exists.
     /// </summary>
     Task<MoveCardResultDto> MoveCardAsync(
-        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct = default);
+        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct);
 
     /// <summary>Moves several whole card rows to another collection in one request.</summary>
     Task<MoveCardsResultDto> MoveCardsAsync(
-        Guid collectionId, string userId, MoveCardsRequest request, CancellationToken ct = default);
+        Guid collectionId, string userId, MoveCardsRequest request, CancellationToken ct);
 
     /// <summary>Folds every card of one collection into another, optionally deleting the emptied source.</summary>
     Task<MergeCollectionsResultDto> MergeCollectionsAsync(
-        Guid targetCollectionId, string userId, MergeCollectionsRequest request, CancellationToken ct = default);
+        Guid targetCollectionId, string userId, MergeCollectionsRequest request, CancellationToken ct);
 
     // Decks (IsDeck = true)
-    Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct = default);
-    Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default);
-    Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default);
-    Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request, CancellationToken ct = default);
-    Task<bool> DeleteDeckAsync(Guid deckId, string userId, CancellationToken ct = default);
+    Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct);
+    Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct);
+    Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct);
+    Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request, CancellationToken ct);
+    Task<bool> DeleteDeckAsync(Guid deckId, string userId, CancellationToken ct);
 
     /// <summary>
     /// The deck's Commander legality (the same verdict as <see cref="DeckDetailDto.Legality"/>), so
