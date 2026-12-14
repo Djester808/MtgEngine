@@ -50,9 +50,6 @@ public sealed class DecksController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<DeckDetailDto>> CreateDeck([FromBody] CreateDeckRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.Name))
-            return Problem(detail: "Deck name is required", statusCode: StatusCodes.Status400BadRequest);
-
         var deck = await _service.CreateDeckAsync(UserId, request);
         return CreatedAtAction(nameof(GetDeck), new { deckId = deck.Id }, deck);
     }
@@ -112,12 +109,6 @@ public sealed class DecksController : ControllerBase
         Guid deckId,
         [FromBody] AddCardToCollectionRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.OracleId))
-            return Problem(detail: "OracleId is required", statusCode: StatusCodes.Status400BadRequest);
-
-        if (request.Quantity < 0 || request.QuantityFoil < 0 || request.Quantity + request.QuantityFoil + (request.QuantityEtched ?? 0) < 1)
-            return Problem(detail: "Total quantity must be at least 1", statusCode: StatusCodes.Status400BadRequest);
-
         try
         {
             var result = _undo is null ? await _service.AddCardToCollectionAsync(deckId, UserId, request)
@@ -138,9 +129,6 @@ public sealed class DecksController : ControllerBase
         Guid cardId,
         [FromBody] UpdateCollectionCardRequest request)
     {
-        if (request.Quantity < 0 || request.QuantityFoil < 0 || request.Quantity + request.QuantityFoil + (request.QuantityEtched ?? 0) < 1)
-            return Problem(detail: "Total quantity must be at least 1", statusCode: StatusCodes.Status400BadRequest);
-
         try
         {
             var card = await _service.UpdateCollectionCardAsync(deckId, cardId, UserId, request);

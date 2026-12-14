@@ -89,15 +89,23 @@ public sealed record CommanderSuggestionsDto
 /// <summary>One card the build proposes, already validated against the deck's constraints.</summary>
 public sealed record PlannedCardDto
 {
+    // A plan comes back from the client in AiApplyPlanRequest, so every field is bounded (#67).
+    // Apply reads only Name and Board; the rest are display fields echoed from the plan.
+    [StringLength(64)]
     public string OracleId { get; init; } = string.Empty;
     [StringLength(AiRequestLimits.CardName)]
     public string Name { get; init; } = string.Empty;
+    [StringLength(64)]
     public string? ScryfallId { get; init; }
+    [StringLength(200)]
     public string? ManaCost { get; init; }
+    [StringLength(200)]
     public string? TypeLine { get; init; }
+    [StringLength(2048)]
     public string? ImageUriArtCrop { get; init; }
 
     /// <summary>"main" | "side" | "maybe".</summary>
+    [AllowedValues("main", "side", "maybe")]
     public string Board { get; init; } = "main";
 
     public int Quantity { get; init; } = 1;

@@ -43,4 +43,21 @@ public sealed class EachStringLengthTests
     {
         Assert.Equal("Each Focus entry must be at most 60 characters.", Sixty.FormatErrorMessage("Focus"));
     }
+
+    [Fact]
+    public void A_minimum_length_refuses_a_shorter_entry_and_takes_one_at_it()
+    {
+        // The collection query facets: an empty facet entry is refused (#29, #67).
+        var facet = new EachStringLengthAttribute(32) { MinimumLength = 1 };
+        Assert.False(facet.IsValid(new[] { "W", "" }));
+        Assert.True(facet.IsValid(new[] { "W", new string('x', 32) }));
+        Assert.False(facet.IsValid(new[] { new string('x', 33) }));
+        Assert.True(Sixty.IsValid(new[] { "" }));
+    }
+
+    [Fact]
+    public void A_minimum_length_is_named_in_the_message()
+    {
+        Assert.Equal("Each Colors entry must be 1 to 32 characters.", new EachStringLengthAttribute(32) { MinimumLength = 1 }.FormatErrorMessage("Colors"));
+    }
 }

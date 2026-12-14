@@ -152,12 +152,26 @@ public sealed record CollectionDetailDto
 // MVC validates these annotations before the service runs — a 400 ProblemDetails, not an
 // unbounded blob written to disk.
 public sealed record CreateCollectionRequest(
-    [StringLength(200, MinimumLength = 1)] string Name,
+    [Required, StringLength(200, MinimumLength = 1)] string Name,
     [StringLength(4000)] string? Description = null);
 public sealed record UpdateCollectionRequest(
-    [StringLength(200, MinimumLength = 1)] string Name,
+    [Required, StringLength(200, MinimumLength = 1)] string Name,
     [StringLength(4000)] string? Description = null,
-    [StringLength(2048)] string? CoverUri = null);
+    [StringLength(2048), HttpUrl] string? CoverUri = null);
+
+/// <summary>Caps shared by the card-row requests (#67).</summary>
+public static class CardRowLimits
+{
+    /// <summary>A row's free-text notes; the same cap as <see cref="CollectionMetadataRequest"/>'s.</summary>
+    public const int Notes = 4000;
+
+    internal static IEnumerable<ValidationResult> AtLeastOneCopy(int quantity, int foil, int? etched)
+    {
+        if (quantity + foil + (etched ?? 0) < 1)
+            yield return new ValidationResult("Total quantity must be at least 1.", [nameof(AddCardToCollectionRequest.Quantity)]);
+    }
+}
+
 // Validation attributes on positional records must target the constructor
 // parameter (no `property:` prefix) — MVC throws at bind time otherwise.
 public sealed record AddCardToCollectionRequest(
@@ -167,19 +181,28 @@ public sealed record AddCardToCollectionRequest(
     // it can later be updated to (collections legitimately hold thousands of a common).
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity = 1,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil = 0,
-    string? Notes = null,
-    string Board = "main",
+    [StringLength(CardRowLimits.Notes)] string? Notes = null,
+    // The boards the client offers; anything else used to be filed under main without a word.
+    [AllowedValues("main", "side", "maybe")] string Board = "main",
     [Required, StringLength(8, MinimumLength = 2)] string Language = "en",
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null
-);
+) : IValidatableObject
+{
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext) =>
+        CardRowLimits.AtLeastOneCopy(Quantity, QuantityFoil, QuantityEtched);
+}
 public sealed record UpdateCollectionCardRequest(
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil,
     [CardId] string? ScryfallId = null,
-    string? Notes = null,
+    [StringLength(CardRowLimits.Notes)] string? Notes = null,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null,
     bool UpdateNotes = false
-);
+) : IValidatableObject
+{
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext) =>
+        CardRowLimits.AtLeastOneCopy(Quantity, QuantityFoil, QuantityEtched);
+}
 
 /// <summary>
 /// Moves copies of one card row to another collection. Null quantities move the whole
@@ -273,8 +296,8 @@ public sealed record DeckDetailDto
 }
 
 public sealed record CreateDeckRequest(
-    [StringLength(200, MinimumLength = 1)] string Name,
-    [StringLength(2048)] string? CoverUri = null,
+    [Required, StringLength(200, MinimumLength = 1)] string Name,
+    [StringLength(2048), HttpUrl] string? CoverUri = null,
     [StringLength(40)] string? Format = null,
     [CardId] string? CommanderOracleId = null,
     [CardId] string? SecondaryCommanderOracleId = null);
@@ -290,7 +313,7 @@ public sealed class UpdateDeckRequest
     [StringLength(200, MinimumLength = 1)]
     public string? Name { get; init { field = value; HasName = true; } }
 
-    [StringLength(2048)]
+    [StringLength(2048), HttpUrl]
     public string? CoverUri { get; init { field = value; HasCoverUri = true; } }
 
     [StringLength(40)]
@@ -302,7 +325,9 @@ public sealed class UpdateDeckRequest
     [CardId]
     public string? SecondaryCommanderOracleId { get; init { field = value; HasSecondaryCommanderOracleId = true; } }
 
-    [MaxLength(50)]
+    // Each entry is kept to its first 60 characters by the service; the client does not cap
+    // the tag box, so this bound only stops a giant entry and never refuses a typed tag.
+    [MaxLength(50), EachStringLength(200)]
     public IReadOnlyList<string>? Tags { get; init { field = value; HasTags = true; } }
 
     [StringLength(8000)]
@@ -478,7 +503,7 @@ public sealed record ManaFineTuneRequest
     public int RecommendedLands { get; init; }
     [Range(0, 100)]
     public double AvgCmc { get; init; }
-    [Required, MaxLength(6)]
+    [Required, MaxLength(6), EachStringLength(1)]
     public string[] ActiveColors { get; init; } = [];
 }
 

@@ -56,6 +56,11 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger) : IEx
                 (StatusCodes.Status504GatewayTimeout, "AI provider timed out",
                  "The AI provider did not respond in time. Please retry."),
 
+            // Kestrel refusing a body past the endpoint's [RequestSizeLimit]. Fixed detail: the
+            // framework message names the configured byte limit.
+            BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge } =>
+                (StatusCodes.Status413PayloadTooLarge, "Request too large", "The request body is too large."),
+
             // Misconfiguration (e.g. missing API key) -- the service genuinely is
             // unavailable. The exception message holds setup instructions and config
             // paths, so a fixed detail goes to the client and the message to the log.

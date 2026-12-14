@@ -7,7 +7,7 @@ public sealed record CollectionMetadataRequest(
     [StringLength(8)] string? Condition,
     [Range(typeof(decimal), "0", "21474836.47")] decimal? PurchasePrice,
     [StringLength(3, MinimumLength = 3)] string? Currency,
-    [MaxLength(20)] string[] Tags,
+    [MaxLength(20), EachStringLength(64)] string[] Tags,
     [StringLength(8)] string? Finish = null,
     [StringLength(4000)] string? Notes = null);
 public sealed record CollectionBulkRequest(
