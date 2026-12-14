@@ -253,11 +253,14 @@ the base because deny-by-default returned the same 401).
     before you push (`dotnet tool restore` once, then `node tools/mutation/gate.js --base origin/master`).
   - **Explain a mutant no test can kill in the code, not in a lower threshold.** For an equivalent mutant
     (it behaves exactly like the original, such as `value < min` → `value <= min` in a clamp), put
-    ``// mutation-gate equivalent `value <= min`: <reason>`` on a line above it. That excuses the one mutant
-    whose replacement is that text; every other mutant on the line still runs and counts. Do not reach for
+    ``// mutation-gate equivalent `value <= min`: <reason>`` on its line or up to three lines above it. Each
+    comment excuses one mutant: the nearest one below it whose replacement is that text. Two identical
+    mutants need two comments, and every other mutant on the line still runs and counts. Do not reach for
     `// Stryker disable once <Mutator> : <reason>` for this: Stryker.NET cannot target one mutant, so it
     switches off every mutant of that mutator on the line, killable ones included. Keep it for a line no
-    test can reach. The gate fails either comment when it gives no reason, and lists every excused mutant
+    test can reach. Only the `once` form is accepted on a changed line; a plain `Stryker disable` runs to
+    the end of the file and fails the gate. The gate also fails either comment when it gives no reason,
+    fails a change whose every mutant is excused (nothing was measured), and lists every excused mutant
     with its reason on the PR for the reviewer. Ignores that hold for a whole method name (`ConfigureAwait`,
     `Log*`) live in `tests/MtgEngine.Api.Tests/stryker-config.json`, which a local `dotnet stryker` reads too.
   - The threshold is a plain percentage with no floor for small changes: on a six-mutant diff one

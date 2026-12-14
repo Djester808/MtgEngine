@@ -277,7 +277,7 @@ describe('mutation-gate equivalent', () => {
     const text = [
       'function clamp() {',
       '',
-      '  if (value < min) return min; // mutation-gate equivalent `value <= min`: same line',
+      '  if (value < min) return min; // mutation-gate equivalent `value <= min`: same line  ',
       '}',
     ].join('\n');
     const result = evaluateOn([on3('Survived', 'value <= min')], text);
@@ -299,19 +299,177 @@ describe('mutation-gate equivalent', () => {
     assert.equal(result.pass, false);
     assert.match(
       result.problems.at(-1),
-      /src\/x\.ts:2 has a `mutation-gate equivalent` comment with no reason/,
+      /`src\/x\.ts:2` has a `mutation-gate equivalent` comment with no reason/,
     );
+  });
+
+  test('a marker with no reason excuses nothing, even on an unchanged line', () => {
+    const text = source.replace(': value == min returns min either way', '');
+    const result = run({
+      changed: changed([[3, 3]]),
+      reports: [{ files: { 'src/x.ts': { source: text, mutants: [on3('Survived', 'value <= min')] } } }],
+      readSource: () => text,
+    });
+    assert.equal(result.ignored.length, 0);
+    assert.deepEqual(
+      result.undetected.map((m) => m.replacement),
+      ['value <= min'],
+    );
+  });
+
+  test('one marker excuses only the nearest of several identical mutants', () => {
+    const text = [
+      '// mutation-gate equivalent `true`: the guard is checked again below',
+      'if (a) x();',
+      'if (b) y();',
+      'if (c) z();',
+    ].join('\n');
+    const on = (line) => mutant(line, 'Survived', { replacement: 'true', mutatorName: 'ConditionalExpression' });
+    const result = evaluateOn([on(4), on(2), on(3)], text);
+    assert.deepEqual(
+      result.ignored.map((m) => m.line),
+      [2],
+    );
+    assert.deepEqual(
+      result.undetected.map((m) => m.line),
+      [3, 4],
+    );
+  });
+
+  test('on one line, a marker excuses the first identical mutant and leaves the second', () => {
+    const text = [
+      '',
+      '// mutation-gate equivalent `true`: the first check is repeated',
+      'if (a && a) x();',
+      '',
+    ].join('\n');
+    const second = mutant(3, 'Survived', { replacement: 'true' });
+    const first = mutant(3, 'Survived', { replacement: 'true' });
+    [first.location.start.column, second.location.start.column] = [5, 10];
+    const result = evaluateOn([second, first], text);
+    assert.deepEqual(
+      result.ignored.map((m) => m.column),
+      [5],
+    );
+    assert.deepEqual(
+      result.undetected.map((m) => m.column),
+      [10],
+    );
+  });
+
+  test('two markers excuse two identical mutants', () => {
+    const text = [
+      '// mutation-gate equivalent `true`: a is checked again below',
+      '// mutation-gate equivalent `true`: b is checked again below',
+      'if (a) x();',
+      'if (b) y();',
+    ].join('\n');
+    const on = (line) => mutant(line, 'Survived', { replacement: 'true' });
+    const result = evaluateOn([on(3), on(4)], text);
+    assert.deepEqual(
+      result.ignored.map((m) => [m.line, m.reason]),
+      [
+        [3, 'equivalent: a is checked again below'],
+        [4, 'equivalent: b is checked again below'],
+      ],
+    );
+  });
+
+  for (const [gap, excused] of [
+    [3, true],
+    [4, false],
+  ]) {
+    test(`a marker ${gap} lines above its mutant ${excused ? 'reaches' : 'does not reach'} it`, () => {
+      const lines = ['// mutation-gate equivalent `true`: reach', ...Array(gap - 1).fill(''), 'if (a) x();'];
+      const result = evaluateOn([mutant(gap + 1, 'Survived', { replacement: 'true' })], lines.join('\n'));
+      assert.equal(result.ignored.length, excused ? 1 : 0);
+    });
+  }
+
+  test('a marker does not reach a mutant above it', () => {
+    const text = ['if (a) x();', '// mutation-gate equivalent `true`: below only', ''].join('\n');
+    const result = evaluateOn([mutant(1, 'Survived', { replacement: 'true' })], text);
+    assert.equal(result.ignored.length, 0);
   });
 });
 
 describe('disable comments', () => {
   test('fails a Stryker disable comment on a changed line that gives no reason', () => {
     const text =
-      'a\n// Stryker disable next-line all\nb\n// Stryker disable once all : equivalent, logging only\n';
+      'a\n// Stryker disable next-line all\nb\n// Stryker disable next-line all: equivalent, logging only\n';
     const result = run({ changed: changed([[2, 4]]), readSource: () => text });
     assert.equal(result.pass, false);
     assert.equal(result.problems.length, 1);
-    assert.match(result.problems[0], /src\/x\.ts:2 has a `Stryker disable` comment with no reason/);
+    assert.match(result.problems[0], /`src\/x\.ts:2` has a `Stryker disable` comment with no reason/);
+  });
+
+  for (const [file, good, wide] of [
+    ['src/x.ts', 'next-line', ['all', 'once all', 'EqualityOperator']],
+    ['Api/X.cs', 'once', ['all', 'next-line all', 'Equality']],
+  ]) {
+    for (const form of wide) {
+      test(`fails a file-wide \`Stryker disable ${form}\` on a changed line of ${file}`, () => {
+        const text = `a\n// Stryker disable ${form}: legacy\nb\n`;
+        const result = run({
+          changed: { base: 'abc', files: { [file]: [[2, 2]] }, lineCount: 1 },
+          readSource: () => text,
+        });
+        assert.equal(result.pass, false);
+        assert.deepEqual(result.problems, [
+          `\`${file}:2\` has a \`Stryker disable\` comment that is not the single-line ` +
+            `\`Stryker disable ${good}\` form; it would turn mutation off for the rest of the file.`,
+        ]);
+      });
+    }
+
+    test(`accepts \`Stryker disable ${good}\` with a reason in ${file}`, () => {
+      const text = `a\n// Stryker disable ${good} all: logging only\nb\n`;
+      const result = run({
+        changed: { base: 'abc', files: { [file]: [[2, 2]] }, lineCount: 1 },
+        readSource: () => text,
+      });
+      assert.deepEqual(result.problems, []);
+    });
+  }
+
+  test('ignores a file-wide disable on an unchanged line', () => {
+    const result = run({
+      changed: changed([[1, 1]]),
+      readSource: () => 'a\n// Stryker disable all: legacy\n',
+    });
+    assert.equal(result.pass, true);
+  });
+
+  test('fails when every mutant on the changed lines is excused and none is scored', () => {
+    const result = run({
+      reports: [
+        report([
+          mutant(2, 'Ignored', { statusReason: 'Ignored via code comment.' }),
+          mutant(3, 'Ignored', { statusReason: 'Ignored via code comment.' }),
+        ]),
+      ],
+    });
+    assert.equal(result.score, null);
+    assert.equal(result.pass, false);
+    assert.match(result.problems[0], /Every mutant on the changed lines is excused \(2\)/);
+  });
+
+  test('passes when one mutant is scored and killed beside the excused ones', () => {
+    const result = run({
+      reports: [
+        report([
+          mutant(2, 'Ignored', { statusReason: 'Ignored via code comment.' }),
+          mutant(3, 'Killed'),
+        ]),
+      ],
+    });
+    assert.equal(result.pass, true);
+  });
+
+  test('passes with no mutant at all on the changed lines', () => {
+    const result = run({ reports: [report([mutant(1, 'Survived')])] });
+    assert.equal(result.score, null);
+    assert.equal(result.pass, true);
   });
 
   test('ignores a reasonless disable comment on an unchanged line', () => {
@@ -355,8 +513,17 @@ describe('comment', () => {
     const result = run({
       reports: [report([mutant(2, 'Survived', { replacement: 'a `|` b\nc' })])],
     });
-    const row = result.markdown.split('\n').find((l) => l.startsWith('| src/x.ts:2'));
+    const row = result.markdown.split('\n').find((l) => l.startsWith('| `src/x.ts:2`'));
     assert.match(row, /`a '\\\|' b c`/);
+  });
+
+  test('puts the file path in a code span, so a name like @octocat cannot mention anyone', () => {
+    const file = 'src/@octocat|x.ts';
+    const result = run({
+      changed: { base: 'abc', files: { [file]: [[2, 2]] }, lineCount: 1 },
+      reports: [report([mutant(2, 'Survived')], file)],
+    });
+    assert.ok(result.markdown.includes('| `src/@octocat\\|x.ts:2` | `EqualityOperator` |'));
   });
 
   test('puts each surviving mutant on its line as an annotation', () => {

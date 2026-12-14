@@ -11,12 +11,16 @@
 // a claim a reviewer has to agree with. There are two ways to make one, and both must give a
 // reason after a colon:
 //   // mutation-gate equivalent `value <= min`: value == min returns min either way
-//     excuses exactly one surviving mutant: the one on the next lines (COMMENT_REACH) whose
-//     replacement is that text. Every other mutant on the line is still run and counted.
+//     excuses exactly one surviving mutant: the nearest one at or below the comment, within
+//     COMMENT_REACH lines, whose replacement is that text. A second identical mutant needs a
+//     second comment. Every other mutant on the line is still run and counted.
 //   // Stryker disable next-line EqualityOperator: <reason>       (StrykerJS)
 //   // Stryker disable once Equality : <reason>                   (Stryker.NET)
 //     Stryker's own switch. Neither tool can target one mutant: it turns off every mutant of
 //     that mutator on the line, killable ones included. Use it for a line no test can reach.
+//     Only these single-line forms are accepted on a changed line; a plain `Stryker disable`
+//     turns mutation off for the rest of the file and fails the gate.
+// A change whose every mutant is excused fails too: nothing was measured.
 // Stryker's own filters (STRYKER_FILTER) are bookkeeping, not excuses.
 
 const { inRanges } = require('./changed-lines');
@@ -34,6 +38,10 @@ const COMMENT_REACH = 3;
 const EQUIVALENT = /mutation-gate\s+equivalent\s+`([^`]*)`\s*(?::\s*(.*))?$/i;
 // Any comment that excuses a mutant; the text after it must carry a reason.
 const EXCUSE = /(Stryker\s+disable|mutation-gate\s+equivalent)\b(.*)$/i;
+// The single-line `Stryker disable` form each tool understands; any other form runs to the end
+// of the file (or to a `Stryker restore`).
+const SINGLE_LINE_DISABLE = (path) =>
+  /\.cs$/i.test(path) ? /Stryker\s+disable\s+once\b/i : /Stryker\s+disable\s+next-line\b/i;
 const squash = (text) => String(text).replace(/\s+/g, ' ').trim();
 
 const toSlash = (p) => p.replace(/\\/g, '/');
@@ -78,6 +86,7 @@ function collectMutants(reports, changedFiles) {
         byKey.set(key, {
           path,
           line,
+          column: start.column,
           endLine: end.line,
           mutator: m.mutatorName,
           replacement: m.replacement ?? '',
@@ -88,22 +97,37 @@ function collectMutants(reports, changedFiles) {
       }
     }
   }
-  const mutants = [...byKey.values()];
-  for (const m of mutants) {
-    if (!UNDETECTED.has(m.status)) continue;
-    const reason = equivalentReason(m, sources[m.path]);
-    if (reason !== null) Object.assign(m, { status: 'Ignored', reason: `equivalent: ${reason}` });
-  }
-  return mutants.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
+  const mutants = [...byKey.values()].sort(
+    (a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.column - b.column,
+  );
+  excuseEquivalents(mutants, sources);
+  return mutants;
 }
 
-/** The reason a `mutation-gate equivalent` comment above `m` gives for its exact mutant, or null. */
-function equivalentReason(m, lines) {
-  for (let i = m.line - 1; i >= Math.max(0, m.line - 1 - COMMENT_REACH); i--) {
-    const marker = EQUIVALENT.exec(lines[i] ?? '');
-    if (marker && squash(marker[1]) === squash(m.replacement)) return (marker[2] ?? '').trim();
+/**
+ * Each `mutation-gate equivalent` comment excuses at most one surviving mutant: the nearest one
+ * on its own line or the COMMENT_REACH lines below it whose replacement is the comment's text.
+ * A comment with no reason excuses nothing (on a changed line it also fails the gate).
+ * `mutants` must be sorted by position, so the first unexcused match is the nearest.
+ */
+function excuseEquivalents(mutants, sources) {
+  for (const [path, lines] of Object.entries(sources)) {
+    lines.forEach((text, i) => {
+      const marker = EQUIVALENT.exec(text);
+      const reason = (marker?.[2] ?? '').trim();
+      if (!reason) return;
+      const comment = i + 1;
+      const target = mutants.find(
+        (m) =>
+          m.path === path &&
+          UNDETECTED.has(m.status) &&
+          m.line >= comment &&
+          m.line <= comment + COMMENT_REACH &&
+          squash(m.replacement) === squash(marker[1]),
+      );
+      if (target) Object.assign(target, { status: 'Ignored', reason: `equivalent: ${reason}` });
+    });
   }
-  return null;
 }
 
 /**
@@ -134,6 +158,22 @@ function unreasonedDisables(changedFiles, readSource) {
       const rest = excuse ? excuse[2].replace(/`[^`]*`/, '') : '';
       if (excuse && inRanges(ranges, i + 1) && !/:\s*\S/.test(rest)) {
         found.push({ path, line: i + 1, kind: excuse[1].replace(/\s+/g, ' ') });
+      }
+    });
+  }
+  return found;
+}
+
+/** `Stryker disable` comments on changed lines that are not their tool's single-line form. */
+function wideDisables(changedFiles, readSource) {
+  const found = [];
+  for (const [path, ranges] of Object.entries(changedFiles)) {
+    const text = readSource(path);
+    if (text == null) continue;
+    const single = SINGLE_LINE_DISABLE(path);
+    text.split(/\r?\n/).forEach((content, i) => {
+      if (/Stryker\s+disable\b/i.test(content) && inRanges(ranges, i + 1) && !single.test(content)) {
+        found.push({ path, line: i + 1, form: /\.cs$/i.test(path) ? 'once' : 'next-line' });
       }
     });
   }
@@ -176,8 +216,22 @@ function evaluate({ changed, reports, threshold, maxLines, timeoutMinutes, runne
         'turns off every mutant of its mutator on the line, killable ones included.)',
     );
   }
+  const excused = count(new Set(['Ignored']));
+  if (runner === 'ok' && score === null && excused > 0) {
+    problems.push(
+      `Every mutant on the changed lines is excused (${excused}), so nothing was measured. ` +
+        'Add a test that kills at least one of them, or have a reviewer accept the excuses below ' +
+        'and merge over this check.',
+    );
+  }
   for (const d of disables) {
-    problems.push(`${d.path}:${d.line} has a \`${d.kind}\` comment with no reason after a colon.`);
+    problems.push(`${code(`${d.path}:${d.line}`, 200)} has a \`${d.kind}\` comment with no reason after a colon.`);
+  }
+  for (const w of wideDisables(changed.files, readSource)) {
+    problems.push(
+      `${code(`${w.path}:${w.line}`, 200)} has a \`Stryker disable\` comment that is not the ` +
+        `single-line \`Stryker disable ${w.form}\` form; it would turn mutation off for the rest of the file.`,
+    );
   }
 
   const result = {
@@ -188,8 +242,8 @@ function evaluate({ changed, reports, threshold, maxLines, timeoutMinutes, runne
       timeout: count(new Set(['Timeout'])),
       survived: count(new Set(['Survived'])),
       noCoverage: count(new Set(['NoCoverage'])),
-      ignored: count(new Set(['Ignored'])),
-      notRun: mutants.length - scored - count(new Set(['Ignored'])),
+      ignored: excused,
+      notRun: mutants.length - scored - excused,
     },
     undetected: mutants.filter((m) => UNDETECTED.has(m.status)),
     ignored: mutants.filter((m) => m.status === 'Ignored'),
@@ -245,7 +299,7 @@ function toMarkdown(result, { changed, threshold, runner }) {
     );
     for (const m of rows.slice(0, LIST_LIMIT)) {
       out.push(
-        `| ${m.path}:${m.line} | ${m.mutator} | ${code(m.original)} | ${code(m.replacement)} | ${last[1](m)} |`,
+        `| ${code(`${m.path}:${m.line}`, 200)} | ${code(m.mutator)} | ${code(m.original)} | ${code(m.replacement)} | ${last[1](m)} |`,
       );
     }
     if (rows.length > LIST_LIMIT)
@@ -271,6 +325,7 @@ module.exports = {
   MARKER,
   collectMutants,
   unreasonedDisables,
+  wideDisables,
   evaluate,
   annotations,
   matchChanged,
