@@ -271,7 +271,7 @@ Check "POST vision/identify-card" {
     # Use a real card image the API itself just handed us, so the URL is guaranteed valid.
     $img = Invoke-WebRequest $script:cmd.imageUri -UseBasicParsing
     $b64 = [Convert]::ToBase64String($img.Content)
-    $b = @{ imageBase64=$b64; mediaType="image/jpeg" } | ConvertTo-Json
+    $b = @{ imageBase64=$b64 } | ConvertTo-Json
     $r = Invoke-RestMethod "$Base/api/vision/identify-card" -Method Post -Body $b -ContentType "application/json" -Headers $H
 
     if ($r.error) { throw "vision error: $($r.error)" }

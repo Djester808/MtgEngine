@@ -187,7 +187,7 @@ public sealed class CancellationTests : IDisposable
         using var leave = new CancellationTokenSource();
 
         var scan = http.SendAsync(ApiFactory.Post("/api/vision/identify-card",
-            new { imageBase64 = "aGk=", mediaType = "image/jpeg" }, token), leave.Token);
+            new { imageBase64 = TestImages.ScanFrame }, token), leave.Token);
         await model.Hold.CancelWhileHeldAsync(leave);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scan);
@@ -202,7 +202,7 @@ public sealed class CancellationTests : IDisposable
             TestModels.Options, lookup, NullLogger<CardVisionService>.Instance);
         using var leave = new CancellationTokenSource();
 
-        var scan = vision.IdentifyCardAsync("aGk=", "image/jpeg", leave.Token);
+        var scan = vision.IdentifyCardAsync(TestImages.ScanFrame, leave.Token);
         await lookup.Hold.CancelWhileHeldAsync(leave);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scan);

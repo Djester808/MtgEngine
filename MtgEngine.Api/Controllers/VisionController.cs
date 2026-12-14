@@ -17,8 +17,8 @@ public sealed class VisionController : ControllerBase
     public VisionController(CardVisionService vision) => _vision = vision;
 
     /// <remarks>
-    /// The only JSON endpoint allowed past the global body limit: a camera frame is sent as
-    /// base64. <see cref="IdentifyCardRequest"/> bounds the image and its media type.
+    /// A camera frame is sent as base64 under a body limit of its own.
+    /// <see cref="CardScanImage"/> bounds its bytes and pixels and reads its type.
     /// </remarks>
     [EnableRateLimiting(RateLimitPolicies.Ai)]
     [RequestSizeLimit(IdentifyCardRequest.MaxBodyBytes)]
@@ -27,7 +27,7 @@ public sealed class VisionController : ControllerBase
     {
         // Returned as-is: cardName/setName are Scryfall-verified, and setName is null
         // when the printing could not be determined rather than a model guess.
-        var result = await _vision.IdentifyCardAsync(request.ImageBase64, request.MediaType ?? "image/jpeg", ct);
+        var result = await _vision.IdentifyCardAsync(request.ImageBase64, ct);
         return Ok(result);
     }
 }
