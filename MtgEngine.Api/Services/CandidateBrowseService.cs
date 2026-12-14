@@ -38,7 +38,7 @@ public sealed class CandidateBrowseService(IScryfallService cards, ICandidateRan
         IReadOnlySet<string>? setCodes = null;
         bool gameChangersOnly = false;
         if (string.Equals(scope, "latest", StringComparison.OrdinalIgnoreCase))
-            setCodes = await cards.GetRecentSetCodesAsync(maxSets: LatestSetScopeCount);
+            setCodes = await cards.GetRecentSetCodesAsync(maxSets: LatestSetScopeCount, ct: ct);
         else if (string.Equals(scope, "gamechangers", StringComparison.OrdinalIgnoreCase))
             gameChangersOnly = true;
 
@@ -69,7 +69,7 @@ public sealed class CandidateBrowseService(IScryfallService cards, ICandidateRan
             (selected, total) = await cards.GetCandidatePoolAsync(
                 commander.ColorIdentity.ToHashSet(), commander, q, setCodes, gameChangersOnly,
                 typeFlags, cmcMin, cmcMax,
-                Math.Clamp(limit, 1, 200), Math.Max(0, offset));
+                Math.Clamp(limit, 1, 200), Math.Max(0, offset), ct);
         }
 
         var rows = await Task.WhenAll(selected.Select(async d =>

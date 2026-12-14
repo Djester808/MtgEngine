@@ -58,9 +58,10 @@ public sealed class CommandersController : ControllerBase
         [FromServices] CommanderBrowseService browse,
         [FromQuery] string? q = null,
         [FromQuery] int limit = 100,
-        [FromQuery] string? set = null)
+        [FromQuery] string? set = null,
+        CancellationToken ct = default)
     {
-        return Ok(await browse.SearchAsync(q, limit, set));
+        return Ok(await browse.SearchAsync(q, limit, set, ct));
     }
 
     /// <summary>Profile + community deck count + top strategy tags for one commander.</summary>

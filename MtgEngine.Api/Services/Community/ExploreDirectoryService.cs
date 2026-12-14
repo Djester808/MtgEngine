@@ -8,7 +8,7 @@ public sealed class ExploreDirectoryService(IScryfallService cards, ExploreServi
     public async Task<ExploreDirectory> Search(ExploreDirectoryOptions options, CancellationToken ct)
     {
         Validate(options);
-        var commanders = await cards.SearchCommandersAsync(options.Q, int.MaxValue);
+        var commanders = await cards.SearchCommandersAsync(options.Q, int.MaxValue, ct: ct);
         var popular = await explore.Directory(ct);
         var counts = popular.Commanders.GroupBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var entries = commanders.Select(c => { counts.TryGetValue(c.Name, out var counted); return new ExploreEntry(c.Name, DomainMapper.ToDto(c), Decks: counted?.Decks, Kind: "commander", Rank: c.EdhrecRank); });

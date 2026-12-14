@@ -13,12 +13,17 @@ public interface IAiCacheService
     /// Returns the cached payload for these inputs, or invokes <paramref name="factory"/>
     /// and caches the result. A cache write failure never fails the request.
     /// </summary>
+    /// <remarks>
+    /// <paramref name="ct"/> cancels the cache read and write; the factory closes over its
+    /// own token. A request cancelled before its write stores nothing.
+    /// </remarks>
     Task<T> GetOrCreateAsync<T>(
         string kind,
         string modelVersion,
         IEnumerable<string?> keyParts,
         Func<Task<T>> factory,
-        TimeSpan? ttl = null);
+        TimeSpan? ttl = null,
+        CancellationToken ct = default);
 }
 
 public sealed class AiCacheService : IAiCacheService
@@ -40,13 +45,14 @@ public sealed class AiCacheService : IAiCacheService
         string modelVersion,
         IEnumerable<string?> keyParts,
         Func<Task<T>> factory,
-        TimeSpan? ttl = null)
+        TimeSpan? ttl = null,
+        CancellationToken ct = default)
     {
         var key = ComputeKey(keyParts);
         var cutoff = DateTime.UtcNow - (ttl ?? DefaultTtl);
 
         var hit = await _db.AiResponseCache.FirstOrDefaultAsync(c =>
-            c.Kind == kind && c.CacheKey == key && c.ModelVersion == modelVersion);
+            c.Kind == kind && c.CacheKey == key && c.ModelVersion == modelVersion, ct);
 
         if (hit is not null && hit.CreatedAt >= cutoff)
         {
@@ -88,12 +94,15 @@ public sealed class AiCacheService : IAiCacheService
                 };
                 _db.AiResponseCache.Add(pending);
             }
-            await _db.SaveChangesAsync();
+            await _db.SaveChangesAsync(ct);
         }
         catch (Exception ex)
         {
             if (pending is not null)
                 _db.Entry(pending).State = EntityState.Detached;
+            // A caller that has left is not owed an answer: stop, as it asked.
+            if (ct.IsCancellationRequested)
+                throw;
             // Caching is an optimisation; never fail the caller because we could not store.
             _logger.LogWarning(ex, "Failed to cache AI response for {Kind}", kind);
         }

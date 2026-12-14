@@ -22,21 +22,15 @@ namespace MtgEngine.Api.Services;
 public interface ICardLookup
 {
     long CatalogVersion => 0;
-    Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId) => Task.FromResult<CardDefinition?>(null);
-    Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId) => Task.FromResult<CardDefinition?>(null);
+    Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
+    Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
 
-    Task<CardDefinition?> GetLocalByNameAsync(string name) => Task.FromResult<CardDefinition?>(null);
-    Task<CardDefinition?> GetByOracleIdAsync(string oracleId);
-    Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct) => GetByOracleIdAsync(oracleId).WaitAsync(ct);
-    Task<CardDefinition?> GetByNameAsync(string name);
-    Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct) => GetByNameAsync(name).WaitAsync(ct);
-    Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId);
-    Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct) => GetByScryfallIdAsync(scryfallId).WaitAsync(ct);
-    Task<PrintingDto[]> GetPrintingsAsync(string oracleId);
-    Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct) => GetPrintingsAsync(oracleId).WaitAsync(ct);
-    Task<RulingDto[]> GetRulingsAsync(string oracleId);
-    Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct) => GetRulingsAsync(oracleId).WaitAsync(ct);
-
+    Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
+    Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default);
+    Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default);
+    Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default);
+    Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default);
+    Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default);
 }
 
 public static class CardLookupExtensions
@@ -61,11 +55,11 @@ public static class CardLookupExtensions
         ct.ThrowIfCancellationRequested();
         if (!string.IsNullOrWhiteSpace(printingId))
         {
-            var pinned = await (localOnly ? lookup.GetLocalByScryfallIdAsync(printingId) : lookup.GetByScryfallIdAsync(printingId, ct)).ConfigureAwait(false);
+            var pinned = await (localOnly ? lookup.GetLocalByScryfallIdAsync(printingId, ct) : lookup.GetByScryfallIdAsync(printingId, ct)).ConfigureAwait(false);
             if (pinned is not null && string.Equals(pinned.OracleId, oracleId, StringComparison.OrdinalIgnoreCase))
                 return pinned;
         }
-        return await (localOnly ? lookup.GetLocalByOracleIdAsync(oracleId) : lookup.GetByOracleIdAsync(oracleId, ct)).ConfigureAwait(false);
+        return await (localOnly ? lookup.GetLocalByOracleIdAsync(oracleId, ct) : lookup.GetByOracleIdAsync(oracleId, ct)).ConfigureAwait(false);
     }
 }
 
@@ -75,20 +69,20 @@ public static class CardLookupExtensions
 /// </summary>
 public interface IScryfallService : ICardLookup
 {
-    Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false);
-    Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null);
-    Task<IReadOnlySet<string>> GetRecentSetCodesAsync(int monthsBack = 6, int? maxSets = null);
+    Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, CancellationToken ct = default);
+    Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, CancellationToken ct = default);
+    Task<IReadOnlySet<string>> GetRecentSetCodesAsync(int monthsBack = 6, int? maxSets = null, CancellationToken ct = default);
 
     /// <summary>
     /// The same sets as <see cref="GetRecentSetCodesAsync"/>, but named and dated so the
     /// caller can tell the user which sets "latest" actually resolved to.
     /// </summary>
-    Task<IReadOnlyList<RecentSetDto>> GetRecentSetsAsync(int monthsBack = 6, int? maxSets = null);
+    Task<IReadOnlyList<RecentSetDto>> GetRecentSetsAsync(int monthsBack = 6, int? maxSets = null, CancellationToken ct = default);
     /// <param name="debutOnly">
     /// Keep only cards first printed in these sets. Commander products are mostly
     /// reprints, so without this a "new cards" list fills up with decades-old staples.
     /// </param>
-    Task<string[]> GetRecentCardNamesAsync(IReadOnlySet<string> setCodes, IReadOnlySet<ManaColor> commanderColors, IReadOnlySet<string>? allowedRarities = null, bool debutOnly = false);
+    Task<string[]> GetRecentCardNamesAsync(IReadOnlySet<string> setCodes, IReadOnlySet<ManaColor> commanderColors, IReadOnlySet<string>? allowedRarities = null, bool debutOnly = false, CancellationToken ct = default);
 
     /// <summary>
     /// The full legal card pool for a commander, filtered by a free-text query, for the
@@ -102,7 +96,7 @@ public interface IScryfallService : ICardLookup
         IReadOnlySet<ManaColor> commanderColors, CardDefinition? commander = null, string? query = null,
         IReadOnlySet<string>? setCodes = null, bool gameChangersOnly = false,
         CardType types = CardType.None, int? cmcMin = null, int? cmcMax = null,
-        int limit = 50, int offset = 0);
+        int limit = 50, int offset = 0, CancellationToken ct = default);
 
     /// <summary>
     /// Every card that could legally go in this deck: Commander-legal, inside the
@@ -116,14 +110,14 @@ public interface IScryfallService : ICardLookup
     /// is given, so a cap it cannot see is a cap it cannot keep.
     /// </param>
     Task<IReadOnlyDictionary<CardRole, string[]>> GetLegalCardsByRoleAsync(
-        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd = null);
+        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd = null, CancellationToken ct = default);
 
     /// <summary>
     /// Cards that can legally head a Commander deck, optionally filtered by name.
     /// Searches the whole card corpus, not just commanders that already have decks here.
     /// </summary>
     /// <param name="setCode">Optional set code, to list the commanders printed in one set.</param>
-    Task<CardDefinition[]> SearchCommandersAsync(string? nameQuery, int limit = 100, string? setCode = null);
+    Task<CardDefinition[]> SearchCommandersAsync(string? nameQuery, int limit = 100, string? setCode = null, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -193,9 +187,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
     // ---- IScryfallService ----------------------------------------
 
-    public Task<CardDefinition?> GetByOracleIdAsync(string oracleId) => GetByOracleIdAsync(oracleId, CancellationToken.None);
 
-    public async Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct)
+    public async Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default)
     {
         // Not a Guid is not a card — and must never name a cache file (#30).
         if (!CardId.TryParse(oracleId, out var id))
@@ -212,9 +205,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         return def; // on transient this may be a stale disk copy — served, but retried next call
     }
 
-    public Task<CardDefinition?> GetByNameAsync(string name) => GetByNameAsync(name, CancellationToken.None);
 
-    public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct)
+    public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default)
     {
         if (TryGetFresh(_byName, name, out var mem))
             return mem;
@@ -242,9 +234,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         return def;
     }
 
-    public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) => GetByScryfallIdAsync(scryfallId, CancellationToken.None);
 
-    public async Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct)
+    public async Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default)
     {
         if (!CardId.TryParse(scryfallId, out var id))
             return null;
@@ -286,9 +277,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         return false;
     }
 
-    public Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => GetPrintingsAsync(oracleId, CancellationToken.None);
 
-    public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct)
+    public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default)
     {
         // A non-Guid would otherwise become part of a Scryfall search expression.
         if (!CardId.TryParse(oracleId, out var id))
@@ -352,9 +342,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         return rulings;
     }
 
-    public Task<RulingDto[]> GetRulingsAsync(string oracleId) => GetRulingsAsync(oracleId, CancellationToken.None);
 
-    public async Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct)
+    public async Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default)
     {
         // Resolve oracle ID → any printing's Scryfall ID, then fetch rulings by that ID.
         var printings = await GetPrintingsAsync(oracleId, ct);
