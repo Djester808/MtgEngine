@@ -24,6 +24,15 @@ namespace MtgEngine.Api.Tests;
 /// padded with JSON whitespace to an exact byte count. The numbers are literals on purpose:
 /// 2,097,152 is the configured <c>Kestrel:Limits:MaxRequestBodySize</c> and 7,016,384 is
 /// <c>IdentifyCardRequest.MaxBodyBytes</c>.
+/// <para>
+/// Every body is sent with <c>Expect: 100-continue</c>, as an HTTP client should for a large
+/// upload. Kestrel answers an oversized Content-Length with the 413 on its first read, without
+/// reading the body, and then closes the connection. A client still streaming megabytes at that
+/// moment sees the connection reset before it reads the 413 (CI on #233; the local runs did not).
+/// With the header the client waits for 100 Continue or the final answer before it uploads. The
+/// wait is 30 seconds, not the 1-second default, so a slow runner cannot start the upload early
+/// and bring the race back.
+/// </para>
 /// </remarks>
 public sealed class RequestBodyLimitTests : IDisposable
 {
@@ -38,10 +47,13 @@ public sealed class RequestBodyLimitTests : IDisposable
         _host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
             services.AddSingleton(_ => ReachedService.Create<IAnthropicClient>())));
         _host.UseKestrel();
-        _http = _host.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false, AllowAutoRedirect = false });
-        // The port Kestrel picked: CreateClient started the host.
-        _http.BaseAddress = new Uri(_host.Services.GetRequiredService<IServer>().Features.GetRequiredFeature<IServerAddressesFeature>().Addresses.First());
-        _http.Timeout = TimeSpan.FromSeconds(60);
+        _host.StartServer();
+        _http = new HttpClient(new SocketsHttpHandler { Expect100ContinueTimeout = TimeSpan.FromSeconds(30), AllowAutoRedirect = false })
+        {
+            // The port Kestrel picked.
+            BaseAddress = new Uri(_host.Services.GetRequiredService<IServer>().Features.GetRequiredFeature<IServerAddressesFeature>().Addresses.First()),
+            Timeout = TimeSpan.FromSeconds(60),
+        };
     }
 
     public void Dispose()
@@ -75,6 +87,7 @@ public sealed class RequestBodyLimitTests : IDisposable
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.ExpectContinue = true;
         return await _http.SendAsync(request);
     }
 
