@@ -212,10 +212,11 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
     }
 
     // Spellings are each app's own, not the code under test's: Moxfield and TCGplayer use the language word,
-    // Archidekt the two-letter code with JP/KR/CS/CT, ManaBox the Scryfall code with zh_CN/zh_TW. Every row
-    // is copied from the maps of MtgCsvHelper's per-site configuration (raw.githubusercontent.com/StepKie/
-    // MtgCsvHelper/develop/MtgCsvHelper/appsettings.json). Its configuration stops at these eleven, so the
-    // other nine languages have no sourced spelling and are not asserted here.
+    // Archidekt the two-letter code with JP/KR/CS/CT, ManaBox the Scryfall code with zh_CN/zh_TW. All eleven
+    // rows are copied from the Language maps of MtgCsvHelper's per-site configuration (raw.githubusercontent.com/
+    // StepKie/MtgCsvHelper/develop/MtgCsvHelper/appsettings.json: MOXFIELD, MANABOX, ARCHIDEKT, TCGPLAYER).
+    // Its configuration stops at these eleven, so the other nine languages have no sourced spelling and this
+    // test asserts none of them; they are covered by the round-trip test and the word-layout test.
     [Theory]
     [InlineData("en", "English", "EN", "en")]
     [InlineData("es", "Spanish", "ES", "es")]
@@ -228,12 +229,6 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
     [InlineData("ru", "Russian", "RU", "ru")]
     [InlineData("zhs", "Chinese", "CS", "zh_CN")]
     [InlineData("zht", "Traditional Chinese", "CT", "zh_TW")]
-    [InlineData("he", "Hebrew", "HE", "he")]
-    [InlineData("la", "Latin", "LA", "la")]
-    [InlineData("grc", "Ancient Greek", "GRC", "grc")]
-    [InlineData("ar", "Arabic", "AR", "ar")]
-    [InlineData("sa", "Sanskrit", "SA", "sa")]
-    [InlineData("ph", "Phyrexian", "PH", "ph")]
     public void Every_language_is_written_in_each_apps_own_spelling(string code, string word, string archidekt, string manaBox)
     {
         Assert.Equal(manaBox, LanguageCell(CollectionExportPresets.ManaBox, code));
