@@ -194,6 +194,12 @@ public sealed class DeckImportBoundsTests : IDisposable
         Assert.True(Validates(request));
     }
 
+    [Fact]
+    public void A_url_import_with_no_text_passes_the_line_cap()
+    {
+        Assert.True(Validates(new ImportDeckRequest("Imported", null, "https://example.invalid/deck")));
+    }
+
     /// <summary>The line cap as declared on the request, which is what model binding enforces.</summary>
     private static bool Validates(ImportDeckRequest request) =>
         typeof(ImportDeckRequest).GetConstructors().Single()
@@ -263,6 +269,15 @@ public sealed class DeckImportBoundsTests : IDisposable
         var error = Assert.ThrowsAny<Exception>(() => api.Client());
         Assert.Contains("DeckImport:LiveLookupsPerImport cannot be negative and DeckImport:LiveLookupsPerMinute must be above zero.",
             error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_zero_per_import_budget_is_a_valid_setting()
+    {
+        using var api = new ApiFactory(("DeckImport:LiveLookupsPerImport", "0"));
+        using var http = api.Client();
+
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(ApiFactory.Get("/api/rules/meta"))).StatusCode);
     }
 
     public void Dispose()

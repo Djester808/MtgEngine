@@ -83,6 +83,18 @@ public sealed class ScryfallNameCacheTests : IDisposable
         Assert.Equal(["Gamma"], NameFiles());
     }
 
+    [Fact]
+    public async Task A_name_folder_that_cannot_be_emptied_does_not_fail_the_lookup()
+    {
+        var network = new Network(HttpStatusCode.NotFound);
+        using var service = Service(network, "1");
+        // An open handle with no sharing makes the delete throw, as a locked file would.
+        using var locked = new FileStream(Path.Combine(_dir, "by-name", "Locked.json"), FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+
+        Assert.Null(await service.GetByNameAsync("Alpha", CancellationToken.None));
+        Assert.Equal(["Alpha"], network.Names);
+    }
+
     [Theory]
     [InlineData("0")]
     [InlineData("-1")]
