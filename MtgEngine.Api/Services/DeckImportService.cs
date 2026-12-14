@@ -175,7 +175,7 @@ public sealed class DeckImportService
         if (commanderOracleId != null || format == "commander")
         {
             await _collection.UpdateDeckAsync(deck.Id, userId,
-                new UpdateDeckRequest(deck.Name, deck.CoverUri, format ?? "commander", commanderOracleId));
+                new UpdateDeckRequest { Format = format ?? "commander", CommanderOracleId = commanderOracleId });
         }
 
         var fullDeck = await _collection.GetDeckAsync(deck.Id, userId) ?? deck;

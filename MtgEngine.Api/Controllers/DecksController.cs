@@ -55,9 +55,7 @@ public sealed class DecksController : ControllerBase
     [HttpPut("{deckId:guid}")]
     public async Task<ActionResult<DeckDetailDto>> UpdateDeck(Guid deckId, [FromBody] UpdateDeckRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.Name))
-            return Problem(detail: "Deck name is required", statusCode: StatusCodes.Status400BadRequest);
-
+        // Merge patch; a blank name is refused by the service as InvalidRequestException (400).
         try
         {
             var deck = await _service.UpdateDeckAsync(deckId, UserId, request);
