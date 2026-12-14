@@ -8,7 +8,7 @@
 // CompileError and RuntimeError mutants are not counted (no test could have seen them).
 // An Ignored mutant is not counted either, and is listed with its reason, because an ignore is
 // a claim a reviewer has to agree with: a `Stryker disable` comment in the change must give
-// one, after a colon. Stryker's own "Removed by mutate filter" is out of scope, not ignored.
+// one, after a colon. Stryker's own filters (STRYKER_FILTER) are bookkeeping, not ignores.
 
 const { inRanges } = require('./changed-lines');
 
@@ -16,6 +16,9 @@ const MARKER = '<!-- mutation-gate -->';
 const DETECTED = new Set(['Killed', 'Timeout']);
 const UNDETECTED = new Set(['Survived', 'NoCoverage']);
 const LIST_LIMIT = 50;
+// Stryker.NET's own bookkeeping, not a reviewer's claim: a mutant outside the span, and a block
+// removal it skips because the statements inside the block are mutated already.
+const STRYKER_FILTER = /mutate filter|block already covered filter/i;
 
 const toSlash = (p) => p.replace(/\\/g, '/');
 
@@ -39,7 +42,7 @@ function collectMutants(reports, changedFiles) {
       if (!path) continue;
       const lines = (file.source ?? '').split(/\r?\n/);
       for (const m of file.mutants ?? []) {
-        if (m.status === 'Ignored' && /mutate filter/i.test(m.statusReason ?? '')) continue;
+        if (m.status === 'Ignored' && STRYKER_FILTER.test(m.statusReason ?? '')) continue;
         const line = m.location.start.line;
         if (!inRanges(changedFiles[path], line)) continue;
         const { start, end } = m.location;
