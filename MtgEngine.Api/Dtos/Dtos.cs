@@ -91,12 +91,18 @@ public sealed record CollectionCardDto
     public CardDto? CardDetails { get; init; }
 }
 
-/// <summary>One day's prices for one printing, for the price-history chart.</summary>
+/// <summary>
+/// One day's prices for one printing, for the price-history chart. Every finish and currency
+/// the snapshot holds is here: etched (<c>usd_etched</c>) and Cardmarket foil (<c>eur_foil</c>)
+/// copies have their own prices and would otherwise chart nothing (#118).
+/// </summary>
 public sealed record PricePointDto(
     DateTime Date,
     decimal? Usd,
     decimal? UsdFoil,
+    decimal? UsdEtched,
     decimal? Eur,
+    decimal? EurFoil,
     decimal? Tix);
 
 /// <summary>
