@@ -55,6 +55,13 @@ public sealed class InvalidResourceStateException(string message) : Exception(me
 public sealed class InvalidRequestException(string message) : Exception(message);
 
 /// <summary>
+/// The request is well-formed but carries more than the endpoint accepts, such as an image
+/// past the scanner's byte or pixel cap. Maps to 413.
+/// </summary>
+/// <remarks>Same message rule as <see cref="InvalidRequestException"/>: written for the caller.</remarks>
+public sealed class ContentTooLargeException(string message) : Exception(message);
+
+/// <summary>
 /// One life-counter seat's sign-in cannot be used — expired, revoked, already spent, or not a
 /// seat token at all. Maps to 400 with the zero-based <see cref="Seat"/> as a ProblemDetails
 /// extension, so the client can send that one player back through the sign-in.

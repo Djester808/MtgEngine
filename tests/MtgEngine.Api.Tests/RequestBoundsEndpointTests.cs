@@ -118,8 +118,7 @@ public sealed class RequestBoundsEndpointTests : IDisposable
 
         // The card scanner.
         Add("POST", "/api/vision/identify-card", new { imageBase64 = "   " }, "ImageBase64");
-        Add("POST", "/api/vision/identify-card", new { imageBase64 = Long(7_000_001) }, "ImageBase64");
-        Add("POST", "/api/vision/identify-card", new { imageBase64 = "abc", mediaType = "image/tiff" }, "MediaType");
+        Add("POST", "/api/vision/identify-card", new { imageBase64 = Long(1_414_489) }, "ImageBase64");
 
         // A build plan comes back from the client.
         var apply = $"/api/decks/{Any}/ai-build/apply";
@@ -189,9 +188,8 @@ public sealed class RequestBoundsEndpointTests : IDisposable
         var data = new TheoryData<string, string>();
         void Add(string path, object body) => data.Add(path, JsonSerializer.Serialize(body));
 
-        Add("/api/vision/identify-card", new { imageBase64 = Long(7_000_000) });
-        Add("/api/vision/identify-card", new { imageBase64 = "abc", mediaType = "IMAGE/PNG" });
-        Add("/api/vision/identify-card", new { imageBase64 = "abc", mediaType = "image/webp" });
+        // The scanner's own caps are on the decoded frame (CardScanImage), so a frame at them.
+        Add("/api/vision/identify-card", new { imageBase64 = Convert.ToBase64String(TestImages.Png(1568, 1568)) });
         Add($"/api/decks/{Any}/ai-build/apply", new
         {
             commanderOracleId = RealId,
@@ -244,5 +242,28 @@ public sealed class RequestBoundsEndpointTests : IDisposable
         Assert.Contains("\"errors\"", await pastCap.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.BadRequest, notAnId.StatusCode);
         Assert.Contains("must be a card id", await notAnId.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    public static TheoryData<string, int, string> ScannerFramesRefused() => new()
+    {
+        // One pixel past the 1,568 px edge, either way round.
+        { Convert.ToBase64String(TestImages.Jpeg(1569, 900)), 413, "The image must be 1568 pixels or smaller on its longest edge." },
+        { Convert.ToBase64String(TestImages.Png(900, 1569)), 413, "The image must be 1568 pixels or smaller on its longest edge." },
+        // Two bytes past 1 MB: still a body the endpoint reads, so the frame check finds it.
+        { Convert.ToBase64String([.. TestImages.Png(800, 600), .. new byte[1_048_554]]), 413, "The image must be 1 MB or smaller." },
+        { "not base64!", 400, "The image is not valid base64." },
+        { Convert.ToBase64String("GIF89a"u8.ToArray()), 400, "The image is not a readable JPEG, PNG or WebP image." },
+    };
+
+    [Theory]
+    [MemberData(nameof(ScannerFramesRefused))]
+    public async Task A_scanner_frame_past_a_cap_or_unreadable_is_refused_with_a_safe_detail(string frame, int status, string detail)
+    {
+        var response = await SendAsync("POST", "/api/vision/identify-card", JsonSerializer.Serialize(new { imageBase64 = frame }));
+
+        Assert.Equal(status, (int)response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(status == 413 ? "Request too large" : "Invalid request", problem.RootElement.GetProperty("title").GetString());
+        Assert.Equal(detail, problem.RootElement.GetProperty("detail").GetString());
     }
 }

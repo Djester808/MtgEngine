@@ -1,22 +1,23 @@
 using System.ComponentModel.DataAnnotations;
+using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Dtos;
 
 /// <summary>Body of <c>POST /api/vision/identify-card</c>: one camera frame.</summary>
 /// <param name="ImageBase64">
-/// At most <see cref="MaxImageBase64Length"/> characters, about 5 MB decoded. Scanner frames
-/// are ~100 KB JPEGs; anything near this limit is not a camera frame.
+/// A JPEG, PNG or WebP, base64. Its type is read from the bytes, so the request declares none.
+/// The caps are <see cref="CardScanImage"/>'s; a frame past them is a 413, whether the body
+/// limit or the service finds it.
 /// </param>
-/// <param name="MediaType">One of the image types the vision model accepts, in any case. Null means JPEG.</param>
 public sealed record IdentifyCardRequest(
-    [Required, StringLength(IdentifyCardRequest.MaxImageBase64Length)] string ImageBase64,
-    [RegularExpression("^(?i:image/(jpeg|png|gif|webp))$")] string? MediaType = null)
+    [Required, StringLength(IdentifyCardRequest.MaxBodyBytes)] string ImageBase64)
 {
-    public const int MaxImageBase64Length = 7_000_000;
-
     /// <summary>
-    /// The body limit of this one endpoint, above the global one: the largest image plus
-    /// room for the JSON around it.
+    /// The body limit of this one endpoint: the largest image plus room for the JSON around it.
     /// </summary>
-    public const long MaxBodyBytes = MaxImageBase64Length + (16 * 1024);
+    /// <remarks>
+    /// Also the field's <c>StringLength</c>, which therefore never fires before the body limit
+    /// does: an image too large is a 413, never a 400 that reads like a malformed request.
+    /// </remarks>
+    public const int MaxBodyBytes = CardScanImage.MaxBase64Length + (16 * 1024);
 }

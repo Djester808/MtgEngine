@@ -76,7 +76,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         var sut = new CardVisionService(model, TestModels.Options, new Cards(),
             NullLogger<CardVisionService>.Instance);
 
-        await sut.IdentifyCardAsync("aGk=", "image/jpeg", CancellationToken.None);
+        await sut.IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
 
         AssertRoute(model.Last, "fake-vision", "low");
     }
