@@ -154,10 +154,10 @@ public sealed class RateLimitingTests
         await AssertTooManyRequestsAsync(await http.SendAsync(Send(HttpMethod.Post, "/api/vision/identify-card", token, new { })));
     }
 
-    // The test host has no card corpus, so the commander does not resolve and each browse is
-    // a 404 from the service, after the limiter has counted it. No model is called.
+    // No commander is named, so each browse is a 400 from validation after the limiter has
+    // counted it: no card lookup, no network and no model call.
     private static HttpRequestMessage Browse(string token, string rank, int offset) =>
-        Send(HttpMethod.Get, $"/api/cards/candidates?commanderOracleId=nobody&rank={rank}&offset={offset}", token);
+        Send(HttpMethod.Get, $"/api/cards/candidates?commanderOracleId=&rank={rank}&offset={offset}", token);
 
     [Fact]
     public async Task Relevance_paging_past_the_ai_burst_is_not_limited()
@@ -167,10 +167,10 @@ public sealed class RateLimitingTests
         var token = await SignInAsync(api, http, "Jace");
 
         for (var page = 0; page < 6; page++)
-            Assert.Equal(HttpStatusCode.NotFound, (await http.SendAsync(Browse(token, "relevance", page * 30))).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await http.SendAsync(Browse(token, "relevance", page * 30))).StatusCode);
 
         // ...and those pages left the synergy bucket untouched.
-        Assert.Equal(HttpStatusCode.NotFound, (await http.SendAsync(Browse(token, "synergy", 0))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.SendAsync(Browse(token, "synergy", 0))).StatusCode);
     }
 
     [Fact]
@@ -180,8 +180,8 @@ public sealed class RateLimitingTests
         using var http = api.Client();
         var token = await SignInAsync(api, http, "Jace");
 
-        Assert.Equal(HttpStatusCode.NotFound, (await http.SendAsync(Browse(token, "synergy", 0))).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await http.SendAsync(Browse(token, "Synergy", 30))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.SendAsync(Browse(token, "synergy", 0))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.SendAsync(Browse(token, "Synergy", 30))).StatusCode);
 
         await AssertTooManyRequestsAsync(await http.SendAsync(Browse(token, "SYNERGY", 60)));
     }
@@ -291,7 +291,10 @@ public sealed class RateLimitingTests
     public void Every_policy_name_has_its_own_limit()
     {
         var limits = new RateLimitingOptions();
-        var policies = typeof(RateLimitPolicies).GetFields().Select(f => (string)f.GetValue(null)!).ToArray();
+        var policies = typeof(RateLimitPolicies).GetFields()
+            .Where(f => f.IsLiteral && f.FieldType == typeof(string))
+            .Select(f => (string)f.GetRawConstantValue()!)
+            .ToArray();
 
         var own = policies.Where(p => p != RateLimitPolicies.CandidateBrowse).ToArray();
 
