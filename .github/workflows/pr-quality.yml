@@ -38,7 +38,7 @@ jobs:
       # base.sha can predate the script (a branch cut before it existed) and is not used.
       - name: Check out the default-branch commit (never the PR head)
         if: github.event.pull_request.user.login != 'dependabot[bot]'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ github.repository }}
           ref: ${{ github.sha }}
