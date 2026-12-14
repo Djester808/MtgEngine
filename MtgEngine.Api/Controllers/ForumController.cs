@@ -77,9 +77,6 @@ public sealed class ForumController : ControllerBase
     [HttpPost("{postId:guid}/comments")]
     public async Task<ActionResult<ForumCommentDto>> AddComment(Guid postId, [FromBody] CreateCommentRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.Content))
-            return Problem(detail: "Comment content is required", statusCode: StatusCodes.Status400BadRequest);
-
         var comment = await _forum.AddCommentAsync(postId, UserId, Username, request);
         return Ok(comment);
     }
@@ -89,9 +86,6 @@ public sealed class ForumController : ControllerBase
     [HttpPut("{postId:guid}/comments/{commentId:guid}")]
     public async Task<ActionResult<ForumCommentDto>> UpdateComment(Guid postId, Guid commentId, [FromBody] UpdateCommentRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.Content))
-            return Problem(detail: "Comment content is required", statusCode: StatusCodes.Status400BadRequest);
-
         var comment = await _forum.UpdateCommentAsync(postId, commentId, UserId, request);
         if (comment == null)
             return NotFound();

@@ -10,6 +10,11 @@ using MtgEngine.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Kestrel's own limits, from Kestrel:Limits (#67): MaxRequestBodySize caps every body at 2 MB
+// unless an action raises it with [RequestSizeLimit]. The host binds only Kestrel:Endpoints by
+// itself, so without this the 30 MB default applied.
+builder.WebHost.ConfigureKestrel(o => builder.Configuration.GetSection("Kestrel:Limits").Bind(o.Limits));
+
 // ---- Services --------------------------------------------
 
 builder.Services.AddControllers()
