@@ -71,7 +71,9 @@ the profile projection skips oracle ids it cannot resolve, so saving it unchecke
 
 `Services/AvatarImage.cs` decides whether an upload is storable. **The declared
 `Content-Type` and the filename are never consulted** — the format is read out of the
-bytes, and the sniffed type is what gets stored and later served.
+bytes, and the sniffed type is what gets stored and later served. The reading itself is
+`Services/ImageSniffer.cs`, shared with the card scanner's frame check (`CardScanImage`);
+the caps below are the avatar's own.
 
 - JPEG, PNG and WebP (lossy, lossless and extended). Everything else is refused.
 - ≤ `MaxBytes` (512 KB), ≤ `MaxDimension` (1024px), ≥ `MinDimension` (16px).

@@ -918,7 +918,7 @@ caps this issue added, beside the ones above and the AI caps of #74:
 | Update deck | `tags` | each at most 200 characters (the service keeps the first 60; the client's tag box has no cap) |
 | Card metadata | `tags` | each at most 64 characters |
 | `POST /api/collections/{id}/rows` | body | at most 100 card ids, each a Guid |
-| Identify card | `imageBase64` | required, at most 7,000,000 characters; `mediaType` jpeg/png/gif/webp, any case |
+| Identify card | `imageBase64` | required; the frame itself is checked by `CardScanImage` (see "Card scanner cost" below) |
 | Apply build plan | each card | `board` main/side/maybe; ids at most 64, mana cost and type line 200, art URI 2048 characters |
 | Mana fine-tune | `activeColors` | each one character |
 
@@ -927,11 +927,33 @@ the vision image are gone; the annotations above replace them.
 
 **Body size.** `Kestrel:Limits:MaxRequestBodySize` (appsettings, 2,097,152 bytes; override with
 `Kestrel__Limits__MaxRequestBodySize`) caps every request body. `[RequestSizeLimit]` sets
-its own limit on three actions: the avatar upload (576 KB) and CSP reports (16 KB, #31), lower, and
-`POST /api/vision/identify-card`, higher (`IdentifyCardRequest.MaxBodyBytes`, 7,016,384 bytes). Past a limit the answer is a 413
+its own limit on three actions, all lower: the avatar upload (576 KB), CSP reports (16 KB, #31) and
+`POST /api/vision/identify-card` (`IdentifyCardRequest.MaxBodyBytes`, 1,414,488 bytes: one 1 MB frame in
+base64 plus 16 KB). Past a limit the answer is a 413
 ProblemDetails with the fixed detail "The request body is too large." (`AiExceptionHandler`).
 Tests: `RequestBoundsTests`, `RequestBoundsEndpointTests`, `RequestBodyLimitTests` (real
 Kestrel), `HttpUrlAttributeTests`, `EachStringLengthTests`.
+
+### Card scanner cost (#125)
+
+One scan is a billed vision call, and the bill grows with the frame's pixels and with every retry.
+
+- **Model.** `Anthropic:Models:CardVision` (`AnthropicModels`, validated at start, #72).
+- **Frame.** `CardScanImage` decodes the base64 and sniffs the bytes with `ImageSniffer` (the
+  reader the avatar gate uses). JPEG, PNG or WebP only, at most 1 MB decoded and 1,568 px on
+  either edge. Past a cap: 413, detail "The image must be 1 MB or smaller." or "The image must be
+  1568 pixels or smaller on its longest edge."; not base64 or not a readable image: 400. The
+  model is told the sniffed type, so the request carries no `mediaType` (an old client's is
+  ignored).
+- **Retries.** `CardVisionService.MaxRetries` is 1, so a scan is at most two model calls. It rides
+  on `AnthropicRequest.MaxRetries`, which `AnthropicResilience` reads per request; every other
+  caller keeps the pipeline's three. Only transient answers (429, 529, 5xx, a timeout, a
+  dropped connection) are retried; any other 4xx is one call and a 502.
+- **Client.** The scanner shrinks the camera frame to 1,568 px and JPEG under 1 MB before upload
+  (mtg-client `ScanFrameService`, through `utils/avatar-image.ts` `encodeWithin`).
+
+Tests: `CardVisionCostTests` (real `AnthropicApi` client and pipeline, scripted socket),
+`CardScanImageTests`, and the scanner rows of `RequestBoundsEndpointTests`.
 
 ## Commander pairs and legality (#129)
 

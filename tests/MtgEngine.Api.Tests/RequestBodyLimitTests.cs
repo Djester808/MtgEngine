@@ -13,14 +13,14 @@ using static MtgEngine.Api.Tests.AiRequestLimitsEndpointTests;
 namespace MtgEngine.Api.Tests;
 
 /// <summary>
-/// The global request body limit (#67): 2 MB on every endpoint, with the card scanner raised
-/// to fit one camera frame and the CSP report sink lowered to 16 KB (#226). Past a limit the answer is a 413 ProblemDetails, not a bare 500.
+/// The global request body limit (#67): 2 MB on every endpoint, with the card scanner held to
+/// one downscaled camera frame (#125) and the CSP report sink lowered to 16 KB (#226). Past a limit the answer is a 413 ProblemDetails, not a bare 500.
 /// </summary>
 /// <remarks>
 /// The test server ignores Kestrel's limits, so this host runs on real Kestrel, on a free
 /// loopback port (the appsettings endpoints are pointed away from 7001 and 5001). Bodies are
 /// padded with JSON whitespace to an exact byte count. The numbers are literals on purpose:
-/// 2,097,152 is the configured <c>Kestrel:Limits:MaxRequestBodySize</c> and 7,016,384 is
+/// 2,097,152 is the configured <c>Kestrel:Limits:MaxRequestBodySize</c> and 1,414,488 is
 /// <c>IdentifyCardRequest.MaxBodyBytes</c>.
 /// <para>
 /// Every body is sent with <c>Expect: 100-continue</c>, as an HTTP client should for a large
@@ -111,15 +111,15 @@ public sealed class RequestBodyLimitTests : IDisposable
     }
 
     [Fact]
-    public async Task The_card_scanner_takes_a_body_past_2_MB_up_to_its_own_limit()
+    public async Task The_card_scanner_takes_a_body_up_to_its_own_limit_below_2_MB()
     {
         var token = await TokenAsync();
-        var frame = JsonSerializer.Serialize(new { imageBase64 = new string('x', 7_000_000) });
+        var frame = JsonSerializer.Serialize(new { imageBase64 = TestImages.ScanFrame });
 
-        var atLimit = await PostAsync(token, "/api/vision/identify-card", Padded(frame, 7_016_384));
-        var pastLimit = await PostAsync(token, "/api/vision/identify-card", Padded(frame, 7_016_385));
+        var atLimit = await PostAsync(token, "/api/vision/identify-card", Padded(frame, 1_414_488));
+        var pastLimit = await PostAsync(token, "/api/vision/identify-card", Padded(frame, 1_414_489));
 
-        // Past validation to the (stand-in) vision model: the global 2 MB limit did not apply.
+        // Past validation and the frame check to the (stand-in) vision model.
         Assert.Equal(HttpStatusCode.NotFound, atLimit.StatusCode);
         Assert.Contains(ReachedService.Detail, await atLimit.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         await AssertTooLargeAsync(pastLimit);
