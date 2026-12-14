@@ -50,13 +50,6 @@ public interface ICollectionService : ICollectionReader
         throw new NotSupportedException("This collection provider does not support atomic swaps.");
 
     /// <summary>
-    /// Removes every row of a card (all printings). Pass <paramref name="board"/> to
-    /// scope the removal to one board; null removes across all boards.
-    /// </summary>
-    Task<bool> RemoveCardByOracleAsync(
-        Guid collectionId, string oracleId, string userId, string? board, CancellationToken ct);
-
-    /// <summary>
     /// Moves copies of one card row into another collection, folding into the matching
     /// printing there when one exists.
     /// </summary>
@@ -490,46 +483,6 @@ public sealed class CollectionService : ICollectionService
             -card.Quantity, -card.QuantityFoil, 0, 0, quantityEtchedDelta: -card.QuantityEtched, quantityEtchedAfter: 0);
 
         _context.CollectionCards.Remove(card);
-        collection.UpdatedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync(ct);
-        return true;
-    }
-
-    public async Task<bool> RemoveCardByOracleAsync(
-        Guid collectionId, string oracleId, string userId, string? board = null, CancellationToken ct = default)
-    {
-        var collection = await _context.Collections
-            .Where(c => c.Id == collectionId && c.UserId == userId)
-            .FirstOrDefaultAsync(ct);
-
-        if (collection == null)
-            return false;
-
-        // All matching rows in one statement. The old FirstOrDefault + Remove deleted a
-        // single arbitrary row — for a card present as several printings or on several
-        // boards, "remove all copies" left the rest behind, and the AI refine path could
-        // delete a sideboard row while meaning the main-board one.
-        var query = _context.CollectionCards
-            .Where(cc => cc.CollectionId == collectionId && cc.OracleId == oracleId);
-        if (board is not null)
-            query = query.Where(cc => cc.Board == board);
-
-        // Read before the bulk delete: ExecuteDelete never materializes the rows, so this
-        // is the only chance to say what was lost. Scoped to one card across its printings
-        // and boards, so it is a handful of rows, not a table scan.
-        var doomed = await query.AsNoTracking().ToListAsync(ct);
-        if (doomed.Count == 0)
-            return false;
-
-        var removed = await query.ExecuteDeleteAsync(ct);
-        if (removed == 0)
-            return false;
-
-        foreach (var row in doomed)
-            _history.RecordFinishes(
-                collection, row, CollectionCardEventType.Removed,
-                -row.Quantity, -row.QuantityFoil, 0, 0, quantityEtchedDelta: -row.QuantityEtched, quantityEtchedAfter: 0);
-
         collection.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
         return true;

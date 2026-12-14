@@ -206,8 +206,11 @@ public sealed record UpdateCollectionCardRequest(
     bool UpdateNotes = false
 ) : IValidatableObject
 {
+    // A null QuantityEtched keeps the row's etched count, which only the service can see, so
+    // the copy check runs there against the counts the update leaves (#234). Counted as 0
+    // here, a notes save on an etched-only row was refused.
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext) =>
-        CardRowLimits.AtLeastOneCopy(Quantity, QuantityFoil, QuantityEtched);
+        QuantityEtched is null ? [] : CardRowLimits.AtLeastOneCopy(Quantity, QuantityFoil, QuantityEtched);
 }
 
 /// <summary>
