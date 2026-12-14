@@ -67,7 +67,8 @@ public sealed class CardsController : ControllerBase
     /// </param>
     /// <param name="focus">
     /// Themes the player asked to build around, comma separated. Scoring without them
-    /// answers a different question and produces different percentages.
+    /// answers a different question and produces different percentages. Read only with
+    /// <c>rank=synergy</c>, where more than 70 themes or a theme over 60 characters is a 400.
     /// </param>
     /// <param name="rank">
     /// "synergy" to order by score — the same ordering the suggestion categories use, so
@@ -93,9 +94,10 @@ public sealed class CardsController : ControllerBase
         [FromQuery] string? focus = null,
         [FromQuery] string? rank = null,
         [FromQuery] int limit = 50,
-        [FromQuery] int offset = 0)
+        [FromQuery] int offset = 0,
+        CancellationToken ct = default)
     {
-        return Ok(await browse.BrowseAsync(commanderOracleId, q, scope, types, cmcMin, cmcMax, focus, rank, limit, offset));
+        return Ok(await browse.BrowseAsync(commanderOracleId, q, scope, types, cmcMin, cmcMax, focus, rank, limit, offset, ct));
     }
 
     [HttpGet("by-name")]
