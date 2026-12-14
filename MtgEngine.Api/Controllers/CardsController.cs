@@ -2,8 +2,10 @@ using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.Models;
 
@@ -72,6 +74,13 @@ public sealed class CardsController : ControllerBase
     /// the first page here is exactly the category and scrolling continues the same list.
     /// Anything else keeps relevance order.
     /// </param>
+    /// <remarks>
+    /// <see cref="RateLimitPolicies.CandidateBrowse"/>: <c>rank=synergy</c> scores uncached cards
+    /// with the model (up to <see cref="CandidateRanking.MaxScoreWindow"/> per page), so it draws
+    /// on a bucket with the AI limits. Relevance pages ask the model nothing and are limited like
+    /// a collection query, so searching and scrolling the panel never spends the AI budget.
+    /// </remarks>
+    [EnableRateLimiting(RateLimitPolicies.CandidateBrowse)]
     [HttpGet("candidates")]
     public async Task<ActionResult<CandidatePoolDto>> Candidates(
         [FromQuery, CardId] string commanderOracleId,

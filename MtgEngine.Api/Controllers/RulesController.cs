@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Controllers;
@@ -19,6 +21,7 @@ namespace MtgEngine.Api.Controllers;
 /// </remarks>
 [ApiController]
 [AllowAnonymous] // Static reference material behind the public /kb page.
+[EnableRateLimiting(RateLimitPolicies.PublicRead)]
 [Route("api/[controller]")]
 [ResponseCache(Duration = 3600, Location = ResponseCacheLocation.Any)]
 public sealed class RulesController(IComprehensiveRules rules) : ControllerBase
