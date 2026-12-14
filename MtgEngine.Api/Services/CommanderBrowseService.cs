@@ -14,7 +14,7 @@ public sealed class CommanderBrowseService(IScryfallService cards, ICommanderSta
             return [];
 
         // Deck counts come from the ranked list; anything not in it simply has none.
-        var ranked = await stats.GetTopCommandersAsync(limit: 200);
+        var ranked = await stats.GetTopCommandersAsync(limit: 200, ct: ct);
         var counts = ranked.ToDictionary(c => c.OracleId, c => c.DeckCount, StringComparer.OrdinalIgnoreCase);
 
         var results = matches
