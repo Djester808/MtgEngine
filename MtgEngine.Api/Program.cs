@@ -2,17 +2,24 @@ using System.Text;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.RateLimiting;
+using MtgEngine.Api.Security;
 using MtgEngine.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // ---- Services --------------------------------------------
 
-builder.Services.AddControllers()
+builder.Services.AddControllers(o =>
+        // A browser posts Content-Security-Policy reports as application/csp-report, which is
+        // JSON under another name; CspReportsController binds it like any other body.
+        o.InputFormatters.OfType<SystemTextJsonInputFormatter>().First()
+            .SupportedMediaTypes.Add(CspReportsController.MediaType))
     .AddJsonOptions(o =>
         o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services.AddEndpointsApiExplorer();
@@ -257,6 +264,9 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
     await db.Database.MigrateAsync();
 }
+
+// Outermost, so every response carries the headers, the exception handler's included.
+app.UseSecurityHeaders(swaggerExempt: app.Environment.IsDevelopment());
 
 // Must precede the endpoints it protects.
 app.UseExceptionHandler();

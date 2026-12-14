@@ -61,6 +61,11 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger) : IEx
             // paths, so a fixed detail goes to the client and the message to the log.
             // (This arm used to be InvalidOperationException, which also swept up
             // framework exceptions and echoed their messages to callers.)
+            // Kestrel refusing a body past the endpoint's [RequestSizeLimit]. Fixed detail: the
+            // framework message names the configured byte limit.
+            BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge } =>
+                (StatusCodes.Status413PayloadTooLarge, "Request too large", "The request body is too large."),
+
             ConfigurationException =>
                 (StatusCodes.Status503ServiceUnavailable, "Service unavailable",
                  "The service is not fully configured. Please contact the administrator."),

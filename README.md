@@ -92,6 +92,7 @@ whose `detail` reads "Too many requests. Try again in N seconds."
 | `auth` | client IP | 10 / min | `/api/auth/*` except seat sign-in; `/api/account/*` changes |
 | `seat-auth` | client IP | 30 / min | `POST /api/auth/seat-token`, `/seat-token/revoke`, `POST /api/matches` |
 | `public-read` | client IP | 120 / min | anonymous reads: `/api/explore/*`, `/api/commanders/*` (not suggestions), forum list and post, `/api/rules/*`, `/api/users/*`, public collection summary |
+| `csp-report` | client IP | 60 / min | `POST /api/csp-reports` |
 | `ai` | user | 20 burst, +10 / min | every action that can reach the Anthropic API, including the two AI apply routes |
 | `candidate-browse` | user | `rank=synergy`: the `ai` limits, own bucket; other ranks: the `collection-query` limits | `GET /api/cards/candidates` |
 | `import` | user | 5 / min | `POST /api/decks/import` |
@@ -103,3 +104,14 @@ caller shares the proxy's address until forwarded headers are honoured (API-02, 
 "user" partition falls back to the client IP for a caller with no account.
 `RateLimitCoverageTests` fails when an anonymous endpoint has no policy or an AI-backed one
 is not under `ai` or `candidate-browse` (the policies that meter model calls).
+
+## Security headers
+
+Every API response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`
+and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`: a response is data, so
+it may load nothing and be framed by nobody (`MtgEngine.Api/Security/SecurityHeaders.cs`; Swagger UI
+in Development is left without the policy, every other environment sends it everywhere). The client's page policy is a different one and is
+documented in the mtg-client README, "Security headers". Its `report-uri`, `POST /api/csp-reports`,
+is anonymous, has its own per-IP `csp-report` limit, refuses a body over 16 KB with a 413, and logs each
+violation as a warning. `SecurityHeadersTests` covers both.

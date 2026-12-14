@@ -230,6 +230,24 @@ public sealed class RateLimitingTests
     }
 
     [Fact]
+    public async Task Csp_reports_have_their_own_limit_and_do_not_drain_public_read()
+    {
+        using var api = Limited("CspReport", 2, ("RateLimiting:PublicRead:PermitLimit", "1"), ("RateLimiting:PublicRead:Window", "01:00:00"));
+        using var http = api.Client();
+        HttpRequestMessage Report() => new(HttpMethod.Post, "/api/csp-reports")
+        {
+            Content = new StringContent("""{"csp-report":{"effective-directive":"img-src"}}""", System.Text.Encoding.UTF8, "application/csp-report"),
+        };
+
+        Assert.Equal(HttpStatusCode.NoContent, (await http.SendAsync(Report())).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await http.SendAsync(Report())).StatusCode);
+        await AssertTooManyRequestsAsync(await http.SendAsync(Report()));
+
+        // Three reports spent, and the one anonymous read the bucket holds is still there.
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(ApiFactory.Get("/api/rules/meta"))).StatusCode);
+    }
+
+    [Fact]
     public async Task Import_rejects_the_import_after_the_limit()
     {
         using var api = Limited("Import", 2);

@@ -52,6 +52,7 @@ public static class RateLimitingServiceCollectionExtensions
         o.AddPolicy(RateLimitPolicies.Auth, ctx => FixedWindow(ClientIp(ctx), limits.Auth));
         o.AddPolicy(RateLimitPolicies.SeatAuth, ctx => FixedWindow(ClientIp(ctx), limits.SeatAuth));
         o.AddPolicy(RateLimitPolicies.PublicRead, ctx => FixedWindow(ClientIp(ctx), limits.PublicRead));
+        o.AddPolicy(RateLimitPolicies.CspReport, ctx => FixedWindow(ClientIp(ctx), limits.CspReport));
         o.AddPolicy(RateLimitPolicies.Import, ctx => FixedWindow(Caller(ctx), limits.Import));
         o.AddPolicy(RateLimitPolicies.ForumWrite, ctx => FixedWindow(Caller(ctx), limits.ForumWrite));
         o.AddPolicy(RateLimitPolicies.CollectionQuery, ctx => TokenBucket(Caller(ctx), limits.CollectionQuery));
