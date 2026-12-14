@@ -19,6 +19,7 @@ public sealed class MtgEngineDbContext : DbContext
     public DbSet<ForumPost> ForumPosts => Set<ForumPost>();
     public DbSet<ForumComment> ForumComments => Set<ForumComment>();
     public DbSet<CardPriceSnapshot> CardPriceSnapshots => Set<CardPriceSnapshot>();
+    public DbSet<CollectionValueSnapshot> CollectionValueSnapshots => Set<CollectionValueSnapshot>();
     public DbSet<CollectionCardEvent> CollectionCardEvents => Set<CollectionCardEvent>();
     public DbSet<LifeMatch> LifeMatches => Set<LifeMatch>();
     public DbSet<LifeMatchSeat> LifeMatchSeats => Set<LifeMatchSeat>();
@@ -107,6 +108,7 @@ public sealed class MtgEngineDbContext : DbContext
         modelBuilder.Entity<CollectionCard>().HasQueryFilter(c => c.Collection.DeletedAt == null);
         modelBuilder.Entity<ForumPost>().HasQueryFilter(p => p.HiddenAt == null && Collections.Any(c => c.Id == p.DeckId));
         modelBuilder.Entity<ForumComment>().HasQueryFilter(c => c.HiddenAt == null && ForumPosts.Any(p => p.Id == c.ForumPostId));
+        modelBuilder.Entity<CollectionValueSnapshot>().HasQueryFilter(s => Collections.Any(c => c.Id == s.CollectionId));
         modelBuilder.Entity<Collection>().HasIndex(c => c.DeletedAt);
         // User
         modelBuilder.Entity<User>(entity =>
@@ -232,6 +234,17 @@ public sealed class MtgEngineDbContext : DbContext
             // One row per printing per day; the history query reads by printing ordered
             // by date, which this index also serves.
             entity.HasIndex(e => new { e.ScryfallId, e.CapturedAt }).IsUnique();
+            entity.HasIndex(e => e.CapturedAt); // supports the retention sweep
+        });
+
+        // CollectionValueSnapshot — daily total value per collection (#118). The cascade means
+        // the purge and account deletion, which delete Collections rows, take the series too.
+        modelBuilder.Entity<CollectionValueSnapshot>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.HasOne<Collection>().WithMany().HasForeignKey(e => e.CollectionId).OnDelete(DeleteBehavior.Cascade);
+            // One row per collection per day; the history read is by collection ordered by date.
+            entity.HasIndex(e => new { e.CollectionId, e.CapturedAt }).IsUnique();
             entity.HasIndex(e => e.CapturedAt); // supports the retention sweep
         });
 

@@ -78,6 +78,9 @@ builder.Services.AddHostedService<CacheCleanupWorker>();
 // Background worker: records daily price snapshots for printings owned in collections
 builder.Services.AddHostedService<PriceSnapshotWorker>();
 
+// Background worker: records each collection's daily value for the owner's value chart (#118)
+builder.Services.AddHostedService<CollectionValueSnapshotWorker>();
+
 // ---- Database --------------------------------------------
 builder.Services.AddDbContext<MtgEngineDbContext>(options =>
     options.UseSqlite("Data Source=mtgengine.db"));
@@ -90,6 +93,7 @@ builder.Services.AddScoped<IModerationService, ModerationService>();
 builder.Services.AddModeration(builder.Configuration);
 builder.Services.AddScoped<ICommanderStatsService, CommanderStatsService>();
 builder.Services.AddScoped<IPriceHistoryService, PriceHistoryService>();
+builder.Services.AddScoped<ICollectionValueHistoryService, CollectionValueHistoryService>();
 builder.Services.AddScoped<ICardHistoryService, CardHistoryService>();
 builder.Services.AddScoped<IProfileService, ProfileService>();
 builder.Services.AddScoped<IPreferencesService, PreferencesService>();

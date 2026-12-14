@@ -534,6 +534,30 @@ GET /api/cards/printings/{scryfallId}/price-history?days=90
 `CacheCleanupWorker` prunes snapshots past five years, the largest window the endpoint
 serves.
 
+- **Collection value over time (#118)** — `CollectionValueSnapshots` (one row per collection
+  per day, unique on `(CollectionId, CapturedAt)`): `ValueUsd` and `PricedCopies`, written by
+  `CollectionValueSnapshotWorker` (every six hours, idempotent, so a day is recorded once).
+  The value is the one the collection header shows: `CollectionReadSummary` over the whole
+  collection, each copy at its own finish's USD price, unpriced copies left out. Decks are not
+  valued. History starts the day the worker first sees a collection; nothing is backfilled.
+  Read it via:
+
+```http
+GET /api/collections/{collectionId}/value-history?days=90
+```
+**Response**: `CollectionValuePointDto[]` — `{ date, valueUsd, pricedCopies }`, oldest first,
+covering the last `days` days including today. `days` is 1–365 (`[Range]`, 400 outside it;
+the service clamps again). A day the worker missed has no point. `no-store`.
+
+Owner-only, because money is never public: another user's collection, a deck, a deleted
+collection or an unknown id is 404 (`ResourceNotFoundException`). A query filter hides a
+hidden collection's series with it, the foreign key cascades so the purge and account deletion
+remove it, and the worker deletes rows older than 365 days in the same pass.
+`PublicDtoPrivacyTests` lists `CollectionValuePointDto`, `CollectionValuation` and the names
+`ValueUsd`, `PricedCopies`, `Valuation` as private, so no anonymous response can carry them.
+Tests: `CollectionValueHistoryTests` (valuation, once a day, decks and deleted collections,
+retention, windows, owner guard, purge cascade), `CollectionValueHistoryEndpointTests`.
+
 ### 7. Card History
 
 Every change a user makes to a card is recorded as an append-only `CollectionCardEvent`,
@@ -757,7 +781,7 @@ Potential features to build on this foundation:
 - Find gaps in collections (missing staples)
 
 ### 3. Statistics & Analytics
-- Collection value tracking
+- ~~Collection value tracking~~ — shipped, see "Price Tracking" above (#118)
 - Format legality checking
 - Deck statistics (curve, coverage, etc.)
 - Collection insights (format representation, etc.)
