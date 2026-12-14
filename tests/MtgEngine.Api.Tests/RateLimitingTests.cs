@@ -3,8 +3,12 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using MtgEngine.Api.RateLimiting;
 
@@ -42,6 +46,7 @@ public sealed class RateLimitingTests
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal(429, body.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal("Too many requests", body.RootElement.GetProperty("title").GetString());
         Assert.Equal(
             $"Too many requests. Try again in {(int)retryAfter.Value.TotalSeconds} seconds.",
             body.RootElement.GetProperty("detail").GetString());
@@ -271,6 +276,41 @@ public sealed class RateLimitingTests
         Assert.NotEqual(HttpStatusCode.TooManyRequests, (await http.SendAsync(PerUserRequest(policy, nissa))).StatusCode);
     }
 
+    // The test server has no peer address, so this gives each request the one its header names,
+    // ahead of the rate limiter.
+    private sealed class PeerFromHeader : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((ctx, rest) =>
+            {
+                if (ctx.Request.Headers.TryGetValue("X-Test-Peer", out var peer))
+                    ctx.Connection.RemoteIpAddress = IPAddress.Parse(peer.ToString());
+                return rest(ctx);
+            });
+            next(app);
+        };
+    }
+
+    [Fact]
+    public async Task One_address_past_an_ip_limit_leaves_another_address_untouched()
+    {
+        using var limited = Limited("PublicRead", 1);
+        using var api = limited.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IStartupFilter, PeerFromHeader>()));
+        using var http = api.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
+        static HttpRequestMessage From(string peer)
+        {
+            var request = ApiFactory.Get("/api/rules/meta");
+            request.Headers.Add("X-Test-Peer", peer);
+            return request;
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(From("203.0.113.1"))).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await http.SendAsync(From("203.0.113.1"))).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(From("203.0.113.2"))).StatusCode);
+    }
+
     [Fact]
     public async Task Forum_write_rejects_the_write_after_the_limit()
     {
@@ -321,7 +361,7 @@ public sealed class RateLimitingTests
     {
         using var api = new ApiFactory((key, value));
         var error = Assert.ThrowsAny<Exception>(() => api.Client());
-        Assert.Contains("RateLimiting", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("Every RateLimiting limit needs a PermitLimit, Window and TokensPerWindow above zero.", error.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
