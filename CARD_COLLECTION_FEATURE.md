@@ -581,7 +581,11 @@ Cardhoarder), which the app surfaces three ways:
 ```http
 GET /api/cards/printings/{scryfallId}/price-history?days=90
 ```
-**Response**: `PricePointDto[]` — `{ date, usd, usdFoil, eur, tix }`, oldest first.
+**Response**: `PricePointDto[]` — `{ date, usd, usdFoil, usdEtched, eur, eurFoil, tix }`,
+oldest first. Each finish has its own price: an etched copy reads `usdEtched` and a
+Cardmarket foil reads `eurFoil`. Until #118 the snapshot stored both but the response dropped
+them, so etched and EUR foil copies had no history. Test: `PriceHistoryFinishTests` (a real
+Scryfall printing from the bulk file, through the snapshot worker and the real pipeline).
 
 `CacheCleanupWorker` prunes snapshots past five years, the largest window the endpoint
 serves.

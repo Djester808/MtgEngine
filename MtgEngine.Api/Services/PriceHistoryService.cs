@@ -33,7 +33,7 @@ public sealed class PriceHistoryService : IPriceHistoryService
             .AsNoTracking()
             .Where(s => s.ScryfallId == scryfallId && s.CapturedAt >= cutoff)
             .OrderBy(s => s.CapturedAt)
-            .Select(s => new PricePointDto(s.CapturedAt, s.Usd, s.UsdFoil, s.Eur, s.Tix))
+            .Select(s => new PricePointDto(s.CapturedAt, s.Usd, s.UsdFoil, s.UsdEtched, s.Eur, s.EurFoil, s.Tix))
             .ToArrayAsync(ct);
     }
 }
