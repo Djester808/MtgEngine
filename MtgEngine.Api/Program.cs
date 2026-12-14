@@ -95,12 +95,12 @@ builder.Services.AddScoped<ILifeMatchService, LifeMatchService>();
 // The AI services are scoped, so their key guard would not fire until the first
 // AI request. Validate eagerly here so a misconfigured deployment fails at boot.
 SecretConfig.AnthropicApiKey(builder.Configuration);
+// The key goes wherever Anthropic:BaseUrl points, so the address is checked at boot too.
+var anthropicBaseUrl = AnthropicEndpoint.BaseUrl(builder.Configuration);
 
 builder.Services.AddHttpClient("AnthropicApi", client =>
 {
-    // Anthropic:BaseUrl (env Anthropic__BaseUrl) points a run at a local stand-in instead
-    // of the paid service. The API key is sent to whatever it names.
-    client.BaseAddress = new Uri(builder.Configuration["Anthropic:BaseUrl"] ?? "https://api.anthropic.com/");
+    client.BaseAddress = anthropicBaseUrl;
     // The resilience pipeline owns all timeouts (per-attempt and total). A finite
     // HttpClient.Timeout here would cancel the whole pipeline mid-retry.
     client.Timeout = Timeout.InfiniteTimeSpan;
