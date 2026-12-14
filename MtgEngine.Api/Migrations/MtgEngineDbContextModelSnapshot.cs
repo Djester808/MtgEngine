@@ -495,6 +495,34 @@ namespace MtgEngine.Api.Migrations
                     b.ToTable("CollectionUndos");
                 });
 
+            modelBuilder.Entity("MtgEngine.Domain.Models.CollectionValueSnapshot", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CapturedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("CollectionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("PricedCopies")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<decimal>("ValueUsd")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CapturedAt");
+
+                    b.HasIndex("CollectionId", "CapturedAt")
+                        .IsUnique();
+
+                    b.ToTable("CollectionValueSnapshots");
+                });
+
             modelBuilder.Entity("MtgEngine.Domain.Models.ContentReport", b =>
                 {
                     b.Property<Guid>("Id")
@@ -959,6 +987,15 @@ namespace MtgEngine.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Collection");
+                });
+
+            modelBuilder.Entity("MtgEngine.Domain.Models.CollectionValueSnapshot", b =>
+                {
+                    b.HasOne("MtgEngine.Domain.Models.Collection", null)
+                        .WithMany()
+                        .HasForeignKey("CollectionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.ForumComment", b =>

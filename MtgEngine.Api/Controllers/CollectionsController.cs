@@ -63,6 +63,19 @@ public sealed class CollectionsController : ControllerBase
         return Ok(await reads.LookupAsync(collectionId, UserId, oracleIds, ct));
     }
 
+    /// <summary>
+    /// The owner's daily value series for one collection (#118), oldest first. Empty until the
+    /// daily snapshot worker has run for it. A stranger's collection or a deck is 404.
+    /// </summary>
+    [HttpGet("{collectionId:guid}/value-history")]
+    public async Task<ActionResult<CollectionValuePointDto[]>> GetValueHistory(Guid collectionId,
+        [FromServices] ICollectionValueHistoryService history, CancellationToken ct,
+        [FromQuery, Range(1, CollectionValueHistoryService.MaxDays)] int days = 90)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Ok(await history.GetHistoryAsync(collectionId, UserId, days, ct));
+    }
+
     // ---- Collection Management ----
 
     /// <summary>

@@ -24,13 +24,15 @@ public sealed class PublicDtoPrivacyTests
         "Notes", "AddedAt", "PriceUsdAtAdd", "PriceUsdFoilAtAdd", "PriceUsdEtchedAtAdd", "PriceAtAdd",
         "FinishData", "Condition", "Tags", "Language", "PurchasePrice", "PurchaseCurrency", "Currency",
         "AuthorId", "OwnerId", "UserId", "Email", "PasswordHash", "CollectionValueUsd", "PrivateStats",
+        "ValueUsd", "PricedCopies", "Valuation",
     };
 
     /// <summary>Owner-side types that must never be reachable from an anonymous response.</summary>
     private static readonly HashSet<Type> PrivateTypes =
     [
         typeof(CollectionCardDto), typeof(CollectionFinishSummary), typeof(MyProfileDto),
-        typeof(PrivateStatsDto), typeof(CollectionDetailDto),
+        typeof(PrivateStatsDto), typeof(CollectionDetailDto), typeof(CollectionValuePointDto),
+        typeof(CollectionValuation),
     ];
 
     /// <summary>
@@ -95,6 +97,17 @@ public sealed class PublicDtoPrivacyTests
         Assert.Contains(violations, v => v.Contains("CollectionCardDto.Notes", StringComparison.Ordinal));
         Assert.Contains(violations, v => v.Contains("CollectionCardDto.PriceUsdAtAdd", StringComparison.Ordinal));
         Assert.Contains(violations, v => v.Contains("CollectionFinishSummary", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_rule_catches_collection_value_however_it_is_wrapped()
+    {
+        // #118: what a collection is worth, today or on any past day, is money. A public DTO
+        // that embedded the value series, or copied its field, would be flagged.
+        var series = Violations(typeof(CollectionValuePointDto[])).ToArray();
+        Assert.Contains(series, v => v.Contains("reaches owner type CollectionValuePointDto", StringComparison.Ordinal));
+        Assert.Contains(series, v => v.Contains("CollectionValuePointDto.ValueUsd", StringComparison.Ordinal));
+        Assert.Contains(Violations(typeof(CollectionPageData)), v => v.Contains("reaches owner type CollectionValuation", StringComparison.Ordinal));
     }
 
     /// <summary>
