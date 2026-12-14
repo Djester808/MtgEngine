@@ -137,9 +137,14 @@ describe('ignores', () => {
     assert.match(result.markdown, /equivalent: the page does not scroll/);
   });
 
-  test("drops Stryker's own out-of-scope mutants without listing them", () => {
+  test("drops Stryker's own filtered mutants without listing them as ignores", () => {
     const result = run({
-      reports: [report([mutant(2, 'Ignored', { statusReason: 'Removed by mutate filter' })])],
+      reports: [
+        report([
+          mutant(2, 'Ignored', { statusReason: 'Removed by mutate filter' }),
+          mutant(3, 'Ignored', { statusReason: 'Removed by block already covered filter' }),
+        ]),
+      ],
     });
     assert.equal(result.ignored.length, 0);
     assert.doesNotMatch(result.markdown, /Ignored mutants/);
