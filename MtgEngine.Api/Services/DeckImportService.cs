@@ -98,24 +98,33 @@ public static class DeckListParser
 
 public sealed class DeckImportService
 {
+    /// <summary>
+    /// Copies one import may add, summed over its lines. A cube is 720; anything past this
+    /// is not a deck list (#28).
+    /// </summary>
+    internal const int MaxCopies = 1_000;
+
     private readonly ICardLookup _scryfall;
     private readonly ICollectionService _collection;
     private readonly IHttpClientFactory _httpFactory;
+    private readonly DeckImportLookupBudget _liveLookups;
     private readonly ILogger<DeckImportService> _logger;
 
     public DeckImportService(
         ICardLookup scryfall,
         ICollectionService collection,
         IHttpClientFactory httpFactory,
+        DeckImportLookupBudget liveLookups,
         ILogger<DeckImportService> logger)
     {
         _scryfall = scryfall;
         _collection = collection;
         _httpFactory = httpFactory;
+        _liveLookups = liveLookups;
         _logger = logger;
     }
 
-    public async Task<ImportDeckResult> ImportAsync(string userId, ImportDeckRequest request)
+    public async Task<ImportDeckResult> ImportAsync(string userId, ImportDeckRequest request, CancellationToken ct)
     {
         string text;
         string? detectedName = null;
@@ -124,7 +133,7 @@ public sealed class DeckImportService
 
         if (!string.IsNullOrWhiteSpace(request.Url))
         {
-            var fetched = await FetchFromUrlAsync(request.Url.Trim());
+            var fetched = await FetchFromUrlAsync(request.Url.Trim(), ct);
             text = fetched.Text;
             detectedName = fetched.Name;
             detectedFormat ??= fetched.Format;
@@ -136,33 +145,48 @@ public sealed class DeckImportService
         }
 
         var parsed = DeckListParser.Parse(text);
+        // Checked before the deck exists, so an oversized list leaves nothing behind.
+        if (parsed.Cards.Sum(c => c.Qty) > MaxCopies)
+            throw new InvalidRequestException("A deck import is limited to 1,000 cards.");
+
         var format = detectedFormat ?? parsed.DetectedFormat;
         var deckName = !string.IsNullOrWhiteSpace(request.Name)
             ? request.Name.Trim()
             : (detectedName ?? "Imported Deck");
 
+        ct.ThrowIfCancellationRequested();
         var deck = await _collection.CreateDeckAsync(userId,
             new CreateDeckRequest(deckName, null, format));
 
         var unresolved = new List<string>();
         int resolved = 0;
+        int liveLookupsLeft = _liveLookups.PerImport;
         string? commanderName = detectedCommanderName ?? parsed.CommanderName;
         string? commanderOracleId = null;
 
         foreach (var (qty, name) in parsed.Cards)
         {
-            var def = await _scryfall.GetByNameAsync(name);
+            ct.ThrowIfCancellationRequested();
+
+            // The bulk catalogue first. Only a miss may go to the live API, and only while
+            // this import and the process-wide allowance both have a lookup left.
+            var def = await _scryfall.GetLocalByNameAsync(name).WaitAsync(ct);
+            if (def == null && liveLookupsLeft > 0 && _liveLookups.TryTake())
+            {
+                liveLookupsLeft--;
+                def = await _scryfall.GetByNameAsync(name, ct);
+            }
             if (def == null)
             {
                 unresolved.Add($"{qty}x {name}");
                 continue;
             }
 
-            var printings = await _scryfall.GetPrintingsAsync(def.OracleId);
+            var printings = await _scryfall.GetPrintingsAsync(def.OracleId, ct);
             var scryfallId = printings.FirstOrDefault()?.ScryfallId;
 
             await _collection.AddCardToCollectionAsync(deck.Id, userId,
-                new AddCardToCollectionRequest(def.OracleId, scryfallId, qty));
+                new AddCardToCollectionRequest(def.OracleId, scryfallId, qty), ct);
             resolved++;
 
             if (commanderName != null &&
@@ -178,22 +202,22 @@ public sealed class DeckImportService
                 new UpdateDeckRequest { Format = format ?? "commander", CommanderOracleId = commanderOracleId });
         }
 
-        var fullDeck = await _collection.GetDeckAsync(deck.Id, userId) ?? deck;
+        var fullDeck = await _collection.GetDeckAsync(deck.Id, userId, ct) ?? deck;
         return new ImportDeckResult(fullDeck, resolved, parsed.Cards.Count, unresolved);
     }
 
     // ---- URL fetchers -------------------------------------------------------
 
     private async Task<(string Text, string? Name, string? Format, string? CommanderName)>
-        FetchFromUrlAsync(string url)
+        FetchFromUrlAsync(string url, CancellationToken ct)
     {
         var moxfield = Regex.Match(url, @"moxfield\.com/decks/([A-Za-z0-9_-]+)");
         if (moxfield.Success)
-            return await FetchMoxfieldAsync(moxfield.Groups[1].Value);
+            return await FetchMoxfieldAsync(moxfield.Groups[1].Value, ct);
 
         var archidekt = Regex.Match(url, @"archidekt\.com/decks/(\d+)");
         if (archidekt.Success)
-            return await FetchArchidektAsync(archidekt.Groups[1].Value);
+            return await FetchArchidektAsync(archidekt.Groups[1].Value, ct);
 
         throw new InvalidOperationException(
             "Unsupported deck URL. Paste a Moxfield or Archidekt link, " +
@@ -201,7 +225,7 @@ public sealed class DeckImportService
     }
 
     private async Task<(string Text, string? Name, string? Format, string? CommanderName)>
-        FetchMoxfieldAsync(string deckId)
+        FetchMoxfieldAsync(string deckId, CancellationToken ct)
     {
         var client = _httpFactory.CreateClient("DeckImport");
         var request = new HttpRequestMessage(HttpMethod.Get,
@@ -209,14 +233,14 @@ public sealed class DeckImportService
         request.Headers.Add("Accept", "application/json, text/plain, */*");
         request.Headers.Add("Origin", "https://moxfield.com");
         request.Headers.Add("Referer", "https://moxfield.com/");
-        var resp = await client.SendAsync(request);
+        var resp = await client.SendAsync(request, ct);
 
         if (!resp.IsSuccessStatusCode)
         {
             // The body is logged, never returned — the controller surfaces this
             // exception's message to the client, and upstream error payloads can echo
             // request content or provider internals.
-            var body = await resp.Content.ReadAsStringAsync();
+            var body = await resp.Content.ReadAsStringAsync(ct);
             _logger.LogWarning(
                 "Moxfield returned {Status} for deck {DeckId}: {Body}",
                 (int)resp.StatusCode, deckId, body.Length > 2000 ? body[..2000] + "..." : body);
@@ -224,7 +248,7 @@ public sealed class DeckImportService
                 $"Moxfield returned {(int)resp.StatusCode} {resp.ReasonPhrase} for that deck URL.");
         }
 
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;
         string? name = root.TryGetProperty("name", out var np) ? np.GetString() : null;
         string? format = root.TryGetProperty("format", out var fp) ? fp.GetString() : null;
@@ -270,13 +294,13 @@ public sealed class DeckImportService
     }
 
     private async Task<(string Text, string? Name, string? Format, string? CommanderName)>
-        FetchArchidektAsync(string deckId)
+        FetchArchidektAsync(string deckId, CancellationToken ct)
     {
         var client = _httpFactory.CreateClient("DeckImport");
-        var resp = await client.GetAsync($"https://archidekt.com/api/decks/{deckId}/small/");
+        var resp = await client.GetAsync($"https://archidekt.com/api/decks/{deckId}/small/", ct);
         resp.EnsureSuccessStatusCode();
 
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;
         string? name = root.TryGetProperty("name", out var np) ? np.GetString() : null;
         string? format = null;

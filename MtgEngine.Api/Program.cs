@@ -170,6 +170,12 @@ builder.Services.AddHttpClient("DeckImport", client =>
     client.DefaultRequestHeaders.Add("X-Moxfield-Version", "2.0");
 });
 builder.Services.AddScoped<DeckImportService>();
+// The live Scryfall lookups all imports share (#28); an invalid value stops startup.
+builder.Services.AddOptions<DeckImportOptions>()
+    .Bind(builder.Configuration.GetSection(DeckImportOptions.SectionName))
+    .Validate(o => o.IsValid(), "DeckImport:LiveLookupsPerImport cannot be negative and DeckImport:LiveLookupsPerMinute must be above zero.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<DeckImportLookupBudget>();
 builder.Services.AddScoped<CommanderDeckSeeder>();
 
 // ---- Auth ------------------------------------------------
