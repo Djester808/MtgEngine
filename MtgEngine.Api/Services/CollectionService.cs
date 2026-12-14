@@ -844,6 +844,7 @@ public sealed class CollectionService : ICollectionService
                 CommanderOracleId = c.CommanderOracleId,
                 SecondaryCommanderOracleId = c.SecondaryCommanderOracleId,
                 CardCount = c.Cards.Sum(cc => cc.Quantity + cc.QuantityFoil + cc.QuantityEtched),
+                IsPublished = _context.ForumPosts.Any(p => p.DeckId == c.Id),
                 CreatedAt = c.CreatedAt,
                 UpdatedAt = c.UpdatedAt,
             })

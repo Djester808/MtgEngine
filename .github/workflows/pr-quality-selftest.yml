@@ -1,0 +1,25 @@
+name: pr-quality-selftest
+
+# Runs the fixture tests of .github/scripts/pr-quality.sh from the PR itself, so a change to the
+# check is tested before it merges. The required "quality-bar" check (pr-quality.yml) runs the
+# base branch's copy of the script; this job is how a new copy proves itself.
+on:
+  pull_request:
+    paths:
+      - .github/scripts/pr-quality*
+      - .github/scripts/pr-quality-fixtures/**
+      - .github/workflows/pr-quality*.yml
+
+permissions:
+  contents: read
+
+jobs:
+  pr-quality-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run the quality-bar fixture tests
+        run: bash .github/scripts/pr-quality.test.sh
