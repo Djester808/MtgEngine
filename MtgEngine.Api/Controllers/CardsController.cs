@@ -41,7 +41,8 @@ public sealed class CardsController : ControllerBase
         [FromQuery] string sortDir = "asc",
         [FromQuery] bool matchCase = false,
         [FromQuery] bool matchWord = false,
-        [FromQuery] bool useRegex = false)
+        [FromQuery] bool useRegex = false,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(q))
             return Ok(Array.Empty<CardDto>());
@@ -51,7 +52,7 @@ public sealed class CardsController : ControllerBase
         limit = Math.Clamp(limit, 1, 200);
         offset = Math.Max(0, offset);
 
-        var results = await _scryfall.SearchAsync(q, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex);
+        var results = await _scryfall.SearchAsync(q, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex, ct);
         return Ok(results.Select(MapToDto).ToArray());
     }
 
@@ -99,18 +100,18 @@ public sealed class CardsController : ControllerBase
     }
 
     [HttpGet("by-name")]
-    public async Task<ActionResult<CardDto>> GetByName([FromQuery] string name)
+    public async Task<ActionResult<CardDto>> GetByName([FromQuery] string name, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(name))
             return Problem(detail: "name is required", statusCode: StatusCodes.Status400BadRequest);
 
         var trimmed = name.Trim();
-        var card = await _scryfall.GetByNameAsync(trimmed);
+        var card = await _scryfall.GetByNameAsync(trimmed, ct);
         if (card is not null)
             return Ok(MapToDto(card));
 
         // Fallback: bulk search with the name as-is (handles cases where fuzzy live lookup fails)
-        var results = await _scryfall.SearchAsync(trimmed, 1);
+        var results = await _scryfall.SearchAsync(trimmed, 1, ct: ct);
         if (results.Length > 0)
             return Ok(MapToDto(results[0]));
 
@@ -118,32 +119,32 @@ public sealed class CardsController : ControllerBase
     }
 
     [HttpGet("sets")]
-    public async Task<ActionResult<SetSummaryDto[]>> GetSets([FromQuery] string? q = null)
+    public async Task<ActionResult<SetSummaryDto[]>> GetSets([FromQuery] string? q = null, CancellationToken ct = default)
     {
-        var sets = await _scryfall.GetSetsAsync(q);
+        var sets = await _scryfall.GetSetsAsync(q, ct);
         return Ok(sets);
     }
 
     [HttpGet("{oracleId:guid}")]
-    public async Task<ActionResult<CardDto>> GetCard(string oracleId)
+    public async Task<ActionResult<CardDto>> GetCard(string oracleId, CancellationToken ct)
     {
-        var card = await _scryfall.GetByOracleIdAsync(oracleId);
+        var card = await _scryfall.GetByOracleIdAsync(oracleId, ct);
         if (card is null)
             return NotFound();
         return Ok(MapToDto(card));
     }
 
     [HttpGet("{oracleId:guid}/printings")]
-    public async Task<ActionResult<PrintingDto[]>> GetPrintings(string oracleId)
+    public async Task<ActionResult<PrintingDto[]>> GetPrintings(string oracleId, CancellationToken ct)
     {
-        var printings = await _scryfall.GetPrintingsAsync(oracleId);
+        var printings = await _scryfall.GetPrintingsAsync(oracleId, ct);
         return Ok(printings);
     }
 
     [HttpGet("{oracleId:guid}/rulings")]
-    public async Task<ActionResult<RulingDto[]>> GetRulings(string oracleId)
+    public async Task<ActionResult<RulingDto[]>> GetRulings(string oracleId, CancellationToken ct)
     {
-        var rulings = await _scryfall.GetRulingsAsync(oracleId);
+        var rulings = await _scryfall.GetRulingsAsync(oracleId, ct);
         return Ok(rulings);
     }
 

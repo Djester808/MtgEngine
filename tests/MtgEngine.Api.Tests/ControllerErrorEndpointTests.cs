@@ -405,11 +405,11 @@ public sealed class ControllerErrorEndpointTests : IDisposable
     /// <summary>A catalogue with no cards in it.</summary>
     private sealed class NoCards : ICardLookup
     {
-        public Task<CardDefinition?> GetByOracleIdAsync(string oracleId) => Task.FromResult<CardDefinition?>(null);
-        public Task<CardDefinition?> GetByNameAsync(string name) => Task.FromResult<CardDefinition?>(null);
-        public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) => Task.FromResult<CardDefinition?>(null);
-        public Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => Task.FromResult<PrintingDto[]>([]);
-        public Task<RulingDto[]> GetRulingsAsync(string oracleId) => Task.FromResult<RulingDto[]>([]);
+        public Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
+        public Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
+        public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
+        public Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<PrintingDto[]>([]);
+        public Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<RulingDto[]>([]);
     }
 
     /// <summary>An EF-style failure whose message names a host — what the old catch sent to the client.</summary>

@@ -67,6 +67,56 @@ public abstract class StubScryfallService : IScryfallService
     public virtual Task<CardDefinition[]> SearchCommandersAsync(
         string? nameQuery, int limit = 100, string? setCode = null) =>
         NotStubbed<Task<CardDefinition[]>>(nameof(SearchCommandersAsync));
+
+    // The service takes a token; a stub's answer is immediate, so it honours one that is
+    // already cancelled and hands the rest to the override above. A test about cancelling
+    // mid-call writes its own fake.
+    private static Task<T> Honour<T>(Func<Task<T>> answer, CancellationToken ct) =>
+        ct.IsCancellationRequested ? Task.FromCanceled<T>(ct) : answer();
+
+    Task<CardDefinition?> ICardLookup.GetByOracleIdAsync(string oracleId, CancellationToken ct) =>
+        Honour(() => GetByOracleIdAsync(oracleId), ct);
+
+    Task<CardDefinition?> ICardLookup.GetByNameAsync(string name, CancellationToken ct) =>
+        Honour(() => GetByNameAsync(name), ct);
+
+    Task<CardDefinition?> ICardLookup.GetByScryfallIdAsync(string scryfallId, CancellationToken ct) =>
+        Honour(() => GetByScryfallIdAsync(scryfallId), ct);
+
+    Task<PrintingDto[]> ICardLookup.GetPrintingsAsync(string oracleId, CancellationToken ct) =>
+        Honour(() => GetPrintingsAsync(oracleId), ct);
+
+    Task<RulingDto[]> ICardLookup.GetRulingsAsync(string oracleId, CancellationToken ct) =>
+        Honour(() => GetRulingsAsync(oracleId), ct);
+
+    Task<SetSummaryDto[]> IScryfallService.GetSetsAsync(string? filterQuery, CancellationToken ct) =>
+        Honour(() => GetSetsAsync(filterQuery), ct);
+
+    Task<CardDefinition[]> IScryfallService.SearchAsync(string query, int limit, int offset, string sortBy,
+        string sortDir, bool matchCase, bool matchWord, bool useRegex, CancellationToken ct) =>
+        Honour(() => SearchAsync(query, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex), ct);
+
+    Task<IReadOnlySet<string>> IScryfallService.GetRecentSetCodesAsync(int monthsBack, int? maxSets, CancellationToken ct) =>
+        Honour(() => GetRecentSetCodesAsync(monthsBack, maxSets), ct);
+
+    Task<IReadOnlyList<RecentSetDto>> IScryfallService.GetRecentSetsAsync(int monthsBack, int? maxSets, CancellationToken ct) =>
+        Honour(() => GetRecentSetsAsync(monthsBack, maxSets), ct);
+
+    Task<string[]> IScryfallService.GetRecentCardNamesAsync(IReadOnlySet<string> setCodes, IReadOnlySet<ManaColor> commanderColors,
+        IReadOnlySet<string>? allowedRarities, bool debutOnly, CancellationToken ct) =>
+        Honour(() => GetRecentCardNamesAsync(setCodes, commanderColors, allowedRarities, debutOnly), ct);
+
+    Task<(CardDefinition[] Cards, int Total)> IScryfallService.GetCandidatePoolAsync(IReadOnlySet<ManaColor> commanderColors,
+        CardDefinition? commander, string? query, IReadOnlySet<string>? setCodes, bool gameChangersOnly, CardType types,
+        int? cmcMin, int? cmcMax, int limit, int offset, CancellationToken ct) =>
+        Honour(() => GetCandidatePoolAsync(commanderColors, commander, query, setCodes, gameChangersOnly, types, cmcMin, cmcMax, limit, offset), ct);
+
+    Task<IReadOnlyDictionary<CardRole, string[]>> IScryfallService.GetLegalCardsByRoleAsync(
+        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd, CancellationToken ct) =>
+        Honour(() => GetLegalCardsByRoleAsync(commanderColors, bracket, maxUsd), ct);
+
+    Task<CardDefinition[]> IScryfallService.SearchCommandersAsync(string? nameQuery, int limit, string? setCode, CancellationToken ct) =>
+        Honour(() => SearchCommandersAsync(nameQuery, limit, setCode), ct);
 }
 
 /// <inheritdoc cref="StubScryfallService"/>

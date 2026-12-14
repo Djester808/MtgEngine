@@ -57,7 +57,7 @@ public sealed class CardVisionService
     }
 
     public async Task<CardVisionResult> IdentifyCardAsync(
-        string imageBase64, string mediaType)
+        string imageBase64, string mediaType, CancellationToken ct)
     {
         // Transcription, not generation. No temperature is sent (no current model accepts a
         // non-default one), so repeat scans are kept steady by low effort and by verifying
@@ -113,7 +113,7 @@ public sealed class CardVisionService
         // A provider failure throws out of SendAsync and surfaces as a 502, same as every
         // other AI endpoint. Only "the image was fine but no card was readable" gets past
         // here, and that stays a 200 with Error set.
-        var rawBody = await _anthropic.SendAsync(request);
+        var rawBody = await _anthropic.SendAsync(request, ct);
 
         var text = AnthropicResponse.ExtractText(rawBody).Trim();
 
@@ -147,7 +147,7 @@ public sealed class CardVisionService
             return new CardVisionResult { Error = "Could not parse Claude response" };
         }
 
-        return await VerifyAsync(rawName, rawCollector, rawSet);
+        return await VerifyAsync(rawName, rawCollector, rawSet, ct);
     }
 
     /// <summary>
@@ -155,12 +155,12 @@ public sealed class CardVisionService
     /// the model reads as plain text, so it is the anchor; the set is re-derived from
     /// card data rather than trusted.
     /// </summary>
-    private async Task<CardVisionResult> VerifyAsync(string? rawName, string? rawCollector, string? rawSet)
+    private async Task<CardVisionResult> VerifyAsync(string? rawName, string? rawCollector, string? rawSet, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(rawName))
             return new CardVisionResult { CollectorNumber = rawCollector };
 
-        var def = await _scryfall.GetByNameAsync(rawName);
+        var def = await _scryfall.GetByNameAsync(rawName, ct);
         if (def is null)
         {
             // Name did not resolve, so the set guess cannot be corroborated -- drop it
@@ -174,7 +174,7 @@ public sealed class CardVisionService
             };
         }
 
-        var printings = await _scryfall.GetPrintingsAsync(def.OracleId);
+        var printings = await _scryfall.GetPrintingsAsync(def.OracleId, ct);
 
         // Prefer the model's set, but only as a hint that must match a real printing.
         var chosen = rawSet is null

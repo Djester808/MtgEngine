@@ -159,15 +159,6 @@ public class ArchitectureTests
     // past this point: thread a token through and delete its line. A new method may not join.
     private static readonly string[] TokenlessServiceMethods =
     [
-        "IAiCacheService.GetOrCreateAsync",
-        "ICardLookup.GetByNameAsync",
-        "ICardLookup.GetByOracleIdAsync",
-        "ICardLookup.GetByScryfallIdAsync",
-        "ICardLookup.GetLocalByNameAsync",
-        "ICardLookup.GetLocalByOracleIdAsync",
-        "ICardLookup.GetLocalByScryfallIdAsync",
-        "ICardLookup.GetPrintingsAsync",
-        "ICardLookup.GetRulingsAsync",
         "ICollectionReader.GetCollectionAsync",
         "ICollectionService.AddCardToCollectionAsync",
         "ICollectionService.CreateCollectionAsync",
@@ -182,7 +173,6 @@ public class ArchitectureTests
         "ICollectionService.UpdateCollectionAsync",
         "ICollectionService.UpdateCollectionCardAsync",
         "ICollectionService.UpdateDeckAsync",
-        "ICommanderAnalysis.AnalyseAsync",
         "ICommanderStatsService.GetCommanderCardsAsync",
         "ICommanderStatsService.GetCommanderDecksAsync",
         "ICommanderStatsService.GetCommanderHistoryAsync",
@@ -194,14 +184,6 @@ public class ArchitectureTests
         "IForumService.DeletePostAsync",
         "IForumService.PublishDeckAsync",
         "IForumService.UpdateCommentAsync",
-        "IScryfallService.GetCandidatePoolAsync",
-        "IScryfallService.GetLegalCardsByRoleAsync",
-        "IScryfallService.GetRecentCardNamesAsync",
-        "IScryfallService.GetRecentSetCodesAsync",
-        "IScryfallService.GetRecentSetsAsync",
-        "IScryfallService.GetSetsAsync",
-        "IScryfallService.SearchAsync",
-        "IScryfallService.SearchCommandersAsync",
     ];
 
     [Fact]
@@ -220,23 +202,46 @@ public class ArchitectureTests
     public void The_token_rule_names_each_async_method_without_a_token()
     {
         Assert.Equal(
-            ["IDropsTokens.CountAsync", "IDropsTokens.SaveAsync", "IDropsTokens.StreamAsync"],
+            ["ConcreteService.IdentifyAsync", "ConcreteService.WarmAsync", "IDropsTokens.CountAsync",
+                "IDropsTokens.SaveAsync", "IDropsTokens.StreamAsync", "INestedDropsTokens.LoadAsync"],
             MissingCancellationToken(typeof(ArchitectureTests).Assembly, "MtgEngine.Api.Tests.ArchitectureFixtures.Tokens"));
     }
 
     /// <summary>
-    /// The asynchronous methods of the interfaces in <paramref name="ns"/> that take no
-    /// <see cref="CancellationToken"/>, as <c>Interface.Method</c>, sorted.
+    /// The public asynchronous methods in <paramref name="ns"/> and the namespaces under it
+    /// that take no <see cref="CancellationToken"/>, as <c>Type.Method</c>, sorted.
     /// </summary>
+    /// <remarks>
+    /// Interfaces and classes both count, so a service registered without an interface
+    /// cannot slip past. A class method that implements an interface method is skipped:
+    /// the interface already answers for it, and a framework interface (such as
+    /// <see cref="IAsyncDisposable"/>) is not ours to change.
+    /// </remarks>
     private static string[] MissingCancellationToken(Assembly assembly, string ns) =>
         [.. assembly.GetTypes()
-            .Where(t => t.IsInterface && t.Namespace == ns)
-            .SelectMany(t => t.GetMethods().Select(m => (Type: t, Method: m)))
+            .Where(t => (t.IsInterface || (t.IsClass && !t.IsSubclassOf(typeof(Delegate))))
+                && (t.Namespace == ns || t.Namespace?.StartsWith(ns + ".", StringComparison.Ordinal) == true)
+                && !t.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute)))
+            .SelectMany(t => PublicMethods(t).Select(m => (Type: t, Method: m)))
             .Where(x => IsAsync(x.Method.ReturnType)
                 && !x.Method.GetParameters().Any(p => p.ParameterType == typeof(CancellationToken)))
             .Select(x => $"{x.Type.Name}.{x.Method.Name}")
             .Distinct()
             .Order(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// The public methods a type declares itself, less those that implement an interface.
+    /// </summary>
+    private static IEnumerable<MethodInfo> PublicMethods(Type type)
+    {
+        var declared = type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly);
+        if (type.IsInterface)
+            return declared;
+        var implemented = type.GetInterfaces()
+            .SelectMany(i => type.GetInterfaceMap(i).TargetMethods)
+            .ToHashSet();
+        return declared.Where(m => !implemented.Contains(m));
+    }
 
     private static bool IsAsync(Type type) =>
         type == typeof(Task) || type == typeof(ValueTask)

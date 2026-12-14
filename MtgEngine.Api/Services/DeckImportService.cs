@@ -170,7 +170,7 @@ public sealed class DeckImportService
 
             // The bulk catalogue first. Only a miss may go to the live API, and only while
             // this import and the process-wide allowance both have a lookup left.
-            var def = await _scryfall.GetLocalByNameAsync(name).WaitAsync(ct);
+            var def = await _scryfall.GetLocalByNameAsync(name, ct);
             if (def == null && liveLookupsLeft > 0 && _liveLookups.TryTake())
             {
                 liveLookupsLeft--;

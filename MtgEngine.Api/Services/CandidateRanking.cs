@@ -122,7 +122,7 @@ public sealed class CandidateRanking : ICandidateRanking
 
             var (poolCards, total) = await _scryfall.GetCandidatePoolAsync(
                 r.Commander.ColorIdentity.ToHashSet(), r.Commander, r.Query, r.SetCodes,
-                r.GameChangersOnly, r.Types, r.CmcMin, r.CmcMax, window, offset: 0);
+                r.GameChangersOnly, r.Types, r.CmcMin, r.CmcMax, window, offset: 0, ct);
 
             shortlists.Add((r, poolCards, total));
         }

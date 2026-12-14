@@ -129,4 +129,36 @@ namespace MtgEngine.Api.Tests.ArchitectureFixtures.Tokens
         IAsyncEnumerable<int> StreamAsync();
         Task ForwardsAsync(CancellationToken ct);
     }
+
+    // Its tokenless methods are IDropsTokens' to answer for, so they are not named twice.
+    internal sealed class ImplementsDropsTokens : IDropsTokens, IAsyncDisposable
+    {
+        public Task SaveAsync(int id) => Task.CompletedTask;
+        public ValueTask<int> CountAsync() => ValueTask.FromResult(0);
+        public IAsyncEnumerable<int> StreamAsync() => AsyncEnumerable.Empty<int>();
+        public Task ForwardsAsync(CancellationToken ct) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    // A delegate's Invoke is the caller's signature, not a service method.
+    internal delegate Task Emit(string line);
+
+    // A service registered without an interface, as CardVisionService was.
+    internal sealed class ConcreteService
+    {
+        public Task<int> IdentifyAsync(string image) => Task.FromResult(image.Length);
+        public static Task WarmAsync() => Task.CompletedTask;
+        public Task<int> ForwardsAsync(string image, CancellationToken ct) => Task.FromResult(image.Length);
+        public int Count() => 0;
+        private Task HiddenAsync() => Task.CompletedTask;
+        internal Task InternalAsync() => HiddenAsync();
+    }
+}
+
+namespace MtgEngine.Api.Tests.ArchitectureFixtures.Tokens.Nested
+{
+    internal interface INestedDropsTokens
+    {
+        Task LoadAsync();
+    }
 }

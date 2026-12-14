@@ -64,7 +64,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         var sut = new CommanderAnalysis(new PassThroughCache(), model, TestModels.Options,
             NullLogger<CommanderAnalysis>.Instance);
 
-        await sut.AnalyseAsync(Card("cmd", "Whenever you attack with a creature with power 4 or greater, draw a card."));
+        await sut.AnalyseAsync(Card("cmd", "Whenever you attack with a creature with power 4 or greater, draw a card."), CancellationToken.None);
 
         AssertRoute(model.Last, "fake-cmdr-analysis", "low");
     }
@@ -76,7 +76,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         var sut = new CardVisionService(model, TestModels.Options, new Cards(),
             NullLogger<CardVisionService>.Instance);
 
-        await sut.IdentifyCardAsync("aGk=", "image/jpeg");
+        await sut.IdentifyCardAsync("aGk=", "image/jpeg", CancellationToken.None);
 
         AssertRoute(model.Last, "fake-vision", "low");
     }
@@ -149,7 +149,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         {
             var cache = new PassThroughCache();
             await new CommanderAnalysis(cache, new Recorder(), Options.Create(models),
-                NullLogger<CommanderAnalysis>.Instance).AnalyseAsync(Card("cmd", "Flying."));
+                NullLogger<CommanderAnalysis>.Instance).AnalyseAsync(Card("cmd", "Flying."), CancellationToken.None);
             return Assert.Single(cache.Versions);
         }, [nameof(AnthropicModels.CommanderAnalysis)]),
 
