@@ -86,3 +86,7 @@ ready/
 /audit-live-account/
 /audit-live-ai/
 /audit-live-client-forum/
+
+# Mutation gate output (node tools/mutation/gate.js) and a plain `dotnet stryker` run.
+/.mutation-gate/
+StrykerOutput/

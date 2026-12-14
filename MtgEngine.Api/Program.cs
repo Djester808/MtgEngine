@@ -84,6 +84,10 @@ builder.Services.AddDbContext<MtgEngineDbContext>(options =>
 
 builder.Services.AddScoped<ICollectionService, CollectionService>();
 builder.Services.AddScoped<IForumService, ForumService>();
+// Report, hide and block, and the moderation queue behind the Moderator policy (MtgEngine#139).
+builder.Services.AddScoped<IContentSafetyService, ContentSafetyService>();
+builder.Services.AddScoped<IModerationService, ModerationService>();
+builder.Services.AddModeration(builder.Configuration);
 builder.Services.AddScoped<ICommanderStatsService, CommanderStatsService>();
 builder.Services.AddScoped<IPriceHistoryService, PriceHistoryService>();
 builder.Services.AddScoped<ICardHistoryService, CardHistoryService>();
