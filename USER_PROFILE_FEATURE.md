@@ -154,6 +154,76 @@ price at add. Posts and comments name their author by username; no public forum 
 response carries a user GUID. See "Public deck rows" in `CARD_COLLECTION_FEATURE.md`; the
 type-level guard is `PublicDtoPrivacyTests`.
 
+## Reporting, hiding and blocking (MtgEngine#139)
+
+A member can report a post, a comment or a profile, hide a post or comment from their own
+view, and block another member. A moderator works the reports. Code: `ContentSafetyService`
+and `SafetyController` (member tools), `ModerationService` and `ModerationController`
+(queue), `ContentVisibility` (the per-viewer query filter), `Security/ModeratorPolicy.cs`
+(options and policy). Migration `ForumSafety`. Tests: `ContentSafetyTests`,
+`ModerationEndpointTests`.
+
+### The privacy line
+
+**Nobody can learn who reported or blocked them.** No response carries a reporter or a
+blocker: the moderation queue shows counts, reasons and notes, never who filed them. The only
+signal a blocked member ever gets is the 409 "You can't comment on this deck." when they try
+to comment on the blocker's deck; they can still read it.
+
+### Member endpoints — `SafetyController`, `[Authorize]`, `api/safety`
+
+Every write is under `forum-write` (README "Rate limits"). Ids are the account id exactly as
+the token's NameIdentifier carries it (the same string as `ForumPost.AuthorId`).
+
+| Endpoint | Behaviour |
+|---|---|
+| `POST /api/safety/reports` | `ReportContentRequest { kind, targetId, reason, note? }` → 204. `targetId` is the post or comment id, or the **username** for a profile (stored as that user's id). 404 when the target does not exist or the reporter cannot see it; 400 "You can't report your own content."; 409 "You've reached today's report limit." past `Moderation:MaxReportsPerDay` (default 20) in the last 24 hours. A repeat report of the same target is a 204 that changes nothing (the first reason stands, a unique-index race counts as already reported). Reporting a post or comment also hides it for the reporter in the same save. Note trimmed, blank stored as null. An enum value outside the enum is a 400. |
+| `GET /api/safety/blocks` | `BlockedUserDto[] { username, blockedAt }`, newest first, at most 200, live accounts only. |
+| `PUT /api/safety/blocks/{username}` | 204, idempotent. 404 unknown member, 400 "You can't block yourself." |
+| `DELETE /api/safety/blocks/{username}` | 204 always, also for no block or an unknown member. |
+| `GET /api/safety/hidden` | `HiddenContentDto[] { kind, id, postId, authorUsername, excerpt, hiddenAt }`, newest first, at most 200, only targets that still exist and are visible. Excerpt: the deck name for a post, the comment text for a comment, cut to 140 characters. |
+| `PUT /api/safety/hidden/{kind}/{id}` | 204, idempotent. `kind` is `Post` or `Comment` (a profile is a 400); 404 when the target does not exist. |
+| `DELETE /api/safety/hidden/{kind}/{id}` | 204, idempotent. |
+
+### What hides and blocks do to the reads
+
+Filtered in the queries, before paging, so a page stays full. `GET /api/forum` and
+`GET /api/forum/{postId}` stay `[AllowAnonymous]` and read the optional signed-in viewer:
+
+- The list leaves out posts the viewer hid and posts by members the viewer blocked.
+- A post page is a 404 when the viewer hid the post or blocked its author; its comments leave
+  out comments the viewer hid and comments by members the viewer blocked.
+- Commenting on a deck whose author blocked you is a 409.
+- An anonymous reader sees everything the global filters allow.
+
+Profiles, comment history and the directory are not per-viewer: a block hides a member's
+forum content, not their profile.
+
+### Moderators — `ModerationController`, policy `Moderator`, `api/moderation`
+
+Moderators are configured, with no UI yet: `Moderation:ModeratorUserIds` lists account ids
+(`Moderation__ModeratorUserIds__0=<id>`). The default is empty, so nobody is a moderator. The
+policy is a signed-in account whose NameIdentifier is in that list (case-insensitive); anyone
+else signed in gets 403, anonymous gets 401.
+
+| Endpoint | Behaviour |
+|---|---|
+| `GET /api/moderation/reports?offset=0&limit=50` | `ReportedContentDto[]`: open reports grouped by target, most reported first, then most recently reported. `limit` 1–100, `offset` 0–1,000,000. Each entry: kind, targetId, postId, authorUsername, excerpt, isHidden, reportCount, reasons (count per reason), the newest 10 notes, first and last report time. Targets that are gone (deleted, deck deleted, account deleted) are skipped; moderator-hidden ones stay with `isHidden: true`. A profile reads its username as author and excerpt. |
+| `POST /api/moderation/actions` | `ModerationActionRequest { kind, targetId, action, note? }` → 204, in one transaction. `Hide` sets `HiddenAt` on a post or comment, `Restore` clears it, `Dismiss` changes no content. Hide and Dismiss resolve every open report on the target. A profile can only be dismissed (400 "Profiles can't be hidden."). 404 when the target does not exist. An action that changes nothing (hide a hidden target, restore a visible one, dismiss with no open reports) writes no log row. |
+| `GET /api/moderation/actions?offset=0&limit=50` | `ModerationActionDto[]`, the audit log, newest first. |
+
+A moderator-hidden post or comment drops out of **every** public read through the global
+query filters, the same way a deleted deck's discussion does (`CARD_COLLECTION_FEATURE.md`
+"Delete is undoable"): forum list and post page, profiles, comment history, counts and
+commander pages. A hidden post takes its comments with it. Republishing a hidden post updates
+it and keeps it hidden.
+
+### Account deletion
+
+Deleting an account removes, in its transaction: reports it filed, reports about its profile,
+posts and comments (and comments on its decks); hides it made and hides of its posts and
+comments; blocks in both directions. The moderation log stays.
+
 ## Boundary with the collection domain
 
 Profiles **read** collection data and never write it; nothing here changes the shapes in

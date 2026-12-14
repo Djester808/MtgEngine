@@ -18,6 +18,9 @@ public sealed class ForumController : ControllerBase
 
     private string Username => User.RequiredClaim(ClaimTypes.Name);
 
+    /// <summary>The signed-in reader, whose hides and blocks the public reads honour; null when anonymous.</summary>
+    private string? ViewerId => User.FindFirstValue(ClaimTypes.NameIdentifier);
+
     public ForumController(IForumService forum)
     {
         _forum = forum;
@@ -30,7 +33,7 @@ public sealed class ForumController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<ForumPostSummaryDto[]>> GetPosts([FromQuery] int offset = 0, [FromQuery] int limit = 50, CancellationToken ct = default)
     {
-        var posts = await _forum.GetAllPostsAsync(offset, limit, ct);
+        var posts = await _forum.GetAllPostsAsync(offset, limit, ViewerId, ct);
         return Ok(posts);
     }
 
@@ -39,7 +42,7 @@ public sealed class ForumController : ControllerBase
     [HttpGet("{postId:guid}")]
     public async Task<ActionResult<ForumPostDetailDto>> GetPost(Guid postId, [FromQuery] int commentOffset = 0, [FromQuery] int commentLimit = 50, CancellationToken ct = default)
     {
-        var post = await _forum.GetPostAsync(postId, commentOffset, commentLimit, ct);
+        var post = await _forum.GetPostAsync(postId, commentOffset, commentLimit, ViewerId, ct);
         if (post == null)
             return NotFound();
         return Ok(post);

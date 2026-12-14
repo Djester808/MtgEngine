@@ -10,12 +10,21 @@ namespace MtgEngine.Api.Services;
 
 public interface IForumService
 {
-    Task<ForumPostSummaryDto[]> GetAllPostsAsync(int offset = 0, int limit = 50, CancellationToken ct = default);
+    /// <summary>
+    /// The forum list, newest first. A signed-in <paramref name="viewerId"/> does not see posts
+    /// they hid or posts by members they blocked; null is an anonymous reader.
+    /// </summary>
+    Task<ForumPostSummaryDto[]> GetAllPostsAsync(int offset = 0, int limit = 50, string? viewerId = null, CancellationToken ct = default);
 
     /// <summary>Every post a user has published, newest first. Backs their profile.</summary>
     Task<ForumPostSummaryDto[]> GetPostsByAuthorAsync(string authorId, CancellationToken ct = default);
 
-    Task<ForumPostDetailDto?> GetPostAsync(Guid postId, int commentOffset = 0, int commentLimit = 50, CancellationToken ct = default);
+    /// <summary>
+    /// One post and a page of its comments, or null. Null too when the signed-in
+    /// <paramref name="viewerId"/> hid the post or blocked its author; their hidden comments and
+    /// comments by members they blocked are left out of the page.
+    /// </summary>
+    Task<ForumPostDetailDto?> GetPostAsync(Guid postId, int commentOffset = 0, int commentLimit = 50, string? viewerId = null, CancellationToken ct = default);
     Task<ForumPostSummaryDto> PublishDeckAsync(string userId, string username, PublishDeckRequest request);
     Task<bool> DeletePostAsync(Guid postId, string userId);
     Task<ForumCommentDto> AddCommentAsync(Guid postId, string userId, string username, CreateCommentRequest request);
@@ -36,10 +45,11 @@ public sealed class ForumService : IForumService
         _scryfall = scryfall;
     }
 
-    public async Task<ForumPostSummaryDto[]> GetAllPostsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)
+    public async Task<ForumPostSummaryDto[]> GetAllPostsAsync(int offset = 0, int limit = 50, string? viewerId = null, CancellationToken ct = default)
     {
         var posts = await _context.ForumPosts
             .AsNoTracking()
+            .VisibleTo(_context, viewerId)
             .OrderByDescending(p => p.PublishedAt)
             .ThenBy(p => p.Id)
             .Skip(Math.Clamp(offset, 0, 1_000_000))
@@ -118,16 +128,24 @@ public sealed class ForumService : IForumService
         }).ToArray();
     }
 
-    public async Task<ForumPostDetailDto?> GetPostAsync(Guid postId, int commentOffset = 0, int commentLimit = 50, CancellationToken ct = default)
+    public async Task<ForumPostDetailDto?> GetPostAsync(Guid postId, int commentOffset = 0, int commentLimit = 50, string? viewerId = null, CancellationToken ct = default)
     {
         var post = await _context.ForumPosts
             .AsNoTracking()
-            .Include(p => p.Comments.OrderBy(c => c.CreatedAt).ThenBy(c => c.Id)
-                .Skip(Math.Clamp(commentOffset, 0, 1_000_000)).Take(Math.Clamp(commentLimit, 1, 200)))
+            .VisibleTo(_context, viewerId)
             .FirstOrDefaultAsync(p => p.Id == postId, ct);
 
         if (post == null)
             return null;
+
+        var comments = await _context.ForumComments
+            .AsNoTracking()
+            .Where(c => c.ForumPostId == postId)
+            .VisibleTo(_context, viewerId)
+            .OrderBy(c => c.CreatedAt).ThenBy(c => c.Id)
+            .Skip(Math.Clamp(commentOffset, 0, 1_000_000))
+            .Take(Math.Clamp(commentLimit, 1, 200))
+            .ToListAsync(ct);
 
         var deck = await _context.Collections
             .AsNoTracking()
@@ -177,8 +195,7 @@ public sealed class ForumService : IForumService
             PublishedAt = post.PublishedAt,
             UpdatedAt = post.UpdatedAt,
             Cards = cardDtos,
-            Comments = post.Comments
-                .OrderBy(c => c.CreatedAt)
+            Comments = comments
                 .Select(c => new ForumCommentDto
                 {
                     Id = c.Id,
@@ -225,8 +242,12 @@ public sealed class ForumService : IForumService
         var colorIdentity = ColorOrder.Where(colorSet.Contains).ToArray();
         var colorJson = JsonSerializer.Serialize(colorIdentity);
 
-        // Upsert: update description if post already exists for this deck
+        // Upsert: update description if post already exists for this deck. Unfiltered, so a post
+        // a moderator hid is found, updated and stays hidden; filtered, republishing it inserted
+        // a second post for the deck and failed on the unique DeckId index (MtgEngine#139). The
+        // deck above is already the caller's own, visible deck.
         var existing = await _context.ForumPosts
+            .IgnoreQueryFilters()
             .FirstOrDefaultAsync(p => p.DeckId == request.DeckId);
 
         ForumPost post;
@@ -285,9 +306,15 @@ public sealed class ForumService : IForumService
 
     public async Task<ForumCommentDto> AddCommentAsync(Guid postId, string userId, string username, CreateCommentRequest request)
     {
-        var postExists = await _context.ForumPosts.AnyAsync(p => p.Id == postId);
-        if (!postExists)
-            throw new ResourceNotFoundException("Forum post not found");
+        var postAuthorId = await _context.ForumPosts
+            .Where(p => p.Id == postId)
+            .Select(p => p.AuthorId)
+            .FirstOrDefaultAsync()
+            ?? throw new ResourceNotFoundException("Forum post not found");
+
+        // The one thing a blocked member notices (MtgEngine#139). Reading the deck stays open to them.
+        if (await _context.UserBlocks.AnyAsync(b => b.BlockerId == postAuthorId && b.BlockedId == userId))
+            throw new InvalidResourceStateException("You can't comment on this deck.");
 
         var comment = new ForumComment
         {
