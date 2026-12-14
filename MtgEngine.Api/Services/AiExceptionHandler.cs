@@ -38,7 +38,7 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
                 (StatusCodes.Status401Unauthorized, "Sign in required", e.Message),
 
             ResourceNotFoundException e =>
-                (StatusCodes.Status404NotFound, "Not found", e.Message),
+                (StatusCodes.Status404NotFound, NotFoundProblem.Title, e.Message),
 
             InvalidResourceStateException e =>
                 (StatusCodes.Status409Conflict, "Cannot process in current state", e.Message),

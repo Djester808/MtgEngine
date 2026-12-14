@@ -106,7 +106,8 @@ builder.Services.AddHttpClient("AnthropicApi", client =>
 // One place that turns service exceptions into status codes, so every AI endpoint
 // reports failure identically instead of each action repeating its own try/catch.
 builder.Services.AddExceptionHandler<AiExceptionHandler>();
-builder.Services.AddProblemDetails();
+// Every problem passes through here, whichever writer made it: one 404 shape for all three.
+builder.Services.AddProblemDetails(o => o.CustomizeProblemDetails = NotFoundProblem.Apply);
 
 // Singleton: the doctrine is read from disk once and is immutable thereafter. Every AI
 // pass reasons from this one copy, which is the whole point -- when the passes each held
@@ -286,6 +287,8 @@ app.UseSecurityHeaders(swaggerExempt: app.Environment.IsDevelopment());
 
 // Must precede the endpoints it protects.
 app.UseExceptionHandler();
+// A path no route matches leaves with a bare 404; this gives it the problem body.
+app.UseStatusCodePages(NotFoundProblem.WriteAsync);
 
 if (app.Environment.IsDevelopment())
 {
