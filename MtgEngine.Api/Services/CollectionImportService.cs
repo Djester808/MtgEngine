@@ -98,7 +98,7 @@ public sealed class CollectionImportService(
         // The Scryfall id names one English printing. Other languages have ids of their own that
         // the catalogue does not hold, so those rows fall through to the name, set and number.
         if (CardId.TryParse(cells.ScryfallId, out var id)
-            && await cards.GetLocalByScryfallIdAsync(CardId.Canonical(id)).WaitAsync(ct).ConfigureAwait(false) is { } pinned)
+            && await cards.GetLocalByScryfallIdAsync(CardId.Canonical(id), ct).ConfigureAwait(false) is { } pinned)
         {
             var printing = (await cards.GetPrintingsAsync(pinned.OracleId, ct).ConfigureAwait(false))
                 .FirstOrDefault(p => p.ScryfallId == CardId.Canonical(id));
@@ -106,7 +106,7 @@ public sealed class CollectionImportService(
         }
 
         if (cells.Name.Length > 0 && !names.ContainsKey(cells.Name))
-            names[cells.Name] = await cards.GetLocalByNameAsync(cells.Name).WaitAsync(ct).ConfigureAwait(false);
+            names[cells.Name] = await cards.GetLocalByNameAsync(cells.Name, ct).ConfigureAwait(false);
         if (names.GetValueOrDefault(cells.Name) is not { } card)
             return Row("unmatched", "No card has this name.", null, null, []);
 
@@ -150,7 +150,7 @@ public sealed class CollectionImportService(
             var language = CollectionMetadataService.NormalizeLanguage(line.Language);
             if (!groups.TryGetValue((scryfallId, language), out var group))
             {
-                var card = await cards.GetLocalByScryfallIdAsync(scryfallId).WaitAsync(ct).ConfigureAwait(false)
+                var card = await cards.GetLocalByScryfallIdAsync(scryfallId, ct).ConfigureAwait(false)
                     ?? throw new InvalidRequestException("A card in the import is not in the catalogue. Preview the file again.");
                 groups[(scryfallId, language)] = group = new Group(scryfallId, language, card, []);
             }

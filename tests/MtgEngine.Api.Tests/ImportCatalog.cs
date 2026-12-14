@@ -66,22 +66,26 @@ internal sealed class ImportCatalog : ICardLookup
 
     public static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "collection-import", name));
 
-    public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId) =>
-        Task.FromResult(_byPrinting.TryGetValue(scryfallId, out var hit)
+    // A cancelled token cancels a lookup, as the real catalogue's queries do.
+    private static Task<T> Answer<T>(T value, CancellationToken ct) =>
+        ct.IsCancellationRequested ? Task.FromCanceled<T>(ct) : Task.FromResult(value);
+
+    public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct) =>
+        Answer(_byPrinting.TryGetValue(scryfallId, out var hit)
             ? CardParser.WithPrinting(_byOracle[hit.Oracle], null, null, null, null, hit.Printing.SetCode, null, _byOracle[hit.Oracle].Prices, hit.Printing.CollectorNumber)
-            : null);
+            : null, ct);
 
-    public Task<CardDefinition?> GetLocalByNameAsync(string name) =>
-        Task.FromResult(_byOracle.Values.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
-            ?? _byOracle.Values.FirstOrDefault(c => c.Name.StartsWith(name + " // ", StringComparison.OrdinalIgnoreCase)));
+    public Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct) =>
+        Answer(_byOracle.Values.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+            ?? _byOracle.Values.FirstOrDefault(c => c.Name.StartsWith(name + " // ", StringComparison.OrdinalIgnoreCase)), ct);
 
-    public Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => Task.FromResult(_printings.GetValueOrDefault(oracleId, []));
+    public Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct) => Answer(_printings.GetValueOrDefault(oracleId, []), ct);
 
-    public Task<CardDefinition?> GetByOracleIdAsync(string oracleId) => throw new NotSupportedException("The importer must not reach the live API.");
+    public Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct) => throw new NotSupportedException("The importer must not reach the live API.");
 
-    public Task<CardDefinition?> GetByNameAsync(string name) => throw new NotSupportedException("The importer must not reach the live API.");
+    public Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct) => throw new NotSupportedException("The importer must not reach the live API.");
 
-    public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) => throw new NotSupportedException("The importer must not reach the live API.");
+    public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct) => throw new NotSupportedException("The importer must not reach the live API.");
 
-    public Task<RulingDto[]> GetRulingsAsync(string oracleId) => throw new NotSupportedException();
+    public Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct) => throw new NotSupportedException();
 }
