@@ -196,7 +196,9 @@ Content-Type: application/json
   "notes": "Playset for main deck"
 }
 ```
-**Response**: `CollectionCardDto` (201 Created)
+**Response**: `CollectionCardChangedDto` (201 Created for a new row, 200 when copies fold
+into an existing one): every `CollectionCardDto` field plus `summary` (see "Card changes
+answer with the page's totals" below).
 
 **Card ids are Guids** (#30). `oracleId` and `scryfallId` here and on PUT carry `[CardId]`,
 as do the deck commander ids and every AI/synergy request id (apply-plan, ai-build,
@@ -233,14 +235,36 @@ Content-Type: application/json
   "notes": "Updated notes"
 }
 ```
-**Response**: `CollectionCardDto` (200 OK)
+**Response**: `CollectionCardChangedDto` (200 OK): the row plus `summary`.
 
 #### DELETE /api/collections/{collectionId}/cards/{cardId}
 Remove a card from a collection.
 ```http
 DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/guid
 ```
-**Response**: 204 No Content
+**Response**: `CollectionCardsChangedDto` (200 OK) — `{ rows: [], removedIds: [cardId], summary }`.
+Until #115 this was 204 No Content.
+
+#### Card changes answer with the page's totals (#115)
+The collection page used to refetch its page (`POST .../query`) after every card change, to
+update the header count, the value line, Insights and the set filter. Each change now answers
+with those totals, so one change is one request:
+
+| Change | Response | Where the totals are |
+|---|---|---|
+| Add, edit (`POST .../cards`, `PUT .../cards/{id}`) | `CollectionCardChangedDto` | `summary` |
+| Remove (`DELETE .../cards/{id}`) | `CollectionCardsChangedDto` | `summary` |
+| Move one, move many (`POST .../cards/{id}/move`, `POST .../cards/move`) | `MoveCardResultDto`, `MoveCardsResultDto` | `summary`, of the **source** collection |
+| Bulk (`POST .../cards/bulk`) | `CollectionBulkResponse` | `changes`: a `CollectionCardsChangedDto` with the edited rows (tag, untag, condition) or the removed ids (remove) |
+
+`CollectionSummaryDto` is `{ totalRows, valuation, insights, setOptions }`, the whole-collection
+half of `CollectionPageData`, computed by the same code (`CollectionReadService.Summarize`) from
+the same snapshot cache, so it always equals what `POST .../query` reports next. The fields are
+additive: a client that reads only the row keeps working. `summary` is null when the id names a
+deck (the collection routes accept deck ids; decks have no collection page). Merge, rename and
+Undo still answer without totals; the client refetches after those. `CollectionCardChanges`
+wraps `UndoableCollectionChanges` and the bulk edit so each action still calls one service.
+Tests: `CollectionCardChangesEndpointTests` (each change, then the page agrees).
 
 #### POST /api/collections/{collectionId}/cards/{cardId}/move
 Move copies of a card into another collection. Omit the quantities to move the whole row.
@@ -251,7 +275,7 @@ Content-Type: application/json
 { "targetCollectionId": "guid", "quantity": 1, "quantityFoil": 0 }
 ```
 **Response**: `MoveCardResultDto` — `{ target, sourceRemainder }`, where `sourceRemainder`
-is null when the row moved whole and left the source.
+is null when the row moved whole and left the source, and `summary`, the source's new totals (#115).
 
 #### POST /api/collections/{collectionId}/cards/move
 Move several whole rows at once (multi-select in the UI). **All-or-nothing**: if any id is
@@ -263,7 +287,7 @@ Content-Type: application/json
 
 { "targetCollectionId": "guid", "cardIds": ["guid", "guid"] }
 ```
-**Response**: `MoveCardsResultDto` — `{ cardsMoved, cardsFolded, copiesTransferred, removedCardIds }`.
+**Response**: `MoveCardsResultDto` — `{ cardsMoved, cardsFolded, copiesTransferred, removedCardIds, summary }`.
 
 #### POST /api/collections/{collectionId}/merge
 Fold another collection's cards into this one.

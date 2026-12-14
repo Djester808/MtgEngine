@@ -17,9 +17,20 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         await SnapshotAsync(id, owner, ct) is { } collection ? Project(collection, query, ct) : null;
 
     /// <summary>The whole-collection half of a page (#115), so a card change can answer with
-    /// the totals the page shows instead of the client refetching the page.</summary>
-    public async Task<CollectionSummaryDto> SummaryAsync(Guid id, string owner, CancellationToken ct) =>
-        await SnapshotAsync(id, owner, ct) is { } collection ? Summarize(collection) : throw new ResourceNotFoundException("Collection not found");
+    /// the totals the page shows instead of the client refetching the page. Null for a deck,
+    /// which has no collection page (the collection routes also accept deck ids).</summary>
+    public async Task<CollectionSummaryDto?> SummaryAsync(Guid id, string owner, CancellationToken ct) =>
+        await SnapshotAsync(id, owner, ct) is { } collection ? Summarize(collection) : null;
+
+    /// <summary>The named rows as they now stand, the removed ids and the summary, from one
+    /// snapshot (#115). A deck answers with no rows and a null summary.</summary>
+    public async Task<CollectionCardsChangedDto> ChangedAsync(Guid id, string owner, Guid[] rowIds, Guid[] removedIds, CancellationToken ct)
+    {
+        if (await SnapshotAsync(id, owner, ct) is not { } collection)
+            return new([], removedIds, null);
+        var wanted = rowIds.ToHashSet();
+        return new(collection.Cards.Where(r => wanted.Contains(r.Id)).ToArray(), removedIds, Summarize(collection));
+    }
 
     private async Task<CollectionDetailDto?> SnapshotAsync(Guid id, string owner, CancellationToken ct)
     {

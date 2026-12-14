@@ -42,8 +42,15 @@ public sealed record CollectionValuation(decimal Value, int Priced, int Copies);
 public sealed record CollectionSummaryDto(int TotalRows, CollectionValuation Valuation,
     CollectionInsightDto[] Insights, CollectionSetOption[] SetOptions);
 /// <summary>A card change on a collection page: the rows as they now stand, the rows that left,
-/// and the new whole-collection summary (#115).</summary>
-public sealed record CollectionCardsChangedDto(CollectionCardDto[] Rows, Guid[] RemovedIds, CollectionSummaryDto Summary);
+/// and the new whole-collection summary (#115). Summary is null when the id named a deck.</summary>
+public sealed record CollectionCardsChangedDto(CollectionCardDto[] Rows, Guid[] RemovedIds, CollectionSummaryDto? Summary);
+/// <summary>An added or edited row, plus the new whole-collection summary (#115). It keeps every
+/// <see cref="CollectionCardDto"/> field, so a client that reads the row alone is unaffected.</summary>
+public sealed record CollectionCardChangedDto : CollectionCardDto
+{
+    public CollectionCardChangedDto(CollectionCardDto card, CollectionSummaryDto? summary) : base(card) => Summary = summary;
+    public CollectionSummaryDto? Summary { get; init; }
+}
 public sealed record CollectionSetOption(string Value, string Label);
 public sealed record CollectionInsightPoint(string Label, decimal Value);
 public sealed record CollectionInsightDto(string Title, bool Money, CollectionInsightPoint[] Points, decimal Max);

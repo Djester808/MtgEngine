@@ -69,7 +69,8 @@ public sealed record CardPricesDto
 
 // ---- Collection Management --------------------------------
 
-public sealed record CollectionCardDto
+/// <remarks>Unsealed for <see cref="CollectionCardChangedDto"/> (#115), the add/edit answer.</remarks>
+public record CollectionCardDto
 {
     public string Language { get; init; } = "en";
     public string? Condition { get; init; }
@@ -232,6 +233,8 @@ public sealed record MoveCardResultDto
     public CollectionCardDto Target { get; init; } = null!;
     /// <summary>What is left in the source, or null when the row moved whole and was removed.</summary>
     public CollectionCardDto? SourceRemainder { get; init; }
+    /// <summary>The source collection's new totals (#115); null when the source is a deck.</summary>
+    public CollectionSummaryDto? Summary { get; init; }
 }
 
 /// <summary>Moves several whole card rows to another collection in one request.</summary>
@@ -247,6 +250,8 @@ public sealed record MoveCardsResultDto
     public int CopiesTransferred { get; init; }
     /// <summary>Ids of the source rows that no longer exist, so the client can drop them.</summary>
     public Guid[] RemovedCardIds { get; init; } = [];
+    /// <summary>The source collection's new totals (#115); null when the source is a deck.</summary>
+    public CollectionSummaryDto? Summary { get; init; }
 }
 
 /// <summary>Folds every card of one collection into another.</summary>

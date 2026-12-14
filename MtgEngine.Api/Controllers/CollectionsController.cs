@@ -152,11 +152,11 @@ public sealed class CollectionsController : ControllerBase
     /// Add a card to a collection (or increment quantity if already owned).
     /// </summary>
     [HttpPost("{collectionId:guid}/cards")]
-    public async Task<ActionResult<CollectionCardDto>> AddCardToCollection(
+    public async Task<ActionResult<CollectionCardChangedDto>> AddCardToCollection(
         Guid collectionId,
-        [FromBody] AddCardToCollectionRequest request, CancellationToken ct)
+        [FromBody] AddCardToCollectionRequest request, [FromServices] CollectionCardChanges cards, CancellationToken ct)
     {
-        var (card, created) = OfferUndo(await _changes.AddAsync(collectionId, UserId, request, ct));
+        var (card, created) = OfferUndo(await cards.AddAsync(collectionId, UserId, request, ct));
         // 201 only for a genuinely new row; incrementing an existing one is a 200.
         return created ? StatusCode(StatusCodes.Status201Created, card) : Ok(card);
     }
@@ -165,12 +165,12 @@ public sealed class CollectionsController : ControllerBase
     /// Update a card's quantity, foil status, or notes in a collection.
     /// </summary>
     [HttpPut("{collectionId:guid}/cards/{cardId:guid}")]
-    public async Task<ActionResult<CollectionCardDto>> UpdateCollectionCard(
+    public async Task<ActionResult<CollectionCardChangedDto>> UpdateCollectionCard(
         Guid collectionId,
         Guid cardId,
-        [FromBody] UpdateCollectionCardRequest request, CancellationToken ct)
+        [FromBody] UpdateCollectionCardRequest request, [FromServices] CollectionCardChanges cards, CancellationToken ct)
     {
-        return Ok(OfferUndo(await _changes.UpdateAsync(collectionId, cardId, UserId, request, ct)));
+        return Ok(OfferUndo(await cards.UpdateAsync(collectionId, cardId, UserId, request, ct)));
     }
 
     /// <summary>
@@ -192,9 +192,10 @@ public sealed class CollectionsController : ControllerBase
         Guid collectionId,
         Guid cardId,
         [FromBody] MoveCardRequest request,
+        [FromServices] CollectionCardChanges cards,
         CancellationToken ct)
     {
-        return Ok(OfferUndo(await _changes.MoveAsync(collectionId, cardId, UserId, request, ct)));
+        return Ok(OfferUndo(await cards.MoveAsync(collectionId, cardId, UserId, request, ct)));
     }
 
     /// <summary>
@@ -204,9 +205,10 @@ public sealed class CollectionsController : ControllerBase
     public async Task<ActionResult<MoveCardsResultDto>> MoveCards(
         Guid collectionId,
         [FromBody] MoveCardsRequest request,
+        [FromServices] CollectionCardChanges cards,
         CancellationToken ct)
     {
-        return Ok(OfferUndo(await _changes.MoveManyAsync(collectionId, UserId, request, ct)));
+        return Ok(OfferUndo(await cards.MoveManyAsync(collectionId, UserId, request, ct)));
     }
 
     /// <summary>

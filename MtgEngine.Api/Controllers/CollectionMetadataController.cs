@@ -19,7 +19,7 @@ public sealed class CollectionMetadataController(CollectionMetadataService metad
         return NoContent();
     }
     [HttpPost("{collectionId:guid}/cards/bulk")]
-    public Task<CollectionBulkResponse> Bulk(Guid collectionId, CollectionBulkRequest request, CancellationToken ct) => metadata.BulkAsync(collectionId, Me, request, ct);
+    public Task<CollectionBulkResponse> Bulk(Guid collectionId, CollectionBulkRequest request, [FromServices] CollectionCardChanges cards, CancellationToken ct) => cards.BulkAsync(collectionId, Me, request, ct);
     [HttpPost("undo/{token:guid}")]
     public async Task<IActionResult> Undo(Guid token, CancellationToken ct)
     {
