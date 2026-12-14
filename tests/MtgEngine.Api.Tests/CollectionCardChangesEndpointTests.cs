@@ -64,6 +64,7 @@ public sealed class CollectionCardChangesEndpointTests : IDisposable
         Assert.Equal(2, summary.GetProperty("totalRows").GetInt32());
         Assert.Equal(5.5m, summary.GetProperty("valuation").GetProperty("value").GetDecimal());
         Assert.Equal(["__all", "c21", "lea"], summary.GetProperty("setOptions").EnumerateArray().Select(o => o.GetProperty("value").GetString()));
+        Assert.Equal(["All Sets", "C21", "LEA"], summary.GetProperty("setOptions").EnumerateArray().Select(o => o.GetProperty("label").GetString()));
         await AssertPageAgreesAsync(collection, summary);
     }
 
