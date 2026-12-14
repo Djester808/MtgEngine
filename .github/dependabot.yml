@@ -1,0 +1,63 @@
+# Dependabot version updates for the API. The client repo (mtg-client) has its own
+# file for npm. The ignore rules below also apply to security updates: a fix that
+# only ships in an ignored major gets no bot PR and has to be taken by hand.
+#
+# The solution stays on .NET 10 (LTS): major updates of the SDK and of the
+# Microsoft.* packages that ship with the runtime (11.x) are ignored. Moving to a
+# new .NET major is a deliberate change, not a bot PR.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: Microsoft.AspNetCore.*
+        update-types: [version-update:semver-major]
+      - dependency-name: Microsoft.EntityFrameworkCore*
+        update-types: [version-update:semver-major]
+      - dependency-name: Microsoft.Extensions.*
+        update-types: [version-update:semver-major]
+      - dependency-name: Microsoft.Bcl.*
+        update-types: [version-update:semver-major]
+      # Swashbuckle is being replaced by the built-in OpenAPI support (#69), so a
+      # major upgrade would be wasted work.
+      - dependency-name: Swashbuckle.AspNetCore
+        update-types: [version-update:semver-major]
+    groups:
+      # A dependency joins the first group it matches.
+      dotnet-runtime:
+        # The Microsoft packages that ship with .NET (Mvc.Testing included, and
+        # Http.Resilience, which follows the same 10.x line); one PR keeps the
+        # runtime-aligned ones on one patch.
+        patterns:
+          - Microsoft.AspNetCore.*
+          - Microsoft.EntityFrameworkCore*
+          - Microsoft.Extensions.*
+          - Microsoft.Bcl.*
+      test-stack:
+        patterns:
+          - xunit*
+          - coverlet*
+          - Microsoft.NET.Test.Sdk
+          - NetArchTest*
+      patch-and-minor:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Keeps global.json on the newest .NET 10 SDK, so its runtime stays patched.
+  - package-ecosystem: dotnet-sdk
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

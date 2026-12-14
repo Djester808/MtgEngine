@@ -1,0 +1,58 @@
+name: pr-quality
+
+# Required check "quality-bar": every PR into master links its issue, states the owner's 11-point
+# quality bar with a verdict and evidence per row, reports the mutation score when code changed,
+# and links the prototype when UI changed. The rules live in .github/scripts/pr-quality.sh.
+#
+# pull_request_target runs this file and the script as they are on the BASE branch, so a PR cannot
+# rewrite its own check. The job checks out only the base commit and never the PR head; it reads
+# the PR body from the event payload and the changed-file list from the API, and runs no PR code.
+# The script's own tests run from the PR in pr-quality-selftest.yml.
+#
+# Dependabot PRs carry no quality-bar table. When the PR author (pull_request.user.login, not the
+# actor who triggered the run) is dependabot[bot], the job still runs and succeeds, so the required
+# check reports, but it skips the body check and prints a notice: the deep review covers those PRs.
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-quality-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  quality-bar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dependabot PR - the deep review covers it
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        run: |
+          echo "::notice::Dependabot PR: the quality-bar body check is skipped; the pre-merge deep review covers dependency updates."
+
+      - name: Check out the base commit (never the PR head)
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Read the PR body and changed files
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" >"$RUNNER_TEMP/body.md"
+          gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' >"$RUNNER_TEMP/files.txt"
+
+      - name: Check the PR body
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        run: bash .github/scripts/pr-quality.sh "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/files.txt"
