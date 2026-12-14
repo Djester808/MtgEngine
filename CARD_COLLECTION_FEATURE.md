@@ -312,6 +312,35 @@ told apart: System.Text.Json only runs a property's `init` accessor when the pro
 JSON, so each accessor sets a `Has*` flag (`[JsonIgnore]`, never bound or serialised) that
 `CollectionService.UpdateDeckAsync` checks before writing. Tests: `DeckUpdatePatchTests`.
 
+#### POST /api/decks/import — bounds (#28)
+Imports a pasted list (or, until DECK-01 #128 removes it, a Moxfield/Archidekt URL) into a new deck.
+One import is bounded so it cannot stall other users' card lookups:
+
+| Bound | Value | Past it |
+|---|---|---|
+| `text` card lines (blank lines are free) | 400 (`[MaxLines]`) | 400 ValidationProblemDetails, `errors.Text`: `Text is limited to 400 lines.` |
+| `text` characters | 50,000 | 400 ValidationProblemDetails |
+| Copies summed over all lines | 1,000 (`DeckImportService.MaxCopies`), checked before the deck is created | 400 ProblemDetails, `A deck import is limited to 1,000 cards.` |
+| Imports per user | 5 a minute (`import` policy, #65) | 429 with `Retry-After` |
+| Live Scryfall lookups per import | `DeckImport:LiveLookupsPerImport`, default 10 (0 = bulk catalogue only) | name reported in `unresolvedCards` |
+| Live Scryfall lookups, all imports together | `DeckImport:LiveLookupsPerMinute`, default 60 (`DeckImportLookupBudget`) | name reported in `unresolvedCards` |
+
+Names resolve against the bulk catalogue first (`GetLocalByNameAsync`, which also matches a
+double-faced card by its front face). Only a miss may use the live API, and only while both
+allowances have a lookup left; a lookup is never waited for, so an import does not queue behind
+another. Every live call in the process shares `ScryfallService`'s single slot at 110 ms a call,
+and sixty a minute keeps imports to about 7 seconds of that slot's minute however many users
+import at once. The request's `CancellationToken` reaches the loop, the catalogue and live
+lookups and every database write: a client that disconnects stops the import at the next line.
+A cancelled import can still leave the deck it had created so far; one transaction for the whole
+import is DECK-01 (#128).
+
+The live-API cache keyed by name holds at most `ScryfallCache:MaxNameEntries` (default 5,000)
+names in memory and as many files in `card-cache/by-name`; when either is full it is emptied
+before the next name is kept. Names are free text, so before this every distinct junk name
+stayed in memory for the life of the process. Tests: `DeckImportBoundsTests`,
+`ScryfallNameCacheTests`.
+
 ## Key Features
 
 ### 1. Multi-Collection Support

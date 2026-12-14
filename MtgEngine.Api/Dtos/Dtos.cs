@@ -314,9 +314,13 @@ public sealed class UpdateDeckRequest
     [JsonIgnore] public bool HasNotes { get; private set; }
 }
 
+/// <param name="Text">
+/// A pasted list: at most 400 card lines (blank lines are free) and 50,000 characters, which
+/// holds a 400-line list with set codes and collector numbers on every line (#28).
+/// </param>
 public sealed record ImportDeckRequest(
     [StringLength(200)] string Name,
-    [StringLength(500_000)] string? Text = null,
+    [StringLength(50_000), MaxLines(400)] string? Text = null,
     [StringLength(2048)] string? Url = null,
     [StringLength(40)] string? Format = null
 );
