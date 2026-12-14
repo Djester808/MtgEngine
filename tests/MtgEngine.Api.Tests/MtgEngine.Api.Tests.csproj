@@ -25,4 +25,5 @@
   </ItemGroup>
 
   <ItemGroup><None Update="Fixtures/edhrec/**" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><None Update="Fixtures/collection-import/**" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
 </Project>

@@ -1,0 +1,66 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace MtgEngine.Api.Dtos;
+
+/// <summary>Bounds shared by the preview and the commit of a CSV collection import (#116).</summary>
+public static class CollectionImportLimits
+{
+    /// <summary>Card rows in one file, and lines in one commit.</summary>
+    public const int MaxRows = 5000;
+
+    /// <summary>The largest file a preview reads, the same as the request body cap (#67).</summary>
+    public const long MaxFileBytes = 2 * 1024 * 1024;
+
+    /// <summary>Printings offered for a row the file does not pin to one.</summary>
+    public const int MaxCandidates = 12;
+
+    /// <summary>Copies of one finish of one printing, the same cap as adding or editing a card.</summary>
+    public const int MaxCopies = 9999;
+}
+
+/// <summary>A printing a file row matched, or one it could be.</summary>
+public sealed record CollectionImportPrintingDto(
+    string ScryfallId, string OracleId, string Name, string SetCode, string SetName, string? CollectorNumber, string? ImageUriSmall);
+
+/// <summary>
+/// One row of the file as the preview read it. <c>Status</c> is <c>matched</c> (one printing),
+/// <c>ambiguous</c> (the card is known but the row names no single printing; pick one of
+/// <c>Candidates</c>), <c>unmatched</c> (no card by that name) or <c>invalid</c> (the row cannot be
+/// read; <c>Reason</c> says why). The cell values are the row's own, trimmed and capped.
+/// </summary>
+public sealed record CollectionImportRowDto(
+    int Line,
+    string Status,
+    string? Reason,
+    string Name,
+    string? SetCode,
+    string? CollectorNumber,
+    string Finish,
+    int Quantity,
+    string Language,
+    string? Condition,
+    string? OracleId,
+    CollectionImportPrintingDto? Match,
+    CollectionImportPrintingDto[] Candidates);
+
+/// <summary>What a file would import, row by row; nothing is written.</summary>
+public sealed record CollectionImportPreviewDto(
+    string Source, int Matched, int Ambiguous, int Unmatched, int Invalid, CollectionImportRowDto[] Rows);
+
+/// <summary>One file row the user chose to import, pinned to a printing.</summary>
+public sealed record CollectionImportLine(
+    [CardId] string ScryfallId,
+    [Required, StringLength(8, MinimumLength = 2)] string Language,
+    [Required, AllowedValues("nonfoil", "foil", "etched")] string Finish,
+    [Range(1, CollectionImportLimits.MaxCopies)] int Quantity,
+    [AllowedValues(null, "NM", "LP", "MP", "HP", "DMG")] string? Condition = null);
+
+/// <summary>Body of <c>POST api/collections/{id}/import</c>.</summary>
+public sealed record CollectionImportRequest(
+    [Required, MinLength(1), MaxLength(CollectionImportLimits.MaxRows)] CollectionImportLine[] Lines);
+
+/// <summary>
+/// What an import changed. The import is idempotent: each printing, language and finish the
+/// lines name is set to the lines' total, so sending the same lines again changes nothing.
+/// </summary>
+public sealed record CollectionImportResultDto(int Created, int Updated, int Unchanged, int Copies);

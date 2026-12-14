@@ -43,6 +43,14 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
     }
 
     /// <summary>
+    /// Runs a CSV import (#116) into one collection. The undo covers every card the import names,
+    /// with no cap, because the server checked them against the catalogue, and it is offered for an
+    /// hour, like any other addition.
+    /// </summary>
+    public Task<UndoableChange<T>> RunImportAsync<T>(string owner, Guid collectionId, string[] oracleIds, Func<Task<T>> mutate, CancellationToken ct) =>
+        RecordAsync(owner, [collectionId], () => Task.FromResult(oracleIds), mutate, null, Now.AddHours(1), ct);
+
+    /// <summary>
     /// Runs a change that takes every card out of <paramref name="source"/>: deleting it
     /// (<paramref name="target"/> null) or merging it into <paramref name="target"/>. The undo
     /// covers every card the source held, with no cap, because the server chose them rather

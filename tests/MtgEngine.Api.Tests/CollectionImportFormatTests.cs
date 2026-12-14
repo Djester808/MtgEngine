@@ -1,0 +1,190 @@
+using MtgEngine.Api.Services;
+
+namespace MtgEngine.Api.Tests;
+
+/// <summary>
+/// How each source's export is recognised and how its cells become a card row (#116). The header
+/// rows are the ones the published sample exports carry (see <see cref="CollectionImportFormat"/>).
+/// </summary>
+public sealed class CollectionImportFormatTests
+{
+    private const string ManaBoxBinder = "Name,Set code,Set name,Collector number,Foil,Rarity,Quantity,ManaBox ID,Scryfall ID,Purchase price,Misprint,Altered,Condition,Language,Purchase price currency";
+    private const string Moxfield = "Count,Tradelist Count,Name,Edition,Condition,Language,Foil,Tags,Last Modified,Collector Number,Alter,Proxy,Purchase Price";
+    private const string Archidekt = "Quantity,Name,Finish,Condition,Date Added,Language,Purchase Price,Tags,Edition Name,Edition Code,Multiverse Id,Scryfall ID,Collector Number";
+    private const string Tcgplayer = "Quantity,Name,Simple Name,Set,Card Number,Set Code,Printing,Condition,Language,Rarity,Product ID,SKU";
+
+    private static string[] Split(string line) => line.Split(',');
+
+    private static CollectionImportCells Cells(string header, string row, string? source = null)
+    {
+        var cells = CollectionImportFormat.For(Split(header), source).Read(Split(row), out var error);
+        Assert.Null(error);
+        return cells!;
+    }
+
+    private static string Error(string header, string row) =>
+        CollectionImportFormat.For(Split(header), null).Read(Split(row), out var error) is null ? error! : "read";
+
+    [Theory]
+    [InlineData(ManaBoxBinder, "manabox")]
+    [InlineData("Binder Name,Binder Type," + ManaBoxBinder, "manabox")]
+    [InlineData("Name,Set code,Foil,Quantity", "manabox")]
+    [InlineData(Moxfield, "moxfield")]
+    [InlineData("Count,Name,Edition", "moxfield")]
+    [InlineData(Archidekt, "archidekt")]
+    [InlineData("Quantity,Name,Finish", "archidekt")]
+    [InlineData(Tcgplayer, "tcgplayer")]
+    [InlineData("Quantity,Name,Set Code,Printing,Language", "tcgplayer")]
+    [InlineData("quantity,name,card number", "tcgplayer")]
+    public void Each_export_is_told_from_its_header(string header, string source)
+    {
+        Assert.Equal(source, CollectionImportFormat.For(Split(header), null).Source);
+    }
+
+    [Fact]
+    public void A_header_from_no_known_export_is_refused_by_name()
+    {
+        var error = Assert.Throws<InvalidRequestException>(() => CollectionImportFormat.For(["Qty", "Card"], null));
+
+        Assert.Equal("The file's columns do not match a ManaBox, Moxfield, Archidekt or TCGplayer export.", error.Message);
+    }
+
+    [Theory]
+    [InlineData("Name,Set code,Foil", "This file has no Quantity column.")]
+    [InlineData("Tradelist Count,Name", "This file has no Count column.")]
+    [InlineData("Quantity,Finish,Edition Code", "This file has no Name column.")]
+    public void A_missing_quantity_or_name_column_is_named(string header, string message)
+    {
+        Assert.Equal(message, Assert.Throws<InvalidRequestException>(() => CollectionImportFormat.For(Split(header), null)).Message);
+    }
+
+    [Fact]
+    public void A_named_source_wins_over_detection()
+    {
+        Assert.Equal("tcgplayer", CollectionImportFormat.For(Split("Quantity,Name,Finish"), "tcgplayer").Source);
+    }
+
+    [Fact]
+    public void ManaBox_cells_map_finish_european_condition_and_language_code()
+    {
+        var cells = Cells(ManaBoxBinder, "Lightning Bolt,CLB,Commander Legends,187,etched,common,4,,ae5f9fb1-5a55-4db3-98a1-2628e3598c18,,false,false,light_played,zh_TW,");
+
+        Assert.Equal(new CollectionImportCells("Lightning Bolt", "CLB", "Commander Legends", "187", "ae5f9fb1-5a55-4db3-98a1-2628e3598c18", "etched", 4, "zht", "MP"), cells);
+    }
+
+    [Theory]
+    [InlineData("mint", "NM")]
+    [InlineData("near_mint", "NM")]
+    [InlineData("excellent", "LP")]
+    [InlineData("good", "MP")]
+    [InlineData("played", "HP")]
+    [InlineData("poor", "DMG")]
+    [InlineData("Near Mint", null)]
+    public void ManaBox_grades_on_the_european_scale(string condition, string? expected)
+    {
+        Assert.Equal(expected, Cells(ManaBoxBinder, $"Bolt,CLB,,1,normal,,1,,,,,,{condition},en,").Condition);
+    }
+
+    [Fact]
+    public void Moxfield_cells_read_count_edition_words_and_a_blank_foil()
+    {
+        var cells = Cells(Moxfield, "3,1,Abandon the Post,mid,Lightly Played,German,,,,127,False,False,0.25");
+
+        Assert.Equal(new CollectionImportCells("Abandon the Post", "mid", null, "127", null, "nonfoil", 3, "de", "LP"), cells);
+    }
+
+    [Theory]
+    [InlineData("Mint", "NM")]
+    [InlineData("Near Mint", "NM")]
+    [InlineData("Lightly Played", "LP")]
+    [InlineData("Played", "MP")]
+    [InlineData("Moderately Played", "MP")]
+    [InlineData("Heavily Played", "HP")]
+    [InlineData("Damaged", "DMG")]
+    [InlineData("D", "DMG")]
+    [InlineData("Excellent", null)]
+    public void Moxfield_and_tcgplayer_conditions_are_words_or_letters(string condition, string? expected)
+    {
+        Assert.Equal(expected, Cells(Moxfield, $"1,0,Bolt,clb,{condition},English,foil,,,187,,,").Condition);
+    }
+
+    [Fact]
+    public void Archidekt_cells_read_finish_edition_code_and_short_language_codes()
+    {
+        var cells = Cells(Archidekt, "1,Sol Ring,Foil,LP,2026-01-04,JP,4.10,,Commander Legends,cmr,,,472");
+
+        Assert.Equal(new CollectionImportCells("Sol Ring", "cmr", "Commander Legends", "472", null, "foil", 1, "ja", "LP"), cells);
+    }
+
+    [Theory]
+    [InlineData("KR", "ko")]
+    [InlineData("CS", "zhs")]
+    [InlineData("CT", "zht")]
+    [InlineData("", "en")]
+    public void Archidekt_language_codes_become_scryfall_codes(string language, string expected)
+    {
+        Assert.Equal(expected, Cells(Archidekt, $"1,Sol Ring,Normal,NM,,{language},,,,cmr,,,472").Language);
+    }
+
+    [Fact]
+    public void Tcgplayer_reads_the_simple_name_card_number_and_printing_and_maps_the_list()
+    {
+        var cells = Cells(Tcgplayer, "2,Abzan Charm (Retro Frame),Abzan Charm,The List Reprints,C16-177,LIST,Foil,Moderately Played,Chinese,Uncommon,203116,4267948");
+
+        Assert.Equal(new CollectionImportCells("Abzan Charm", "plst", "The List Reprints", "C16-177", null, "foil", 2, "zhs", "MP"), cells);
+    }
+
+    [Fact]
+    public void Tcgplayer_falls_back_to_name_when_simple_name_is_blank()
+    {
+        Assert.Equal("Sol Ring", Cells(Tcgplayer, "1,Sol Ring,,Set,1,CMR,Normal,Near Mint,English,Rare,1,1").Name);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("10000")]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("")]
+    public void A_quantity_outside_1_to_9999_is_a_bad_row(string quantity)
+    {
+        Assert.Equal("The quantity must be a whole number from 1 to 9,999.", Error(Archidekt, $"{quantity},Sol Ring,Normal,NM,,EN,,,,cmr,,,472"));
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("9999")]
+    public void The_quantity_bounds_are_inclusive(string quantity)
+    {
+        Assert.Equal(int.Parse(quantity, System.Globalization.CultureInfo.InvariantCulture), Cells(Archidekt, $"{quantity},Sol Ring,Normal,NM,,EN,,,,cmr,,,472").Quantity);
+    }
+
+    [Fact]
+    public void An_unknown_finish_or_language_is_a_bad_row()
+    {
+        Assert.Equal("The finish is not normal, foil or etched.", Error(Archidekt, "1,Sol Ring,Galaxy,NM,,EN,,,,cmr,,,472"));
+        Assert.Equal("The language is not one this app knows.", Error(Archidekt, "1,Sol Ring,Normal,NM,,Klingon,,,,cmr,,,472"));
+    }
+
+    [Fact]
+    public void A_row_with_no_name_and_no_scryfall_id_is_a_bad_row()
+    {
+        Assert.Equal("The row has no card name.", Error(Archidekt, "1,,Normal,NM,,EN,,,,cmr,,,472"));
+    }
+
+    [Fact]
+    public void A_row_with_only_a_scryfall_id_is_read()
+    {
+        var cells = Cells(Archidekt, "1,,Normal,NM,,EN,,,,,,89153e75-2333-42e8-bc28-1b3d1e4726dd,");
+
+        Assert.Equal(("", "89153e75-2333-42e8-bc28-1b3d1e4726dd"), (cells.Name, cells.ScryfallId));
+    }
+
+    [Fact]
+    public void Cells_are_trimmed_and_blank_cells_are_absent()
+    {
+        var cells = Cells(Moxfield, " 2 ,, Sol Ring ,  ,  ,  ,  ,,,  ,,,");
+
+        Assert.Equal(new CollectionImportCells("Sol Ring", null, null, null, null, "nonfoil", 2, "en", null), cells);
+    }
+}
