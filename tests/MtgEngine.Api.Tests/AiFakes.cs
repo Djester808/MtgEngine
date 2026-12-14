@@ -62,7 +62,7 @@ internal static class AiFakes
 
         public Task<T> GetOrCreateAsync<T>(
             string kind, string modelVersion, IEnumerable<string?> keyParts,
-            Func<Task<T>> factory, TimeSpan? ttl = null)
+            Func<Task<T>> factory, TimeSpan? ttl = null, CancellationToken ct = default)
         {
             Versions.Add(modelVersion);
             return factory();
@@ -73,16 +73,16 @@ internal static class AiFakes
     {
         public Dictionary<string, CardDefinition> ById { get; } = new(StringComparer.Ordinal);
 
-        public Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
+        public Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default) =>
             Task.FromResult(ById.TryGetValue(oracleId, out var d) ? d : null);
 
-        public Task<CardDefinition?> GetByNameAsync(string name) => Task.FromResult<CardDefinition?>(null);
+        public Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
 
-        public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) => Task.FromResult<CardDefinition?>(null);
+        public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
 
-        public Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => Task.FromResult<PrintingDto[]>([]);
+        public Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<PrintingDto[]>([]);
 
-        public Task<RulingDto[]> GetRulingsAsync(string oracleId) => Task.FromResult<RulingDto[]>([]);
+        public Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<RulingDto[]>([]);
     }
 
     /// <summary>The commander, and nothing recent.</summary>
@@ -121,7 +121,7 @@ internal static class AiFakes
 
     internal sealed class NoAnalysis : ICommanderAnalysis
     {
-        public Task<CommanderRequirements> AnalyseAsync(CardDefinition commander) =>
+        public Task<CommanderRequirements> AnalyseAsync(CardDefinition commander, CancellationToken ct) =>
             Task.FromResult(CommanderRequirements.None);
     }
 

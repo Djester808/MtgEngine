@@ -19,19 +19,19 @@ public class ManaFineTuneGroundingTests
         public Dictionary<string, CardDefinition> ByName { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, PrintingDto[]> Printings { get; } = new();
 
-        public Task<CardDefinition?> GetByNameAsync(string name) =>
+        public Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default) =>
             Task.FromResult(ByName.TryGetValue(name, out var def) ? def : null);
 
-        public Task<PrintingDto[]> GetPrintingsAsync(string oracleId) =>
+        public Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default) =>
             Task.FromResult(Printings.TryGetValue(oracleId, out var p) ? p : []);
 
-        public Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
+        public Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
-        public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) =>
+        public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
-        public Task<RulingDto[]> GetRulingsAsync(string oracleId) =>
+        public Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
         public Task<CardDefinition[]> SearchAsync(
@@ -62,7 +62,7 @@ public class ManaFineTuneGroundingTests
     {
         public Task<T> GetOrCreateAsync<T>(
             string kind, string modelVersion, IEnumerable<string?> keyParts,
-            Func<Task<T>> factory, TimeSpan? ttl = null) =>
+            Func<Task<T>> factory, TimeSpan? ttl = null, CancellationToken ct = default) =>
             throw new NotSupportedException("Grounding tests must not reach the cache.");
     }
 

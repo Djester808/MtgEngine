@@ -80,7 +80,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
             .Concat(oracleIds.OrderBy(n => n, StringComparer.Ordinal));
 
         return await _cache.GetOrCreateAsync(
-            "mana-tune", CacheVersionFor(_models), keyParts, () => BuildFineTuneAsync(req, ct));
+            "mana-tune", CacheVersionFor(_models), keyParts, () => BuildFineTuneAsync(req, ct), ct: ct);
     }
 
     private async Task<ManaFineTuneDto> BuildFineTuneAsync(ManaFineTuneRequest req, CancellationToken ct)

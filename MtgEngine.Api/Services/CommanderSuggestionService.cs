@@ -211,7 +211,7 @@ public sealed class CommanderSuggestionService : ICommanderSuggestionService
     {
         // A large limit rather than a page: the underlying list is alphabetical, so taking
         // the first N would offer a pool of commanders whose names begin with A.
-        var all = await _scryfall.SearchCommandersAsync(null, limit: 10_000);
+        var all = await _scryfall.SearchCommandersAsync(null, limit: 10_000, ct: ct);
 
         ct.ThrowIfCancellationRequested();
 
