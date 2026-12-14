@@ -107,7 +107,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
             "7 matched gk2#1 nonfoil x1 en NM",
             "8 invalid # nonfoil x0 en ",
         ], preview.Rows.Select(Summary));
-        Assert.Equal("The quantity must be a whole number from 1 to 9,999.", preview.Rows[5].Reason);
+        Assert.Equal(("The quantity must be a whole number from 1 to 9,999.", "Lightning Bolt"), (preview.Rows[5].Reason, preview.Rows[5].Name));
     }
 
     [Fact]
@@ -124,7 +124,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
             "5 matched ltr#433 foil x2 en NM",
             "6 matched sld#VS foil x1 zht NM",
         ], preview.Rows.Take(5).Select(Summary));
-        Assert.Equal(("invalid", "The language is not one this app knows."), (preview.Rows[5].Status, preview.Rows[5].Reason));
+        Assert.Equal(("invalid", "The language is not one this app knows.", "Lightning Bolt"), (preview.Rows[5].Status, preview.Rows[5].Reason, preview.Rows[5].Name));
     }
 
     [Fact]

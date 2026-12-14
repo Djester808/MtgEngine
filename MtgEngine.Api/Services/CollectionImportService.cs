@@ -77,9 +77,8 @@ public sealed class CollectionImportService(
 
     private static string Cap(string? value) => value is null ? "" : value.Length <= MaxCell ? value : value[..MaxCell];
 
-    private static CollectionImportRowDto Invalid(int line, string reason, CollectionImportCells? cells = null) =>
-        new(line, "invalid", reason, Cap(cells?.Name), cells?.SetCode is { } s ? Cap(s) : null, cells?.CollectorNumber is { } n ? Cap(n) : null,
-            cells?.Finish ?? "nonfoil", cells?.Quantity ?? 0, cells?.Language ?? "en", cells?.Condition, null, null, []);
+    private static CollectionImportRowDto Invalid(int line, string reason, string name = "") =>
+        new(line, "invalid", reason, Cap(name), null, null, "nonfoil", 0, "en", null, null, null, []);
 
     private async Task<CollectionImportRowDto> MatchAsync(
         CollectionImportFormat format, CsvRecord record, Dictionary<string, CardDefinition?> names, CancellationToken ct)
@@ -90,7 +89,7 @@ public sealed class CollectionImportService(
             return Invalid(record.Line, $"The row has {record.Fields.Length} columns; the header has {format.Width}.");
         var cells = format.Read(record.Fields, out var error);
         if (cells is null)
-            return Invalid(record.Line, error!);
+            return Invalid(record.Line, error!, format.Name(record.Fields));
 
         CollectionImportRowDto Row(string status, string? reason, string? oracleId, CollectionImportPrintingDto? match, CollectionImportPrintingDto[] candidates) =>
             new(record.Line, status, reason, Cap(cells.Name), cells.SetCode is { } s ? Cap(s) : null, cells.CollectorNumber is { } n ? Cap(n) : null,

@@ -163,20 +163,26 @@ public sealed class CollectionImportFormat
     /// <summary>How many fields a row of this file has: one per header column.</summary>
     public int Width { get; private init; }
 
+    /// <summary>The row's card name, or "" — what a bad row is listed under in the preview.</summary>
+    public string Name(string[] fields) =>
+        (Source == Tcgplayer ? Cell(fields, "Simple Name") ?? Cell(fields, "Name") : Cell(fields, "Name")) ?? "";
+
+    private string? Cell(string[] fields, string name)
+    {
+        var value = _columns.TryGetValue(name, out var i) && i < fields.Length ? fields[i].Trim() : null;
+        return string.IsNullOrEmpty(value) ? null : value;
+    }
+
     /// <summary>
     /// Reads one row's cells. Returns the reason in <paramref name="error"/> when the row cannot be
     /// used: no name, a quantity that is not 1 to 9,999, a finish or language this app does not know.
     /// </summary>
     public CollectionImportCells? Read(string[] fields, out string? error)
     {
-        string? Cell(string name)
-        {
-            var value = _columns.TryGetValue(name, out var i) && i < fields.Length ? fields[i].Trim() : null;
-            return string.IsNullOrEmpty(value) ? null : value;
-        }
+        string? Cell(string name) => this.Cell(fields, name);
 
         error = null;
-        var name = (Source == Tcgplayer ? Cell("Simple Name") ?? Cell("Name") : Cell("Name")) ?? "";
+        var name = Name(fields);
         var scryfallId = Cell("Scryfall ID");
         if (name.Length == 0 && scryfallId is null)
         {
