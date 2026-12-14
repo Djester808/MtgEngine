@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Services;
 using static MtgEngine.Api.Tests.AiRequestLimitsEndpointTests;
 
@@ -16,7 +17,7 @@ namespace MtgEngine.Api.Tests;
 
 /// <summary>
 /// The global request body limit (#67): 2 MB on every endpoint, with the card scanner raised
-/// to fit one camera frame. Past a limit the answer is a 413 ProblemDetails, not a bare 500.
+/// to fit one camera frame and the CSP report sink lowered to 16 KB (#226). Past a limit the answer is a 413 ProblemDetails, not a bare 500.
 /// </summary>
 /// <remarks>
 /// The test server ignores Kestrel's limits, so this host runs on real Kestrel, on a free
@@ -81,12 +82,13 @@ public sealed class RequestBodyLimitTests : IDisposable
         return [.. body, .. Enumerable.Repeat((byte)' ', bytes - body.Length)];
     }
 
-    private async Task<HttpResponseMessage> PostAsync(string token, string path, byte[] body)
+    private async Task<HttpResponseMessage> PostAsync(string? token, string path, byte[] body, string mediaType = "application/json")
     {
         var content = new ByteArrayContent(body);
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        content.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
         var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (token is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.ExpectContinue = true;
         return await _http.SendAsync(request);
     }
@@ -128,5 +130,28 @@ public sealed class RequestBodyLimitTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, atLimit.StatusCode);
         Assert.Contains(ReachedService.Detail, await atLimit.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         await AssertTooLargeAsync(pastLimit);
+    }
+
+    [Fact]
+    public async Task A_csp_report_of_16_KB_is_logged_and_one_byte_more_is_a_413_with_the_headers()
+    {
+        // 16,384 is the [RequestSizeLimit] on CspReportsController.Report. The sink is anonymous:
+        // a browser posts the report without the page's token.
+        const string report = """
+            {"csp-report":{
+              "document-uri":"https://app.example/deck/1",
+              "effective-directive":"img-src",
+              "blocked-uri":"https://evil.example/x.png",
+              "source-file":"https://app.example/main.js",
+              "line-number":12}}
+            """;
+
+        var atLimit = await PostAsync(null, "/api/csp-reports", Padded(report, 16_384), CspReportsController.MediaType);
+        var pastLimit = await PostAsync(null, "/api/csp-reports", Padded(report, 16_385), CspReportsController.MediaType);
+
+        Assert.Equal(HttpStatusCode.NoContent, atLimit.StatusCode);
+        await AssertTooLargeAsync(pastLimit);
+        SecurityHeadersTests.AssertBaseHeaders(pastLimit);
+        Assert.Equal("default-src 'none'; frame-ancestors 'none'", SecurityHeadersTests.Single(pastLimit, "Content-Security-Policy"));
     }
 }
