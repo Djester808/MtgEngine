@@ -195,6 +195,7 @@ builder.Services.AddScoped<AccountManagementService>();
 builder.Services.AddScoped<CollectionMetadataService>();
 builder.Services.AddScoped<CollectionExportService>();
 builder.Services.AddScoped<CollectionImportService>();
+builder.Services.AddScoped<DeckExportService>();
 builder.Services.AddScoped<CollectionReadService>();
 builder.Services.AddScoped<CandidateBrowseService>();
 builder.Services.AddScoped<CommanderBrowseService>();

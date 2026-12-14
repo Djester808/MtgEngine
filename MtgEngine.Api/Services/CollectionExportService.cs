@@ -38,7 +38,7 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
                 var values = new object?[] { card.ScryfallId, card.OracleId, card.ScryfallId is null, name, card.ScryfallId is null ? null : card.CardDetails?.SetCode, card.ScryfallId is null ? null : card.CardDetails?.CollectorNumber, quantity, finish,
                     row.Language, row.Board, detail.Condition, Cents(detail.PurchasePrice), detail.Currency, Cents(card.PriceUsdAtAdd), Cents(card.PriceUsdFoilAtAdd), detail.Notes, tags,
                     detail.PurchasePrice, card.PriceUsdAtAdd, card.PriceUsdFoilAtAdd, (detail.AddedAt ?? row.AddedAt).ToString("O", CultureInfo.InvariantCulture), card.PriceUsdEtchedAtAdd, Cents(card.PriceUsdEtchedAtAdd) };
-                csv.AppendLine(string.Join(",", values.Select(Cell)));
+                csv.AppendLine(string.Join(",", values.Select(CsvCell.Format)));
                 text.Append(quantity.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(name.Replace('\r', ' ').Replace('\n', ' '));
                 if (finish == "etched")
                     text.Append(" *E*");
@@ -55,12 +55,4 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
     }
     private static long? Cents(decimal? amount) => amount.HasValue ? decimal.ToInt64(decimal.Round(amount.Value * 100, 0, MidpointRounding.AwayFromZero)) : null;
     private static string OneLine(string? value) => (value ?? "").Replace('\r', ' ').Replace('\n', ' ');
-    private static string Cell(object? value)
-    {
-        var text = Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
-        // Quoting alone does not stop spreadsheet formula execution.
-        if (text.TrimStart().StartsWith('=') || text.TrimStart().StartsWith('+') || text.TrimStart().StartsWith('-') || text.TrimStart().StartsWith('@'))
-            text = "'" + text;
-        return "\"" + text.Replace("\"", "\"\"") + "\"";
-    }
 }

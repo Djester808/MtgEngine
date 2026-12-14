@@ -40,7 +40,6 @@ public sealed class RequestBoundsEndpointTests : IDisposable
         {
             services.AddScoped(_ => ReachedService.Create<IAiBuildService>());
             services.AddScoped(_ => ReachedService.Create<IManaFineTuneService>());
-            services.AddSingleton(_ => ReachedService.Create<IAnthropicClient>());
         }));
         _http = _host.CreateClient(new WebApplicationFactoryClientOptions
         {
