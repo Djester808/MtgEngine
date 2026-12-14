@@ -25,16 +25,16 @@ public sealed class DecksController : ControllerBase
     }
 
     [HttpGet]
-    public async Task<ActionResult<DeckDto[]>> GetDecks()
+    public async Task<ActionResult<DeckDto[]>> GetDecks(CancellationToken ct)
     {
-        var decks = await _service.GetUserDecksAsync(UserId);
+        var decks = await _service.GetUserDecksAsync(UserId, ct);
         return Ok(decks);
     }
 
     [HttpGet("{deckId:guid}")]
-    public async Task<ActionResult<DeckDetailDto>> GetDeck(Guid deckId)
+    public async Task<ActionResult<DeckDetailDto>> GetDeck(Guid deckId, CancellationToken ct)
     {
-        var deck = await _service.GetDeckAsync(deckId, UserId);
+        var deck = await _service.GetDeckAsync(deckId, UserId, ct);
         if (deck == null)
             return NotFound();
         return Ok(deck);
@@ -46,17 +46,17 @@ public sealed class DecksController : ControllerBase
         Ok(await _service.GetDeckLegalityAsync(deckId, UserId, ct));
 
     [HttpPost]
-    public async Task<ActionResult<DeckDetailDto>> CreateDeck([FromBody] CreateDeckRequest request)
+    public async Task<ActionResult<DeckDetailDto>> CreateDeck([FromBody] CreateDeckRequest request, CancellationToken ct)
     {
-        var deck = await _service.CreateDeckAsync(UserId, request);
+        var deck = await _service.CreateDeckAsync(UserId, request, ct);
         return CreatedAtAction(nameof(GetDeck), new { deckId = deck.Id }, deck);
     }
 
     [HttpPut("{deckId:guid}")]
-    public async Task<ActionResult<DeckDetailDto>> UpdateDeck(Guid deckId, [FromBody] UpdateDeckRequest request)
+    public async Task<ActionResult<DeckDetailDto>> UpdateDeck(Guid deckId, [FromBody] UpdateDeckRequest request, CancellationToken ct)
     {
         // Merge patch; a blank name is refused by the service as InvalidRequestException (400).
-        var deck = await _service.UpdateDeckAsync(deckId, UserId, request);
+        var deck = await _service.UpdateDeckAsync(deckId, UserId, request, ct);
         return Ok(deck);
     }
 
@@ -100,16 +100,17 @@ public sealed class DecksController : ControllerBase
     public async Task<ActionResult<CollectionCardDto>> UpdateCard(
         Guid deckId,
         Guid cardId,
-        [FromBody] UpdateCollectionCardRequest request)
+        [FromBody] UpdateCollectionCardRequest request,
+        CancellationToken ct)
     {
-        var card = await _service.UpdateCollectionCardAsync(deckId, cardId, UserId, request);
+        var card = await _service.UpdateCollectionCardAsync(deckId, cardId, UserId, request, ct);
         return Ok(card);
     }
 
     [HttpDelete("{deckId:guid}/cards/{cardId:guid}")]
-    public async Task<ActionResult> RemoveCard(Guid deckId, Guid cardId)
+    public async Task<ActionResult> RemoveCard(Guid deckId, Guid cardId, CancellationToken ct)
     {
-        var success = await _service.RemoveCardFromCollectionAsync(deckId, cardId, UserId);
+        var success = await _service.RemoveCardFromCollectionAsync(deckId, cardId, UserId, ct);
         if (!success)
             return NotFound();
         return NoContent();

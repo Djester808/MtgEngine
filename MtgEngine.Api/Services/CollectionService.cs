@@ -9,15 +9,13 @@ namespace MtgEngine.Api.Services;
 
 public interface ICollectionReader
 {
-    Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId);
-    Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct) =>
-        GetCollectionAsync(collectionId, userId).WaitAsync(ct);
+    Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct = default);
 }
 
 public interface ICollectionService : ICollectionReader
 {
     // Collections (IsDeck = false only)
-    Task<CollectionDto[]> GetUserCollectionsAsync(string userId);
+    Task<CollectionDto[]> GetUserCollectionsAsync(string userId, CancellationToken ct = default);
 
     /// <summary>
     /// Every oracle id the user owns a copy of, across all their collections. Decks are
@@ -25,24 +23,24 @@ public interface ICollectionService : ICollectionReader
     /// whole point of the caller's question.
     /// </summary>
     Task<string[]> GetOwnedOracleIdsAsync(string userId, CancellationToken ct = default);
-    Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request);
-    Task<CollectionDetailDto> UpdateCollectionAsync(Guid collectionId, string userId, UpdateCollectionRequest request);
-    Task<bool> DeleteCollectionAsync(Guid collectionId, string userId);
+    Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request, CancellationToken ct = default);
+    Task<CollectionDetailDto> UpdateCollectionAsync(Guid collectionId, string userId, UpdateCollectionRequest request, CancellationToken ct = default);
+    Task<bool> DeleteCollectionAsync(Guid collectionId, string userId, CancellationToken ct = default);
 
     // Shared card management (used by both collections and decks).
     // Created distinguishes a new row (201) from an increment of an existing one (200).
     Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(
         Guid collectionId,
         string userId,
-        AddCardToCollectionRequest request);
-    Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(Guid collectionId, string userId,
-        AddCardToCollectionRequest request, CancellationToken ct) => AddCardToCollectionAsync(collectionId, userId, request).WaitAsync(ct);
+        AddCardToCollectionRequest request,
+        CancellationToken ct = default);
     Task<CollectionCardDto> UpdateCollectionCardAsync(
         Guid collectionId,
         Guid cardId,
         string userId,
-        UpdateCollectionCardRequest request);
-    Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId);
+        UpdateCollectionCardRequest request,
+        CancellationToken ct = default);
+    Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct = default);
 
     /// <summary>Atomically exchanges one main-board copy, preserving the remaining copies.</summary>
     Task<bool> ReplaceCardCopiesAsync(Guid deckId, string userId, string outOracleId,
@@ -54,7 +52,7 @@ public interface ICollectionService : ICollectionReader
     /// scope the removal to one board; null removes across all boards.
     /// </summary>
     Task<bool> RemoveCardByOracleAsync(
-        Guid collectionId, string oracleId, string userId, string? board = null);
+        Guid collectionId, string oracleId, string userId, string? board = null, CancellationToken ct = default);
 
     /// <summary>
     /// Moves copies of one card row into another collection, folding into the matching
@@ -72,12 +70,11 @@ public interface ICollectionService : ICollectionReader
         Guid targetCollectionId, string userId, MergeCollectionsRequest request, CancellationToken ct = default);
 
     // Decks (IsDeck = true)
-    Task<DeckDto[]> GetUserDecksAsync(string userId);
-    Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId);
-    Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct) => GetDeckAsync(deckId, userId).WaitAsync(ct);
-    Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request);
-    Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request);
-    Task<bool> DeleteDeckAsync(Guid deckId, string userId);
+    Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct = default);
+    Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default);
+    Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default);
+    Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request, CancellationToken ct = default);
+    Task<bool> DeleteDeckAsync(Guid deckId, string userId, CancellationToken ct = default);
 
     /// <summary>
     /// The deck's Commander legality (the same verdict as <see cref="DeckDetailDto.Legality"/>), so
@@ -103,7 +100,7 @@ public sealed class CollectionService : ICollectionService
 
     // ---- Collections ----
 
-    public async Task<CollectionDto[]> GetUserCollectionsAsync(string userId)
+    public async Task<CollectionDto[]> GetUserCollectionsAsync(string userId, CancellationToken ct = default)
     {
         var collections = await _context.Collections
             .Where(c => c.UserId == userId && !c.IsDeck)
@@ -118,7 +115,7 @@ public sealed class CollectionService : ICollectionService
                 CreatedAt = c.CreatedAt,
                 UpdatedAt = c.UpdatedAt
             })
-            .ToArrayAsync();
+            .ToArrayAsync(ct);
 
         return collections;
     }
@@ -136,10 +133,7 @@ public sealed class CollectionService : ICollectionService
             .ToArrayAsync(ct);
     }
 
-    public Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId) =>
-        GetCollectionAsync(collectionId, userId, CancellationToken.None);
-
-    public async Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct)
+    public async Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct = default)
     {
         var collection = await _context.Collections
             .AsNoTracking()
@@ -169,11 +163,11 @@ public sealed class CollectionService : ICollectionService
         };
     }
 
-    public async Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request)
+    public async Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request, CancellationToken ct = default)
     {
         var collection = new Collection(userId, request.Name, request.Description, isDeck: false);
         _context.Collections.Add(collection);
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
 
         return Header(collection);
     }
@@ -197,11 +191,12 @@ public sealed class CollectionService : ICollectionService
     public async Task<CollectionDetailDto> UpdateCollectionAsync(
         Guid collectionId,
         string userId,
-        UpdateCollectionRequest request)
+        UpdateCollectionRequest request,
+        CancellationToken ct = default)
     {
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
-            .FirstOrDefaultAsync()
+            .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection not found");
 
         collection.Name = request.Name;
@@ -209,21 +204,21 @@ public sealed class CollectionService : ICollectionService
         collection.CoverUri = request.CoverUri;
         collection.UpdatedAt = DateTime.UtcNow;
 
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
 
         return Header(collection);
     }
 
-    public async Task<bool> DeleteCollectionAsync(Guid collectionId, string userId)
+    public async Task<bool> DeleteCollectionAsync(Guid collectionId, string userId, CancellationToken ct = default)
     {
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(ct);
 
         if (collection == null)
             return false;
 
-        await SoftDeleteAsync(collection);
+        await SoftDeleteAsync(collection, ct);
         return true;
     }
 
@@ -232,15 +227,15 @@ public sealed class CollectionService : ICollectionService
     /// <see cref="MtgEngineDbContext"/>); nothing is removed until <see cref="DeletedCollectionPurge"/>
     /// runs. The cards are recorded as removed now, because that is what the owner did.
     /// </summary>
-    private async Task SoftDeleteAsync(Collection collection)
+    private async Task SoftDeleteAsync(Collection collection, CancellationToken ct)
     {
         // The undo runner opens the transaction when it wraps this call; standing alone, this opens its own.
-        await using var transaction = _context.Database.CurrentTransaction is null ? await _context.Database.BeginTransactionAsync() : null;
-        await RecordCardsLostWithCollectionAsync(collection);
+        await using var transaction = _context.Database.CurrentTransaction is null ? await _context.Database.BeginTransactionAsync(ct) : null;
+        await RecordCardsLostWithCollectionAsync(collection, ct);
         collection.DeletedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
         if (transaction is not null)
-            await transaction.CommitAsync();
+            await transaction.CommitAsync(ct);
     }
 
     /// <summary>
@@ -250,12 +245,12 @@ public sealed class CollectionService : ICollectionService
     /// exists to answer. Events carry no foreign key to the collection precisely so they
     /// outlive it.
     /// </summary>
-    private async Task RecordCardsLostWithCollectionAsync(Collection collection)
+    private async Task RecordCardsLostWithCollectionAsync(Collection collection, CancellationToken ct)
     {
         var cards = await _context.CollectionCards
             .AsNoTracking()
             .Where(cc => cc.CollectionId == collection.Id)
-            .ToListAsync();
+            .ToListAsync(ct);
 
         foreach (var card in cards)
             _history.RecordFinishes(
@@ -277,13 +272,10 @@ public sealed class CollectionService : ICollectionService
         return b is "side" or "maybe" ? b : "main";
     }
 
-    public Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(Guid collectionId, string userId, AddCardToCollectionRequest request) =>
-        AddCardToCollectionAsync(collectionId, userId, request, CancellationToken.None);
-
     public async Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(
         Guid collectionId,
         string userId,
-        AddCardToCollectionRequest request, CancellationToken ct)
+        AddCardToCollectionRequest request, CancellationToken ct = default)
     {
         // Stored rows and catalog keys use one spelling, so any Guid form finds the same row.
         request = request with { OracleId = CardId.Normalize(request.OracleId), ScryfallId = CardId.Normalize(request.ScryfallId) };
@@ -419,18 +411,19 @@ public sealed class CollectionService : ICollectionService
         Guid collectionId,
         Guid cardId,
         string userId,
-        UpdateCollectionCardRequest request)
+        UpdateCollectionCardRequest request,
+        CancellationToken ct = default)
     {
         request = request with { ScryfallId = CardId.Normalize(request.ScryfallId) };
         var card = await _context.CollectionCards
             .Where(cc => cc.Id == cardId && cc.CollectionId == collectionId)
-            .FirstOrDefaultAsync()
+            .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection card not found");
 
         // Verify collection belongs to user
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
-            .FirstOrDefaultAsync()
+            .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection not found");
 
         var etched = request.QuantityEtched ?? card.QuantityEtched;
@@ -444,7 +437,7 @@ public sealed class CollectionService : ICollectionService
         card.Quantity = request.Quantity;
         card.QuantityFoil = request.QuantityFoil;
         card.QuantityEtched = etched;
-        var updatedDefinition = await _scryfallService.ResolveForEntryAsync(card);
+        var updatedDefinition = await _scryfallService.ResolveForEntryAsync(card, ct);
         CollectionFinishData.Initialize(card, qtyDelta, foilDelta, etchedDelta, updatedDefinition, DateTime.UtcNow);
         CollectionFinishData.ClearEmpty(card);
         if (request.Notes is not null || request.UpdateNotes)
@@ -468,24 +461,24 @@ public sealed class CollectionService : ICollectionService
                 collection, card, CollectionCardEventType.QuantityChanged,
                 qtyDelta, foilDelta, card.Quantity, card.QuantityFoil, quantityEtchedDelta: etchedDelta, quantityEtchedAfter: card.QuantityEtched);
 
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
 
         var cardDef = updatedDefinition;
         return DomainMapper.ToDto(card, cardDef);
     }
 
-    public async Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId)
+    public async Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct = default)
     {
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(ct);
 
         if (collection == null)
             return false;
 
         var card = await _context.CollectionCards
             .Where(cc => cc.Id == cardId && cc.CollectionId == collectionId)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(ct);
 
         if (card == null)
             return false;
@@ -496,16 +489,16 @@ public sealed class CollectionService : ICollectionService
 
         _context.CollectionCards.Remove(card);
         collection.UpdatedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
         return true;
     }
 
     public async Task<bool> RemoveCardByOracleAsync(
-        Guid collectionId, string oracleId, string userId, string? board = null)
+        Guid collectionId, string oracleId, string userId, string? board = null, CancellationToken ct = default)
     {
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(ct);
 
         if (collection == null)
             return false;
@@ -522,11 +515,11 @@ public sealed class CollectionService : ICollectionService
         // Read before the bulk delete: ExecuteDelete never materializes the rows, so this
         // is the only chance to say what was lost. Scoped to one card across its printings
         // and boards, so it is a handful of rows, not a table scan.
-        var doomed = await query.AsNoTracking().ToListAsync();
+        var doomed = await query.AsNoTracking().ToListAsync(ct);
         if (doomed.Count == 0)
             return false;
 
-        var removed = await query.ExecuteDeleteAsync();
+        var removed = await query.ExecuteDeleteAsync(ct);
         if (removed == 0)
             return false;
 
@@ -536,7 +529,7 @@ public sealed class CollectionService : ICollectionService
                 -row.Quantity, -row.QuantityFoil, 0, 0, quantityEtchedDelta: -row.QuantityEtched, quantityEtchedAfter: 0);
 
         collection.UpdatedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
         return true;
     }
 
@@ -843,7 +836,7 @@ public sealed class CollectionService : ICollectionService
 
     // ---- Deck methods ----
 
-    public async Task<DeckDto[]> GetUserDecksAsync(string userId)
+    public async Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct = default)
     {
         return await _context.Collections
             .Where(c => c.UserId == userId && c.IsDeck)
@@ -861,12 +854,10 @@ public sealed class CollectionService : ICollectionService
                 CreatedAt = c.CreatedAt,
                 UpdatedAt = c.UpdatedAt,
             })
-            .ToArrayAsync();
+            .ToArrayAsync(ct);
     }
 
-    public Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId) => GetDeckAsync(deckId, userId, CancellationToken.None);
-
-    public async Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct)
+    public async Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default)
     {
         var deck = await _context.Collections
             .AsNoTracking()
@@ -951,7 +942,7 @@ public sealed class CollectionService : ICollectionService
         deck.SecondaryCommanderOracleId = null;
     }
 
-    public async Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request)
+    public async Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default)
     {
         var deck = new Collection(userId, request.Name, isDeck: true, coverUri: request.CoverUri)
         {
@@ -961,7 +952,7 @@ public sealed class CollectionService : ICollectionService
         };
         KeepCommandersOnlyWhereTheFormatHasThem(deck);
         _context.Collections.Add(deck);
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
 
         return new DeckDetailDto
         {
@@ -982,14 +973,14 @@ public sealed class CollectionService : ICollectionService
     /// Merge patch: only the fields present in the request change (see <see cref="UpdateDeckRequest"/>).
     /// A deck always keeps a name, and a format change keeps commanders only where the format has them.
     /// </summary>
-    public async Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request)
+    public async Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request, CancellationToken ct = default)
     {
         if (request.HasName && string.IsNullOrWhiteSpace(request.Name))
             throw new InvalidRequestException("Deck name is required");
 
         var deck = await _context.Collections
             .Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck)
-            .FirstOrDefaultAsync()
+            .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Deck not found");
 
         if (request.HasName)
@@ -1016,22 +1007,22 @@ public sealed class CollectionService : ICollectionService
         if (request.HasNotes)
             deck.Notes = request.Notes;
         deck.UpdatedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(ct);
 
-        return await GetDeckAsync(deckId, userId)
+        return await GetDeckAsync(deckId, userId, ct)
             ?? throw new InvalidOperationException("Failed to retrieve updated deck");
     }
 
-    public async Task<bool> DeleteDeckAsync(Guid deckId, string userId)
+    public async Task<bool> DeleteDeckAsync(Guid deckId, string userId, CancellationToken ct = default)
     {
         var deck = await _context.Collections
             .Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(ct);
 
         if (deck == null)
             return false;
 
-        await SoftDeleteAsync(deck);
+        await SoftDeleteAsync(deck, ct);
         return true;
     }
 

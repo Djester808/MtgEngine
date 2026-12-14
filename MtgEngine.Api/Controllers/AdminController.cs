@@ -26,11 +26,11 @@ public sealed class AdminController : ControllerBase
 
     /// <summary>Deletes all seed data created by CommunityBot so you can re-seed cleanly.</summary>
     [HttpDelete("clear-seed")]
-    public async Task<IActionResult> ClearSeed()
+    public async Task<IActionResult> ClearSeed(CancellationToken ct)
     {
         if (!_env.IsDevelopment())
             return NotFound();
-        var result = await _jobs.TryClearAsync(HttpContext.RequestAborted);
+        var result = await _jobs.TryClearAsync(ct);
         return result is null
             ? Conflict(new { message = "Seeding in progress — wait for it to finish first." })
             : Ok(new { message = result });
