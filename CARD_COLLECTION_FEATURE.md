@@ -427,9 +427,11 @@ errors), and a body that was not JSON was a bare 500. Tests: `ControllerErrorEnd
 unowned collection, deck or card row (`Collection not found`, `Deck not found`, `Collection card
 not found`), and the handler answers 404. `POST /api/collections/{id}/rows` for a collection that is
 not the caller's was a bare 500 before this, because nothing caught the `KeyNotFoundException` it
-threw. Every 404 carries the framework's ProblemDetails fields (`type`, `title`, `status`,
-`traceId`) plus `detail` and `instance`, as `application/problem+json`, whichever of the
-framework or the handler wrote it.
+threw. A 404 from a `ResourceNotFoundException` is written by `AiExceptionHandler` and carries the
+framework's ProblemDetails fields (`type`, `title` "Not found", `status`, `traceId`) plus `detail`
+and `instance`, as `application/problem+json`. A plain `NotFound()` from a controller, such as
+`GET /api/collections/{unknown}`, is still the framework's bare "Not Found" with no `detail`;
+making the two shapes the same is #256.
 
 The undo offer for every undoable change (a card added, edited, removed or moved; a collection or
 deck deleted; a merge) is built by `UndoableCollectionChanges`, which decides which collections

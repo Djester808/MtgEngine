@@ -28,6 +28,8 @@ public sealed class CommanderSeedJobs(IServiceScopeFactory scopes, ILogger<Comma
     public const int MaxCommanders = 200;
     public const int MaxDecksEach = 20;
 
+    // Unbounded on purpose: TryQueueSeed writes only after taking the _busy flag, and RunAsync
+    // releases it only after reading and finishing that request, so the queue never holds more than one. A bound would add a write-failure branch that cannot run.
     private readonly Channel<CommanderSeedRequest> _queue = Channel.CreateUnbounded<CommanderSeedRequest>();
     private int _busy;
 
