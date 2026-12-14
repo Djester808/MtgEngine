@@ -70,7 +70,11 @@ public sealed class CollectionValueHistoryEndpointTests : IDisposable
         var anonymous = await _http.SendAsync(ApiFactory.Get($"/api/collections/{id}/value-history"));
 
         Assert.Equal(HttpStatusCode.NotFound, stranger.StatusCode);
-        Assert.DoesNotContain("13.18", await stranger.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        var problem = await stranger.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("13.18", problem, StringComparison.Ordinal);
+        // Same answer as an id that does not exist, so a stranger cannot probe for collections.
+        using var detail = JsonDocument.Parse(problem);
+        Assert.Equal("Collection not found", detail.RootElement.GetProperty("detail").GetString());
         Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
     }
 
