@@ -78,6 +78,13 @@ public interface ICollectionService : ICollectionReader
     Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request);
     Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request);
     Task<bool> DeleteDeckAsync(Guid deckId, string userId);
+
+    /// <summary>
+    /// The deck's Commander legality (the same verdict as <see cref="DeckDetailDto.Legality"/>), so
+    /// the builder can recheck it after a card edit without reloading every card. Null when the
+    /// format is not <c>commander</c>; an unknown or unowned deck is <see cref="ResourceNotFoundException"/>.
+    /// </summary>
+    Task<DeckLegalityDto?> GetDeckLegalityAsync(Guid deckId, string userId, CancellationToken ct);
 }
 
 public sealed class CollectionService : ICollectionService
@@ -867,10 +874,12 @@ public sealed class CollectionService : ICollectionService
         var isPublished = await _context.ForumPosts.AnyAsync(p => p.DeckId == deckId, ct);
 
         var cards = new List<CollectionCardDto>();
+        var resolved = new List<(CollectionCard Row, CardDefinition? Card)>();
         foreach (var card in deck.Cards)
         {
             var cardDef = await _scryfallService.ResolveForEntryAsync(card, ct);
             cards.Add(DomainMapper.ToDto(card, cardDef));
+            resolved.Add((card, cardDef));
         }
 
         return new DeckDetailDto
@@ -886,8 +895,54 @@ public sealed class CollectionService : ICollectionService
             IsPublished = isPublished,
             CreatedAt = deck.CreatedAt,
             UpdatedAt = deck.UpdatedAt,
-            Cards = [.. cards]
+            Cards = [.. cards],
+            Legality = Legality(deck, resolved),
         };
+    }
+
+    public async Task<DeckLegalityDto?> GetDeckLegalityAsync(Guid deckId, string userId, CancellationToken ct)
+    {
+        var deck = await _context.Collections
+            .AsNoTracking()
+            .Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck)
+            .Include(c => c.Cards.Where(card => card.Board == MainBoard))
+            .FirstOrDefaultAsync(ct)
+            ?? throw new ResourceNotFoundException("Deck not found");
+        if (deck.Format != CommanderFormat)
+            return null;
+
+        var resolved = new List<(CollectionCard Row, CardDefinition? Card)>();
+        foreach (var card in deck.Cards)
+            resolved.Add((card, await _scryfallService.ResolveForEntryAsync(card, ct)));
+        return Legality(deck, resolved);
+    }
+
+    private const string MainBoard = "main";
+    private const string CommanderFormat = "commander";
+    private const string BrawlFormat = "brawl";
+
+    /// <summary>
+    /// CR 903.5e: Commander has no sideboard, so only the main board is the deck. Every finish of a
+    /// row is a copy of the card.
+    /// </summary>
+    private static DeckLegalityDto? Legality(Collection deck, IEnumerable<(CollectionCard Row, CardDefinition? Card)> rows) =>
+        deck.Format != CommanderFormat ? null
+        : CommanderDeckLegality.Evaluate(
+            [.. rows.Where(r => r.Row.Board == MainBoard)
+                .Select(r => new DeckLegalityEntry(r.Row.OracleId, r.Card, r.Row.Quantity + r.Row.QuantityFoil + r.Row.QuantityEtched))],
+            deck.CommanderOracleId, deck.SecondaryCommanderOracleId);
+
+    /// <summary>
+    /// One rule for every screen that sets a format: a deck has commanders only in Commander
+    /// (CR 903.3) and in its Brawl option (CR 903.12c), which keeps the Commander rules for partners
+    /// (CR 903.12a, 702.124a). Any other format, or none, clears both.
+    /// </summary>
+    private static void KeepCommandersOnlyWhereTheFormatHasThem(Collection deck)
+    {
+        if (deck.Format is CommanderFormat or BrawlFormat)
+            return;
+        deck.CommanderOracleId = null;
+        deck.SecondaryCommanderOracleId = null;
     }
 
     public async Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request)
@@ -898,6 +953,7 @@ public sealed class CollectionService : ICollectionService
             CommanderOracleId = CardId.Normalize(request.CommanderOracleId),
             SecondaryCommanderOracleId = CardId.Normalize(request.SecondaryCommanderOracleId),
         };
+        KeepCommandersOnlyWhereTheFormatHasThem(deck);
         _context.Collections.Add(deck);
         await _context.SaveChangesAsync();
 
@@ -911,13 +967,14 @@ public sealed class CollectionService : ICollectionService
             SecondaryCommanderOracleId = deck.SecondaryCommanderOracleId,
             CreatedAt = deck.CreatedAt,
             UpdatedAt = deck.UpdatedAt,
-            Cards = []
+            Cards = [],
+            Legality = Legality(deck, []),
         };
     }
 
     /// <summary>
     /// Merge patch: only the fields present in the request change (see <see cref="UpdateDeckRequest"/>).
-    /// A deck always keeps a name, and a partner commander only exists on a Commander deck.
+    /// A deck always keeps a name, and commanders only exist where the format has them.
     /// </summary>
     public async Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request)
     {
@@ -939,8 +996,7 @@ public sealed class CollectionService : ICollectionService
             deck.CommanderOracleId = CardId.Normalize(request.CommanderOracleId);
         if (request.HasSecondaryCommanderOracleId)
             deck.SecondaryCommanderOracleId = CardId.Normalize(request.SecondaryCommanderOracleId);
-        if (deck.Format != "commander")
-            deck.SecondaryCommanderOracleId = null;
+        KeepCommandersOnlyWhereTheFormatHasThem(deck);
         if (request.HasTags)
             // Normalize: the DTO caps the count; bound each tag's length here so one giant
             // tag can't slip past a per-element gap in model validation.

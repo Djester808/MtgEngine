@@ -119,14 +119,49 @@ public sealed class DeckUpdatePatchTests : IAsyncDisposable
         Assert.Equal(["combo", "budget"], deck.Tags);
     }
 
-    [Fact]
-    public async Task Leaving_commander_format_clears_the_secondary_commander()
+    // One server rule for every screen that changes the format (#129): commanders exist in
+    // Commander (CR 903.3) and in Brawl (CR 903.12c), which keeps the partner rules (CR 903.12a,
+    // 702.124a). Any other format, or none, clears both, whether or not the client sent the ids.
+    [Theory]
+    [InlineData("""{"format":"modern"}""")]
+    [InlineData("""{"format":"oathbreaker"}""")]
+    [InlineData("""{"format":null}""")]
+    public async Task Leaving_the_commander_formats_clears_both_commanders(string json)
     {
-        var deck = await Patch("""{"format":"modern"}""");
+        var deck = await Patch(json);
 
-        Assert.Equal("modern", deck.Format);
+        Assert.Null(deck.CommanderOracleId);
         Assert.Null(deck.SecondaryCommanderOracleId);
+    }
+
+    [Theory]
+    [InlineData("commander")]
+    [InlineData("brawl")]
+    public async Task A_commander_format_keeps_both_commanders(string format)
+    {
+        var deck = await Patch($$"""{"format":"{{format}}"}""");
+
+        Assert.Equal(format, deck.Format);
         Assert.Equal("commander-oracle", deck.CommanderOracleId);
+        Assert.Equal("partner-oracle", deck.SecondaryCommanderOracleId);
+    }
+
+    [Fact]
+    public async Task A_commander_sent_with_a_format_that_has_none_is_not_kept()
+    {
+        var deck = await Patch("""{"format":"modern","commanderOracleId":"another"}""");
+
+        Assert.Null(deck.CommanderOracleId);
+    }
+
+    [Theory]
+    [InlineData("modern", null)]
+    [InlineData("brawl", "commander-oracle")]
+    public async Task Creating_a_deck_applies_the_same_format_rule(string format, string? expected)
+    {
+        var deck = await _service.CreateDeckAsync("owner", new CreateDeckRequest("New", Format: format, CommanderOracleId: "commander-oracle"));
+
+        Assert.Equal(expected, deck.CommanderOracleId);
     }
 
     [Fact]

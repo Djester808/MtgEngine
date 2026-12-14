@@ -301,9 +301,14 @@ Content-Type: application/json
   `secondaryCommanderOracleId`, `notes`. `tags: null` clears the tags, the same as `tags: []`.
 - `name` cannot be cleared. Absent keeps it; present as null or blank is a 400 ProblemDetails
   (`Deck name is required`).
-- A partner commander only exists on a Commander deck: after the patch is applied, if the
-  deck's format is not `commander`, `secondaryCommanderOracleId` is cleared. The primary
-  commander is not touched by this rule.
+- Commanders only exist where the format has them (#129). After the patch is applied, a deck
+  whose format is not `commander` (CR 903.3) or `brawl` (CR 903.12c, which keeps the
+  Commander partner rules: CR 903.12a, 702.124a) loses **both** `commanderOracleId` and
+  `secondaryCommanderOracleId`, whatever the body said. `POST /api/decks` applies the same
+  rule. This is the one rule for every screen: the deck list's format modal and the deck
+  detail's format menu both send only the format. Oathbreaker is not in the Comprehensive
+  Rules, so it has no commander here.
+- The response carries `legality` (below).
 - Tags are trimmed, blank tags dropped, each capped at 60 characters and the list at 50.
 - Unknown or unowned deck → 404.
 
@@ -311,6 +316,35 @@ Content-Type: application/json
 told apart: System.Text.Json only runs a property's `init` accessor when the property is in the
 JSON, so each accessor sets a `Has*` flag (`[JsonIgnore]`, never bound or serialised) that
 `CollectionService.UpdateDeckAsync` checks before writing. Tests: `DeckUpdatePatchTests`.
+
+#### Commander legality — `DeckDetailDto.legality` and GET /api/decks/{deckId}/legality (#129)
+The server is the one rule source for Commander deck construction; the client renders its
+verdict and never re-derives a rule. `CommanderDeckLegality.Evaluate` is pure and reports
+every problem at once (a deck under construction is expected to be illegal). It runs on the
+main board only (CR 903.5e: no sideboard), counting nonfoil, foil and etched copies.
+
+| Issue | Rule |
+|---|---|
+| `DeckSize` | CR 903.5a: exactly 100 cards, including the commander(s) |
+| `NoCommander` | CR 903.3 |
+| `CommanderNotInDeck` | CR 903.5a, 702.124b: the commander is one of the 100 |
+| `IneligibleCommander` | CR 903.3, 903.3a (`CommanderRules.IsCommanderEligible`) |
+| `IncompatiblePair` | CR 702.124 (`CommanderPairPolicy`) |
+| card `TooManyCopies` | CR 903.5b by English name; basic lands exempt; "A deck can have any number of / up to N cards named X" lifts the limit for X (CR 101.1, 113.6n) |
+| card `ColorIdentity` | CR 903.5c, 903.5d; two commanders combine identities (CR 702.124c); with no commander nothing is judged (CR 903.4f) |
+| card `Banned` / `NotLegal` | Scryfall's `commander` legality: only `legal` is legal. Format lists are not game rules (CR 100.6) and card text cannot change them (CR 113.6n) |
+
+```json
+{ "isLegal": false, "cardCount": 99, "issues": ["DeckSize"],
+  "cards": [{ "oracleId": "...", "name": "...", "copies": 2, "issues": ["TooManyCopies"] }] }
+```
+
+`legality` is on every `DeckDetailDto` (GET, PUT, POST) and is null when the format is not
+`commander`. `GET /api/decks/{deckId}/legality` returns the same verdict alone (204 outside
+Commander, 404 for a deck the caller does not own) so the client can recheck after each card
+edit without reloading every card. Cards the catalog cannot resolve still count toward the size
+but are not judged. Tests: `CommanderDeckLegalityTests` (rule by rule),
+`DeckLegalityServiceTests`, `DeckLegalityEndpointTests`, `DeckUpdatePatchTests`.
 
 #### POST /api/decks/import — bounds (#28)
 Imports a pasted list (or, until DECK-01 #128 removes it, a Moxfield/Archidekt URL) into a new deck.
@@ -744,42 +778,15 @@ The allow-lists are exactly the values `CollectionReadService.Order` and `Collec
 
 Verification: CollectionQueryLimitsTests drives every bound through the real pipeline. Rate limiting of query and export is the `collection-query` policy from issue #65. CollectionReadTests covers bounded pages, global summaries/filtering/order, whole oracle groups, full regex constructs and length, invalid expressions, timeouts, cancellation, row lookup and owner/deck guards. verify:collection-scale checks a real 201-row collection on phone/tablet/desktop and records fetch payloads, three pages, cross-page filtering, complete regex, invalid recovery and no document overflow. verify:parity-port rechecks finish metadata, language quantities, transfer/export and Undo on the same three device sizes.
 
-## Game lobby deck loading (2026-10-22)
+## Commander pairs and legality (#129)
 
-GameLobbyDecks reads only Collections whose UserId matches the authenticated caller and
-IsDeck is true. Lobby deck choices contain summary metadata; private expanded card lists
-stay in the startup service. Only board main is loaded, with normal/foil/etched quantities
-expanded. Commander format requires CommanderOracleId among those cards and removes one
-copy into command. The selected format must match and DeckGate applies the table's fixed
-honour-system setting. A1000-card expansion cap is a service resource limit, not a Magic
-format rule. Full ban lists, singleton/size and commander eligibility rules are not established
-by this reader. It is groundwork for lobby endpoints, not a new public deck-sharing route.
+The game lobby reader (GameLobbyDecks), CommanderDeckAdmission and CommanderDeckValidator were
+removed with the rules engine. Their checks live on as `CommanderDeckLegality`, reported on the
+deck itself (see "Commander legality" above) instead of at a game's door.
 
-### Commander game admission
-
-GameLobbyDecks delegates format checks to CommanderDeckAdmission, which resolves
-oracle metadata once per distinct ID and invokes the pure CommanderDeckValidator.
-The lobby now checks exactly 100 main-deck cards including the designated commander,
-commander eligibility, Commander legality, color identity (including colorless decks),
-basic land types, and singleton with basic-land and explicit copy-count exceptions.
-Normal, foil and etched quantities all contribute. Side/maybe boards are excluded.
-DeckGate remains responsible only for engine implementation coverage; honour-system
-mode does not bypass these format checks. Missing oracle metadata refuses admission.
-This currently follows the collection model's single CommanderOracleId. Two-commander
-selection and additional card-specific construction overrides remain outstanding.
-
-CommanderDeckValidator also accepts two resolved commanders through CommanderPairPolicy.
-The policy handles matching Partner variants, reciprocal named partners, Backgrounds,
-and Doctor's companion, and validates the union of their color identities. The existing
-collection/editor still exposes one commander; persisted second-commander selection is
-remaining integration work, so this policy alone does not enable partner decks in the UI.
-
-### Saved commander pairs
-
-Collections now have nullable SecondaryCommanderOracleId, added by migration
-20261022224115_AddSecondaryCommander. Deck list/detail responses and create/update
-requests carry the field; null in an update clears it and an update that omits it keeps it
-(see `PUT /api/decks/{deckId}`). GameLobbyDecks removes each
-selected commander from main cards, validates the pair through CommanderDeckAdmission,
-and passes both to the command zone. A valid 100-card partner deck yields a 98-card
-starting library.
+Collections carry nullable SecondaryCommanderOracleId (migration
+20261022224115_AddSecondaryCommander). Deck list/detail responses and create/update requests
+carry the field; null in an update clears it and an update that omits it keeps it (see
+`PUT /api/decks/{deckId}`). The pair is judged by `CommanderPairPolicy` (Partner variants,
+reciprocal named partners, Backgrounds, Doctor's companion) and an invalid pair is reported as
+`IncompatiblePair`, not refused, so a deck can be saved while it is being built.

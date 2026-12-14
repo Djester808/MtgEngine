@@ -42,6 +42,11 @@ public sealed class DecksController : ControllerBase
         return Ok(deck);
     }
 
+    /// <summary>The deck's Commander legality; 204 when its format is not commander.</summary>
+    [HttpGet("{deckId:guid}/legality")]
+    public async Task<ActionResult<DeckLegalityDto?>> GetLegality(Guid deckId, CancellationToken ct) =>
+        Ok(await _service.GetDeckLegalityAsync(deckId, UserId, ct));
+
     [HttpPost]
     public async Task<ActionResult<DeckDetailDto>> CreateDeck([FromBody] CreateDeckRequest request)
     {
