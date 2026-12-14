@@ -2,9 +2,13 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Tests;
 
@@ -62,13 +66,32 @@ public sealed class SecurityHeadersTests : IDisposable
         Assert.NotNull(Single(response, "Content-Security-Policy"));
     }
 
-    [Fact]
-    public async Task Swagger_is_left_without_a_policy_but_keeps_the_other_headers()
-    {
-        var response = await _api.Client().SendAsync(ApiFactory.Get("/swagger/index.html"));
+    private HttpClient ClientIn(string environment) =>
+        _api.WithWebHostBuilder(b => b.UseEnvironment(environment))
+            .CreateClient(new() { BaseAddress = new Uri("https://localhost") });
 
+    [Fact]
+    public async Task Swagger_in_development_is_left_without_a_policy_but_keeps_the_other_headers()
+    {
+        var http = ClientIn("Development");
+        var response = await http.SendAsync(ApiFactory.Get("/swagger/index.html"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         AssertBaseHeaders(response);
         Assert.Null(Single(response, "Content-Security-Policy"));
+
+        // Only Swagger: the API itself keeps its policy in Development too.
+        var api = await http.SendAsync(ApiFactory.Get("/api/rules/meta"));
+        Assert.Equal("default-src 'none'; frame-ancestors 'none'", Single(api, "Content-Security-Policy"));
+    }
+
+    [Fact]
+    public async Task Swagger_paths_outside_development_carry_the_policy()
+    {
+        var response = await ClientIn("Production").SendAsync(ApiFactory.Get("/swagger/index.html"));
+
+        AssertBaseHeaders(response);
+        Assert.Equal("default-src 'none'; frame-ancestors 'none'", Single(response, "Content-Security-Policy"));
     }
 
     // ---- Report sink -----------------------------------------
@@ -142,6 +165,54 @@ public sealed class SecurityHeadersTests : IDisposable
         var response = await _api.Client().SendAsync(Report($$$"""{"csp-report":{"blocked-uri":"{{{longUri}}}"}}"""));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_body_past_the_size_limit_is_a_413_problem_with_a_fixed_detail()
+    {
+        // Kestrel throws this when a body passes [RequestSizeLimit] (16 KB on the report sink).
+        // TestServer does not enforce the limit, so the handler is driven directly; the 413 on
+        // a real Kestrel host is in the PR's runtime evidence.
+        var http = new DefaultHttpContext();
+        http.Request.Path = "/api/csp-reports";
+        http.Response.Body = new MemoryStream();
+        var tooLarge = new BadHttpRequestException(
+            "Request body too large. The max request body size is 16384 bytes.", StatusCodes.Status413PayloadTooLarge);
+
+        var handled = await new AiExceptionHandler(NullLogger<AiExceptionHandler>.Instance)
+            .TryHandleAsync(http, tooLarge, CancellationToken.None);
+
+        Assert.True(handled);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, http.Response.StatusCode);
+        http.Response.Body.Position = 0;
+        using var body = await System.Text.Json.JsonDocument.ParseAsync(http.Response.Body);
+        Assert.Equal(413, body.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal("Request too large", body.RootElement.GetProperty("title").GetString());
+        Assert.Equal("The request body is too large.", body.RootElement.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task A_bad_request_other_than_too_large_is_left_to_the_framework()
+    {
+        var http = new DefaultHttpContext();
+        var handled = await new AiExceptionHandler(NullLogger<AiExceptionHandler>.Instance)
+            .TryHandleAsync(http, new BadHttpRequestException("Malformed", StatusCodes.Status400BadRequest), CancellationToken.None);
+
+        Assert.False(handled);
+    }
+
+    [Fact]
+    public async Task Unicode_separators_and_bidi_controls_are_neutralised_in_the_log()
+    {
+        var logs = new CapturedLogs();
+        using var api = _api.WithWebHostBuilder(b =>
+            b.ConfigureTestServices(s => s.AddSingleton<ILoggerProvider>(logs)));
+        var http = api.CreateClient(new() { BaseAddress = new Uri("https://localhost") });
+
+        var response = await http.SendAsync(Report("""{"csp-report":{"effective-directive":"img-src","blocked-uri":"a\u2028b\u2029c\u202Ed\u200Fe"}}"""));
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Contains("CSP violation: img-src blocked a?b?c?d?e on - (-:-)", logs.Lines);
     }
 
     private sealed class CapturedLogs : ILoggerProvider, ILogger

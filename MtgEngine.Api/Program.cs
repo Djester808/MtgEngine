@@ -266,7 +266,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 // Outermost, so every response carries the headers, the exception handler's included.
-app.UseSecurityHeaders();
+app.UseSecurityHeaders(swaggerExempt: app.Environment.IsDevelopment());
 
 // Must precede the endpoints it protects.
 app.UseExceptionHandler();

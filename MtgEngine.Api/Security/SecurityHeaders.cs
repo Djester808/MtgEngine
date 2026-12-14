@@ -13,7 +13,8 @@ namespace MtgEngine.Api.Security;
 /// "Security headers".
 /// <para>
 /// Swagger UI, which is served in Development only, is an HTML page with inline script, so
-/// the <c>Content-Security-Policy</c> is not sent under <c>/swagger</c>. The other headers are.
+/// in Development the <c>Content-Security-Policy</c> is not sent under <c>/swagger</c>. The other
+/// headers are. Every other environment sends the policy on every path.
 /// </para>
 /// </remarks>
 public static class SecurityHeaders
@@ -27,25 +28,26 @@ public static class SecurityHeaders
     private static readonly PathString Swagger = new("/swagger");
 
     /// <summary>Adds the security headers to every response. Register before the exception handler.</summary>
-    public static IApplicationBuilder UseSecurityHeaders(this IApplicationBuilder app) =>
+    /// <param name="swaggerExempt">True in Development only, where Swagger UI is served.</param>
+    public static IApplicationBuilder UseSecurityHeaders(this IApplicationBuilder app, bool swaggerExempt) =>
         app.Use((context, next) =>
         {
             context.Response.OnStarting(() =>
             {
-                Apply(context);
+                Apply(context, swaggerExempt);
                 return Task.CompletedTask;
             });
             return next(context);
         });
 
-    private static void Apply(HttpContext context)
+    private static void Apply(HttpContext context, bool swaggerExempt)
     {
         var headers = context.Response.Headers;
         headers.XContentTypeOptions = "nosniff";
         headers.XFrameOptions = "DENY";
         headers["Referrer-Policy"] = "no-referrer";
         headers["Permissions-Policy"] = PermissionsPolicy;
-        if (!context.Request.Path.StartsWithSegments(Swagger))
+        if (!swaggerExempt || !context.Request.Path.StartsWithSegments(Swagger))
             headers.ContentSecurityPolicy = ContentSecurityPolicy;
     }
 }

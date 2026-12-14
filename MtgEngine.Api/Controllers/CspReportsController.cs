@@ -13,12 +13,12 @@ namespace MtgEngine.Api.Controllers;
 /// </summary>
 /// <remarks>
 /// Anonymous, because a browser sends the report without the page's bearer token, and
-/// capped three ways: the per-IP <see cref="RateLimitPolicies.PublicRead"/> bucket, a
-/// 16 KB body and the field limits on <see cref="CspViolationDto"/>.
+/// capped three ways: the per-IP <see cref="RateLimitPolicies.CspReport"/> bucket, a
+/// 16 KB body (past it, a 413) and the field limits on <see cref="CspViolationDto"/>.
 /// </remarks>
 [ApiController]
 [AllowAnonymous]
-[EnableRateLimiting(RateLimitPolicies.PublicRead)]
+[EnableRateLimiting(RateLimitPolicies.CspReport)]
 [Route("api/csp-reports")]
 public sealed class CspReportsController(ILogger<CspReportsController> logger) : ControllerBase
 {
