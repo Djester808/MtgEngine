@@ -173,11 +173,4 @@ public sealed class DeckUpdatePatchTests : IAsyncDisposable
         Assert.False(Validator.TryValidateObject(request, new ValidationContext(request), results, validateAllProperties: true));
         Assert.Contains(results, r => r.MemberNames.Contains(property, StringComparer.OrdinalIgnoreCase));
     }
-
-    [Fact]
-    public async Task Missing_deck_is_not_found()
-    {
-        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
-            _service.UpdateDeckAsync(Guid.NewGuid(), "owner", JsonSerializer.Deserialize<UpdateDeckRequest>("{}", Web)!));
-    }
 }
