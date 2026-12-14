@@ -39,6 +39,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public Dictionary<string, CardDefinition> _byOracleId = new(32_000);
         // lower-case name → oracle_id
         public Dictionary<string, string> _byName = new(32_000, StringComparer.OrdinalIgnoreCase);
+        // front face(s) of a multi-face name ("Fire" and "Fire // Ice" style prefixes) → oracle_id
+        public Dictionary<string, string> _byFrontFace = new(StringComparer.OrdinalIgnoreCase);
         // oracle_id → ordered array of all printings
         public Dictionary<string, PrintingDto[]> _printingsByOracleId = new(32_000);
         // oracle_id → cheapest USD price across every printing, where any printing has one
@@ -114,14 +116,29 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     public async Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
-        // A ready catalogue does not wait at all; the front-face scan below is the work to skip.
         ct.ThrowIfCancellationRequested();
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byName.TryGetValue(name, out var oracleId) && catalog._byOracleId.TryGetValue(oracleId, out var exact))
             return exact;
-        var front = name + " // ";
-        var match = catalog._byName.FirstOrDefault(pair => pair.Key.StartsWith(front, StringComparison.OrdinalIgnoreCase));
-        return match.Value is not null && catalog._byOracleId.TryGetValue(match.Value, out var face) ? face : null;
+        // One hash probe, hit or miss: a collection import asks once per distinct name, and a
+        // scan of every name per miss cost 22 s for a file of 5,000 unknown names (#116).
+        return catalog._byFrontFace.TryGetValue(name, out var faceId) && catalog._byOracleId.TryGetValue(faceId, out var face) ? face : null;
+    }
+
+    /// <summary>
+    /// Every leading run of faces of each multi-face name, " // " apart, mapped to its card:
+    /// "Who // What // When" gives "Who" and "Who // What". Where two cards share a front
+    /// face, the first in <paramref name="byName"/>'s order keeps it.
+    /// </summary>
+    internal static Dictionary<string, string> BuildFrontFaceIndex(Dictionary<string, string> byName)
+    {
+        var index = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, oracleId) in byName)
+        {
+            for (var at = name.IndexOf(" // ", StringComparison.Ordinal); at >= 0; at = name.IndexOf(" // ", at + 1, StringComparison.Ordinal))
+                index.TryAdd(name[..at], oracleId);
+        }
+        return index;
     }
 
     public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default)
@@ -1319,6 +1336,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         catalog._byOracleId = byOracleId;
         catalog._byName = byName;
+        catalog._byFrontFace = BuildFrontFaceIndex(byName);
         catalog._rarityByOracleId = rarityMap;
     }
 

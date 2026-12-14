@@ -108,7 +108,7 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
                 (StatusCodes.Status413PayloadTooLarge, "Request too large", "The request body is too large."),
 
             // A body under the limit whose content is still past a cap (a scanner image's
-            // decoded bytes or pixels). The message names the cap, never the upload.
+            // decoded bytes or pixels, an import file). The message names the cap, never the upload.
             ContentTooLargeException e =>
                 (StatusCodes.Status413PayloadTooLarge, "Request too large", e.Message),
 

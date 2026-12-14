@@ -457,6 +457,58 @@ Until #66 the controller returned the message of any `InvalidOperationException`
 JSON type errors and EF Core messages) and of any `HttpRequestException` (host names, socket
 errors), and a body that was not JSON was a bare 500. Tests: `ControllerErrorEndpointTests`.
 
+#### CSV collection import — POST /api/collections/{collectionId}/import (#116)
+Imports a collection CSV that the user exported from ManaBox, Moxfield, Archidekt or TCGplayer.
+The server reads the uploaded file only. It never calls those services. There are two steps:
+
+1. `POST .../import/preview` (multipart, field `file`; optional `?source=manabox|moxfield|archidekt|tcgplayer`,
+   otherwise the header row tells the source) reads the file and writes nothing. The response,
+   `CollectionImportPreviewDto`, carries every row with its file line and a status:
+   `matched` (one printing), `ambiguous` (the card is known, the row does not name one printing;
+   up to 12 `candidates`), `unmatched` (no card by that name) or `invalid` (`reason` says why:
+   a quantity outside 1–9,999, an unknown finish or language, a column count that is not the
+   header's, a quote that never closes). One bad row never fails the file.
+2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition? }] }` is the
+   rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
+   and unmatched rows). Lines for one printing and language are summed per finish.
+
+**The import is idempotent, not additive.** Each printing, language and finish the lines name is
+**set** to the lines' total on the main board; the finishes and cards the file does not name are
+left alone. Importing the same file again changes nothing (`unchanged` in the result counts those
+rows). A new row gets today's price-at-add; a condition in the file sets that finish's condition.
+An unpinned row for the same card is not adopted; the import creates a pinned row beside it.
+The whole commit is one transaction. A line whose printing is not in the catalogue fails the whole
+commit with 400, and nothing is written.
+
+**Undo.** The commit answers with the Undo headers (`X-Compleat-Undo-Kind: import`). The offer lasts
+one hour, like an add, and covers every card the lines named. Undo puts them back as they were, and
+it is refused with 409 if any of them changed after the import.
+
+| Bound | Value | Past it |
+|---|---|---|
+| File size | 2 MB (`CollectionImportLimits.MaxFileBytes`, 2,097,152 bytes) of file. The preview's own `[RequestSizeLimit]` is 2 MB plus 16 KB for the multipart envelope (`MaxPreviewBodyBytes`), so a file of exactly 2 MB is read; the global 2 MB body cap (#67) alone refused one a few hundred bytes under it | 413 `Request too large` either way: `The file is larger than 2 MB. Split it and import each part.` from the service, or `The request body is too large.` from Kestrel past the body limit (`[ReadFormFirst]` stops the form reader from turning that into a 400). A body that stalls is a 408 and a malformed multipart body a 400, each with a fixed detail |
+| Card rows in a file | 5,000 | 400 `A file can have at most 5,000 card rows. Split it and import each part.` |
+| Lines in a commit | 1–5,000 (`[MaxLength]`), each `quantity` 1–9,999, `finish` nonfoil/foil/etched, `condition` NM/LP/MP/HP/DMG or null | 400 ValidationProblemDetails |
+| Copies of one finish of one printing | 9,999 | 400 |
+| Preview and commit per user | the `import` policy (5 a minute, shared with deck import) | 429 with `Retry-After` |
+
+**Matching** uses the local catalogue only, never the live API, so an import cannot stall other
+users' lookups (#28). First the `Scryfall ID` column (ManaBox, Archidekt), then the name with the set
+code (or set name) and collector number. The catalogue holds English printings, so a row in another
+language falls through to the name, set and number and keeps its own `language`. TCGplayer's
+`Simple Name` is preferred over `Name`, which can carry a variant tag such as `(Borderless)`, and its
+`LIST` set code is Scryfall's `plst`. ManaBox grades condition on the European scale (excellent →
+LP, good and light_played → MP, played → HP, poor → DMG). Moxfield writes `Good (Lightly Played)` for
+LP and `Played` for MP. A name that is the front face of a multi-face card ("Fire" for "Fire // Ice")
+finds that card through an index built with the catalogue, so a miss costs one lookup, not a scan of
+every name. Columns are found by header name,
+case-insensitively, never by position. Cell text never reaches a log line or a cache key; the log
+gets counts only. The reader (`CsvFile`) handles quoted fields with commas, doubled quotes and line
+breaks, CRLF, LF and CR line ends, blank lines and a byte order mark.
+
+Tests: `CsvFileTests`, `CollectionImportFormatTests`, `CollectionImportServiceTests` (one sample export per
+source in `tests/MtgEngine.Api.Tests/Fixtures/collection-import`), `CollectionImportEndpointTests`.
+
 ### Not found and undo across the collection and deck endpoints (#66)
 
 `CollectionService` and `CollectionReadService` throw `ResourceNotFoundException` for an unknown or
@@ -771,7 +823,7 @@ Potential features to build on this foundation:
 - Wishlist functionality
 
 ### 5. Integration Features
-- Import from external sources (TCGPlayer, Moxfield, etc.)
+- ~~Import from external sources~~ — CSV import from ManaBox, Moxfield, Archidekt and TCGplayer shipped, see "CSV collection import" above
 - ~~Price tracking integration~~ — shipped, see "Price Tracking" above
 - Bulk card entry
 - Barcode scanning

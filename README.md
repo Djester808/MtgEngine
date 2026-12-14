@@ -41,7 +41,8 @@ MtgEngine.sln
 ## Features
 
 - **Collection and decks** — per-printing entries with foil/non-foil quantities across
-  boards, deck import, price tracking and history. See `CARD_COLLECTION_FEATURE.md`.
+  boards, deck import, CSV collection import from ManaBox, Moxfield, Archidekt and TCGplayer,
+  price tracking and history. See `CARD_COLLECTION_FEATURE.md`.
 - **AI deck building** — build, refine and explain Commander decks against the doctrine in
   `MtgEngine.Api/Knowledge/commander-doctrine.md`, which is injected verbatim into prompts.
 - **Commander tools** — stats, suggestions, synergy scoring, EDHREC-backed pools.
@@ -95,7 +96,7 @@ whose `detail` reads "Too many requests. Try again in N seconds."
 | `csp-report` | client IP | 60 / min | `POST /api/csp-reports` |
 | `ai` | user | 20 burst, +10 / min | every action that can reach the Anthropic API, including the two AI apply routes |
 | `candidate-browse` | user | `rank=synergy`: the `ai` limits, own bucket; other ranks: the `collection-query` limits | `GET /api/cards/candidates` |
-| `import` | user | 5 / min | `POST /api/decks/import` |
+| `import` | user | 5 / min | `POST /api/decks/import`, `POST /api/collections/{id}/import/preview`, `POST /api/collections/{id}/import` |
 | `forum-write` | user | 10 / min | forum publish, delete, comment, edit, delete comment; `/api/safety` report, block, unblock, hide, unhide; `POST /api/moderation/actions` |
 | `collection-query` | user | 60 burst, +30 / 10 s | `POST /api/collections/{id}/query`, `GET /api/collections/{id}/export` |
 
