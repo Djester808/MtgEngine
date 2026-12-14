@@ -11,8 +11,8 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
 {
     public async Task<CollectionExport> ExportAsync(Guid id, string owner, string format, CancellationToken ct)
     {
-        if (format is not ("csv" or "text"))
-            throw new InvalidRequestException("Choose CSV or plain text.");
+        if (format is not ("csv" or "text") && !CollectionExportPresets.Names.Contains(format))
+            throw new InvalidRequestException("Choose CSV, plain text, ManaBox, Moxfield, Archidekt or TCGplayer.");
         await using var snapshot = await db.Database.BeginTransactionAsync(ct);
         if (!await db.Collections.AnyAsync(c => c.Id == id && c.UserId == owner && !c.IsDeck, ct))
             throw new ResourceNotFoundException("Collection not found.");
@@ -23,6 +23,8 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
     }
     public static CollectionExport Format(CollectionDetailDto collection, IReadOnlyDictionary<Guid, CollectionCard> metadata, string format)
     {
+        if (CollectionExportPresets.Names.Contains(format))
+            return new(CollectionExportPresets.Write(format, Lines(collection, metadata)), "text/csv; charset=utf-8", $"collection-{format}.csv");
         var csv = new StringBuilder("scryfallId,oracleId,unpinned,name,setCode,collectorNumber,quantity,finish,language,board,condition,purchasePriceCents,currency,priceUsdAtAddCents,priceUsdFoilAtAddCents,notes,tags,purchasePrice,priceUsdAtAdd,priceUsdFoilAtAdd,addedAt,priceUsdEtchedAtAdd,priceUsdEtchedAtAddCents\r\n");
         var text = new StringBuilder();
         foreach (var card in collection.Cards.OrderBy(c => c.CardDetails?.Name ?? c.OracleId, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id))
@@ -52,6 +54,19 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
         }
         return format == "text" ? new(text.ToString(), "text/plain; charset=utf-8", "collection.txt")
             : new(csv.ToString(), "text/csv; charset=utf-8", "collection.csv");
+    }
+    /// <summary>Every finish of every row with copies, in the order the full export writes them.</summary>
+    private static IEnumerable<CollectionExportLine> Lines(CollectionDetailDto collection, IReadOnlyDictionary<Guid, CollectionCard> metadata)
+    {
+        foreach (var card in collection.Cards.OrderBy(c => c.CardDetails?.Name ?? c.OracleId, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id))
+        {
+            var row = metadata[card.Id];
+            var pinned = card.ScryfallId is not null;
+            foreach (var (quantity, finish) in new[] { (card.Quantity, "nonfoil"), (card.QuantityFoil, "foil"), (card.QuantityEtched, "etched") })
+                if (quantity > 0)
+                    yield return new(card.CardDetails?.Name ?? card.OracleId, pinned ? card.CardDetails?.SetCode : null, pinned ? card.CardDetails?.CollectorNumber : null,
+                        card.ScryfallId, quantity, finish, row.Language, CollectionFinishData.Read(row, finish).Condition);
+        }
     }
     private static long? Cents(decimal? amount) => amount.HasValue ? decimal.ToInt64(decimal.Round(amount.Value * 100, 0, MidpointRounding.AwayFromZero)) : null;
     private static string OneLine(string? value) => (value ?? "").Replace('\r', ' ').Replace('\n', ' ');

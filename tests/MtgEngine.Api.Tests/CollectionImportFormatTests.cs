@@ -288,7 +288,8 @@ public sealed class CollectionImportFormatTests
     public void An_unknown_finish_or_language_is_a_bad_row()
     {
         Assert.Equal("The finish is not normal, foil or etched.", Error(Archidekt, "1,Sol Ring,Galaxy,NM,,EN,,,,cmr,,,472"));
-        Assert.Equal("The language is not one this app knows.", Error(Archidekt, "1,Sol Ring,Normal,NM,,Klingon,,,,cmr,,,472"));
+        // Esperanto is not one of Scryfall's 20 languages (Klingon, which this row used to carry, is).
+        Assert.Equal("The language is not one this app knows.", Error(Archidekt, "1,Sol Ring,Normal,NM,,Esperanto,,,,cmr,,,472"));
     }
 
     [Fact]

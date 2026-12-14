@@ -1,0 +1,290 @@
+using System.Text;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Services;
+using MtgEngine.Domain.Models;
+
+namespace MtgEngine.Api.Tests;
+
+/// <summary>
+/// Collection export presets for other apps (#117): each one is read back by the CSV import (#116)
+/// to the same printing, finish, quantity, language and condition.
+/// </summary>
+public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
+{
+    private const string Owner = "owner";
+    private readonly SqliteConnection _connection = new("Data Source=:memory:");
+    private MtgEngineDbContext _db = null!;
+    private CollectionImportService _importer = null!;
+    private Guid _collection;
+
+    public async Task InitializeAsync()
+    {
+        _connection.Open();
+        _db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_connection).Options);
+        await _db.Database.EnsureCreatedAsync();
+        var collection = new Collection(Owner, "Binder");
+        _db.Collections.Add(collection);
+        await _db.SaveChangesAsync();
+        _collection = collection.Id;
+        _importer = new CollectionImportService(_db, ImportCatalog.Samples(), new CardHistoryService(_db), TimeProvider.System, NullLogger<CollectionImportService>.Instance);
+    }
+
+    public async Task DisposeAsync() => await _db.DisposeAsync();
+
+    public void Dispose() => _connection.Dispose();
+
+    private const string Tutor = "77be13ed-5ef5-4452-a16f-ccd3599d8555";
+
+    // One row per case a preset has to carry: two finishes of one row with their own conditions, a
+    // printing in The List (TCGplayer's LIST), etched, every non-English language spelling the
+    // layouts differ on, and an unpinned row that only the name can find.
+    private static (CollectionDetailDto Collection, Dictionary<Guid, CollectionCard> Metadata) Sample()
+    {
+        var cards = new List<CollectionCardDto>();
+        var metadata = new Dictionary<Guid, CollectionCard>();
+        void Add(string? scryfallId, string name, string setCode, string number, string language, string? condition, int quantity = 0, int foil = 0, int etched = 0, string? foilCondition = null)
+        {
+            var row = new CollectionCard { ScryfallId = scryfallId, OracleId = "o-" + name, Quantity = quantity, QuantityFoil = foil, QuantityEtched = etched, Language = language, Condition = condition };
+            if (foilCondition is not null)
+                CollectionFinishData.Write(row, "foil", new CollectionFinishMetadata(foilCondition, null, null, [], null));
+            if (etched > 0)
+                CollectionFinishData.Write(row, "etched", new CollectionFinishMetadata(condition, null, null, [], null));
+            metadata[row.Id] = row;
+            cards.Add(new CollectionCardDto
+            {
+                Id = row.Id,
+                ScryfallId = scryfallId,
+                OracleId = row.OracleId,
+                Quantity = quantity,
+                QuantityFoil = foil,
+                QuantityEtched = etched,
+                CardDetails = new CardDto { Name = name, SetCode = setCode, CollectorNumber = number },
+            });
+        }
+        Add(ImportCatalog.Bolt, "Lightning Bolt", "clb", "187", "en", "NM", quantity: 2, foil: 1, foilCondition: "LP");
+        Add(Tutor, "Demonic Tutor", "plst", "DDC-49", "en", "MP", etched: 1);
+        Add(ImportCatalog.Id(82), "Counterspell", "lea", "54", "ja", "HP", quantity: 3);
+        Add(ImportCatalog.Id(91), "Sol Ring", "cmr", "472", "zhs", "DMG", foil: 4);
+        Add("dba1cf83-e13d-401e-b76f-b12a51b307f9", "Viscera Seer", "sld", "VS", "zht", null, quantity: 1);
+        Add(ImportCatalog.Id(121), "Abuelo's Awakening", "lci", "1", "ko", "NM", quantity: 1);
+        Add(null, "Abandon the Post", "mid", "127", "de", "LP", quantity: 5);
+        return (new CollectionDetailDto { Cards = [.. cards] }, metadata);
+    }
+
+    private async Task<CollectionImportPreviewDto> RoundTripAsync(string preset)
+    {
+        var (collection, metadata) = Sample();
+        var file = CollectionExportService.Format(collection, metadata, preset);
+        Assert.Equal($"collection-{preset}.csv", file.FileName);
+        Assert.Equal("text/csv; charset=utf-8", file.ContentType);
+        var bytes = Encoding.UTF8.GetBytes(file.Content);
+        // No source named: the import has to recognise the preset from its header alone.
+        return await _importer.PreviewAsync(_collection, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+    }
+
+    private static string[] Expected(string etchedAs) =>
+    [
+        $"{ImportCatalog.Id(61)} nonfoil x5 de LP",
+        $"{ImportCatalog.Id(121)} nonfoil x1 ko NM",
+        $"{ImportCatalog.Id(82)} nonfoil x3 ja HP",
+        $"{Tutor} {etchedAs} x1 en MP",
+        $"{ImportCatalog.Bolt} nonfoil x2 en NM",
+        $"{ImportCatalog.Bolt} foil x1 en LP",
+        $"{ImportCatalog.Id(91)} foil x4 zhs DMG",
+        "dba1cf83-e13d-401e-b76f-b12a51b307f9 nonfoil x1 zht ",
+    ];
+
+    private static string[] Actual(CollectionImportPreviewDto preview) =>
+        [.. preview.Rows.Select(r => $"{r.Match?.ScryfallId ?? r.Status} {r.Finish} x{r.Quantity} {r.Language} {r.Condition}")];
+
+    [Theory]
+    [InlineData(CollectionExportPresets.ManaBox)]
+    [InlineData(CollectionExportPresets.Moxfield)]
+    [InlineData(CollectionExportPresets.Archidekt)]
+    public async Task Preset_imports_back_to_the_same_printing_finish_quantity_language_and_condition(string preset)
+    {
+        var preview = await RoundTripAsync(preset);
+        Assert.Equal(preset, preview.Source);
+        Assert.Equal(8, preview.Matched);
+        Assert.Equal(Expected("etched"), Actual(preview));
+    }
+
+    [Fact]
+    public async Task Tcgplayer_preset_imports_back_with_etched_as_foil_because_its_printing_has_no_etched()
+    {
+        var preview = await RoundTripAsync(CollectionExportPresets.Tcgplayer);
+        Assert.Equal(CollectionExportPresets.Tcgplayer, preview.Source);
+        Assert.Equal(8, preview.Matched);
+        Assert.Equal(Expected("foil"), Actual(preview));
+    }
+
+    [Theory]
+    [InlineData(CollectionExportPresets.ManaBox,
+        "Name,Set code,Collector number,Foil,Quantity,Scryfall ID,Condition,Language",
+        "\"Demonic Tutor\",\"plst\",\"DDC-49\",\"etched\",\"1\",\"" + Tutor + "\",\"good\",\"en\"",
+        "\"Sol Ring\",\"cmr\",\"472\",\"foil\",\"4\",\"0e000000-0000-4000-8000-000000000091\",\"poor\",\"zh_CN\"",
+        "\"Counterspell\",\"lea\",\"54\",\"normal\",\"3\",\"0e000000-0000-4000-8000-000000000082\",\"played\",\"ja\"")]
+    [InlineData(CollectionExportPresets.Moxfield,
+        "Count,Name,Edition,Condition,Language,Foil,Collector Number",
+        "\"2\",\"Lightning Bolt\",\"clb\",\"Near Mint\",\"English\",\"\",\"187\"",
+        "\"1\",\"Viscera Seer\",\"sld\",\"\",\"Traditional Chinese\",\"\",\"VS\"")]
+    [InlineData(CollectionExportPresets.Archidekt,
+        "Quantity,Name,Finish,Condition,Language,Edition Code,Collector Number,Scryfall ID",
+        "\"3\",\"Counterspell\",\"Normal\",\"HP\",\"JP\",\"lea\",\"54\",\"0e000000-0000-4000-8000-000000000082\"",
+        "\"1\",\"Abuelo's Awakening\",\"Normal\",\"NM\",\"KR\",\"lci\",\"1\",\"0e000000-0000-4000-8000-000000000121\"")]
+    [InlineData(CollectionExportPresets.Tcgplayer,
+        "Quantity,Name,Set Code,Card Number,Printing,Condition,Language",
+        "\"1\",\"Demonic Tutor\",\"LIST\",\"DDC-49\",\"Foil\",\"Moderately Played\",\"English\"",
+        "\"5\",\"Abandon the Post\",\"\",\"\",\"Normal\",\"Lightly Played\",\"German\"")]
+    public void Preset_writes_the_apps_own_header_and_spellings(string preset, string header, params string[] rows)
+    {
+        var (collection, metadata) = Sample();
+        var lines = CollectionExportService.Format(collection, metadata, preset).Content.Split("\r\n");
+        Assert.Equal(header, lines[0]);
+        foreach (var row in rows)
+            Assert.Contains(row, lines);
+        Assert.Equal("", lines[^1]);
+        Assert.Equal(10, lines.Length);
+    }
+
+    // Scryfall's 20 language codes (scryfall.com/docs/api/languages, read 2026-12-14). The first eleven
+    // have each app's spelling from a source; the other nine do not.
+    private static readonly string[] s_sourcedLanguages = ["en", "es", "fr", "de", "it", "pt", "ja", "ko", "ru", "zhs", "zht"];
+    private static readonly string[] s_undocumentedLanguages = ["he", "la", "grc", "ar", "sa", "ph", "qya", "dw", "tlh"];
+
+    [Theory]
+    [InlineData(CollectionExportPresets.ManaBox)]
+    [InlineData(CollectionExportPresets.Moxfield)]
+    [InlineData(CollectionExportPresets.Archidekt)]
+    [InlineData(CollectionExportPresets.Tcgplayer)]
+    public async Task Preset_imports_every_sourced_language_back_as_itself(string preset) =>
+        await AssertLanguagesRoundTripAsync(preset, s_sourcedLanguages);
+
+    // Whether the other apps accept these nine spellings is undocumented (#329 warns the user). This only
+    // proves the export writes them in a spelling our own import reads back, never as another language.
+    [Theory]
+    [InlineData(CollectionExportPresets.ManaBox)]
+    [InlineData(CollectionExportPresets.Moxfield)]
+    [InlineData(CollectionExportPresets.Archidekt)]
+    [InlineData(CollectionExportPresets.Tcgplayer)]
+    public async Task Preset_writes_undocumented_languages_so_our_own_import_reads_them_back_as_themselves(string preset) =>
+        await AssertLanguagesRoundTripAsync(preset, s_undocumentedLanguages);
+
+    // For the nine undocumented languages the word layouts write Scryfall's own name for the language,
+    // copied from scryfall.com/docs/api/languages (read 2026-12-14). This is our choice, not a spelling
+    // Moxfield or TCGplayer documents; it keeps the file readable instead of carrying a bare code.
+    [Theory]
+    [InlineData("he", "Hebrew")]
+    [InlineData("la", "Latin")]
+    [InlineData("grc", "Ancient Greek")]
+    [InlineData("ar", "Arabic")]
+    [InlineData("sa", "Sanskrit")]
+    [InlineData("ph", "Phyrexian")]
+    [InlineData("qya", "Quenya")]
+    [InlineData("dw", "Dwarvish")]
+    [InlineData("tlh", "Klingon")]
+    public void Word_layouts_write_an_undocumented_language_as_scryfalls_name_for_it(string code, string scryfallName)
+    {
+        Assert.Equal(scryfallName, LanguageCell(CollectionExportPresets.Moxfield, code));
+        Assert.Equal(scryfallName, LanguageCell(CollectionExportPresets.Tcgplayer, code));
+    }
+
+    private async Task AssertLanguagesRoundTripAsync(string preset, string[] languages)
+    {
+        var metadata = new Dictionary<Guid, CollectionCard>();
+        var cards = new List<CollectionCardDto>();
+        foreach (var language in languages)
+        {
+            var row = new CollectionCard { ScryfallId = ImportCatalog.Id(91), OracleId = "o", Quantity = 1, Language = language };
+            metadata[row.Id] = row;
+            cards.Add(new CollectionCardDto { Id = row.Id, ScryfallId = row.ScryfallId, OracleId = "o", Quantity = 1, CardDetails = new CardDto { Name = "Sol Ring", SetCode = "cmr", CollectorNumber = "472" } });
+        }
+        var content = CollectionExportService.Format(new CollectionDetailDto { Cards = [.. cards] }, metadata, preset).Content;
+        var bytes = Encoding.UTF8.GetBytes(content);
+        var preview = await _importer.PreviewAsync(_collection, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+        Assert.Equal(languages.Length, preview.Matched);
+        // Rows of one card are ordered by row id, so compare the languages as a set.
+        Assert.Equal(languages.Order(), preview.Rows.Select(r => r.Language).Order());
+    }
+
+    // Spellings are each app's own, not the code under test's: Moxfield and TCGplayer use the language word,
+    // Archidekt the two-letter code with JP/KR/CS/CT, ManaBox the Scryfall code with zh_CN/zh_TW. All eleven
+    // rows are copied from the Language maps of MtgCsvHelper's per-site configuration (raw.githubusercontent.com/
+    // StepKie/MtgCsvHelper/develop/MtgCsvHelper/appsettings.json: MOXFIELD, MANABOX, ARCHIDEKT, TCGPLAYER).
+    // Its configuration stops at these eleven, so the other nine languages have no sourced spelling and this
+    // test asserts none of them; they are covered by the round-trip test and the word-layout test.
+    [Theory]
+    [InlineData("en", "English", "EN", "en")]
+    [InlineData("es", "Spanish", "ES", "es")]
+    [InlineData("fr", "French", "FR", "fr")]
+    [InlineData("de", "German", "DE", "de")]
+    [InlineData("it", "Italian", "IT", "it")]
+    [InlineData("pt", "Portuguese", "PT", "pt")]
+    [InlineData("ja", "Japanese", "JP", "ja")]
+    [InlineData("ko", "Korean", "KR", "ko")]
+    [InlineData("ru", "Russian", "RU", "ru")]
+    [InlineData("zhs", "Chinese", "CS", "zh_CN")]
+    [InlineData("zht", "Traditional Chinese", "CT", "zh_TW")]
+    public void Every_language_is_written_in_each_apps_own_spelling(string code, string word, string archidekt, string manaBox)
+    {
+        Assert.Equal(manaBox, LanguageCell(CollectionExportPresets.ManaBox, code));
+        Assert.Equal(word, LanguageCell(CollectionExportPresets.Moxfield, code));
+        Assert.Equal(archidekt, LanguageCell(CollectionExportPresets.Archidekt, code));
+        Assert.Equal(word, LanguageCell(CollectionExportPresets.Tcgplayer, code));
+    }
+
+    private static string LanguageCell(string preset, string language)
+    {
+        var row = new CollectionCard { ScryfallId = ImportCatalog.Id(91), OracleId = "o", Quantity = 1, Language = language };
+        var card = new CollectionCardDto { Id = row.Id, ScryfallId = row.ScryfallId, OracleId = "o", Quantity = 1, CardDetails = new CardDto { Name = "Sol Ring", SetCode = "cmr", CollectorNumber = "472" } };
+        var lines = CollectionExportService.Format(new CollectionDetailDto { Cards = [card] }, new Dictionary<Guid, CollectionCard> { [row.Id] = row }, preset).Content.Split("\r\n");
+        var column = Array.IndexOf(lines[0].Split(','), "Language");
+        return lines[1].Split(',')[column].Trim('"');
+    }
+
+    // The order is part of the file the user opens: by card name, an unnamed row by its oracle id, and the
+    // rows of one card by row id.
+    [Fact]
+    public void Rows_are_written_by_name_with_an_unnamed_row_by_oracle_id_and_one_cards_rows_by_row_id()
+    {
+        var metadata = new Dictionary<Guid, CollectionCard>();
+        CollectionCardDto Add(string? name, string oracleId, string language)
+        {
+            var row = new CollectionCard { ScryfallId = null, OracleId = oracleId, Quantity = 1, Language = language };
+            metadata[row.Id] = row;
+            return new CollectionCardDto { Id = row.Id, OracleId = oracleId, Quantity = 1, CardDetails = name is null ? null : new CardDto { Name = name } };
+        }
+        var twinA = Add("Banana", "o-banana", "en");
+        var twinB = Add("Banana", "o-banana", "fr");
+        var cards = new[] { Add(null, "Cherry", "de"), twinB, Add("apple", "o-apple", "es"), twinA };
+        var lines = CollectionExportService.Format(new CollectionDetailDto { Cards = [.. cards] }, metadata, CollectionExportPresets.Moxfield).Content.Split("\r\n");
+        var twins = new[] { twinA, twinB }.OrderBy(c => c.Id).Select(c => metadata[c.Id].Language == "en" ? "English" : "French").ToArray();
+        Assert.Equal(
+            ["\"1\",\"apple\",\"\",\"\",\"Spanish\",\"\",\"\"", $"\"1\",\"Banana\",\"\",\"\",\"{twins[0]}\",\"\",\"\"", $"\"1\",\"Banana\",\"\",\"\",\"{twins[1]}\",\"\",\"\"", "\"1\",\"Cherry\",\"\",\"\",\"German\",\"\",\"\""],
+            lines[1..5]);
+    }
+
+    [Fact]
+    public void Unpinned_row_leaves_set_number_and_scryfall_id_blank_so_no_default_printing_is_claimed()
+    {
+        var (collection, metadata) = Sample();
+        var lines = CollectionExportService.Format(collection, metadata, CollectionExportPresets.Archidekt).Content.Split("\r\n");
+        Assert.Contains("\"5\",\"Abandon the Post\",\"Normal\",\"LP\",\"DE\",\"\",\"\",\"\"", lines);
+    }
+
+    [Fact]
+    public async Task Export_endpoint_service_accepts_each_preset_and_still_refuses_an_unknown_format()
+    {
+        var service = new CollectionExportService(new CollectionService(_db, new Lookup(), new CardHistoryService(_db)), _db);
+        foreach (var preset in CollectionExportPresets.Names)
+            Assert.Equal($"collection-{preset}.csv", (await service.ExportAsync(_collection, Owner, preset, default)).FileName);
+        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => service.ExportAsync(_collection, Owner, "deckbox", default));
+        Assert.Equal("Choose CSV, plain text, ManaBox, Moxfield, Archidekt or TCGplayer.", refused.Message);
+    }
+
+    private sealed class Lookup : StubScryfallService;
+}
