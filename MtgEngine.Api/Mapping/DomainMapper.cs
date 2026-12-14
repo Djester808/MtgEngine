@@ -135,7 +135,7 @@ public static class DomainMapper
 
     private static string NormalizeBoard(string board) => board is "main" or "side" or "maybe" ? board : "main";
 
-    private static ManaColorDto ToDto(ManaColor c) => c switch
+    internal static ManaColorDto ToDto(ManaColor c) => c switch
     {
         ManaColor.White => ManaColorDto.W,
         ManaColor.Blue => ManaColorDto.U,

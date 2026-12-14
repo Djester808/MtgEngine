@@ -158,4 +158,7 @@ public abstract class StubCollectionService : ICollectionService
 
     public virtual Task<bool> DeleteDeckAsync(Guid deckId, string userId) =>
         NotStubbed<Task<bool>>(nameof(DeleteDeckAsync));
+
+    public virtual Task<DeckLegalityDto?> GetDeckLegalityAsync(Guid deckId, string userId, CancellationToken ct) =>
+        NotStubbed<Task<DeckLegalityDto?>>(nameof(GetDeckLegalityAsync));
 }

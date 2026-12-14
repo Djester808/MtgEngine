@@ -130,8 +130,6 @@ builder.Services.AddAnthropicModels();
 
 // Game execution is absent while the foundation models are rebuilt.
 
-builder.Services.AddScoped<CommanderDeckAdmission>();
-
 builder.Services.AddScoped<IAiCacheService, AiCacheService>();
 
 // Reads each commander's text once and returns its requirements as structured data, so no

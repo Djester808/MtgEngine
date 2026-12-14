@@ -290,6 +290,9 @@ public sealed record DeckDetailDto
     public DateTime CreatedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
     public CollectionCardDto[] Cards { get; init; } = [];
+
+    /// <summary>Commander legality of the main deck; null when the format is not <c>commander</c>.</summary>
+    public DeckLegalityDto? Legality { get; init; }
 }
 
 public sealed record CreateDeckRequest(
