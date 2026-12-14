@@ -173,4 +173,31 @@ public sealed class DeckUpdatePatchTests : IAsyncDisposable
         Assert.False(Validator.TryValidateObject(request, new ValidationContext(request), results, validateAllProperties: true));
         Assert.Contains(results, r => r.MemberNames.Contains(property, StringComparer.OrdinalIgnoreCase));
     }
+
+    // Only the caller's own deck can be patched: a missing id, another user's deck and the caller's
+    // own non-deck collection are all "not found", and the targeted row is left untouched.
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("another-users-deck")]
+    [InlineData("own-collection")]
+    public async Task Only_the_callers_own_deck_can_be_patched(string target)
+    {
+        var other = new Collection("someone-else", "Their deck", isDeck: true);
+        var binder = new Collection("owner", "Binder", isDeck: false);
+        _db.Collections.AddRange(other, binder);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        var id = target switch
+        {
+            "another-users-deck" => other.Id,
+            "own-collection" => binder.Id,
+            _ => Guid.NewGuid(),
+        };
+
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            _service.UpdateDeckAsync(id, "owner", JsonSerializer.Deserialize<UpdateDeckRequest>("""{"name":"Hijacked"}""", Web)!));
+
+        var names = await _db.Collections.AsNoTracking().Select(c => c.Name).ToListAsync();
+        Assert.Equal(["Binder", "Original", "Their deck"], names.Order());
+    }
 }
