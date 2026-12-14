@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
+using MtgEngine.Api.Errors;
 
 namespace MtgEngine.Api.Services;
 

@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.Errors;
 using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Security;
 using MtgEngine.Api.Services;

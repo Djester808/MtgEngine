@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Diagnostics;
+using MtgEngine.Api.Services;
 
-namespace MtgEngine.Api.Services;
+// Pipeline glue, not a service: it hooks the framework's problem writers and the
+// status-code-pages middleware, whose callback shape is fixed and already carries the request.
+namespace MtgEngine.Api.Errors;
 
 /// <summary>
 /// The one shape of a 404, whoever writes it (#256).
