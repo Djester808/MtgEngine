@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Http;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.Models;
@@ -22,7 +23,8 @@ namespace MtgEngine.Api.Tests;
 /// </summary>
 /// <remarks>
 /// Background workers are removed (they download card data) and the database is a private
-/// in-memory SQLite connection, so a run never touches <c>mtgengine.db</c>.
+/// in-memory SQLite connection, so a run never touches <c>mtgengine.db</c>. The Anthropic
+/// client is a stand-in and outbound HTTP is refused, so a run never leaves the machine.
 /// </remarks>
 internal sealed class ApiFactory : WebApplicationFactory<Program>
 {
@@ -51,8 +53,26 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
             services.RemoveAll<DbContextOptions<MtgEngineDbContext>>();
             services.RemoveAll<IDbContextOptionsConfiguration<MtgEngineDbContext>>();
             services.AddDbContext<MtgEngineDbContext>(o => o.UseSqlite(_connection));
+            // No test reaches a real model: an AI call answers ReachedService's fixed 404.
+            services.RemoveAll<IAnthropicClient>();
+            services.AddSingleton(_ => AiRequestLimitsEndpointTests.ReachedService.Create<IAnthropicClient>());
+            // Nor any other host: every named HttpClient (Scryfall, EDHREC, deck import) is
+            // refused before it opens a socket. A test that fakes a site sets its own handler
+            // afterwards, which wins.
+            services.ConfigureAll<HttpClientFactoryOptions>(o =>
+                o.HttpMessageHandlerBuilderActions.Add(b => b.PrimaryHandler = new NoNetwork()));
         });
     }
+
+    /// <summary>The primary handler of every HttpClient a test host builds.</summary>
+    internal sealed class NoNetwork : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            throw new NetworkRefusedException(request.RequestUri);
+    }
+
+    internal sealed class NetworkRefusedException(Uri? uri)
+        : InvalidOperationException($"A test host tried to reach {uri}; fake the site in the test instead.");
 
     public HttpClient Client() => CreateClient(new WebApplicationFactoryClientOptions
     {

@@ -6,11 +6,8 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http.Features;
-using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using MtgEngine.Api.Controllers;
-using MtgEngine.Api.Services;
 using static MtgEngine.Api.Tests.AiRequestLimitsEndpointTests;
 
 namespace MtgEngine.Api.Tests;
@@ -40,19 +37,16 @@ public sealed class RequestBodyLimitTests : IDisposable
     private readonly ApiFactory _api = new(
         ("Kestrel:Endpoints:Https:Url", "http://127.0.0.1:0"),
         ("Kestrel:Endpoints:Http:Url", "http://127.0.0.1:0"));
-    private readonly WebApplicationFactory<Program> _host;
     private readonly HttpClient _http;
 
     public RequestBodyLimitTests()
     {
-        _host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
-            services.AddSingleton(_ => ReachedService.Create<IAnthropicClient>())));
-        _host.UseKestrel();
-        _host.StartServer();
+        _api.UseKestrel();
+        _api.StartServer();
         _http = new HttpClient(new SocketsHttpHandler { Expect100ContinueTimeout = TimeSpan.FromSeconds(30), AllowAutoRedirect = false })
         {
             // The port Kestrel picked.
-            BaseAddress = new Uri(_host.Services.GetRequiredService<IServer>().Features.GetRequiredFeature<IServerAddressesFeature>().Addresses.First()),
+            BaseAddress = new Uri(_api.Services.GetRequiredService<IServer>().Features.GetRequiredFeature<IServerAddressesFeature>().Addresses.First()),
             Timeout = TimeSpan.FromSeconds(60),
         };
     }
@@ -60,7 +54,6 @@ public sealed class RequestBodyLimitTests : IDisposable
     public void Dispose()
     {
         _http.Dispose();
-        _host.Dispose();
         _api.Dispose();
     }
 

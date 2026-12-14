@@ -1,4 +1,6 @@
 using System.Reflection;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.ValueObjects;
 using NetArchTest.Rules;
@@ -90,4 +92,154 @@ public class ArchitectureTests
             .ShouldNot().HaveDependencyOn("MtgEngine.Api.Data")
             .GetResult());
     }
+
+    // ---- Errors: services throw, AiExceptionHandler formats; controllers do neither ----
+
+    [Fact]
+    public void Controllers_have_no_catch()
+    {
+        var catches = CatchSites(Api, "MtgEngine.Api.Controllers");
+
+        Assert.True(catches.Length == 0, "A catch in a controller; throw a typed exception and map it in AiExceptionHandler:\n  "
+            + string.Join("\n  ", catches));
+    }
+
+    [Fact]
+    public void The_catch_rule_names_each_written_catch_and_none_the_compiler_wrote()
+    {
+        var catches = CatchSites(typeof(ArchitectureTests).Assembly, "MtgEngine.Api.Tests.ArchitectureFixtures.Catches");
+
+        Assert.Equal(
+            ["AsyncCatch", "AsyncEmptyBareCatch", "FilteredCatch", "LambdaCatch", "SyncCatch"],
+            catches.Select(c => c.Split(' ')[0]).Distinct().Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Every catch block a developer wrote in the types of <paramref name="ns"/>, nested types
+    /// included, as <c>Type (File.cs:line)</c>.
+    /// </summary>
+    /// <remarks>
+    /// Read from the compiled IL, so a catch inside a lambda, a local function or an async
+    /// method counts as much as one in a plain method. The compiler writes catches of its own:
+    /// every async method's state machine has one that hands the exception to the task, and an
+    /// <c>await using</c> or an <c>await</c> in a <c>finally</c> has one that holds the exception
+    /// until the awaited cleanup is done. Neither is in the source, so the PDB maps none of
+    /// their instructions to a line; a catch the developer wrote always maps the
+    /// <c>catch</c> keyword, even when its block is empty.
+    /// </remarks>
+    private static string[] CatchSites(Assembly assembly, string ns)
+    {
+        using var module = ModuleDefinition.ReadModule(assembly.Location, new ReaderParameters { ReadSymbols = true });
+        var sites = new List<string>();
+        foreach (var type in module.Types.Where(t => t.Namespace == ns))
+        {
+            foreach (var method in WithNested(type).SelectMany(t => t.Methods).Where(m => m.HasBody))
+            {
+                foreach (var handler in method.Body.ExceptionHandlers
+                    .Where(h => h.HandlerType is ExceptionHandlerType.Catch or ExceptionHandlerType.Filter))
+                {
+                    var start = (handler.FilterStart ?? handler.HandlerStart).Offset;
+                    var end = handler.HandlerEnd?.Offset ?? int.MaxValue;
+                    var line = method.DebugInformation.SequencePoints
+                        .FirstOrDefault(p => !p.IsHidden && p.Offset >= start && p.Offset < end);
+                    if (line is not null)
+                        sites.Add($"{type.Name} ({Path.GetFileName(line.Document.Url)}:{line.StartLine})");
+                }
+            }
+        }
+        return [.. sites];
+    }
+
+    private static IEnumerable<TypeDefinition> WithNested(TypeDefinition type) =>
+        type.NestedTypes.SelectMany(WithNested).Prepend(type);
+
+    // ---- Cancellation: a service that cannot take a token cannot forward one ----
+
+    // The service methods that predate the rule. Each is a request the caller cannot cancel
+    // past this point: thread a token through and delete its line. A new method may not join.
+    private static readonly string[] TokenlessServiceMethods =
+    [
+        "IAiCacheService.GetOrCreateAsync",
+        "ICardLookup.GetByNameAsync",
+        "ICardLookup.GetByOracleIdAsync",
+        "ICardLookup.GetByScryfallIdAsync",
+        "ICardLookup.GetLocalByNameAsync",
+        "ICardLookup.GetLocalByOracleIdAsync",
+        "ICardLookup.GetLocalByScryfallIdAsync",
+        "ICardLookup.GetPrintingsAsync",
+        "ICardLookup.GetRulingsAsync",
+        "ICollectionReader.GetCollectionAsync",
+        "ICollectionService.AddCardToCollectionAsync",
+        "ICollectionService.CreateCollectionAsync",
+        "ICollectionService.CreateDeckAsync",
+        "ICollectionService.DeleteCollectionAsync",
+        "ICollectionService.DeleteDeckAsync",
+        "ICollectionService.GetDeckAsync",
+        "ICollectionService.GetUserCollectionsAsync",
+        "ICollectionService.GetUserDecksAsync",
+        "ICollectionService.RemoveCardByOracleAsync",
+        "ICollectionService.RemoveCardFromCollectionAsync",
+        "ICollectionService.UpdateCollectionAsync",
+        "ICollectionService.UpdateCollectionCardAsync",
+        "ICollectionService.UpdateDeckAsync",
+        "ICommanderAnalysis.AnalyseAsync",
+        "ICommanderStatsService.GetCommanderCardsAsync",
+        "ICommanderStatsService.GetCommanderDecksAsync",
+        "ICommanderStatsService.GetCommanderHistoryAsync",
+        "ICommanderStatsService.GetCommanderProfileAsync",
+        "ICommanderStatsService.GetSimilarCommandersAsync",
+        "ICommanderStatsService.GetTopCommandersAsync",
+        "IForumService.AddCommentAsync",
+        "IForumService.DeleteCommentAsync",
+        "IForumService.DeletePostAsync",
+        "IForumService.PublishDeckAsync",
+        "IForumService.UpdateCommentAsync",
+        "IScryfallService.GetCandidatePoolAsync",
+        "IScryfallService.GetLegalCardsByRoleAsync",
+        "IScryfallService.GetRecentCardNamesAsync",
+        "IScryfallService.GetRecentSetCodesAsync",
+        "IScryfallService.GetRecentSetsAsync",
+        "IScryfallService.GetSetsAsync",
+        "IScryfallService.SearchAsync",
+        "IScryfallService.SearchCommandersAsync",
+    ];
+
+    [Fact]
+    public void Async_service_methods_take_a_CancellationToken()
+    {
+        var missing = MissingCancellationToken(Api, "MtgEngine.Api.Services");
+
+        var added = missing.Except(TokenlessServiceMethods).ToArray();
+        var fixedSince = TokenlessServiceMethods.Except(missing).ToArray();
+        Assert.True(added.Length == 0 && fixedSince.Length == 0,
+            "Async service methods without a CancellationToken; add one:\n  " + string.Join("\n  ", added)
+            + "\nNow take a token; delete them from TokenlessServiceMethods:\n  " + string.Join("\n  ", fixedSince));
+    }
+
+    [Fact]
+    public void The_token_rule_names_each_async_method_without_a_token()
+    {
+        Assert.Equal(
+            ["IDropsTokens.CountAsync", "IDropsTokens.SaveAsync", "IDropsTokens.StreamAsync"],
+            MissingCancellationToken(typeof(ArchitectureTests).Assembly, "MtgEngine.Api.Tests.ArchitectureFixtures.Tokens"));
+    }
+
+    /// <summary>
+    /// The asynchronous methods of the interfaces in <paramref name="ns"/> that take no
+    /// <see cref="CancellationToken"/>, as <c>Interface.Method</c>, sorted.
+    /// </summary>
+    private static string[] MissingCancellationToken(Assembly assembly, string ns) =>
+        [.. assembly.GetTypes()
+            .Where(t => t.IsInterface && t.Namespace == ns)
+            .SelectMany(t => t.GetMethods().Select(m => (Type: t, Method: m)))
+            .Where(x => IsAsync(x.Method.ReturnType)
+                && !x.Method.GetParameters().Any(p => p.ParameterType == typeof(CancellationToken)))
+            .Select(x => $"{x.Type.Name}.{x.Method.Name}")
+            .Distinct()
+            .Order(StringComparer.Ordinal)];
+
+    private static bool IsAsync(Type type) =>
+        type == typeof(Task) || type == typeof(ValueTask)
+        || (type.IsGenericType && type.GetGenericTypeDefinition() is var open
+            && (open == typeof(Task<>) || open == typeof(ValueTask<>) || open == typeof(IAsyncEnumerable<>)));
 }
