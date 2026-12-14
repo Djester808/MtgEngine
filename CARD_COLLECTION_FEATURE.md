@@ -400,7 +400,9 @@ untyped result it cannot see into.
 ### Audited mutation and read boundaries
 
 All collection/deck deletion paths remove published posts and comments in the same
-transaction, including a merge that deletes its source. Adopting an unspecified
+transaction, including a merge that deletes its source. Because deleting a published
+deck takes its discussion with it, the deck list row (`GET /api/decks`, `DeckDto`) carries
+`isPublished` so the client's delete confirmation can say so before anything is sent. Adopting an unspecified
 printing adds nonfoil, foil and etched quantities consistently. Bulk moves preload
 destination rows once and match on Oracle ID, printing, board and language.
 
