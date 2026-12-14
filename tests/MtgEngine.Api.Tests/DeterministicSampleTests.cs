@@ -4,8 +4,7 @@ namespace MtgEngine.Api.Tests;
 
 /// <summary>
 /// Guards the property the AI prompts depend on: the injected card subset must be a
-/// pure function of the request, otherwise temperature=0 buys nothing and the
-/// Anthropic prompt cache can never hit.
+/// pure function of the request, otherwise the Anthropic prompt cache can never hit.
 /// </summary>
 public class DeterministicSampleTests
 {

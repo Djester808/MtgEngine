@@ -175,6 +175,22 @@ Content-Type: application/json
 ```
 **Response**: `CollectionCardDto` (201 Created)
 
+**Card ids are Guids** (#30). `oracleId` and `scryfallId` here and on PUT carry `[CardId]`,
+as do the deck commander ids and every AI/synergy request id (apply-plan, ai-build,
+suggestions, synergy, synergy batch) and the candidates query, so anything that is not a
+Guid is a 400 before the service runs. Route ids (`/api/cards/{oracleId}`,
+`/api/commanders/{oracleId}`, `/api/explore/...`, `printings/{scryfallId}`) have a `:guid`
+constraint, so a malformed one is a 404. `ScryfallService` checks again at its boundary,
+because these ids name files in the Scryfall disk cache: a non-Guid id returns "not found"
+with no disk or network access. Before this, `..\..\x` read and wrote files outside the
+cache directory.
+
+Any Guid spelling is accepted and canonicalised (`CardId.Normalize`) to Scryfall's
+lower-case hyphenated form wherever it is stored or looked up: collection rows, deck
+commanders, the bulk catalog and the disk cache. An upper-case or braced id finds the same
+card and the same row. Tests: `CardIdValidationTests` (service and route templates),
+`CardIdEndpointTests` (real pipeline), `CardIdCanonicalTests` (catalog and stored rows).
+
 #### GET /api/collections/{collectionId}/cards/{cardId}
 Get a specific card from a collection.
 ```http
@@ -400,7 +416,9 @@ untyped result it cannot see into.
 ### Audited mutation and read boundaries
 
 All collection/deck deletion paths remove published posts and comments in the same
-transaction, including a merge that deletes its source. Adopting an unspecified
+transaction, including a merge that deletes its source. Because deleting a published
+deck takes its discussion with it, the deck list row (`GET /api/decks`, `DeckDto`) carries
+`isPublished` so the client's delete confirmation can say so before anything is sent. Adopting an unspecified
 printing adds nonfoil, foil and etched quantities consistently. Bulk moves preload
 destination rows once and match on Oracle ID, printing, board and language.
 

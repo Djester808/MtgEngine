@@ -44,6 +44,29 @@ public sealed partial class CollectionMoveMergeTests
     }
 
     [Fact]
+    public async Task DeckListSaysWhichDecksDeletingWouldTakeDiscussionWith()
+    {
+        // The client's delete confirmation reads IsPublished from the list row to warn that
+        // the deck's forum post and comments go with it (issue #157).
+        // Two published decks, so each row is decided by its own post and not by "every post".
+        var published = NewCollection("Published");
+        published.IsDeck = true;
+        var alsoPublished = NewCollection("Also published");
+        alsoPublished.IsDeck = true;
+        var draft = NewCollection("Draft");
+        draft.IsDeck = true;
+        _db.ForumPosts.Add(new ForumPost { DeckId = published.Id, AuthorId = UserId });
+        _db.ForumPosts.Add(new ForumPost { DeckId = alsoPublished.Id, AuthorId = UserId });
+        await _db.SaveChangesAsync();
+
+        var decks = await _sut.GetUserDecksAsync(UserId);
+
+        Assert.True(Assert.Single(decks, d => d.Id == published.Id).IsPublished);
+        Assert.True(Assert.Single(decks, d => d.Id == alsoPublished.Id).IsPublished);
+        Assert.False(Assert.Single(decks, d => d.Id == draft.Id).IsPublished);
+    }
+
+    [Fact]
     public async Task SwapReplacesOneCopyWithoutRemovingOtherPrintingsOrFinishes()
     {
         var deck = NewCollection("Deck");

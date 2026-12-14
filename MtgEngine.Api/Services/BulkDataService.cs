@@ -95,12 +95,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     /// <summary>Optional display metadata, never a network lookup or a startup wait.</summary>
     public Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId) =>
-        Task.FromResult(Volatile.Read(ref _catalog)._byOracleId.GetValueOrDefault(oracleId));
+        Task.FromResult(Volatile.Read(ref _catalog)._byOracleId.GetValueOrDefault(CardId.Normalize(oracleId)));
 
     public Task<CardDefinition?> GetByOracleIdAsync(string oracleId) => GetByOracleIdAsync(oracleId, CancellationToken.None);
 
     public async Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct)
     {
+        // The catalog is keyed by Scryfall's spelling; any Guid form finds the same card.
+        oracleId = CardId.Normalize(oracleId);
         await WaitReadyAsync().WaitAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byOracleId.TryGetValue(oracleId, out var def))
@@ -145,6 +147,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId)
     {
+        scryfallId = CardId.Normalize(scryfallId);
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byScryfallId.TryGetValue(scryfallId, out var entry)
             && catalog._byOracleId.TryGetValue(entry.OracleId, out var oracle))
@@ -158,6 +161,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct)
     {
+        oracleId = CardId.Normalize(oracleId);
         await WaitReadyAsync().WaitAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._printingsByOracleId.TryGetValue(oracleId, out var printings))
@@ -170,6 +174,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     public async Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct)
     {
+        oracleId = CardId.Normalize(oracleId);
         await WaitReadyAsync().WaitAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         // Use the first known Scryfall ID for this oracle entry so we call the right rulings endpoint.

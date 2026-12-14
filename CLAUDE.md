@@ -64,6 +64,16 @@ reflow-vs-pan rule, and the capture harness that any phone-layout claim has to c
 - API listens on `https://localhost:7001`. Dev client on `http://localhost:4200`.
 - Tests are xUnit in `tests/MtgEngine.Api.Tests`. Run `dotnet test` from the
   solution root (after stopping the API).
+- **`global.json` pins the SDK to 10.0.405 or later** (`rollForward: latestFeature`).
+  10.0.405 ships runtime 10.0.16, the first outside CVE-2026-128145; the pin sits in
+  the newest feature band because any lower pin (10.0.116 also ships 10.0.16) would
+  let roll-forward accept a 2xx/3xx SDK with an unpatched runtime. An older SDK fails every
+  `dotnet` command with "A compatible .NET SDK was not found" — install the current
+  .NET 10 SDK, do not loosen the pin. Dependabot keeps the pin current.
+- **NuGet versions live only in `Directory.Packages.props`** (central package
+  management). Add a package with `<PackageVersion>` there and a version-less
+  `<PackageReference>` in the project; a `Version` on the reference fails restore
+  (NU1008).
 
 ## Knowledge docs — read the relevant one BEFORE you write code
 
@@ -195,6 +205,12 @@ Trust the code for those specifics; fix the doc when you touch the area.
 
 - Versioned caches carry a `ModelVersion`/`CacheVersion` in the lookup key, so a
   bumped version invalidates stale rows instead of serving them.
+- Model ids come from `Anthropic:Models` (`AnthropicModels`, one property per AI role,
+  validated at start) — never a literal in code. An AI cache version is built by
+  `ModelCacheVersion` from a hash of every role id that shapes the answer plus a prompt
+  suffix, so moving any of those roles turns the cache over by itself. No request sends
+  `temperature`: Opus 5.5 rejects the sampling parameters and Sonnet/Haiku 5.5 accept only
+  the default, so none is sent.
 - Distinguish "empty but cacheable" (upstream 404) from "transient failure"
   (`EnsureSuccessStatusCode` → throw, return uncached) — don't cache a transient
   error as an empty result. See `EdhrecPoolService`.
@@ -203,6 +219,37 @@ Trust the code for those specifics; fix the doc when you touch the area.
 - Background maintenance goes in a `BackgroundService` registered in
   `Program.cs` (see `CacheCleanupWorker`), using `IServiceScopeFactory` for
   scoped services.
+
+## Tests must earn their place
+
+A test exists to catch a regression. One that cannot fail, or fails for the wrong reason, is worse than none: it
+reports green while the behaviour is broken. A deep review found two of those in a merged PR here (they passed on
+the base because deny-by-default returned the same 401).
+
+- **Test real behaviour.** Call the real function, endpoint, service or component through its public surface and
+  assert on what a caller or user sees. Fake only the boundary you do not own (network, clock, AI, file system).
+  Asserting that a mock returned what it was told, restating the implementation, or only checking that something
+  "was called" or "is truthy" does not count.
+- **Prove it can fail.** Show every new test red against the base or with the fix reverted, and put the red output
+  in the PR. When a test could pass for another reason, assert the specific reason (the ProblemDetails `Detail`,
+  the row that must not exist).
+- **Mutation-resistant.** Changing the code under test must break a test: a flipped condition, a moved boundary,
+  a dropped statement, a swapped return value. Run Stryker.NET: install once with
+  `dotnet tool install -g dotnet-stryker`, then run `dotnet stryker` from `tests/MtgEngine.Api.Tests`.
+  - Scope it to the changed lines with a span: `dotnet stryker -m "**/File.cs{start..end}"`. A plain
+    `-m "**/File.cs"` mutates the whole file. `start` and `end` are character offsets into the file, not line
+    numbers (drop the BOM, count each CRLF as two characters). Before a full run, check that the mutants in
+    the span do not all report "Removed by mutate filter"; if they do, the offsets are wrong.
+  - Do not scope with `--since`. A changed test file marks every mutant its tests cover as changed, so a PR
+    that adds tests widens `--since` far past the change.
+  - To run only the relevant tests, put `"test-case-filter"` in a `stryker-config.json` under
+    `"stryker-config"`. The installed `dotnet-stryker` (5.0) has no `--test-case-filter` command-line flag.
+  Report the mutation score of the changed code; kill every surviving mutant with an assertion or explain it.
+- **Worth having around.** One distinct behaviour per test, a name that states it, deterministic and fast, and
+  missed if deleted. No duplicate, tautological or framework-only tests (getters, DI wiring, "should create").
+  Delete the ones a change makes redundant.
+
+The pre-merge reviewer checks each of these and treats a weak test as a should-fix.
 
 ## Before you commit
 

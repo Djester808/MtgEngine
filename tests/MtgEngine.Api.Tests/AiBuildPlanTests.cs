@@ -191,7 +191,7 @@ public sealed class AiBuildPlanTests
         var model = new ScriptedModel(picks);
 
         return (
-            new AiBuildService(cards, deck, new NoEdhrec(), model, new Doctrine(), new NoAnalysis(),
+            new AiBuildService(cards, deck, new NoEdhrec(), model, TestModels.Options, new Doctrine(), new NoAnalysis(),
                 NullLogger<AiBuildService>.Instance),
             deck,
             model);
@@ -383,14 +383,16 @@ public sealed class AiBuildPlanTests
     }
 
     [Fact]
-    public async Task The_build_call_omits_temperature_for_the_thinking_model()
+    public async Task The_build_and_its_assessment_each_run_on_their_own_configured_role()
     {
+        // Separate roles, so the assessment can be moved to another model by configuration
+        // alone without moving the build with it.
         var (sut, _, model) = Build("Forest Friend");
 
         await sut.PlanDeckAsync(DeckId, UserId, Request());
 
-        Assert.NotNull(model.Last);
-        Assert.Null(model.Last!.Temperature);
+        TestModels.AssertShape(model.LastBuild, "fake-build", "medium");
+        TestModels.AssertShape(model.LastAssessment, "fake-assess", "medium");
     }
 
     private static string BuildPromptOf(AnthropicRequest request) =>
@@ -489,7 +491,7 @@ public sealed class AiBuildPlanTests
         // A build that could not be read is a failure and has to say so.
         var cards = new Cards { Known = [Card("Forest Friend", ManaColor.Green)] };
         var sut = new AiBuildService(
-            cards, new ReadOnlyDeck(), new NoEdhrec(), new TruncatedModel(), new Doctrine(),
+            cards, new ReadOnlyDeck(), new NoEdhrec(), new TruncatedModel(), TestModels.Options, new Doctrine(),
             new NoAnalysis(), NullLogger<AiBuildService>.Instance);
 
         await Assert.ThrowsAsync<AiUpstreamException>(
@@ -503,7 +505,7 @@ public sealed class AiBuildPlanTests
         var cards = new Cards { Known = [old, fresh] };
         var deck = new ReadOnlyDeck { Existing = [new CollectionCardDto { OracleId = old.OracleId, Board = "main", QuantityFoil = 40, QuantityEtched = 58 }] };
         var model = new ScriptedModel("New", "Old");
-        var sut = new AiBuildService(cards, deck, new NoEdhrec(), model, new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
+        var sut = new AiBuildService(cards, deck, new NoEdhrec(), model, TestModels.Options, new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
         var plan = await sut.PlanDeckAsync(DeckId, UserId, Request());
         Assert.Equal(1, plan.MainTarget);
         Assert.Single(plan.Cards);
@@ -515,7 +517,7 @@ public sealed class AiBuildPlanTests
     public async Task ColorlessCommanderCannotAcceptColoredProposals()
     {
         var cards = new Cards { Primary = new CardDefinition { OracleId = CommanderOracleId, Name = "Colorless", ColorIdentity = [] }, Known = [Card("Green", ManaColor.Green)] };
-        var sut = new AiBuildService(cards, new ReadOnlyDeck(), new NoEdhrec(), new ScriptedModel("Green"), new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
+        var sut = new AiBuildService(cards, new ReadOnlyDeck(), new NoEdhrec(), new ScriptedModel("Green"), TestModels.Options, new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
         var plan = await sut.PlanDeckAsync(DeckId, UserId, Request());
         Assert.Empty(plan.Cards);
         Assert.Equal(1, plan.SkippedByReason[CardGrounding.Rejection.ColorIdentity]);
@@ -527,7 +529,7 @@ public sealed class AiBuildPlanTests
         var partner = Card("Partner", ManaColor.Blue);
         var cards = new Cards { Known = [partner, Card("Blue", ManaColor.Blue)] };
         var deck = new ReadOnlyDeck { Secondary = partner.OracleId };
-        var sut = new AiBuildService(cards, deck, new NoEdhrec(), new ScriptedModel("Blue", "Partner"), new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
+        var sut = new AiBuildService(cards, deck, new NoEdhrec(), new ScriptedModel("Blue", "Partner"), TestModels.Options, new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
         var plan = await sut.PlanDeckAsync(DeckId, UserId, Request());
         Assert.Equal(98, plan.MainTarget);
         Assert.Equal("Blue", Assert.Single(plan.Cards).Name);
@@ -537,7 +539,7 @@ public sealed class AiBuildPlanTests
     public async Task BudgetRejectsExpensiveModelPicksEvenWhenPromptPoolContainsThem()
     {
         var cards = new Cards { Known = [Card("Expensive", ManaColor.Green)], PrintingPrice = 50m };
-        var sut = new AiBuildService(cards, new ReadOnlyDeck(), new NoEdhrec(), new ScriptedModel("Expensive"), new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
+        var sut = new AiBuildService(cards, new ReadOnlyDeck(), new NoEdhrec(), new ScriptedModel("Expensive"), TestModels.Options, new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
         var plan = await sut.PlanDeckAsync(DeckId, UserId, Request() with { PriceRange = "budget" });
         Assert.Empty(plan.Cards);
         Assert.Equal("budget", plan.PriceRange);
