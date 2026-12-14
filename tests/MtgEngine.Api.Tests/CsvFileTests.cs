@@ -28,6 +28,31 @@ public sealed class CsvFileTests
         Assert.Equal(["cr", "3"], records[3].Fields);
     }
 
+    [Fact]
+    public void A_crlf_counts_as_one_line_inside_and_outside_quotes()
+    {
+        var records = Read("h1,h2\r\n\"a\r\nb\",1\r\nlast,2");
+
+        Assert.Equal([1, 2, 4], records.Select(r => r.Line));
+    }
+
+    [Fact]
+    public void A_line_holding_only_an_empty_quoted_field_is_a_record()
+    {
+        var records = Read("h\n\"\"\nx");
+
+        Assert.Equal(["h", "", "x"], records.Select(r => Assert.Single(r.Fields)));
+    }
+
+    [Fact]
+    public void A_nul_character_inside_a_cell_does_not_end_the_file()
+    {
+        var records = Read("a\0b,c\nd,e");
+
+        Assert.Equal(["a\0b", "c"], records[0].Fields);
+        Assert.Equal(2, records.Count);
+    }
+
     [Theory]
     [InlineData("a,b\r\nc,d\r\n")]
     [InlineData("a,b\nc,d\n")]

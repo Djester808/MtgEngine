@@ -122,7 +122,8 @@ public sealed class CollectionImportService(
         if (exact.Length == 1)
             return Row("matched", null, card.OracleId, Printing(card, exact[0], exact[0].ScryfallId), []);
         var options = exact.Length > 1 ? exact : inSet.Length > 0 ? inSet : printings;
-        var reason = exact.Length > 1 || (inSet.Length > 0 && cells.CollectorNumber is null) ? "Choose which printing."
+        // Without a collector number exact is inSet, so more than one in the set lands here too.
+        var reason = exact.Length > 1 ? "Choose which printing."
             : inSet.Length > 0 ? "No printing in that set has this collector number. Choose one."
             : cells.SetCode is not null || cells.SetName is not null ? "No printing in that set. Choose one."
             : "Choose which printing.";

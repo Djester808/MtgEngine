@@ -126,6 +126,104 @@ public sealed class CollectionImportFormatTests
         Assert.Equal(expected, Cells(Archidekt, $"1,Sol Ring,Normal,NM,,{language},,,,cmr,,,472").Language);
     }
 
+    // Every spelling an export uses for a language: Moxfield and TCGplayer write words, ManaBox
+    // and Archidekt codes. Each must land on the code Scryfall uses for that language.
+    [Theory]
+    [InlineData("en", "en")]
+    [InlineData("English", "en")]
+    [InlineData("ja", "ja")]
+    [InlineData("JP", "ja")]
+    [InlineData("Japanese", "ja")]
+    [InlineData("de", "de")]
+    [InlineData("German", "de")]
+    [InlineData("fr", "fr")]
+    [InlineData("French", "fr")]
+    [InlineData("it", "it")]
+    [InlineData("Italian", "it")]
+    [InlineData("es", "es")]
+    [InlineData("Spanish", "es")]
+    [InlineData("pt", "pt")]
+    [InlineData("Portuguese", "pt")]
+    [InlineData("Portuguese (Brazil)", "pt")]
+    [InlineData("ko", "ko")]
+    [InlineData("Korean", "ko")]
+    [InlineData("ru", "ru")]
+    [InlineData("Russian", "ru")]
+    [InlineData("zhs", "zhs")]
+    [InlineData("zh_CN", "zhs")]
+    [InlineData("Simplified Chinese", "zhs")]
+    [InlineData("Chinese Simplified", "zhs")]
+    [InlineData("Chinese", "zhs")]
+    [InlineData("zht", "zht")]
+    [InlineData("zh_TW", "zht")]
+    [InlineData("Traditional Chinese", "zht")]
+    [InlineData("Chinese Traditional", "zht")]
+    [InlineData("he", "he")]
+    [InlineData("Hebrew", "he")]
+    [InlineData("la", "la")]
+    [InlineData("Latin", "la")]
+    [InlineData("grc", "grc")]
+    [InlineData("Ancient Greek", "grc")]
+    [InlineData("ar", "ar")]
+    [InlineData("Arabic", "ar")]
+    [InlineData("sa", "sa")]
+    [InlineData("Sanskrit", "sa")]
+    [InlineData("ph", "ph")]
+    [InlineData("Phyrexian", "ph")]
+    public void Each_language_spelling_becomes_its_scryfall_code(string language, string expected)
+    {
+        Assert.Equal(expected, Cells(Moxfield, $"1,0,Bolt,clb,Near Mint,{language},,,,187,,,").Language);
+    }
+
+    [Theory]
+    [InlineData("M", "NM")]
+    [InlineData("NM", "NM")]
+    [InlineData("LP", "LP")]
+    [InlineData("MP", "MP")]
+    [InlineData("HP", "HP")]
+    [InlineData("DM", "DMG")]
+    [InlineData("DMG", "DMG")]
+    public void Archidekt_and_tcgplayer_condition_letters_are_read(string condition, string expected)
+    {
+        Assert.Equal(expected, Cells(Archidekt, $"1,Sol Ring,Normal,{condition},,en,,,,cmr,,,472").Condition);
+    }
+
+    [Theory]
+    [InlineData("Quantity,Name,ManaBox ID", "manabox")]
+    [InlineData("Quantity,Name,Edition Code", "archidekt")]
+    [InlineData("Quantity,Name,Simple Name", "tcgplayer")]
+    [InlineData("Quantity,Name,Printing", "tcgplayer")]
+    public void One_column_of_its_own_is_enough_to_tell_an_export(string header, string source)
+    {
+        Assert.Equal(source, CollectionImportFormat.For(Split(header), null).Source);
+    }
+
+    [Theory]
+    [InlineData("Quantity,Scryfall ID,Finish")]
+    [InlineData("Quantity,Simple Name,Printing")]
+    public void A_scryfall_id_or_a_simple_name_stands_in_for_the_name_column(string header)
+    {
+        Assert.Equal(Split(header).Length, CollectionImportFormat.For(Split(header), null).Width);
+    }
+
+    [Fact]
+    public void Only_tcgplayer_names_drop_to_the_simple_name_and_only_its_set_codes_are_translated()
+    {
+        const string header = "Count,Name,Simple Name,Edition,Foil";
+
+        var moxfield = Cells(header, "1,Lightning Bolt (Borderless),Lightning Bolt,LIST,");
+
+        Assert.Equal(("Lightning Bolt (Borderless)", "LIST"), (moxfield.Name, moxfield.SetCode));
+    }
+
+    [Fact]
+    public void A_tcgplayer_row_without_a_set_code_is_still_read()
+    {
+        var cells = Cells(Tcgplayer, "1,Sol Ring,Sol Ring,Commander Legends,472,,Normal,Near Mint,English,Uncommon,1,2");
+
+        Assert.Equal(("Sol Ring", null, "Commander Legends"), (cells.Name, cells.SetCode, cells.SetName));
+    }
+
     [Fact]
     public void Tcgplayer_reads_the_simple_name_card_number_and_printing_and_maps_the_list()
     {

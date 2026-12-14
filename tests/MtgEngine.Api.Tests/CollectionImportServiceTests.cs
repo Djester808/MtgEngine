@@ -300,6 +300,73 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
+    public async Task An_import_writes_the_main_board_and_leaves_the_same_card_in_a_sideboard()
+    {
+        _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 4) { Board = "sideboard" });
+        await _db.SaveChangesAsync();
+
+        var result = await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 2));
+
+        Assert.Equal(new CollectionImportResultDto(1, 0, 0, 2), result);
+        var rows = await RowsAsync();
+        Assert.Equal([("main", 2), ("sideboard", 4)], rows.Select(r => (r.Board, r.Quantity)).OrderBy(r => r.Board));
+    }
+
+    [Fact]
+    public async Task A_new_finish_on_an_owned_card_is_an_update_priced_as_it_is_added()
+    {
+        _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(5), ImportCatalog.Bolt, quantity: 2));
+        await _db.SaveChangesAsync();
+
+        var result = await CommitAsync(new CollectionImportLine(ImportCatalog.Bolt, "en", "foil", 1), new CollectionImportLine(ImportCatalog.Bolt, "en", "nonfoil", 2));
+
+        Assert.Equal(new CollectionImportResultDto(0, 1, 0, 3), result);
+        var bolt = Assert.Single(await RowsAsync());
+        Assert.Equal((2, 1), (bolt.Quantity, bolt.QuantityFoil));
+        Assert.Equal(3m, CollectionFinishData.Read(bolt, "foil").PriceAtAdd);
+        Assert.Null(CollectionFinishData.Read(bolt, "nonfoil").PriceAtAdd);
+    }
+
+    [Fact]
+    public async Task The_collection_is_marked_changed_only_when_the_import_changed_it()
+    {
+        var line = new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 2);
+        var before = (await _db.Collections.AsNoTracking().SingleAsync()).UpdatedAt;
+
+        await CommitAsync(line);
+        _db.ChangeTracker.Clear();
+        var changed = (await _db.Collections.AsNoTracking().SingleAsync()).UpdatedAt;
+        await CommitAsync(line);
+        _db.ChangeTracker.Clear();
+
+        Assert.True(changed > before);
+        Assert.Equal(changed, (await _db.Collections.AsNoTracking().SingleAsync()).UpdatedAt);
+    }
+
+    [Fact]
+    public async Task A_match_shows_its_own_printings_image()
+    {
+        var preview = await PreviewAsync("Count,Name,Edition,Collector Number\n1,Lightning Bolt,m11,149\n");
+
+        Assert.Equal("https://img.test/" + ImportCatalog.Id(52), Assert.Single(preview.Rows).Match?.ImageUriSmall);
+    }
+
+    [Fact]
+    public async Task Two_printings_with_the_same_set_and_number_are_both_offered_and_no_other()
+    {
+        var catalog = new ImportCatalog().Add("Twin", ImportCatalog.Oracle(20),
+            ImportCatalog.P(ImportCatalog.Id(201), "sld", "Secret Lair Drop", "1"),
+            ImportCatalog.P(ImportCatalog.Id(202), "sld", "Secret Lair Drop", "1"),
+            ImportCatalog.P(ImportCatalog.Id(203), "sld", "Secret Lair Drop", "2"));
+        _importer = new CollectionImportService(_db, catalog, new CardHistoryService(_db), TimeProvider.System, NullLogger<CollectionImportService>.Instance);
+
+        var row = Assert.Single((await PreviewAsync("Count,Name,Edition,Collector Number\n1,Twin,sld,1\n")).Rows);
+
+        Assert.Equal(("ambiguous", "Choose which printing."), (row.Status, row.Reason));
+        Assert.Equal([ImportCatalog.Id(201), ImportCatalog.Id(202)], row.Candidates.Select(c => c.ScryfallId));
+    }
+
+    [Fact]
     public async Task An_import_sets_the_finishes_it_names_and_leaves_the_others()
     {
         _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(5), ImportCatalog.Bolt, quantity: 7, quantityFoil: 3) { QuantityEtched = 1 });
