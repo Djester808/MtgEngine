@@ -5,7 +5,7 @@ name: pr-quality
 # and links the prototype when UI changed. The rules live in .github/scripts/pr-quality.sh.
 #
 # pull_request_target runs this file and the script as they are on the BASE branch, so a PR cannot
-# rewrite its own check. The job checks out only the base commit and never the PR head; it reads
+# rewrite its own check. The job checks out only github.sha and never the PR head; it reads
 # the PR body from the event payload and the changed-file list from the API, and runs no PR code.
 # The script's own tests run from the PR in pr-quality-selftest.yml.
 #
@@ -33,12 +33,15 @@ jobs:
         run: |
           echo "::notice::Dependabot PR: the quality-bar body check is skipped; the pre-merge deep review covers dependency updates."
 
-      - name: Check out the base commit (never the PR head)
+      # github.sha under pull_request_target is the last commit on the default branch, the commit this
+      # workflow file was read from, so the script always matches the workflow. The PR's recorded
+      # base.sha can predate the script (a branch cut before it existed) and is not used.
+      - name: Check out the default-branch commit (never the PR head)
         if: github.event.pull_request.user.login != 'dependabot[bot]'
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository }}
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: .github/scripts
 
