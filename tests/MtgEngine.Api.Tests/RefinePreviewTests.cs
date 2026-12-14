@@ -118,14 +118,8 @@ public sealed class RefinePreviewTests
             AddCardToCollectionRequest incoming, CancellationToken ct = default)
         {
             await AddCardToCollectionAsync(deckId, userId, incoming, ct);
-            return await RemoveCardByOracleAsync(deckId, outOracleId, userId, "main", ct);
-        }
-
-        public override Task<bool> RemoveCardByOracleAsync(
-            Guid collectionId, string oracleId, string userId, string? board = null, CancellationToken ct = default)
-        {
             Removes++;
-            return Task.FromResult(true);
+            return true;
         }
     }
 

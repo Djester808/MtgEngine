@@ -716,7 +716,6 @@ Task<bool> DeleteCollectionAsync(Guid collectionId, string userId, CancellationT
 Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(Guid collectionId, string userId, AddCardToCollectionRequest request, CancellationToken ct)
 Task<CollectionCardDto> UpdateCollectionCardAsync(Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct)
 Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct)
-Task<bool> RemoveCardByOracleAsync(Guid collectionId, string oracleId, string userId, string? board, CancellationToken ct)
 Task<bool> ReplaceCardCopiesAsync(Guid deckId, string userId, string outOracleId, AddCardToCollectionRequest incoming, CancellationToken ct)
 Task<MoveCardResultDto> MoveCardAsync(Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct)
 Task<MoveCardsResultDto> MoveCardsAsync(Guid collectionId, string userId, MoveCardsRequest request, CancellationToken ct)
@@ -963,7 +962,7 @@ caps this issue added, beside the ones above and the AI caps of #74:
 |---|---|---|
 | Add card (collection and deck) | `notes` | at most 4000 characters (`CardRowLimits.Notes`) |
 | Add card | `board` | `main`, `side`, `maybe`; anything else used to be filed under main |
-| Add and update card | quantities | `quantity + quantityFoil + quantityEtched` at least 1 (`IValidatableObject`) |
+| Add and update card | quantities | `quantity + quantityFoil + quantityEtched` at least 1 (`IValidatableObject`). An update that leaves out `quantityEtched` keeps the row's etched count, so the service makes that check against the counts the update leaves: a notes save on an etched-only row is a 200, and zeroing a row's last copy is still a 400 (#234) |
 | Update card | `notes` | at most 4000 characters |
 | Create/update collection, create deck | `name` | required and not blank |
 | Update collection, create/update deck | `coverUri` | null, or an absolute http(s) URL with no quote, bracket, backslash or whitespace (`[HttpUrl]`), because it is rendered into `background-image: url(...)` |
