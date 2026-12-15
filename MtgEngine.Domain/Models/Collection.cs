@@ -78,6 +78,9 @@ public sealed class CollectionCard
     public string TagsJson { get; set; } = "[]";
     public string Board { get; set; } = "main";
 
+    /// <summary>Where the owner keeps these copies (#122); null when no location is set.</summary>
+    public Guid? StorageLocationId { get; set; }
+
     /// <summary>When this card was added to the collection</summary>
     public DateTime AddedAt { get; set; } = DateTime.UtcNow;
 

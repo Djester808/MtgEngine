@@ -15,9 +15,11 @@ public sealed record CollectionMetadataRequest(
 public sealed record CardLanguageDto(string Code, string Name);
 public sealed record CollectionBulkRequest(
     [Required, MinLength(1), MaxLength(500)] Guid[] CardIds,
-    [Required, RegularExpression("^(tag|untag|condition|remove)$")] string Action,
+    [Required, RegularExpression("^(tag|untag|condition|location|remove)$")] string Action,
     [StringLength(64)] string? Tag = null,
-    [StringLength(8)] string? Condition = null);
+    [StringLength(8)] string? Condition = null,
+    // For "location": one of the caller's storage locations, or null to clear it (#122).
+    Guid? LocationId = null);
 public sealed record CollectionBulkResponse(Guid UndoToken, DateTime ExpiresAt, int Affected)
 {
     /// <summary>The edited rows as they now stand, the removed row ids and the collection's new

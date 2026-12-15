@@ -207,6 +207,7 @@ _ = SeatTokenService.ReadLifetime(builder.Configuration);
 builder.Services.AddScoped<ISeatTokenService, SeatTokenService>();
 builder.Services.AddScoped<AccountManagementService>();
 builder.Services.AddScoped<CollectionMetadataService>();
+builder.Services.AddScoped<StorageLocationService>();
 builder.Services.AddScoped<CollectionExportService>();
 builder.Services.AddScoped<CollectionImportService>();
 builder.Services.AddScoped<DeckExportService>();

@@ -1,0 +1,93 @@
+using Microsoft.EntityFrameworkCore;
+using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
+using MtgEngine.Domain.Models;
+
+namespace MtgEngine.Api.Services;
+
+/// <summary>A user's storage locations (#122): create, rename, delete and list. Names are unique per
+/// user without case; every write is safe to retry.</summary>
+public sealed class StorageLocationService(MtgEngineDbContext db, TimeProvider clock)
+{
+    public async Task<StorageLocationDto[]> ListAsync(string userId, CancellationToken ct) =>
+        await db.StorageLocations.AsNoTracking()
+            .Where(l => l.UserId == userId)
+            .OrderBy(l => l.Name)
+            .Select(l => new StorageLocationDto(l.Id, l.Name))
+            .ToArrayAsync(ct).ConfigureAwait(false);
+
+    /// <summary>Creates the location, or returns the one that already has this name.</summary>
+    public async Task<StorageLocationCreated> CreateAsync(string userId, StorageLocationRequest request, CancellationToken ct)
+    {
+        var name = CleanName(request.Name);
+        var existing = await FindByNameAsync(userId, name, ct).ConfigureAwait(false);
+        if (existing is not null)
+            return new(existing, false);
+        var location = new StorageLocation { UserId = userId, Name = name, CreatedAt = clock.GetUtcNow().UtcDateTime };
+        db.StorageLocations.Add(location);
+        try
+        {
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent create of the same name won the unique index; answer with its row.
+            db.Entry(location).State = EntityState.Detached;
+            var winner = await FindByNameAsync(userId, name, ct).ConfigureAwait(false);
+            if (winner is null)
+                throw;
+            return new(winner, false);
+        }
+        return new(new(location.Id, location.Name), true);
+    }
+
+    public async Task<StorageLocationDto> RenameAsync(string userId, Guid locationId, StorageLocationRequest request, CancellationToken ct)
+    {
+        var name = CleanName(request.Name);
+        var location = await db.StorageLocations.FirstOrDefaultAsync(l => l.Id == locationId && l.UserId == userId, ct).ConfigureAwait(false)
+            ?? throw new ResourceNotFoundException("Location not found");
+        if (await db.StorageLocations.AnyAsync(l => l.UserId == userId && l.Id != locationId && l.Name == name, ct).ConfigureAwait(false))
+            throw new InvalidResourceStateException("Another location already has that name.");
+        location.Name = name;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return new(location.Id, location.Name);
+    }
+
+    /// <summary>Deletes the location and clears it from every card row that named it, in one transaction.</summary>
+    public async Task DeleteAsync(string userId, Guid locationId, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        // IgnoreQueryFilters: rows in a hidden (undoable) collection must lose the location too.
+        await db.CollectionCards.IgnoreQueryFilters()
+            .Where(c => c.StorageLocationId == locationId && c.Collection.UserId == userId)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.StorageLocationId, (Guid?)null), ct).ConfigureAwait(false);
+        var deleted = await db.StorageLocations
+            .Where(l => l.Id == locationId && l.UserId == userId)
+            .ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        if (deleted == 0)
+            throw new ResourceNotFoundException("Location not found");
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Throws 404 unless <paramref name="locationId"/> is null or one of the user's locations.
+    /// Every path that points a card row at a location calls this first.</summary>
+    internal static async Task EnsureOwnedAsync(MtgEngineDbContext db, string userId, Guid? locationId, CancellationToken ct)
+    {
+        if (locationId is { } id && !await db.StorageLocations.AnyAsync(l => l.Id == id && l.UserId == userId, ct).ConfigureAwait(false))
+            throw new ResourceNotFoundException("Location not found");
+    }
+
+    private Task<StorageLocationDto?> FindByNameAsync(string userId, string name, CancellationToken ct) =>
+        db.StorageLocations.AsNoTracking()
+            .Where(l => l.UserId == userId && l.Name == name)
+            .Select(l => new StorageLocationDto(l.Id, l.Name))
+            .FirstOrDefaultAsync(ct);
+
+    private static string CleanName(string? name)
+    {
+        var trimmed = name?.Trim();
+        if (string.IsNullOrEmpty(trimmed) || trimmed.Length > StorageLocation.NameMaxLength)
+            throw new InvalidRequestException($"Enter a location name up to {StorageLocation.NameMaxLength} characters.");
+        return trimmed;
+    }
+}

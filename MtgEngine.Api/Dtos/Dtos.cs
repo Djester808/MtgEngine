@@ -84,6 +84,8 @@ public record CollectionCardDto
     public Dictionary<string, CollectionFinishSummary> FinishData { get; init; } = [];
     public string? Notes { get; init; }
     public string Board { get; init; } = "main";
+    /// <summary>The owner's storage location for this row (#122); names come from GET /api/storage-locations.</summary>
+    public Guid? StorageLocationId { get; init; }
     public DateTime AddedAt { get; init; }
     // Market price when the row was created; null for rows predating price tracking.
     public decimal? PriceUsdAtAdd { get; init; }
@@ -197,7 +199,10 @@ public sealed record AddCardToCollectionRequest(
     // The boards the client offers; anything else used to be filed under main without a word.
     [AllowedValues("main", "side", "maybe")] string Board = "main",
     [Required, StringLength(CardRowLimits.Language, MinimumLength = 2)] string Language = "en",
-    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null
+    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null,
+    // One of the caller's storage locations (#122): the row is filed there, also when the copies
+    // fold into an existing row (a scanner session filing every scan into one box). Null keeps the row's.
+    Guid? StorageLocationId = null
 ) : IValidatableObject
 {
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext) =>
@@ -209,7 +214,10 @@ public sealed record UpdateCollectionCardRequest(
     [CardId] string? ScryfallId = null,
     [StringLength(CardRowLimits.Notes)] string? Notes = null,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null,
-    bool UpdateNotes = false
+    bool UpdateNotes = false,
+    // A storage location sets it; null with UpdateLocation=true clears it; otherwise it is kept (#122).
+    Guid? StorageLocationId = null,
+    bool UpdateLocation = false
 ) : IValidatableObject
 {
     // A null QuantityEtched keeps the row's etched count, which only the service can see, so

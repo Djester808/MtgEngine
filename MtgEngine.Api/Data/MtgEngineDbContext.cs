@@ -14,6 +14,7 @@ public sealed class MtgEngineDbContext : DbContext
     public DbSet<CollectionUndo> CollectionUndos => Set<CollectionUndo>();
     public DbSet<Collection> Collections => Set<Collection>();
     public DbSet<CollectionCard> CollectionCards => Set<CollectionCard>();
+    public DbSet<StorageLocation> StorageLocations => Set<StorageLocation>();
     public DbSet<CardSynergyScore> CardSynergyScores => Set<CardSynergyScore>();
     public DbSet<AiResponseCache> AiResponseCache => Set<AiResponseCache>();
     public DbSet<ForumPost> ForumPosts => Set<ForumPost>();
@@ -222,6 +223,24 @@ public sealed class MtgEngineDbContext : DbContext
                   .IsUnique()
                   .HasFilter("\"ScryfallId\" IS NULL")
                   .HasDatabaseName("IX_CollectionCards_Unpinned_Unique");
+
+            // A row names at most one of its owner's storage locations (#122). SetNull is the
+            // database's guard; StorageLocationService clears the rows itself before deleting.
+            entity.HasOne<StorageLocation>()
+                .WithMany()
+                .HasForeignKey(e => e.StorageLocationId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(e => e.StorageLocationId);
+        });
+
+        // StorageLocation — a user's boxes and binders (#122). Names are unique per user
+        // without case (NOCASE), so "Box A" and "box a" are one location.
+        modelBuilder.Entity<StorageLocation>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.UserId).IsRequired().HasMaxLength(256);
+            entity.Property(e => e.Name).IsRequired().HasMaxLength(StorageLocation.NameMaxLength).UseCollation("NOCASE");
+            entity.HasIndex(e => new { e.UserId, e.Name }).IsUnique();
         });
 
         // CardPriceSnapshot — daily price history for printings owned in collections

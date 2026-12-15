@@ -86,7 +86,7 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         var ids = request.CardIds.Distinct().ToArray();
         if (ids.Length is < 1 or > 500)
             throw new InvalidRequestException("Select between 1 and 500 card rows.");
-        if (request.Action is not ("tag" or "untag" or "condition" or "remove"))
+        if (request.Action is not ("tag" or "untag" or "condition" or "location" or "remove"))
             throw new InvalidRequestException("Choose a valid bulk action.");
         var tag = request.Tag?.Trim();
         if (request.Action is "tag" or "untag" && (string.IsNullOrEmpty(tag) || tag.Length > 64))
@@ -98,9 +98,11 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         if (rows.Count != ids.Length)
             throw new ResourceNotFoundException("One or more selected cards are no longer in this collection.");
         var before = Serialize(rows.Select(Snapshot.From));
+        if (request.Action == "location")
+            await SetLocationAsync(collectionId, owner, ids, request.LocationId, ct).ConfigureAwait(false);
         foreach (var row in rows)
             CollectionFinishData.PreserveOwned(row);
-        foreach (var row in rows)
+        foreach (var row in rows.Where(_ => request.Action != "location"))
         {
             ct.ThrowIfCancellationRequested();
             if (request.Action != "remove")
@@ -125,6 +127,16 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
         return new(undo.Id, undo.ExpiresAt, ids.Length);
+    }
+
+    /// <summary>Points the selected rows at one of the owner's storage locations, or clears it (#122).
+    /// One UPDATE; the tracked rows never write this column, so SaveChanges cannot undo it.</summary>
+    private async Task SetLocationAsync(Guid collectionId, string owner, Guid[] ids, Guid? locationId, CancellationToken ct)
+    {
+        await StorageLocationService.EnsureOwnedAsync(db, owner, locationId, ct).ConfigureAwait(false);
+        await db.CollectionCards
+            .Where(c => c.CollectionId == collectionId && ids.Contains(c.Id))
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.StorageLocationId, locationId), ct).ConfigureAwait(false);
     }
 
     public async Task UndoAsync(Guid token, string owner, CancellationToken ct)
