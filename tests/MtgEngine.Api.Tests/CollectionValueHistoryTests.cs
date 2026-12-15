@@ -208,6 +208,18 @@ public sealed class CollectionValueHistoryTests : IDisposable
     }
 
     [Fact]
+    public async Task WorkerLogsNoErrorWhenNothingIsDue()
+    {
+        var log = new ListLogger();
+        var worker = new CollectionValueSnapshotWorker(_provider.GetRequiredService<IServiceScopeFactory>(), _clock, log);
+
+        Assert.Equal(0, await worker.SnapshotAsync(default));
+
+        Assert.Empty(log.Errors);
+        Assert.Empty(log.Warnings);
+    }
+
+    [Fact]
     public async Task WorkerDoesNotRecordACollectionWhoseReadFailedAndTakesItOnTheNextPass()
     {
         var flaky = await SeedAsync();
