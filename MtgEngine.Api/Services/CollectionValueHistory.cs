@@ -108,10 +108,11 @@ public sealed class CollectionValueSnapshotWorker(
             .Select(c => new { c.Id, c.UserId })
             .ToListAsync(ct).ConfigureAwait(false);
 
+        var pending = due.Where(c => !captured.Contains(c.Id)).ToList();
         var added = 0;
-        foreach (var collection in due.Where(c => !captured.Contains(c.Id)))
+        var failed = 0;
+        foreach (var collection in pending)
         {
-            ct.ThrowIfCancellationRequested();
             try
             {
                 var detail = await reader.GetCollectionAsync(collection.Id, collection.UserId, ct).ConfigureAwait(false);
@@ -133,9 +134,14 @@ public sealed class CollectionValueSnapshotWorker(
                 // One collection (deleted mid-pass, or a failed read) must not cost the others their
                 // day. It has no row, so the next pass retries it, and it is not counted as recorded.
                 db.ChangeTracker.Clear();
+                failed++;
                 logger.LogWarning(exception, "Collection value snapshot: skipped collection {CollectionId}", collection.Id);
             }
         }
+
+        // Every per-collection Warning alone would hide a total outage from an alert keyed on Error.
+        if (failed > 0 && failed == pending.Count)
+            logger.LogError("Collection value snapshot: all {Count} due collections failed", failed);
 
         await db.CollectionValueSnapshots
             .IgnoreQueryFilters()

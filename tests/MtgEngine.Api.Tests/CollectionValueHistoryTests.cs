@@ -188,6 +188,23 @@ public sealed class CollectionValueHistoryTests : IDisposable
             (await SnapshotsAsync()).Select(s => s.CollectionId).Order());
         var warning = Assert.Single(log.Warnings);
         Assert.Contains(doomed.Id.ToString(), warning);
+        Assert.Empty(log.Errors); // one collection failed, the pass still recorded the others
+    }
+
+    [Fact]
+    public async Task WorkerLogsOneErrorWithTheCountWhenEveryDueCollectionFails()
+    {
+        await SeedAsync();
+        await SeedAsync();
+        var log = new ListLogger();
+        using var provider = DisruptedProvider(Guid.Empty, () => Task.CompletedTask, onRead: () => throw new TimeoutException("db down"));
+        var worker = new CollectionValueSnapshotWorker(provider.GetRequiredService<IServiceScopeFactory>(), _clock, log);
+
+        Assert.Equal(0, await worker.SnapshotAsync(default));
+
+        Assert.Equal(2, log.Warnings.Count());
+        Assert.Equal("Collection value snapshot: all 2 due collections failed", Assert.Single(log.Errors));
+        Assert.Empty(await SnapshotsAsync());
     }
 
     [Fact]
@@ -338,6 +355,15 @@ public sealed class CollectionValueHistoryTests : IDisposable
             {
                 lock (_entries)
                     return _entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Message).ToList();
+            }
+        }
+
+        public IEnumerable<string> Errors
+        {
+            get
+            {
+                lock (_entries)
+                    return _entries.Where(e => e.Level == LogLevel.Error).Select(e => e.Message).ToList();
             }
         }
 
