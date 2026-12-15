@@ -113,6 +113,39 @@ public sealed class CollectionImportFormatTests
         Assert.Equal(expected, Cells(FullCsv, OwnedRow(notes: notes)).Notes);
     }
 
+    // The guard is reversible only if text that already starts with ' is guarded too: otherwise the
+    // import cannot tell a real '-dash note from a guarded -dash one.
+    [Theory]
+    [InlineData("'-dash", "\"''-dash\"")]
+    [InlineData("''x", "\"'''x\"")]
+    [InlineData("'plain", "\"''plain\"")]
+    [InlineData("=SUM(1)", "\"'=SUM(1)\"")]
+    [InlineData("'=x", "\"''=x\"")]
+    [InlineData(" 'x", "\"' 'x\"")]
+    [InlineData("plain", "\"plain\"")]
+    public void The_export_guards_a_leading_quote_as_well_as_a_formula(string text, string cell)
+    {
+        Assert.Equal(cell, CsvCell.Format(text));
+    }
+
+    [Theory]
+    [InlineData("'-dash")]
+    [InlineData("''x")]
+    [InlineData("'plain")]
+    [InlineData("=SUM(1)")]
+    [InlineData("'=x")]
+    [InlineData("'")]
+    public void A_note_and_a_tag_come_back_from_the_export_exactly_as_written(string text)
+    {
+        var cell = CsvCell.Format(text);
+        var fields = CsvFile.Read(new StringReader(OwnedRow(notes: cell, tags: cell)), 1, default).Single().Fields;
+
+        var cells = CollectionImportFormat.For(Split(FullCsv), null).Read(fields, out var error);
+
+        Assert.Null(error);
+        Assert.Equal((text, text), (cells!.Notes, cells.Tags!.Single()));
+    }
+
     [Fact]
     public void Empty_owner_cells_leave_every_owner_field_unset()
     {

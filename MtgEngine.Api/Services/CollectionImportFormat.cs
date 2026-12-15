@@ -302,10 +302,10 @@ public sealed class CollectionImportFormat
 
     private const decimal MaxPurchasePrice = 21474836.47m;
 
-    // The export puts a ' in front of text a spreadsheet would run as a formula (CsvCell); reading
-    // our own file back takes it off again.
+    // The export puts a ' in front of text that starts with =, +, -, @ or ' (CsvCell); reading our
+    // own file back takes exactly that one ' off again.
     private static string? Unquote(string? value) =>
-        value is ['\'', .. var rest] && rest.TrimStart() is ['=' or '+' or '-' or '@', ..] ? rest : value;
+        value is ['\'', .. var rest] && rest.TrimStart() is ['=' or '+' or '-' or '@' or '\'', ..] ? rest : value;
 
     private static string ScryfallIdColumn(string source) => source == FullCsv ? "scryfallId" : "Scryfall ID";
 
