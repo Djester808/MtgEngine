@@ -170,6 +170,85 @@ public sealed class CollectionValueHistoryTests : IDisposable
     }
 
     [Fact]
+    public async Task WorkerRecordsTheOthersWhenACollectionIsHardDeletedBetweenReadAndSave()
+    {
+        var doomed = await SeedAsync();
+        var first = await SeedAsync();
+        var second = await SeedAsync();
+        var log = new ListLogger();
+        using var provider = DisruptedProvider(doomed.Id, () => _db.Collections.Where(c => c.Id == doomed.Id).ExecuteDeleteAsync());
+        var worker = new CollectionValueSnapshotWorker(provider.GetRequiredService<IServiceScopeFactory>(), _clock, log);
+
+        Assert.Equal(2, await worker.SnapshotAsync(default));
+
+        Assert.Equal(
+            new[] { first.Id, second.Id }.Order(),
+            (await SnapshotsAsync()).Select(s => s.CollectionId).Order());
+        var warning = Assert.Single(log.Warnings);
+        Assert.Contains(doomed.Id.ToString(), warning);
+    }
+
+    [Fact]
+    public async Task WorkerDoesNotRecordACollectionWhoseReadFailedAndTakesItOnTheNextPass()
+    {
+        var flaky = await SeedAsync();
+        var steady = await SeedAsync();
+        var failing = true;
+        var log = new ListLogger();
+        using var provider = DisruptedProvider(flaky.Id, () => failing ? throw new TimeoutException("db busy") : Task.CompletedTask);
+        var worker = new CollectionValueSnapshotWorker(provider.GetRequiredService<IServiceScopeFactory>(), _clock, log);
+
+        Assert.Equal(1, await worker.SnapshotAsync(default));
+        Assert.Equal([steady.Id], (await SnapshotsAsync()).Select(s => s.CollectionId));
+        Assert.Contains(flaky.Id.ToString(), Assert.Single(log.Warnings));
+
+        failing = false;
+        _clock.Advance(TimeSpan.FromHours(5)); // a later pass, 23:30, still the same UTC day
+        Assert.Equal(1, await worker.SnapshotAsync(default));
+        Assert.Equal(
+            new[] { flaky.Id, steady.Id }.Order(),
+            (await SnapshotsAsync()).Select(s => s.CollectionId).Order());
+    }
+
+    [Fact]
+    public async Task WorkerStopsThePassWhenCancelledInsteadOfSkippingEveryCollection()
+    {
+        await SeedAsync();
+        await SeedAsync();
+        using var cts = new CancellationTokenSource();
+        var log = new ListLogger();
+        using var provider = DisruptedProvider(Guid.Empty, () => Task.CompletedTask, onRead: cts.Cancel);
+        var worker = new CollectionValueSnapshotWorker(provider.GetRequiredService<IServiceScopeFactory>(), _clock, log);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.SnapshotAsync(cts.Token));
+
+        Assert.Empty(log.Warnings);
+        Assert.Empty(await SnapshotsAsync());
+    }
+
+    private ServiceProvider DisruptedProvider(Guid target, Func<Task> disrupt, Action? onRead = null)
+    {
+        var services = new ServiceCollection();
+        services.AddDbContext<MtgEngineDbContext>(o => o.UseSqlite(_conn));
+        services.AddSingleton<ICollectionReader>(new DisruptedReader(_provider, target, disrupt, onRead));
+        return services.BuildServiceProvider();
+    }
+
+    /// <summary>The real reader, then something goes wrong for one collection before the worker saves it.</summary>
+    private sealed class DisruptedReader(IServiceProvider services, Guid target, Func<Task> disrupt, Action? onRead) : ICollectionReader
+    {
+        public async Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct)
+        {
+            using var scope = services.CreateScope();
+            var detail = await scope.ServiceProvider.GetRequiredService<ICollectionReader>().GetCollectionAsync(collectionId, userId, ct);
+            onRead?.Invoke();
+            if (collectionId == target)
+                await disrupt();
+            return detail;
+        }
+    }
+
+    [Fact]
     public async Task WorkerLoopRecordsEachDayOnceAndStopsWhenTheHostStops()
     {
         await SeedAsync();
@@ -248,6 +327,15 @@ public sealed class CollectionValueHistoryTests : IDisposable
             {
                 lock (_entries)
                     return _entries.Where(e => e.Level == LogLevel.Information).Select(e => e.Message).ToList();
+            }
+        }
+
+        public IEnumerable<string> Warnings
+        {
+            get
+            {
+                lock (_entries)
+                    return _entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Message).ToList();
             }
         }
 

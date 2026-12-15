@@ -87,7 +87,8 @@ public sealed class CollectionValueSnapshotWorker(
 
     /// <summary>
     /// One idempotent pass: today's row is added only for collections that have none yet, so a
-    /// restart or the six-hour cadence never records a day twice. Returns the rows added.
+    /// restart or the six-hour cadence never records a day twice. Each collection is saved on its
+    /// own and a failure skips only that one (logged, retried next pass). Returns the rows added.
     /// </summary>
     internal async Task<int> SnapshotAsync(CancellationToken ct)
     {
@@ -111,22 +112,31 @@ public sealed class CollectionValueSnapshotWorker(
         foreach (var collection in due.Where(c => !captured.Contains(c.Id)))
         {
             ct.ThrowIfCancellationRequested();
-            var detail = await reader.GetCollectionAsync(collection.Id, collection.UserId, ct).ConfigureAwait(false);
-            if (detail is null)
-                continue;
-            var (valuation, _) = CollectionReadSummary.Build(detail.Cards);
-            db.CollectionValueSnapshots.Add(new CollectionValueSnapshot
+            try
             {
-                CollectionId = collection.Id,
-                CapturedAt = today,
-                ValueUsd = Math.Round(valuation.Value, 2, MidpointRounding.AwayFromZero),
-                PricedCopies = valuation.Priced,
-            });
-            added++;
+                var detail = await reader.GetCollectionAsync(collection.Id, collection.UserId, ct).ConfigureAwait(false);
+                if (detail is null)
+                    continue;
+                var (valuation, _) = CollectionReadSummary.Build(detail.Cards);
+                db.CollectionValueSnapshots.Add(new CollectionValueSnapshot
+                {
+                    CollectionId = collection.Id,
+                    CapturedAt = today,
+                    ValueUsd = Math.Round(valuation.Value, 2, MidpointRounding.AwayFromZero),
+                    PricedCopies = valuation.Priced,
+                });
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                added++;
+            }
+            catch (Exception exception) when (!ct.IsCancellationRequested)
+            {
+                // One collection (deleted mid-pass, or a failed read) must not cost the others their
+                // day. It has no row, so the next pass retries it, and it is not counted as recorded.
+                db.ChangeTracker.Clear();
+                logger.LogWarning(exception, "Collection value snapshot: skipped collection {CollectionId}", collection.Id);
+            }
         }
 
-        if (added > 0)
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await db.CollectionValueSnapshots
             .IgnoreQueryFilters()
             .Where(s => s.CapturedAt <= today.AddDays(-CollectionValueHistoryService.MaxDays))
