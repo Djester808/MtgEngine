@@ -208,6 +208,34 @@ public sealed class CollectionValueHistoryTests : IDisposable
     }
 
     [Fact]
+    public async Task WorkerLogsOneErrorWithTheCountWhenEveryRemainingCollectionFailsAndOneIsGone()
+    {
+        var gone = await SeedAsync();
+        await SeedAsync();
+        await SeedAsync();
+        var log = new ListLogger();
+        var services = new ServiceCollection();
+        services.AddDbContext<MtgEngineDbContext>(o => o.UseSqlite(_conn));
+        services.AddSingleton<ICollectionReader>(new GoneOrFailingReader(gone.Id));
+        using var provider = services.BuildServiceProvider();
+        var worker = new CollectionValueSnapshotWorker(provider.GetRequiredService<IServiceScopeFactory>(), _clock, log);
+
+        Assert.Equal(0, await worker.SnapshotAsync(default));
+
+        Assert.Equal(2, log.Warnings.Count());
+        Assert.Equal("Collection value snapshot: all 2 due collections failed", Assert.Single(log.Errors));
+    }
+
+    /// <summary>One collection reads as gone; every other read fails, as in a database outage.</summary>
+    private sealed class GoneOrFailingReader(Guid gone) : ICollectionReader
+    {
+        public Task<CollectionDetailDto?> GetCollectionAsync(Guid collectionId, string userId, CancellationToken ct) =>
+            collectionId == gone
+                ? Task.FromResult<CollectionDetailDto?>(null)
+                : throw new TimeoutException("db down");
+    }
+
+    [Fact]
     public async Task WorkerLogsNoErrorWhenNothingIsDue()
     {
         var log = new ListLogger();
