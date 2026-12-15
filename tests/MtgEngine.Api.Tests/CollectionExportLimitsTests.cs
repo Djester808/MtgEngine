@@ -59,6 +59,15 @@ public sealed class CollectionExportLimitsTests
     }
 
     [Fact]
+    public void A_storage_location_warns_for_every_preset_once_per_copy()
+    {
+        Add(quantity: 2, foil: 1).StorageLocationId = Guid.NewGuid();
+
+        foreach (var preset in CollectionExportPresets.Names)
+            Assert.Equal(["Storage locations on 3 cards will not be included."], Limits()[preset].Warnings);
+    }
+
+    [Fact]
     public void Notes_tags_and_purchase_prices_warn_for_every_preset()
     {
         var row = Add(quantity: 2, foil: 1);

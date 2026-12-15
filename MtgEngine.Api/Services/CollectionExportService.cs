@@ -13,8 +13,8 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
     {
         if (format is not ("csv" or "text") && !CollectionExportPresets.Names.Contains(format))
             throw new InvalidRequestException("Choose CSV, plain text, ManaBox, Moxfield, Archidekt or TCGplayer.");
-        var (collection, metadata) = await LoadAsync(id, owner, ct);
-        return Format(collection, metadata, format);
+        var (collection, metadata, locations) = await LoadAsync(id, owner, ct);
+        return Format(collection, metadata, format, locations);
     }
 
     /// <summary>What each preset changes or leaves out of the owner's collection (#329). A read: nothing is written.</summary>
@@ -37,7 +37,7 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
     }
 
     // One read transaction, so the row metadata matches the quantities the reader returns.
-    private async Task<(CollectionDetailDto Collection, Dictionary<Guid, CollectionCard> Metadata)> LoadAsync(Guid id, string owner, CancellationToken ct)
+    private async Task<(CollectionDetailDto Collection, Dictionary<Guid, CollectionCard> Metadata, Dictionary<Guid, string> Locations)> LoadAsync(Guid id, string owner, CancellationToken ct)
     {
         await using var snapshot = await db.Database.BeginTransactionAsync(ct);
         if (!await db.Collections.AnyAsync(c => c.Id == id && c.UserId == owner && !c.IsDeck, ct))
@@ -45,13 +45,15 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
         var collection = await collections.GetCollectionAsync(id, owner, ct)
             ?? throw new ResourceNotFoundException("Collection not found.");
         var metadata = await db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == id).ToDictionaryAsync(c => c.Id, ct);
-        return (collection, metadata);
+        var locations = await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).ToDictionaryAsync(l => l.Id, l => l.Name, ct);
+        return (collection, metadata, locations);
     }
-    public static CollectionExport Format(CollectionDetailDto collection, IReadOnlyDictionary<Guid, CollectionCard> metadata, string format)
+    public static CollectionExport Format(CollectionDetailDto collection, IReadOnlyDictionary<Guid, CollectionCard> metadata, string format,
+        IReadOnlyDictionary<Guid, string>? locationNames = null)
     {
         if (CollectionExportPresets.Names.Contains(format))
             return new(CollectionExportPresets.Write(format, LimitLines(collection, metadata).Select(l => l.Line)), "text/csv; charset=utf-8", $"collection-{format}.csv");
-        var csv = new StringBuilder("scryfallId,oracleId,unpinned,name,setCode,collectorNumber,quantity,finish,language,board,condition,purchasePriceCents,currency,priceUsdAtAddCents,priceUsdFoilAtAddCents,notes,tags,purchasePrice,priceUsdAtAdd,priceUsdFoilAtAdd,addedAt,priceUsdEtchedAtAdd,priceUsdEtchedAtAddCents\r\n");
+        var csv = new StringBuilder("scryfallId,oracleId,unpinned,name,setCode,collectorNumber,quantity,finish,language,board,condition,purchasePriceCents,currency,priceUsdAtAddCents,priceUsdFoilAtAddCents,notes,tags,purchasePrice,priceUsdAtAdd,priceUsdFoilAtAdd,addedAt,priceUsdEtchedAtAdd,priceUsdEtchedAtAddCents,location\r\n");
         var text = new StringBuilder();
         foreach (var card in collection.Cards.OrderBy(c => c.CardDetails?.Name ?? c.OracleId, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id))
         {
@@ -63,9 +65,10 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
                 var name = card.CardDetails?.Name ?? card.OracleId;
                 var detail = CollectionFinishData.Read(row, finish);
                 var tags = string.Join(";", detail.Tags ?? []);
+                var location = row.StorageLocationId is { } locationId ? locationNames?.GetValueOrDefault(locationId) : null;
                 var values = new object?[] { card.ScryfallId, card.OracleId, card.ScryfallId is null, name, card.ScryfallId is null ? null : card.CardDetails?.SetCode, card.ScryfallId is null ? null : card.CardDetails?.CollectorNumber, quantity, finish,
                     row.Language, row.Board, detail.Condition, Cents(detail.PurchasePrice), detail.Currency, Cents(card.PriceUsdAtAdd), Cents(card.PriceUsdFoilAtAdd), row.Notes, tags,
-                    detail.PurchasePrice, card.PriceUsdAtAdd, card.PriceUsdFoilAtAdd, (detail.AddedAt ?? row.AddedAt).ToString("O", CultureInfo.InvariantCulture), card.PriceUsdEtchedAtAdd, Cents(card.PriceUsdEtchedAtAdd) };
+                    detail.PurchasePrice, card.PriceUsdAtAdd, card.PriceUsdFoilAtAdd, (detail.AddedAt ?? row.AddedAt).ToString("O", CultureInfo.InvariantCulture), card.PriceUsdEtchedAtAdd, Cents(card.PriceUsdEtchedAtAdd), location };
                 csv.AppendLine(string.Join(",", values.Select(CsvCell.Format)));
                 text.Append(quantity.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(name.Replace('\r', ' ').Replace('\n', ' '));
                 if (finish == "etched")
@@ -75,7 +78,7 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
                 text.Append(" | scryfallId=").Append(card.ScryfallId).Append(" | unpinned=").Append(card.ScryfallId is null)
                     .Append(" | finish=").Append(finish).Append(" | language=").Append(row.Language).Append(" | board=").Append(row.Board)
                     .Append(" | condition=").Append(detail.Condition).Append(" | purchasePriceCents=").Append(Cents(detail.PurchasePrice)?.ToString(CultureInfo.InvariantCulture))
-                    .Append(" | currency=").Append(detail.Currency).Append(" | notes=").Append(OneLine(row.Notes)).Append(" | tags=").Append(OneLine(tags)).AppendLine();
+                    .Append(" | currency=").Append(detail.Currency).Append(" | notes=").Append(OneLine(row.Notes)).Append(" | tags=").Append(OneLine(tags)).Append(" | location=").Append(OneLine(location)).AppendLine();
             }
         }
         return format == "text" ? new(text.ToString(), "text/plain; charset=utf-8", "collection.txt")
@@ -97,7 +100,7 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
                     continue;
                 var detail = CollectionFinishData.Read(row, finish);
                 yield return new(new(card.CardDetails?.Name ?? card.OracleId, pinned ? card.CardDetails?.SetCode : null, pinned ? card.CardDetails?.CollectorNumber : null,
-                    card.ScryfallId, quantity, finish, row.Language, detail.Condition), row.Board, row.Notes, detail);
+                    card.ScryfallId, quantity, finish, row.Language, detail.Condition), row.Board, row.Notes, detail, row.StorageLocationId is not null);
             }
         }
     }

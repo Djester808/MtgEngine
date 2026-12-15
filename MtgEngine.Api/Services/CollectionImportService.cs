@@ -33,6 +33,9 @@ public sealed class CollectionImportService(
     public sealed record Group(string ScryfallId, string Language, string Board, CardDefinition Card, Dictionary<string, Finish> Finishes)
     {
         public string? Notes { get; set; }
+
+        /// <summary>The storage location the file names for the row; the first line that states one decides it.</summary>
+        public string? Location { get; set; }
     }
 
     /// <summary>
@@ -106,7 +109,7 @@ public sealed class CollectionImportService(
         CollectionImportRowDto Row(string status, string? reason, string? oracleId, CollectionImportPrintingDto? match, CollectionImportPrintingDto[] candidates) =>
             new(record.Line, status, reason, Cap(cells.Name), cells.SetCode is { } s ? Cap(s) : null, cells.CollectorNumber is { } n ? Cap(n) : null,
                 cells.Finish, cells.Quantity, cells.Language, cells.Condition, oracleId, match, candidates,
-                cells.Board, cells.PurchasePrice, cells.Currency, cells.Tags, cells.Notes);
+                cells.Board, cells.PurchasePrice, cells.Currency, cells.Tags, cells.Notes, cells.Location);
 
         // The Scryfall id names one English printing. Other languages have ids of their own that
         // the catalogue does not hold, so those rows fall through to the name, set and number.
@@ -181,8 +184,28 @@ public sealed class CollectionImportService(
             // The full CSV writes the card's one note on every finish line; the whole-note rule (#121)
             // keeps it once, and a different note on another line joins it as a line of its own.
             group.Notes = CollectionMetadataService.MergeNote(group.Notes, line.Notes);
+            group.Location ??= string.IsNullOrWhiteSpace(line.Location) ? null : line.Location.Trim();
         }
         return new Plan(collectionId, [.. groups.Values]);
+    }
+
+    // The owner's location for each name the plan states, matched without case. A name that is new
+    // is added to the context here and saved with the rows, so a failed import leaves no location.
+    private async Task<Dictionary<string, Guid>> ResolveLocationsAsync(string owner, Group[] groups, DateTime now, CancellationToken ct)
+    {
+        var named = groups.Select(g => g.Location).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var known = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        if (named.Length == 0)
+            return known;
+        foreach (var location in await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).ToListAsync(ct).ConfigureAwait(false))
+            known[location.Name] = location.Id;
+        foreach (var name in named.Where(n => !known.ContainsKey(n)))
+        {
+            var location = new StorageLocation { UserId = owner, Name = name, CreatedAt = now };
+            db.StorageLocations.Add(location);
+            known[name] = location.Id;
+        }
+        return known;
     }
 
     /// <summary>
@@ -200,6 +223,7 @@ public sealed class CollectionImportService(
                 .ToListAsync(ct).ConfigureAwait(false))
             .ToDictionary(c => (c.ScryfallId!, c.Language, c.Board));
         var now = clock.GetUtcNow().UtcDateTime;
+        var locations = await ResolveLocationsAsync(owner, plan.Groups, now, ct).ConfigureAwait(false);
         int created = 0, updated = 0, unchanged = 0;
         foreach (var group in plan.Groups)
         {
@@ -215,7 +239,9 @@ public sealed class CollectionImportService(
                 PriceUsdEtchedAtAdd = group.Card.Prices.UsdEtched,
             };
             var before = CollectionFinishData.Finishes.ToDictionary(f => f, f => CollectionFinishData.Quantity(row, f));
-            var (metadataBefore, notesBefore) = (row.FinishMetadataJson, row.Notes);
+            var (metadataBefore, notesBefore, locationBefore) = (row.FinishMetadataJson, row.Notes, row.StorageLocationId);
+            if (group.Location is { } locationName)
+                row.StorageLocationId = locations[locationName];
             foreach (var (finish, value) in group.Finishes)
                 CollectionFinishData.SetQuantity(row, finish, value.Quantity);
             int Added(string finish) => before[finish] == 0 ? CollectionFinishData.Quantity(row, finish) : 0;
@@ -246,7 +272,8 @@ public sealed class CollectionImportService(
                 db.CollectionCards.Add(row);
                 created++;
             }
-            else if (Delta("nonfoil") == 0 && Delta("foil") == 0 && Delta("etched") == 0 && row.FinishMetadataJson == metadataBefore && row.Notes == notesBefore)
+            else if (Delta("nonfoil") == 0 && Delta("foil") == 0 && Delta("etched") == 0 && row.FinishMetadataJson == metadataBefore && row.Notes == notesBefore
+                && row.StorageLocationId == locationBefore)
             {
                 unchanged++;
                 continue;

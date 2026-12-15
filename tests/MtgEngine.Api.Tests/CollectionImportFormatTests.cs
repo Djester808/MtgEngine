@@ -218,6 +218,28 @@ public sealed class CollectionImportFormatTests
     }
 
     [Fact]
+    public void A_location_of_sixty_four_characters_is_read_and_one_more_is_a_bad_row()
+    {
+        var header = FullCsv + ",location";
+        Assert.Equal(new string('l', 64), Cells(header, OwnedRow() + "," + new string('l', 64)).Location);
+        Assert.Equal("The location is longer than 64 characters.", Error(header, OwnedRow() + "," + new string('l', 65)));
+    }
+
+    [Fact]
+    public void A_location_cell_loses_the_exports_formula_guard_and_a_blank_one_names_no_location()
+    {
+        var header = FullCsv + ",location";
+        Assert.Equal("-Shelf", Cells(header, OwnedRow() + ",'-Shelf").Location);
+        Assert.Null(Cells(header, OwnedRow() + ",   ").Location);
+    }
+
+    [Fact]
+    public void An_export_from_before_locations_has_no_location_column_and_still_reads()
+    {
+        Assert.Null(Cells(FullCsv, OwnedRow()).Location);
+    }
+
+    [Fact]
     public void Another_sources_tags_and_purchase_price_columns_are_not_read_as_the_full_csvs()
     {
         var cells = Cells(Moxfield, "1,0,Sol Ring,cmr,NM,English,,burn,,472,,,1.50");

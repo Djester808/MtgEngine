@@ -9,6 +9,26 @@ namespace MtgEngine.Api.Tests;
 public sealed class CollectionExportTests
 {
     [Fact]
+    public void ExportEndsEachRowWithTheStorageLocationNameInBothFormats()
+    {
+        var shelf = Guid.NewGuid();
+        var row = new CollectionCard { ScryfallId = "printing", OracleId = "oracle", Quantity = 1, StorageLocationId = shelf };
+        var collection = new CollectionDetailDto { Cards = [new CollectionCardDto { Id = row.Id, ScryfallId = row.ScryfallId, OracleId = row.OracleId, Quantity = 1, CardDetails = new CardDto { Name = "Card" } }] };
+        var metadata = new Dictionary<Guid, CollectionCard> { { row.Id, row } };
+        var names = new Dictionary<Guid, string> { [shelf] = "Shelf, top" };
+
+        var lines = CollectionExportService.Format(collection, metadata, "csv", names).Content.Split("\r\n");
+        var text = CollectionExportService.Format(collection, metadata, "text", names).Content;
+
+        Assert.EndsWith(",priceUsdEtchedAtAddCents,location", lines[0]);
+        Assert.EndsWith(",\"Shelf, top\"", lines[1]);
+        Assert.EndsWith(" | location=Shelf, top\r\n", text);
+        // A row with no location, or one the owner no longer has, leaves the cell empty.
+        Assert.EndsWith(",\"\"", CollectionExportService.Format(collection, metadata, "csv").Content.Split("\r\n")[1]);
+        Assert.EndsWith(",\"\"", CollectionExportService.Format(collection, metadata, "csv", new Dictionary<Guid, string>()).Content.Split("\r\n")[1]);
+    }
+
+    [Fact]
     public void ExportIncludesLegacyMetadataAndCentColumns()
     {
         var row = new CollectionCard { ScryfallId = "printing", OracleId = "oracle", Quantity = 1, Board = "side", Language = "ja", PurchasePrice = 1.25m, Notes = "copy notes" };

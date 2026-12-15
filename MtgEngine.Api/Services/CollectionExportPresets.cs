@@ -10,7 +10,7 @@ public sealed record CollectionExportLine(
     string Name, string? SetCode, string? CollectorNumber, string? ScryfallId, int Quantity, string Finish, string Language, string? Condition);
 
 /// <summary>One finish of one row, with the board and details only the full CSV keeps (#329).</summary>
-public sealed record CollectionExportLimitLine(CollectionExportLine Line, string Board, string? Notes, CollectionFinishMetadata Detail);
+public sealed record CollectionExportLimitLine(CollectionExportLine Line, string Board, string? Notes, CollectionFinishMetadata Detail, bool HasLocation = false);
 
 /// <summary>
 /// Export presets in the CSV layouts of other collection apps (#117), so a collection can leave
@@ -198,6 +198,7 @@ public static class CollectionExportPresets
         Warn(l => l.Detail.Tags is { Length: > 0 }, n => $"Tags on {n} cards will not be included.", "Tags on 1 card will not be included.");
         Warn(l => l.Detail.PurchasePrice is not null, n => $"Purchase prices on {n} cards will not be included.", "Purchase price on 1 card will not be included.");
         Warn(l => l.Board != "main", n => $"{n} cards not on the main board will lose their board.", "1 card not on the main board will lose its board.");
+        Warn(l => l.HasLocation, n => $"Storage locations on {n} cards will not be included.", "Storage location on 1 card will not be included.");
 
         List<string> fixedLimits = ["Added dates and prices at the time of adding are not included."];
         if (!layout.KeepsScryfallId)

@@ -50,6 +50,18 @@ public sealed class StorageLocationReadTests
     }
 
     [Fact]
+    public void RowsOfTheSameCardInOneLocationKeepTheirIdOrder()
+    {
+        var low = Row("Bolt", Box) with { Id = new Guid("00000000-0000-0000-0000-000000000001") };
+        var high = Row("Bolt", Box) with { Id = new Guid("00000000-0000-0000-0000-000000000002") };
+        var collection = new CollectionDetailDto { Cards = [high, low] };
+
+        var page = CollectionReadService.Project(collection, new() { Group = "location" }, Names);
+
+        Assert.Equal([low.Id, high.Id], page.Cards.Select(c => c.Id));
+    }
+
+    [Fact]
     public void GroupByLocationOrdersLocationsByNameThenRowsWithNoLocationLast()
     {
         var page = CollectionReadService.Project(Collection, new() { Group = "location" }, Names);
