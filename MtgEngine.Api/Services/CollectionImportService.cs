@@ -120,7 +120,7 @@ public sealed class CollectionImportService(
             rows.Add(finishGiven ? row : row with { Reason = row.Reason is null ? CollectionTextList.NoFinish : $"{row.Reason} {CollectionTextList.NoFinish}" });
         }
 
-        var newLocations = await FlagLocationsAsync(owner, rows, ct).ConfigureAwait(false);
+        var newLocations = await FlagLocationsAsync(collectionId, owner, rows, ct).ConfigureAwait(false);
         int Count(string status) => rows.Count(r => r.Status == status);
         var preview = new CollectionImportPreviewDto(source, Count("matched"), Count("ambiguous"), Count("unmatched"), Count("invalid"), [.. rows], newLocations);
         logger.LogInformation("Import preview ({Source}): {Rows} rows, {Matched} matched, {Ambiguous} ambiguous, {Unmatched} unmatched, {Invalid} invalid",
@@ -133,8 +133,15 @@ public sealed class CollectionImportService(
     /// would take the owner past <see cref="StorageLocation.MaxPerUser"/> turns its rows invalid, so the
     /// user sees the limit before the commit refuses it.
     /// </summary>
-    private async Task<string[]> FlagLocationsAsync(string owner, List<CollectionImportRowDto> rows, CancellationToken ct)
+    private async Task<string[]> FlagLocationsAsync(Guid collectionId, string owner, List<CollectionImportRowDto> rows, CancellationToken ct)
     {
+        if (rows.Any(r => !string.IsNullOrWhiteSpace(r.Location)) && await IsWishlistAsync(collectionId, ct).ConfigureAwait(false))
+        {
+            for (var i = 0; i < rows.Count; i++)
+                if (!string.IsNullOrWhiteSpace(rows[i].Location))
+                    rows[i] = rows[i] with { Status = "invalid", Reason = StorageLocationService.WishlistDetail };
+            return [];
+        }
         var named = rows.Select(r => r.Location?.Trim()).Where(n => !string.IsNullOrEmpty(n)).Cast<string>().Distinct(StorageLocationNames.Comparer).ToArray();
         if (named.Length == 0)
             return [];
@@ -154,6 +161,9 @@ public sealed class CollectionImportService(
                     rows[i] = rows[i] with { Status = "invalid", Reason = StorageLocationNames.CapDetail };
         return [.. created];
     }
+
+    private Task<bool> IsWishlistAsync(Guid collectionId, CancellationToken ct) =>
+        db.Collections.AnyAsync(c => c.Id == collectionId && c.Kind == CollectionKinds.Wishlist, ct);
 
     private static string Cap(string? value) => value is null ? "" : value.Length <= MaxCell ? value : value[..MaxCell];
 
@@ -303,6 +313,8 @@ public sealed class CollectionImportService(
     private async Task<CollectionImportResultDto> ApplyOnceAsync(Plan plan, string owner, CancellationToken ct)
     {
         var collection = await db.Collections.FirstAsync(c => c.Id == plan.CollectionId && c.UserId == owner, ct).ConfigureAwait(false);
+        if (collection.Kind == CollectionKinds.Wishlist && plan.Groups.Any(g => g.Location is not null))
+            throw new InvalidRequestException(StorageLocationService.WishlistDetail);
         var ids = plan.Groups.Select(g => g.ScryfallId).Distinct().ToArray();
         var existing = (await db.CollectionCards
                 .Where(c => c.CollectionId == plan.CollectionId && c.ScryfallId != null && ids.Contains(c.ScryfallId))

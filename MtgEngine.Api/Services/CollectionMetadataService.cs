@@ -133,7 +133,7 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
     /// One UPDATE; the tracked rows never write this column, so SaveChanges cannot undo it.</summary>
     private async Task SetLocationAsync(Guid collectionId, string owner, Guid[] ids, Guid? locationId, CancellationToken ct)
     {
-        await StorageLocationService.EnsureOwnedAsync(db, owner, locationId, ct).ConfigureAwait(false);
+        await StorageLocationService.EnsureCanFileAsync(db, owner, collectionId, locationId, ct).ConfigureAwait(false);
         await db.CollectionCards
             .Where(c => c.CollectionId == collectionId && ids.Contains(c.Id))
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.StorageLocationId, locationId), ct).ConfigureAwait(false);

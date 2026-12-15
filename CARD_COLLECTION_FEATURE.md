@@ -1103,6 +1103,7 @@ A user keeps a list of places their physical cards live (a box, a binder, a shel
 - Edit (`PUT .../cards/{id}`): `storageLocationId` sets it; `updateLocation: true` with no id clears it; neither keeps it.
 - Bulk (`POST .../cards/bulk`): action `location` with `locationId` (absent clears), one `ExecuteUpdate` over the selected rows inside the bulk transaction. The Undo snapshot records `StorageLocationId`, so Undo after any bulk edit, edit, move or remove puts the earlier location back. If that location was deleted in the meantime, the row comes back with **no location**; Undo still succeeds (the other cards-changed check still answers 409).
 - Move and the language split keep the row's location: they are the same physical cards.
+- **A wishlist (#119) has no locations**: its cards are wanted, not owned. Adding, editing or bulk-setting a location on a wishlist row, and importing a `location` into a wishlist, are 400 `A wishlist holds cards you want, so they have no storage location.` (clearing is allowed; the import preview marks such rows `invalid`). A row moved or copied into a wishlist arrives with no location. So no location filter, group or total ever counts a wishlist card.
 
 **Collection page.** `CollectionPageQuery.location` is a location id or `none` (rows with no location); anything else is 400. `group: "location"` orders by location name (A to Z letters folded, as above), with rows that have no location last; the names are read fresh per request, not from the snapshot cache.
 

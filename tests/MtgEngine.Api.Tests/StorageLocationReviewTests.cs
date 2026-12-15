@@ -280,6 +280,69 @@ public sealed class StorageLocationReviewTests : IDisposable
         Assert.Equal(box.Location.Id, japanese.StorageLocationId);
     }
 
+    private async Task<(Collection Wishlist, CollectionCard Wanted)> WishlistAsync()
+    {
+        var wishlist = new Collection(Owner, "Wanted") { Kind = CollectionKinds.Wishlist };
+        _db.Collections.Add(wishlist);
+        var wanted = new CollectionCard(wishlist.Id, "o1", ImportCatalog.Bolt);
+        _db.CollectionCards.Add(wanted);
+        await _db.SaveChangesAsync();
+        return (wishlist, wanted);
+    }
+
+    [Fact]
+    public async Task AWishlistRowCannotBeGivenALocationInBulkAndStaysWithoutOne()
+    {
+        var (wishlist, wanted) = await WishlistAsync();
+        var box = await _locations.CreateAsync(Owner, new("Box"), default);
+        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db));
+
+        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => metadata.BulkAsync(wishlist.Id, Owner, new([wanted.Id], "location", LocationId: box.Location.Id), default));
+
+        Assert.Equal(StorageLocationService.WishlistDetail, refused.Message);
+        Assert.Null((await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.Id == wanted.Id)).StorageLocationId);
+        // Clearing a location on a wishlist row is allowed: there is nothing to refuse.
+        await metadata.BulkAsync(wishlist.Id, Owner, new([wanted.Id], "location"), default);
+    }
+
+    [Fact]
+    public async Task ImportingLocationsIntoAWishlistIsInvalidInThePreviewAndRefusedOnCommit()
+    {
+        var (wishlist, _) = await WishlistAsync();
+        var bytes = Encoding.UTF8.GetBytes(Csv(["Shelf"]));
+
+        var preview = await _importer.PreviewAsync(wishlist.Id, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => ApplyAsync(_importer, wishlist.Id, Line("en", "Shelf")));
+
+        Assert.Equal(["invalid"], preview.Rows.Select(r => r.Status));
+        Assert.Equal(StorageLocationService.WishlistDetail, preview.Rows[0].Reason);
+        Assert.Empty(preview.NewLocations!);
+        Assert.Equal(StorageLocationService.WishlistDetail, refused.Message);
+        Assert.Empty(_db.StorageLocations);
+    }
+
+    [Fact]
+    public async Task MovingALocatedRowIntoAWishlistLeavesItWithoutALocation()
+    {
+        var (wishlist, _) = await WishlistAsync();
+        var box = await _locations.CreateAsync(Owner, new("Box"), default);
+        var owned = new CollectionCard(_collection.Id, "o2", "p2") { StorageLocationId = box.Location.Id };
+        _db.CollectionCards.Add(owned);
+        await _db.SaveChangesAsync();
+        var collections = new CollectionService(_db, new Lookup(), new CardHistoryService(_db));
+
+        await collections.MoveCardAsync(_collection.Id, owned.Id, Owner, new(wishlist.Id), default);
+
+        var arrived = await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.CollectionId == wishlist.Id && c.OracleId == "o2");
+        Assert.Null(arrived.StorageLocationId);
+    }
+
+    private sealed class Lookup : StubScryfallService
+    {
+        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) => Task.FromResult<CardDefinition?>(null);
+        public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) => Task.FromResult<CardDefinition?>(null);
+    }
+
     public void Dispose()
     {
         _db.Dispose();

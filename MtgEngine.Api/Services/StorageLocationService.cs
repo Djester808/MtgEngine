@@ -85,6 +85,22 @@ public sealed class StorageLocationService(MtgEngineDbContext db, TimeProvider c
             throw new ResourceNotFoundException("Location not found");
     }
 
+    /// <summary>What a user sees when a wishlist row is given a location: wanted cards are not on any shelf.</summary>
+    public const string WishlistDetail = "A wishlist holds cards you want, so they have no storage location.";
+
+    /// <summary>
+    /// <see cref="EnsureOwnedAsync"/>, and a wishlist refuses any location too: its cards are wanted, not
+    /// owned, so they have no place and no row of one counts toward a location.
+    /// </summary>
+    internal static async Task EnsureCanFileAsync(MtgEngineDbContext db, string userId, Guid collectionId, Guid? locationId, CancellationToken ct)
+    {
+        if (locationId is null)
+            return;
+        await EnsureOwnedAsync(db, userId, locationId, ct).ConfigureAwait(false);
+        if (await db.Collections.AnyAsync(c => c.Id == collectionId && c.Kind == CollectionKinds.Wishlist, ct).ConfigureAwait(false))
+            throw new InvalidRequestException(WishlistDetail);
+    }
+
     private Task<StorageLocationDto?> FindByNameAsync(string userId, string name, CancellationToken ct) =>
         db.StorageLocations.AsNoTracking()
             .Where(l => l.UserId == userId && l.Name == name)

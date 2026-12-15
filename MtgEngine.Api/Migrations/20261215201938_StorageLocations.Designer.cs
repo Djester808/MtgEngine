@@ -11,7 +11,7 @@ using MtgEngine.Api.Data;
 namespace MtgEngine.Api.Migrations
 {
     [DbContext(typeof(MtgEngineDbContext))]
-    [Migration("20261215175708_StorageLocations")]
+    [Migration("20261215201938_StorageLocations")]
     partial class StorageLocations
     {
         /// <inheritdoc />
@@ -249,6 +249,13 @@ namespace MtgEngine.Api.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(false);
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("collection");
 
                     b.Property<string>("Name")
                         .IsRequired()

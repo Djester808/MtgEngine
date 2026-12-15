@@ -286,7 +286,7 @@ public sealed class CollectionService : ICollectionService
             .Where(c => c.Id == collectionId && c.UserId == userId)
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection not found");
-        await StorageLocationService.EnsureOwnedAsync(_context, userId, request.StorageLocationId, ct);
+        await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
 
         var board = NormalizeBoard(request.Board);
         var language = CollectionMetadataService.NormalizeLanguage(request.Language);
@@ -450,7 +450,7 @@ public sealed class CollectionService : ICollectionService
             card.Notes = request.Notes;
         if (request.StorageLocationId is not null || request.UpdateLocation)
         {
-            await StorageLocationService.EnsureOwnedAsync(_context, userId, request.StorageLocationId, ct);
+            await StorageLocationService.EnsureCanFileAsync(_context, userId, collection.Id, request.StorageLocationId, ct);
             card.StorageLocationId = request.StorageLocationId;
         }
         if (request.ScryfallId is not null)
@@ -612,7 +612,7 @@ public sealed class CollectionService : ICollectionService
             PurchaseCurrency = source.PurchaseCurrency,
             TagsJson = source.TagsJson,
             // The copies are the same physical cards, still in the same box (#122).
-            StorageLocationId = source.StorageLocationId,
+            StorageLocationId = source.StorageLocationId is not null && await _context.Collections.AnyAsync(c => c.Id == targetCollectionId && c.Kind == CollectionKinds.Wishlist, ct) ? null : source.StorageLocationId,
             AddedAt = source.AddedAt,
             PriceUsdAtAdd = source.PriceUsdAtAdd,
             PriceUsdFoilAtAdd = source.PriceUsdFoilAtAdd,
