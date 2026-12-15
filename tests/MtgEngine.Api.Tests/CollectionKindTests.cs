@@ -159,6 +159,21 @@ public sealed class CollectionKindTests : IDisposable
     }
 
     [Fact]
+    public async Task Shared_trade_list_is_capped_and_says_how_many_cards_there_are()
+    {
+        var binder = Seed("Trades", CollectionKinds.Trade);
+        for (var i = 0; i <= PublicCollectionService.MaxTradeCards; i++)
+            _db.CollectionCards.Add(new CollectionCard(binder.Id, $"card-{i:D4}", null, 1, 0));
+        await _db.SaveChangesAsync();
+
+        var list = await new PublicCollectionService(_db, new Lookup()).TradeList("trader", default);
+
+        Assert.Equal(PublicCollectionService.MaxTradeCards, list.Cards.Length);
+        Assert.Equal(PublicCollectionService.MaxTradeCards + 1, list.Total);
+        Assert.DoesNotContain(list.Cards, c => c.OracleId == $"card-{PublicCollectionService.MaxTradeCards:D4}");
+    }
+
+    [Fact]
     public async Task Etched_only_copies_are_owned()
     {
         var binder = Seed("Binder", CollectionKinds.Collection);

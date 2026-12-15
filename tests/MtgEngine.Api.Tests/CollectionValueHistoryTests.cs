@@ -120,6 +120,21 @@ public sealed class CollectionValueHistoryTests : IDisposable
     }
 
     [Fact]
+    public async Task A_wishlist_is_not_valued_and_has_no_value_history()
+    {
+        var wishlist = await SeedAsync();
+        wishlist.Kind = CollectionKinds.Wishlist;
+        var trades = await SeedAsync();
+        trades.Kind = CollectionKinds.Trade;
+        await _db.SaveChangesAsync();
+        await SeedSnapshotsAsync(wishlist.Id, 1);
+
+        Assert.Equal(1, await Worker().SnapshotAsync(default));
+        Assert.Equal(trades.Id, (await SnapshotsAsync()).Single(s => s.CapturedAt == Today).CollectionId);
+        await Assert.ThrowsAsync<ResourceNotFoundException>(() => History().GetHistoryAsync(wishlist.Id, Owner, 30, default));
+    }
+
+    [Fact]
     public async Task WorkerSkipsDecksAndDeletedCollections()
     {
         await SeedAsync(isDeck: true);

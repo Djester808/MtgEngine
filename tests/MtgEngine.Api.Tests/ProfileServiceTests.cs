@@ -218,6 +218,55 @@ public sealed class ProfileServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_wishlist_is_not_a_collection_the_user_owns()
+    {
+        var binder = AddCollection("Trades");
+        binder.Kind = CollectionKinds.Trade;
+        AddCard(binder, "bolt", qty: 3, foil: 1);
+        var wishlist = AddCollection("Wants");
+        wishlist.Kind = CollectionKinds.Wishlist;
+        AddCard(wishlist, "sol-ring", qty: 7);
+        await _db.SaveChangesAsync();
+
+        var stats = (await _sut.GetPublicProfileAsync("Nissa")).Stats;
+
+        Assert.Equal(1, stats.Collections);
+        Assert.Equal(4, stats.CardsOwned);
+    }
+
+    [Fact]
+    public async Task Wanted_cards_are_not_distinct_cards_owned()
+    {
+        var binder = AddCollection("Binder");
+        AddCard(binder, "bolt", qty: 1);
+        var wishlist = AddCollection("Wants");
+        wishlist.Kind = CollectionKinds.Wishlist;
+        AddCard(wishlist, "sol-ring", qty: 2);
+        await _db.SaveChangesAsync();
+
+        var stats = (await _sut.GetPublicProfileAsync("Nissa")).Stats;
+
+        Assert.Equal(1, stats.DistinctCards);
+    }
+
+    [Fact]
+    public async Task Wanted_cards_are_never_priced_into_the_collection_value()
+    {
+        _cards.Cards["dual"] = new CardDefinition { OracleId = "dual", Name = "Dual Land", Prices = new CardPrices { Usd = 10m } };
+        var binder = AddCollection("Binder");
+        AddCard(binder, "dual", qty: 1);
+        var wishlist = AddCollection("Wants");
+        wishlist.Kind = CollectionKinds.Wishlist;
+        AddCard(wishlist, "dual", qty: 4);
+        await _db.SaveChangesAsync();
+
+        var mine = await _sut.GetMyProfileAsync(_user.Id);
+
+        Assert.Equal(10m, mine.PrivateStats.CollectionValueUsd);
+        Assert.Equal(1, mine.PrivateStats.CopiesValued);
+    }
+
+    [Fact]
     public async Task Distinct_cards_ignores_rows_whose_copies_are_all_gone()
     {
         var collection = AddCollection("Binder");

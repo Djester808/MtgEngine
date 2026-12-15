@@ -237,6 +237,78 @@ public sealed class WishlistTests : IDisposable
     }
 
     [Fact]
+    public async Task A_fully_owned_deck_still_returns_a_wishlist_that_exists()
+    {
+        Seed("Binder", CollectionKinds.Collection, false, (Bolt, 4, "main"));
+        var deck = Seed("Burn", CollectionKinds.Collection, true, (Bolt, 4, "main"));
+
+        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
+
+        Assert.Equal((0, 0), (result.CardsAdded, result.CardsUnchanged));
+        var wishlist = _db.Collections.AsNoTracking().SingleOrDefault(c => c.Id == result.WishlistId);
+        Assert.NotNull(wishlist);
+        Assert.Equal(CollectionKinds.Wishlist, wishlist.Kind);
+    }
+
+    [Fact]
+    public async Task An_add_that_races_another_insert_of_the_same_card_folds_into_it_instead_of_failing()
+    {
+        var wishlist = Seed("Wants", CollectionKinds.Wishlist, false);
+        // Another request (the generic add-card route) inserts the same unpinned row between this
+        // add's read and its save, so the unique index rejects this add's insert once.
+        var racer = new RacingInsert(_connection, wishlist.Id, Bolt, quantity: 1, times: 1);
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>()
+            .UseSqlite(_connection).AddInterceptors(racer).Options);
+
+        var result = await new WishlistService(db, new Lookup(), new CardHistoryService(db))
+            .AddAsync(Owner, new AddToWishlistRequest(Bolt, 3), default);
+
+        Assert.Equal(1, racer.Inserted);
+        Assert.Equal((1, 0), (result.CardsAdded, result.CardsUnchanged));
+        Assert.Equal(new Dictionary<string, int> { [Bolt] = 3 }, Wishlist());
+    }
+
+    [Fact]
+    public async Task An_add_that_keeps_colliding_is_a_conflict_not_a_server_error()
+    {
+        var wishlist = Seed("Wants", CollectionKinds.Wishlist, false);
+        var racer = new RacingInsert(_connection, wishlist.Id, Bolt, quantity: 1, times: 2);
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>()
+            .UseSqlite(_connection).AddInterceptors(racer).Options);
+
+        await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+            new WishlistService(db, new Lookup(), new CardHistoryService(db)).AddAsync(Owner, new AddToWishlistRequest(Vial, 3), default));
+    }
+
+    /// <summary>
+    /// Before a save, inserts a wishlist row through another context on the same connection, the
+    /// way a concurrent request would, so the save under test hits the unpinned unique index.
+    /// </summary>
+    private sealed class RacingInsert(SqliteConnection connection, Guid wishlistId, string oracleId, int quantity, int times)
+        : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        public int Inserted { get; private set; }
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Inserted < times)
+            {
+                Inserted++;
+                var target = eventData.Context!.ChangeTracker.Entries<CollectionCard>()
+                    .Select(e => e.Entity.OracleId).FirstOrDefault() ?? oracleId;
+                await using var other = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
+                await other.CollectionCards.Where(c => c.CollectionId == wishlistId && c.OracleId == target).ExecuteDeleteAsync(cancellationToken);
+                other.CollectionCards.Add(new CollectionCard(wishlistId, target, null, quantity));
+                await other.SaveChangesAsync(cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    [Fact]
     public async Task A_missing_deck_says_so()
     {
         var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => Service().AddMissingFromDeckAsync(Owner, Guid.NewGuid(), default));

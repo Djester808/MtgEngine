@@ -26,7 +26,9 @@ public sealed class CollectionValueHistoryService(MtgEngineDbContext db, TimePro
 
     public async Task<CollectionValuePointDto[]> GetHistoryAsync(Guid collectionId, string userId, int days, CancellationToken ct)
     {
-        if (!await db.Collections.AsNoTracking().AnyAsync(c => c.Id == collectionId && c.UserId == userId && !c.IsDeck, ct))
+        // A wishlist is wanted, not owned, so it has no value (#119), the same as a deck.
+        if (!await db.Collections.AsNoTracking().AnyAsync(c => c.Id == collectionId && c.UserId == userId && !c.IsDeck
+            && c.Kind != CollectionKinds.Wishlist, ct))
             throw new ResourceNotFoundException("Collection not found");
 
         var from = clock.GetUtcNow().UtcDateTime.Date.AddDays(1 - Math.Clamp(days, 1, MaxDays));
@@ -104,7 +106,7 @@ public sealed class CollectionValueSnapshotWorker(
             .ToHashSet();
         var due = await db.Collections
             .AsNoTracking()
-            .Where(c => !c.IsDeck)
+            .Where(c => !c.IsDeck && c.Kind != CollectionKinds.Wishlist)
             .Select(c => new { c.Id, c.UserId })
             .ToListAsync(ct).ConfigureAwait(false);
 

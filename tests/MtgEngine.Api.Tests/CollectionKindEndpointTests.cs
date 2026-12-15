@@ -62,7 +62,7 @@ public sealed class CollectionKindEndpointTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(response.Headers.CacheControl?.NoStore);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        Assert.Equal(["username", "cards"], body.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["username", "cards", "total"], body.RootElement.EnumerateObject().Select(p => p.Name));
         var card = Assert.Single(body.RootElement.GetProperty("cards").EnumerateArray());
         Assert.Equal(["oracleId", "name", "count"], card.EnumerateObject().Select(p => p.Name));
         Assert.Equal(3, card.GetProperty("count").GetInt32());

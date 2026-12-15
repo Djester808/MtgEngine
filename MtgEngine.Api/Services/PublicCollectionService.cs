@@ -37,12 +37,15 @@ public sealed class PublicCollectionService(MtgEngineDbContext db, ICardLookup c
     {
         var owner = await SharingOwner(username, ct);
         var ownerId = owner.Id.ToString();
-        var counts = await db.CollectionCards.AsNoTracking()
+        var perCard = db.CollectionCards.AsNoTracking()
             .Where(c => c.Collection.UserId == ownerId && !c.Collection.IsDeck && c.Collection.Kind == CollectionKinds.Trade)
             .GroupBy(c => c.OracleId)
             .Select(g => new { OracleId = g.Key, Count = g.Sum(c => c.Quantity + c.QuantityFoil + c.QuantityEtched) })
-            .Where(g => g.Count > 0)
-            .ToListAsync(ct);
+            .Where(g => g.Count > 0);
+        var total = await perCard.CountAsync(ct);
+        // An anonymous read is bounded whatever the owner holds: the first MaxTradeCards cards by
+        // oracle id, so the cut is stable between reads.
+        var counts = await perCard.OrderBy(g => g.OracleId).Take(MaxTradeCards).ToListAsync(ct);
         var cardsOut = new List<PublicTradeCard>(counts.Count);
         foreach (var row in counts)
         {
@@ -51,8 +54,11 @@ public sealed class PublicCollectionService(MtgEngineDbContext db, ICardLookup c
             var card = await cards.GetLocalByOracleIdAsync(row.OracleId, ct);
             cardsOut.Add(new(row.OracleId, card?.Name ?? "Unknown card", row.Count));
         }
-        return new(owner.Username, [.. cardsOut.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.OracleId, StringComparer.Ordinal)]);
+        return new(owner.Username, [.. cardsOut.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.OracleId, StringComparer.Ordinal)], total);
     }
+
+    /// <summary>The most cards one shared trade list carries; <see cref="PublicTradeList.Total"/> says how many there are.</summary>
+    public const int MaxTradeCards = 500;
 
     public async Task<PublicCollectionSummary> Summary(string username, CancellationToken ct)
     {

@@ -189,22 +189,32 @@ owned**) or `trade` (owned cards offered for trade). `POST /api/collections` tak
 carry it. Kind is set at creation; there is no change-kind route yet.
 
 **Wanted is not owned.** Every "owned" read leaves wishlists out: `GET /api/collections/owned-oracle-ids`,
-`GET /api/collections/owned` (`CollectionOwnershipService`), the public collection summary and the
-wishlist's own deck arithmetic. Trade binders are owned and count everywhere owned cards count.
+`GET /api/collections/owned` (`CollectionOwnershipService`), the public collection summary, the
+profile's `Collections`, `CardsOwned`, `DistinctCards` and private `CollectionValueUsd` /
+`CopiesValued` (`ProfileService`, see `USER_PROFILE_FEATURE.md`), and the wishlist's own deck
+arithmetic. A wishlist is not valued: `CollectionValueSnapshotWorker` skips it and
+`GET /api/collections/{wishlistId}/value-history` is 404, the same as a deck. Reads scoped to one
+collection (its page, Insights, export, import) still read that wishlist's own rows. Trade binders
+are owned and count everywhere owned cards count.
 
 | Route | What it does |
 |---|---|
 | `POST /api/wishlist/cards` `{ oracleId, quantity }` | Want at least `quantity` (1–99) copies of a card. Creates the user's wishlist ("Wishlist") on first use; otherwise uses their oldest wishlist. |
 | `POST /api/wishlist/from-deck/{deckId}` | Want every card the deck's main board and sideboard need more copies of than the user owns, in one save. The maybeboard is not part of the deck. Another user's deck or a collection id is 404 ProblemDetails. |
 | `GET /api/wishlist/wanted-by-decks` | `WantedCardDto[]` `{ oracleId, name, missing, decks }`: each card some deck needs more copies of than are owned. `missing` is the largest single deck's need less owned copies (one set of copies serves one deck at a time); `decks` names the decks that are short. Sorted by name. |
-| `GET /api/public-collections/{username}/trade` | Anonymous, `no-store`, `public-read` rate limit. `PublicTradeList` `{ username, cards: [{ oracleId, name, count }] }`: every trade-kind collection summed by card over all finishes. |
+| `GET /api/public-collections/{username}/trade` | Anonymous, `no-store`, `public-read` rate limit. `PublicTradeList` `{ username, cards: [{ oracleId, name, count }], total }`: every trade-kind collection summed by card over all finishes. At most `MaxTradeCards` (500) cards, the first 500 by oracle id so the cut is stable, then sorted by name; `total` is how many cards the list holds in all. |
 
 **Adds are idempotent.** A wanted count is *raised* to the requested one, never added to and never
 lowered, so a retried add (or the deck action run twice) changes nothing and reports the card as
 `cardsUnchanged`. Both adds answer `WishlistAddResultDto` `{ wishlistId, cardsAdded, cardsUnchanged }`.
 Wishlist rows are unpinned main-board nonfoil rows, one per card. Adds for one user run one at a
 time (a keyed `SemaphoreSlim`), so two first adds cannot create two wishlists; each add is one
-`SaveChangesAsync`, with its history events (`Added`, `QuantityChanged`) in the same save.
+`SaveChangesAsync`, with its history events (`Added`, `QuantityChanged`) in the same save. The lock
+does not cover the generic `POST /api/collections/{wishlistId}/cards`: when that route writes the
+same row between a wishlist add's read and its save, the save fails on the unpinned unique index
+(or the row's concurrency check), and the add clears its tracked changes and runs once more from
+what is stored, so it folds into the other write. A second collision is a 409 ProblemDetails
+(`InvalidResourceStateException`), never a 500.
 
 **The shared trade list: counts are public, money is not.** It is published under the same opt-in
 as the public collection summary (`PUT /api/profile/me/collection-visibility`): private by default,
@@ -215,8 +225,10 @@ a card the catalogue lacks reads "Unknown card". Matching another user's wants a
 out of scope until moderation exists.
 
 Tests: `CollectionKindTests` (kinds, wanted-not-owned across the three owned reads, the trade list's
-sums, its JSON carrying no money or private field, the opt-in), `WishlistTests` (create once, retry,
-raise-never-lower, deck missing net of owned and trade copies, owner and deck guards, wanted-by-decks),
+sums, its JSON carrying no money or private field, the opt-in, the 500-card cap), `WishlistTests`
+(create once, retry, raise-never-lower, deck missing net of owned and trade copies, a fully owned
+deck, owner and deck guards, wanted-by-decks, the insert race and its 409), `ProfileServiceTests`
+and `CollectionValueHistoryTests` (wishlists not counted, priced or valued),
 `CollectionKindEndpointTests` (kind validation, the anonymous trade list's exact field names,
 wishlist validation, retry and the 404 ProblemDetails). `PublicDtoPrivacyTests` walks the new
 anonymous action with every other one.

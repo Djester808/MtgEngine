@@ -88,6 +88,31 @@ public sealed class WishlistService(MtgEngineDbContext db, ICardLookup cards, IC
     /// </summary>
     private async Task<WishlistAddResultDto> WantAsync(string userId, Dictionary<string, int> wants, CancellationToken ct)
     {
+        try
+        {
+            return await WantOnceAsync(userId, wants, ct);
+        }
+        catch (DbUpdateException)
+        {
+            // Another request (the generic add-card route, or another tab's edit) changed the same
+            // wishlist row between this read and this save, and the unpinned unique index or the
+            // row's concurrency check refused the save. Start again from what is stored now: the
+            // raise is idempotent, so the retry folds into the winner. A second collision is a 409.
+            db.ChangeTracker.Clear();
+        }
+        try
+        {
+            return await WantOnceAsync(userId, wants, ct);
+        }
+        catch (DbUpdateException)
+        {
+            db.ChangeTracker.Clear();
+            throw new InvalidResourceStateException("Your wishlist changed while saving. Try again.");
+        }
+    }
+
+    private async Task<WishlistAddResultDto> WantOnceAsync(string userId, Dictionary<string, int> wants, CancellationToken ct)
+    {
         var wishlist = await db.Collections
             .Where(c => c.UserId == userId && !c.IsDeck && c.Kind == CollectionKinds.Wishlist)
             .OrderBy(c => c.CreatedAt).ThenBy(c => c.Id)
