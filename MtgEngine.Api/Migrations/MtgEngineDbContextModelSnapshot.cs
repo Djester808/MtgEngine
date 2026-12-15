@@ -354,6 +354,9 @@ namespace MtgEngine.Api.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("StorageLocationId")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("TagsJson")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -363,6 +366,8 @@ namespace MtgEngine.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CollectionId");
+
+                    b.HasIndex("StorageLocationId");
 
                     b.HasIndex("CollectionId", "OracleId");
 
@@ -824,6 +829,34 @@ namespace MtgEngine.Api.Migrations
                     b.ToTable("ModerationActions");
                 });
 
+            modelBuilder.Entity("MtgEngine.Domain.Models.StorageLocation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .UseCollation("NOCASE");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("StorageLocations");
+                });
+
             modelBuilder.Entity("MtgEngine.Domain.Models.User", b =>
                 {
                     b.Property<Guid>("Id")
@@ -985,6 +1018,11 @@ namespace MtgEngine.Api.Migrations
                         .HasForeignKey("CollectionId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("MtgEngine.Domain.Models.StorageLocation", null)
+                        .WithMany()
+                        .HasForeignKey("StorageLocationId")
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Collection");
                 });

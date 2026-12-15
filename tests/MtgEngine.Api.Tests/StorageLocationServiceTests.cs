@@ -109,6 +109,24 @@ public sealed class StorageLocationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task DeleteGivesEveryCollectionThatLostTheLocationANewRevision()
+    {
+        var a = await _locations.CreateAsync("owner", new("Box A"), default);
+        var untouched = new Collection("owner", "Other");
+        _db.Collections.Add(untouched);
+        _db.CollectionCards.Add(new CollectionCard(_collection.Id, "o1", "p1") { StorageLocationId = a.Location.Id });
+        await _db.SaveChangesAsync();
+        var before = await _db.Collections.AsNoTracking().ToDictionaryAsync(c => c.Id, c => c.UpdatedAt);
+        await Task.Delay(20);
+
+        await _locations.DeleteAsync("owner", a.Location.Id, default);
+
+        var after = await _db.Collections.AsNoTracking().ToDictionaryAsync(c => c.Id, c => c.UpdatedAt);
+        Assert.True(after[_collection.Id] > before[_collection.Id]);
+        Assert.Equal(before[untouched.Id], after[untouched.Id]);
+    }
+
+    [Fact]
     public async Task DeletingAnAlreadyDeletedLocationIsNotFound()
     {
         var a = await _locations.CreateAsync("owner", new("Box A"), default);

@@ -57,6 +57,12 @@ public sealed class StorageLocationService(MtgEngineDbContext db, TimeProvider c
     public async Task DeleteAsync(string userId, Guid locationId, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        // The page read caches a collection by its UpdatedAt, so every collection that loses the
+        // location gets a new one; otherwise its cached rows would still name the deleted location.
+        var now = clock.GetUtcNow().UtcDateTime;
+        await db.Collections.IgnoreQueryFilters()
+            .Where(c => c.UserId == userId && c.Cards.Any(card => card.StorageLocationId == locationId))
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, now), ct).ConfigureAwait(false);
         // IgnoreQueryFilters: rows in a hidden (undoable) collection must lose the location too.
         await db.CollectionCards.IgnoreQueryFilters()
             .Where(c => c.StorageLocationId == locationId && c.Collection.UserId == userId)
