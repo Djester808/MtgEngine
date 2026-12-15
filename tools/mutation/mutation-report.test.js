@@ -524,6 +524,121 @@ describe('disable comments', () => {
   });
 });
 
+describe('ConfigureAwait flips', () => {
+  const FILE = 'MtgEngine.Api/Services/X.cs';
+  const CODE = [
+    'var a = 1;',
+    'await db.SaveChangesAsync(ct).ConfigureAwait(false);',
+    'var b = flag == false;',
+  ].join('\n');
+  const AWAIT_LINE = CODE.split('\n')[1];
+  const FALSE_AT = AWAIT_LINE.indexOf('false') + 1;
+  const cs = (mutants) => ({ files: { [FILE]: { source: CODE, mutants } } });
+  const at = (line, column, width, status, extra = {}) => ({
+    id: `${line}:${column}`,
+    mutatorName: extra.mutatorName ?? 'Boolean mutation',
+    replacement: extra.replacement ?? 'true',
+    location: { start: { line, column }, end: { line, column: column + width } },
+    status,
+  });
+  const result = (mutants) =>
+    run({
+      changed: { base: 'abcdef1234', files: { [FILE]: [[1, 3]] }, lineCount: 3 },
+      reports: [cs(mutants)],
+    });
+
+  test('excuses the false to true flip and keeps the removal of the awaited statement scored', () => {
+    const r = result([
+      at(2, FALSE_AT, 5, 'Survived'),
+      at(2, 1, AWAIT_LINE.length, 'Survived', { mutatorName: 'Statement mutation', replacement: ';' }),
+    ]);
+    assert.deepEqual(
+      r.ignored.map((m) => [m.mutator, m.reason]),
+      [['Boolean mutation', 'ConfigureAwait(false) to (true): no synchronization context in the API']],
+    );
+    assert.deepEqual(
+      r.undetected.map((m) => m.mutator),
+      ['Statement mutation'],
+    );
+    assert.equal(r.score, 0);
+  });
+
+  test('does not excuse a boolean flip that is not the ConfigureAwait argument', () => {
+    const r = result([at(3, CODE.split('\n')[2].indexOf('false') + 1, 5, 'Survived')]);
+    assert.equal(r.ignored.length, 0);
+    assert.equal(r.undetected.length, 1);
+  });
+
+  test('does not excuse a different mutation of the ConfigureAwait argument', () => {
+    const r = result([at(2, FALSE_AT, 5, 'Survived', { replacement: 'false' })]);
+    assert.equal(r.ignored.length, 0);
+  });
+
+  test('leaves a flip a test killed as killed', () => {
+    const r = result([at(2, FALSE_AT, 5, 'Killed')]);
+    assert.equal(r.counts.killed, 1);
+    assert.equal(r.ignored.length, 0);
+  });
+
+  // Each test below pins one check in excuseConfigureAwaitFlips: it fails when that check is removed.
+  const onLine = (source, column, status = 'Survived', extra = {}) =>
+    run({
+      changed: { base: 'abcdef1234', files: { [FILE]: [[1, 1]] }, lineCount: 1 },
+      reports: [{ files: { [FILE]: { source, mutants: [at(1, column, 5, status, extra)] } } }],
+    });
+
+  test('does not excuse a mutant that spans more than one line', () => {
+    const r = result([
+      {
+        ...at(2, FALSE_AT, 5, 'Survived'),
+        location: { start: { line: 2, column: FALSE_AT }, end: { line: 3, column: 5 } },
+      },
+    ]);
+    assert.equal(r.ignored.length, 0);
+    assert.equal(r.undetected.length, 1);
+  });
+
+  test('does not excuse a mutator other than Boolean mutation, even with replacement true', () => {
+    const r = result([at(2, FALSE_AT, 5, 'Survived', { mutatorName: 'String mutation' })]);
+    assert.equal(r.ignored.length, 0);
+    assert.equal(r.undetected.length, 1);
+  });
+
+  test('does not excuse a false that follows ConfigureAwait( only later on the line', () => {
+    const src = 'await x.ConfigureAwait(a).Foo(false);';
+    const r = onLine(src, src.indexOf('false') + 1);
+    assert.equal(r.ignored.length, 0);
+    assert.equal(r.undetected.length, 1);
+  });
+
+  test('does not excuse a flip whose original text is not false', () => {
+    const src = 'await x.ConfigureAwait(flag);';
+    const r = onLine(src, src.indexOf('flag') + 1);
+    assert.equal(r.ignored.length, 0);
+    assert.equal(r.undetected.length, 1);
+  });
+
+  test('does not excuse the argument when a false only follows it later on the line', () => {
+    const src = 'await x.ConfigureAwait(flag).Foo(false);';
+    const r = onLine(src, src.indexOf('flag') + 1);
+    assert.equal(r.ignored.length, 0);
+    assert.equal(r.undetected.length, 1);
+  });
+
+  test('does not excuse an argument that merely starts with false', () => {
+    const src = 'await x.ConfigureAwait(falsey);';
+    const r = onLine(src, src.indexOf('falsey') + 1);
+    assert.equal(r.ignored.length, 0);
+    assert.equal(r.undetected.length, 1);
+  });
+
+  test('excuses the flip when ConfigureAwait( is followed by spaces before false', () => {
+    const src = 'await x.ConfigureAwait( false);';
+    const r = onLine(src, src.indexOf('false') + 1);
+    assert.equal(r.ignored.length, 1);
+  });
+});
+
 describe('runner outcomes', () => {
   test('nothing to mutate passes and says so', () => {
     const result = run({ runner: 'none', changed: { base: 'abc', files: {}, lineCount: 0 } });
