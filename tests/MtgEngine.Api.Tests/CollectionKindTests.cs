@@ -117,6 +117,63 @@ public sealed class CollectionKindTests : IDisposable
         await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.TradeList("trader", default));
     }
 
+    [Fact]
+    public async Task Shared_trade_list_counts_etched_copies_skips_decks_and_names_unknown_cards_plainly()
+    {
+        var binder = Seed("Trades", CollectionKinds.Trade);
+        _db.CollectionCards.Add(new CollectionCard(binder.Id, "bolt", null, 0, 0) { QuantityEtched = 2 });
+        _db.CollectionCards.Add(new CollectionCard(binder.Id, "mystery-b", null, 1, 0));
+        _db.CollectionCards.Add(new CollectionCard(binder.Id, "mystery-a", null, 1, 0));
+        var deck = new Collection(_owner, "Deck marked trade", isDeck: true) { Kind = CollectionKinds.Trade };
+        _db.Collections.Add(deck);
+        _db.CollectionCards.Add(new CollectionCard(deck.Id, "aether", null, 4, 0));
+        await _db.SaveChangesAsync();
+        var service = new PublicCollectionService(_db, new Lookup());
+
+        var list = await service.TradeList("trader", default);
+
+        Assert.Equal(
+            [("bolt", "Lightning Bolt", 2), ("mystery-a", "Unknown card", 1), ("mystery-b", "Unknown card", 1)],
+            list.Cards.Select(c => (c.OracleId, c.Name, c.Count)));
+        await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.TradeList(new string('t', 65), default));
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.TradeList("trader", cancelled.Token));
+    }
+
+    [Fact]
+    public async Task Shared_trade_list_finds_only_the_named_sharing_account()
+    {
+        Seed("Trades", CollectionKinds.Trade, ("bolt", 1, 0));
+        var longName = new User { Username = new string('l', 64), Email = "long@example.test", PasswordHash = "x", PublicCollection = true };
+        var quiet = new User { Username = "Quiet", Email = "quiet@example.test", PasswordHash = "x" };
+        _db.Users.AddRange(longName, quiet);
+        await _db.SaveChangesAsync();
+        var service = new PublicCollectionService(_db, new Lookup());
+
+        Assert.Equal(longName.Username, (await service.TradeList(longName.Username, default)).Username);
+        var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.TradeList("quiet", default));
+        Assert.Equal("No public collection.", error.Message);
+        var tooLong = await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.TradeList(new string('l', 65), default));
+        Assert.Equal("No public collection.", tooLong.Message);
+    }
+
+    [Fact]
+    public async Task Etched_only_copies_are_owned()
+    {
+        var binder = Seed("Binder", CollectionKinds.Collection);
+        _db.CollectionCards.Add(new CollectionCard(binder.Id, "owned", "owned-print", 0, 0) { QuantityEtched = 1 });
+        _db.CollectionCards.Add(new CollectionCard(binder.Id, "foil", "foil-print", 0, 1));
+        _db.CollectionCards.Add(new CollectionCard(binder.Id, "zero", "zero-print", 0, 0));
+        await _db.SaveChangesAsync();
+
+        var printings = await new CollectionOwnershipService(_db).GetAsync(_owner, default);
+        var summary = await new PublicCollectionService(_db, new Lookup()).Summary("trader", default);
+
+        Assert.Equal(["foil", "owned"], printings.Select(p => p.OracleId).Order(StringComparer.Ordinal));
+        Assert.Equal((2, 2), (summary.Copies, summary.UniqueCards));
+    }
+
     public void Dispose() { _db.Dispose(); _connection.Dispose(); }
 
     private sealed class Lookup : StubScryfallService, ICardLookup

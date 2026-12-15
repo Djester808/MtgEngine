@@ -125,6 +125,135 @@ public sealed class WishlistTests : IDisposable
             new WantedComparer());
     }
 
+    [Fact]
+    public async Task Adds_record_history_and_bump_the_wishlist_only_when_a_count_rises()
+    {
+        var service = Service();
+        var created = await service.AddAsync(Owner, new AddToWishlistRequest(Bolt, 2), default);
+        var wishlist = _db.Collections.AsNoTracking().Single(c => c.Id == created.WishlistId);
+        var stamp = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await _db.Collections.Where(c => c.Id == wishlist.Id).ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, stamp));
+        _db.ChangeTracker.Clear();
+
+        await service.AddAsync(Owner, new AddToWishlistRequest(Bolt, 1), default);
+        Assert.Equal(stamp, _db.Collections.AsNoTracking().Single(c => c.Id == wishlist.Id).UpdatedAt);
+
+        await service.AddAsync(Owner, new AddToWishlistRequest(Bolt, 5), default);
+        Assert.True(_db.Collections.AsNoTracking().Single(c => c.Id == wishlist.Id).UpdatedAt > stamp);
+
+        var events = _db.CollectionCardEvents.AsNoTracking().OrderBy(e => e.CreatedAt).ThenBy(e => e.QuantityAfter).ToList();
+        Assert.Equal(
+            [(CollectionCardEventType.Added, 2, 2), (CollectionCardEventType.QuantityChanged, 3, 5)],
+            events.Select(e => (e.EventType, e.QuantityDelta, e.QuantityAfter)));
+        Assert.All(events, e => Assert.Equal(WishlistService.DefaultName, e.CollectionName));
+    }
+
+    [Fact]
+    public async Task Adds_go_to_the_oldest_wishlist_and_its_unpinned_row()
+    {
+        var older = Seed("Older wants", CollectionKinds.Wishlist, false);
+        var newer = Seed("Newer wants", CollectionKinds.Wishlist, false, (Bolt, 7, "main"));
+        older.CreatedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        _db.CollectionCards.Add(new CollectionCard(older.Id, Bolt, "pinned-printing", 9) { Board = "main" });
+        _db.CollectionCards.Add(new CollectionCard(older.Id, Bolt, null, 9, board: "side"));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var result = await Service().AddAsync(Owner, new AddToWishlistRequest(Bolt, 2), default);
+
+        Assert.Equal(older.Id, result.WishlistId);
+        Assert.Equal((1, 0), (result.CardsAdded, result.CardsUnchanged));
+        var unpinnedMain = _db.CollectionCards.AsNoTracking()
+            .Single(c => c.CollectionId == older.Id && c.ScryfallId == null && c.Board == "main");
+        Assert.Equal(2, unpinnedMain.Quantity);
+        Assert.Equal(7, _db.CollectionCards.AsNoTracking().Single(c => c.CollectionId == newer.Id).Quantity);
+    }
+
+    [Fact]
+    public async Task Every_finish_counts_toward_deck_needs_and_owned_copies()
+    {
+        var binder = Seed("Binder", CollectionKinds.Collection, false);
+        _db.CollectionCards.Add(new CollectionCard(binder.Id, Bolt, null, 0, 1) { QuantityEtched = 1 });
+        var deck = Seed("Burn", CollectionKinds.Collection, true);
+        _db.CollectionCards.Add(new CollectionCard(deck.Id, Bolt, null, 1, 2) { QuantityEtched = 2 });
+        _db.CollectionCards.Add(new CollectionCard(deck.Id, Vial, null, 0, 0));
+        await _db.SaveChangesAsync();
+
+        var wanted = await Service().WantedByDecksAsync(Owner, default);
+        await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
+
+        var card = Assert.Single(wanted);
+        Assert.Equal((Bolt, 3), (card.OracleId, card.Missing));
+        Assert.Equal(new Dictionary<string, int> { [Bolt] = 3 }, Wishlist());
+    }
+
+    [Fact]
+    public async Task Wanted_by_my_decks_names_short_decks_in_order_and_unknown_cards_plainly()
+    {
+        const string Unknown = "99999999-9999-9999-9999-999999999999";
+        Seed("zeta deck", CollectionKinds.Collection, true, (Bolt, 2, "main"), (Unknown, 1, "main"));
+        Seed("Alpha deck", CollectionKinds.Collection, true, (Bolt, 3, "main"));
+        Seed("Mid deck", CollectionKinds.Collection, true, (Vial, 1, "main"));
+
+        var wanted = await Service().WantedByDecksAsync(Owner, default);
+
+        Assert.Equal(["Aether Vial", "Lightning Bolt", "Unknown card"], wanted.Select(w => w.Name));
+        var bolt = wanted.Single(w => w.OracleId == Bolt);
+        Assert.Equal(3, bolt.Missing);
+        Assert.Equal(["Alpha deck", "zeta deck"], bolt.Decks);
+    }
+
+    [Fact]
+    public async Task Cancelled_reads_and_adds_stop_and_store_nothing()
+    {
+        Seed("Burn", CollectionKinds.Collection, true, (Bolt, 2, "main"));
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Service().WantedByDecksAsync(Owner, cancelled.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Service().AddAsync(Owner, new AddToWishlistRequest(Bolt), cancelled.Token));
+        Assert.Empty(Wishlist());
+    }
+
+    [Fact]
+    public async Task Deck_needs_and_owned_copies_add_up_across_rows_and_collections()
+    {
+        Seed("Binder", CollectionKinds.Collection, false, (Bolt, 1, "main"), (Vial, 3, "main"));
+        Seed("Trades", CollectionKinds.Trade, false, (Bolt, 1, "main"));
+        var deck = Seed("Burn", CollectionKinds.Collection, true, (Bolt, 3, "main"), (Bolt, 2, "side"), (Vial, 2, "main"));
+        var strangersWants = new Collection("stranger", "Their wants") { Kind = CollectionKinds.Wishlist, CreatedAt = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+        _db.Collections.Add(strangersWants);
+        await _db.SaveChangesAsync();
+
+        var wanted = await Service().WantedByDecksAsync(Owner, default);
+        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
+
+        // Bolt: 3 + 2 in the deck, 1 + 1 owned. Vial: fully owned, so not wanted at all.
+        var bolt = Assert.Single(wanted);
+        Assert.Equal((Bolt, 3), (bolt.OracleId, bolt.Missing));
+        Assert.NotEqual(strangersWants.Id, result.WishlistId);
+        Assert.Equal(new Dictionary<string, int> { [Bolt] = 3 }, Wishlist());
+        Assert.Empty(_db.CollectionCards.Where(c => c.CollectionId == strangersWants.Id));
+    }
+
+    [Fact]
+    public async Task A_missing_deck_says_so()
+    {
+        var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => Service().AddMissingFromDeckAsync(Owner, Guid.NewGuid(), default));
+        Assert.Equal("Deck not found", error.Message);
+    }
+
+    [Fact]
+    public async Task Wanted_cards_with_the_same_name_keep_a_stable_oracle_order()
+    {
+        Seed("Deck", CollectionKinds.Collection, true,
+            ("99999999-9999-9999-9999-999999999992", 1, "main"), ("99999999-9999-9999-9999-999999999991", 1, "main"));
+
+        var wanted = await Service().WantedByDecksAsync(Owner, default);
+
+        Assert.Equal(["99999999-9999-9999-9999-999999999991", "99999999-9999-9999-9999-999999999992"], wanted.Select(w => w.OracleId));
+    }
+
     public void Dispose() { _db.Dispose(); _connection.Dispose(); }
 
     private sealed class WantedComparer : IEqualityComparer<(string, int, string[])>
