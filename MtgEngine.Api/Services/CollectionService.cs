@@ -107,6 +107,7 @@ public sealed class CollectionService : ICollectionService
                 Description = c.Description,
                 CoverUri = c.CoverUri,
                 CardCount = c.Cards.Sum(cc => cc.Quantity + cc.QuantityFoil + cc.QuantityEtched),
+                Kind = c.Kind,
                 CreatedAt = c.CreatedAt,
                 UpdatedAt = c.UpdatedAt
             })
@@ -122,6 +123,7 @@ public sealed class CollectionService : ICollectionService
         return await _context.CollectionCards
             .Where(cc => cc.Collection.UserId == userId
                 && !cc.Collection.IsDeck
+                && cc.Collection.Kind != CollectionKinds.Wishlist
                 && cc.Quantity + cc.QuantityFoil + cc.QuantityEtched > 0)
             .Select(cc => cc.OracleId)
             .Distinct()
@@ -152,6 +154,7 @@ public sealed class CollectionService : ICollectionService
             Name = collection.Name,
             Description = collection.Description,
             CoverUri = collection.CoverUri,
+            Kind = collection.Kind,
             CreatedAt = collection.CreatedAt,
             UpdatedAt = collection.UpdatedAt,
             Cards = [.. cards]
@@ -160,7 +163,10 @@ public sealed class CollectionService : ICollectionService
 
     public async Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request, CancellationToken ct = default)
     {
-        var collection = new Collection(userId, request.Name, request.Description, isDeck: false);
+        var collection = new Collection(userId, request.Name, request.Description, isDeck: false)
+        {
+            Kind = request.Kind ?? CollectionKinds.Collection
+        };
         _context.Collections.Add(collection);
         await _context.SaveChangesAsync(ct);
 
@@ -178,6 +184,7 @@ public sealed class CollectionService : ICollectionService
         Name = collection.Name,
         Description = collection.Description,
         CoverUri = collection.CoverUri,
+        Kind = collection.Kind,
         CreatedAt = collection.CreatedAt,
         UpdatedAt = collection.UpdatedAt,
         Cards = []

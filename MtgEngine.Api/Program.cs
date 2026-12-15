@@ -221,6 +221,7 @@ builder.Services.AddScoped<CollectionMutationUndoService>();
 builder.Services.AddScoped<UndoableCollectionChanges>();
 builder.Services.AddScoped<CollectionCardChanges>();
 builder.Services.AddScoped<PublicCollectionService>();
+builder.Services.AddScoped<WishlistService>();
 builder.Services.AddHostedService<CollectionUndoCleanupWorker>();
 // Deleted collections and decks stay hidden for the retention window so Undo can restore them (#27).
 builder.Services.AddOptions<DeletedCollectionOptions>()

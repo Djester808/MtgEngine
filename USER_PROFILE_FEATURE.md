@@ -108,7 +108,14 @@ Computed per request in `ProfileService.BuildProfileAsync`. Points worth knowing
 
 - **Card counts exclude decks.** Decks and collections share the `Collections` table;
   `IsDeck` separates "decks I built" from "cards I own", and copies sum
-  `Quantity + QuantityFoil`.
+  `Quantity + QuantityFoil + QuantityEtched`.
+- **Card counts and value exclude wishlists (#119).** A wishlist (`Collection.Kind ==
+  "wishlist"`) holds cards the user wants, not owns. `Collections`, `CardsOwned` and
+  `DistinctCards` leave wishlists out, and so does the owner's `CollectionValueUsd` /
+  `CopiesValued`: a wanted card is never priced as if owned. Trade binders (`"trade"`) are
+  owned and count. This matches the public collection summary. Tests:
+  `ProfileServiceTests.A_wishlist_is_not_a_collection_the_user_owns`,
+  `Wanted_cards_are_not_distinct_cards_owned`, `Wanted_cards_are_never_priced_into_the_collection_value`.
 - **`CommentsReceived` excludes the author's own replies**, or anyone could inflate it by
   talking to themselves.
 - **Most-played cards drop basic lands.** Without that the answer is Forest, Island,

@@ -14,6 +14,13 @@ public sealed class Collection
     public string? CommanderOracleId { get; set; }
     public string? SecondaryCommanderOracleId { get; set; }
     public bool IsDeck { get; set; }
+
+    /// <summary>
+    /// What a non-deck collection holds (#119): <see cref="CollectionKinds.Collection"/> (owned
+    /// cards), <see cref="CollectionKinds.Wishlist"/> (wanted, not owned) or
+    /// <see cref="CollectionKinds.Trade"/> (owned and offered for trade).
+    /// </summary>
+    public string Kind { get; set; } = CollectionKinds.Collection;
     public string? Notes { get; set; }
     public List<string> Tags { get; set; } = [];
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -41,6 +48,17 @@ public sealed class Collection
         IsDeck = isDeck;
         CoverUri = coverUri;
     }
+}
+
+/// <summary>The kinds a non-deck collection can be (#119).</summary>
+public static class CollectionKinds
+{
+    public const string Collection = "collection";
+    public const string Wishlist = "wishlist";
+    public const string Trade = "trade";
+
+    /// <summary>The request pattern that admits exactly these three kinds.</summary>
+    public const string Pattern = "^(collection|wishlist|trade)$";
 }
 
 /// <summary>

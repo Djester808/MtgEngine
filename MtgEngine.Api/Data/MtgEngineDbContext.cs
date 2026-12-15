@@ -160,6 +160,7 @@ public sealed class MtgEngineDbContext : DbContext
             entity.Property(e => e.Name).IsRequired().HasMaxLength(256);
             entity.Property(e => e.Description).HasMaxLength(1000);
             entity.Property(e => e.IsDeck).IsRequired().HasDefaultValue(false);
+            entity.Property(e => e.Kind).IsRequired().HasMaxLength(16).HasDefaultValue(CollectionKinds.Collection);
             entity.Property(e => e.Tags)
                 .HasColumnType("TEXT")
                 .HasConversion(
