@@ -154,18 +154,19 @@ public sealed class WishlistTests : IDisposable
         var older = Seed("Older wants", CollectionKinds.Wishlist, false);
         var newer = Seed("Newer wants", CollectionKinds.Wishlist, false, (Bolt, 7, "main"));
         older.CreatedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        _db.CollectionCards.Add(new CollectionCard(older.Id, Bolt, "pinned-printing", 9) { Board = "main" });
-        _db.CollectionCards.Add(new CollectionCard(older.Id, Bolt, null, 9, board: "side"));
+        _db.CollectionCards.Add(new CollectionCard(older.Id, Bolt, "pinned-printing", 1) { Board = "main" });
+        _db.CollectionCards.Add(new CollectionCard(older.Id, Bolt, null, 1, board: "side"));
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
 
-        var result = await Service().AddAsync(Owner, new AddToWishlistRequest(Bolt, 2), default);
+        var result = await Service().AddAsync(Owner, new AddToWishlistRequest(Bolt, 5), default);
 
         Assert.Equal(older.Id, result.WishlistId);
         Assert.Equal((1, 0), (result.CardsAdded, result.CardsUnchanged));
         var unpinnedMain = _db.CollectionCards.AsNoTracking()
             .Single(c => c.CollectionId == older.Id && c.ScryfallId == null && c.Board == "main");
-        Assert.Equal(2, unpinnedMain.Quantity);
+        Assert.Equal(3, unpinnedMain.Quantity);
+        Assert.Equal(1, _db.CollectionCards.AsNoTracking().Single(c => c.CollectionId == older.Id && c.ScryfallId != null).Quantity);
         Assert.Equal(7, _db.CollectionCards.AsNoTracking().Single(c => c.CollectionId == newer.Id).Quantity);
     }
 
@@ -213,6 +214,19 @@ public sealed class WishlistTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Service().WantedByDecksAsync(Owner, cancelled.Token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Service().AddAsync(Owner, new AddToWishlistRequest(Bolt), cancelled.Token));
         Assert.Empty(Wishlist());
+    }
+
+    [Fact]
+    public async Task A_request_cancelled_while_naming_the_wanted_cards_stops_before_the_next_card()
+    {
+        // A ready catalogue answers a hit without looking at the token, so the loop itself has to.
+        Seed("Burn", CollectionKinds.Collection, true, (Bolt, 2, "main"), (Vial, 2, "main"), (Ring, 2, "main"));
+        using var request = new CancellationTokenSource();
+        var lookup = new CancelOnFirstNameLookup(request);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => new WishlistService(_db, lookup, new CardHistoryService(_db)).WantedByDecksAsync(Owner, request.Token));
+        Assert.Equal(1, lookup.Calls);
     }
 
     [Fact]
@@ -310,6 +324,42 @@ public sealed class WishlistTests : IDisposable
     }
 
     [Fact]
+    public async Task Imported_pinned_and_foil_copies_count_toward_the_wanted_count()
+    {
+        var wishlist = Seed("Wants", CollectionKinds.Wishlist, false);
+        _db.CollectionCards.Add(new CollectionCard(wishlist.Id, Bolt, "pinned-printing", 0, 3) { QuantityEtched = 1 });
+        await _db.SaveChangesAsync();
+        var service = Service();
+
+        var same = await service.AddAsync(Owner, new AddToWishlistRequest(Bolt, 4), default);
+        var more = await service.AddAsync(Owner, new AddToWishlistRequest(Bolt, 6), default);
+
+        Assert.Equal((0, 1), (same.CardsAdded, same.CardsUnchanged));
+        Assert.Equal((1, 0), (more.CardsAdded, more.CardsUnchanged));
+        var rows = _db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == wishlist.Id).ToList();
+        Assert.Equal(6, rows.Sum(r => r.Quantity + r.QuantityFoil + r.QuantityEtched));
+        Assert.Equal(2, rows.Single(r => r.ScryfallId == null).Quantity);
+    }
+
+    [Fact]
+    public async Task Deck_missing_cards_count_imported_pinned_wishlist_copies()
+    {
+        var wishlist = Seed("Wants", CollectionKinds.Wishlist, false);
+        _db.CollectionCards.Add(new CollectionCard(wishlist.Id, Bolt, "pinned-printing", 0, 4));
+        _db.CollectionCards.Add(new CollectionCard(wishlist.Id, Vial, "vial-printing", 1, 0));
+        await _db.SaveChangesAsync();
+        var deck = Seed("Burn", CollectionKinds.Collection, true, (Bolt, 4, "main"), (Vial, 3, "main"));
+
+        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
+
+        Assert.Equal((1, 1), (result.CardsAdded, result.CardsUnchanged));
+        var rows = _db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == wishlist.Id).ToList();
+        Assert.Equal(4, rows.Where(r => r.OracleId == Bolt).Sum(r => r.Quantity + r.QuantityFoil + r.QuantityEtched));
+        Assert.Equal(3, rows.Where(r => r.OracleId == Vial).Sum(r => r.Quantity + r.QuantityFoil + r.QuantityEtched));
+        Assert.Equal(2, rows.Single(r => r.OracleId == Vial && r.ScryfallId == null).Quantity);
+    }
+
+    [Fact]
     public async Task A_missing_deck_says_so()
     {
         var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => Service().AddMissingFromDeckAsync(Owner, Guid.NewGuid(), default));
@@ -335,6 +385,19 @@ public sealed class WishlistTests : IDisposable
             x.Item1 == y.Item1 && x.Item2 == y.Item2 && x.Item3.SequenceEqual(y.Item3);
 
         public int GetHashCode((string, int, string[]) obj) => HashCode.Combine(obj.Item1, obj.Item2);
+    }
+
+    /// <summary>Answers like a ready catalogue (the token is not read) and cancels the request on the first name.</summary>
+    private sealed class CancelOnFirstNameLookup(CancellationTokenSource request) : StubScryfallService, ICardLookup
+    {
+        public int Calls { get; private set; }
+
+        Task<CardDefinition?> ICardLookup.GetByOracleIdAsync(string oracleId, CancellationToken ct)
+        {
+            Calls++;
+            request.Cancel();
+            return Task.FromResult<CardDefinition?>(new CardDefinition { OracleId = oracleId, Name = "Card" });
+        }
     }
 
     private sealed class Lookup : StubScryfallService

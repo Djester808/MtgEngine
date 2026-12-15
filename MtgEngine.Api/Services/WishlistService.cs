@@ -83,8 +83,9 @@ public sealed class WishlistService(MtgEngineDbContext db, ICardLookup cards, IC
             .ToDictionaryAsync(g => g.OracleId, g => g.Copies, ct);
 
     /// <summary>
-    /// Raises each card's wanted count to at least the given one in one save, creating the wishlist
-    /// on first use. Wishlist rows are unpinned main-board rows, so a card has one row.
+    /// Raises each card's wanted count (its copies on every row of the wishlist) to at least the
+    /// given one in one save, creating the wishlist on first use. The shortfall goes on the card's
+    /// unpinned main-board nonfoil row.
     /// </summary>
     private async Task<WishlistAddResultDto> WantAsync(string userId, Dictionary<string, int> wants, CancellationToken ct)
     {
@@ -122,30 +123,35 @@ public sealed class WishlistService(MtgEngineDbContext db, ICardLookup cards, IC
             db.Collections.Add(wishlist);
         }
         var oracleIds = wants.Keys.ToArray();
+        // Every row of the card counts toward what is already wanted: an import or the generic
+        // add-card route can put pinned, foil or sideboard rows on a wishlist beside the unpinned
+        // row this service keeps. Only the shortfall is added, to the unpinned main row.
         var rows = await db.CollectionCards
-            .Where(c => c.CollectionId == wishlist.Id && c.ScryfallId == null && c.Board == "main" && oracleIds.Contains(c.OracleId))
+            .Where(c => c.CollectionId == wishlist.Id && oracleIds.Contains(c.OracleId))
             .ToListAsync(ct);
         int added = 0, unchanged = 0;
         foreach (var (oracleId, want) in wants)
         {
-            var row = rows.FirstOrDefault(r => r.OracleId == oracleId);
+            var cardRows = rows.Where(r => r.OracleId == oracleId).ToList();
+            var shortfall = want - cardRows.Sum(r => r.Quantity + r.QuantityFoil + r.QuantityEtched);
+            if (shortfall <= 0)
+            {
+                unchanged++;
+                continue;
+            }
+            var row = cardRows.FirstOrDefault(r => r.ScryfallId == null && r.Board == "main");
             if (row is null)
             {
-                row = new CollectionCard(wishlist.Id, oracleId, quantity: want) { Collection = wishlist };
+                row = new CollectionCard(wishlist.Id, oracleId, quantity: shortfall) { Collection = wishlist };
                 db.CollectionCards.Add(row);
-                history.Record(wishlist, row, CollectionCardEventType.Added, want, 0, want, 0);
-                added++;
-            }
-            else if (row.Quantity < want)
-            {
-                history.Record(wishlist, row, CollectionCardEventType.QuantityChanged, want - row.Quantity, 0, want, row.QuantityFoil);
-                row.Quantity = want;
-                added++;
+                history.Record(wishlist, row, CollectionCardEventType.Added, shortfall, 0, shortfall, 0);
             }
             else
             {
-                unchanged++;
+                row.Quantity += shortfall;
+                history.Record(wishlist, row, CollectionCardEventType.QuantityChanged, shortfall, 0, row.Quantity, row.QuantityFoil);
             }
+            added++;
         }
         if (added > 0)
             wishlist.UpdatedAt = DateTime.UtcNow;

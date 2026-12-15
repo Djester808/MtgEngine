@@ -207,7 +207,10 @@ are owned and count everywhere owned cards count.
 **Adds are idempotent.** A wanted count is *raised* to the requested one, never added to and never
 lowered, so a retried add (or the deck action run twice) changes nothing and reports the card as
 `cardsUnchanged`. Both adds answer `WishlistAddResultDto` `{ wishlistId, cardsAdded, cardsUnchanged }`.
-Wishlist rows are unpinned main-board nonfoil rows, one per card. Adds for one user run one at a
+A card's wanted count is its copies on **every** row of the wishlist, in any printing, board or
+finish, so pinned or foil rows put there by a text or CSV import or by the generic add-card route
+count too. An add puts only the shortfall on the card's unpinned main-board nonfoil row, creating
+that row if it is missing. Adds for one user run one at a
 time (a keyed `SemaphoreSlim`), so two first adds cannot create two wishlists; each add is one
 `SaveChangesAsync`, with its history events (`Added`, `QuantityChanged`) in the same save. The lock
 does not cover the generic `POST /api/collections/{wishlistId}/cards`: when that route writes the
