@@ -145,16 +145,18 @@ public sealed class CollectionValueHistoryTests : IDisposable
     {
         var vanished = await SeedAsync();
         var kept = await SeedAsync();
+        var log = new ListLogger();
         var services = new ServiceCollection();
         services.AddDbContext<MtgEngineDbContext>(o => o.UseSqlite(_conn));
         services.AddSingleton<ICollectionReader>(new VanishingReader(_provider, vanished.Id));
         using var provider = services.BuildServiceProvider();
         var worker = new CollectionValueSnapshotWorker(
-            provider.GetRequiredService<IServiceScopeFactory>(), _clock, NullLogger<CollectionValueSnapshotWorker>.Instance);
+            provider.GetRequiredService<IServiceScopeFactory>(), _clock, log);
 
         Assert.Equal(1, await worker.SnapshotAsync(default));
 
         Assert.Equal([kept.Id], (await SnapshotsAsync()).Select(s => s.CollectionId));
+        Assert.Empty(log.Warnings); // a collection that reads as gone is skipped quietly, not as a failure
     }
 
     /// <summary>The real reader, except one collection reads as gone, as if deleted after the pass listed it.</summary>
