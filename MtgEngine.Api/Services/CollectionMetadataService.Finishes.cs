@@ -55,8 +55,8 @@ public sealed partial class CollectionMetadataService
 
     // Adds text to a card note on its own line. The text is skipped only when it is the whole note or
     // one whole line of it (so a retry adds nothing); never on a substring, which would drop "NM"
-    // next to "Bought NM copy".
-    private static string? MergeNote(string? note, string? addition, string? label = null)
+    // next to "Bought NM copy". The CSV import (#338) joins a file's notes the same way.
+    internal static string? MergeNote(string? note, string? addition, string? label = null)
     {
         var text = addition?.Trim();
         if (string.IsNullOrEmpty(text))

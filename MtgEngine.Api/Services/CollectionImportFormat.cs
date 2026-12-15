@@ -1,9 +1,15 @@
+using MtgEngine.Api.Dtos;
+
 namespace MtgEngine.Api.Services;
 
-/// <summary>One file row read through a source's column layout, before any card is looked up.</summary>
+/// <summary>
+/// One file row read through a source's column layout, before any card is looked up. Board,
+/// purchase price, currency, tags and notes are read from this app's own full CSV only.
+/// </summary>
 public sealed record CollectionImportCells(
     string Name, string? SetCode, string? SetName, string? CollectorNumber, string? ScryfallId,
-    string Finish, int Quantity, string Language, string? Condition);
+    string Finish, int Quantity, string Language, string? Condition,
+    string Board = "main", decimal? PurchasePrice = null, string? Currency = null, string[]? Tags = null, string? Notes = null);
 
 /// <summary>
 /// The CSV collection exports this app reads, and how each one's columns map to a card row. Only
@@ -260,8 +266,46 @@ public sealed class CollectionImportFormat
             Tcgplayer => Cell("Card Number"),
             _ => Cell("Collector number"),
         };
-        return new CollectionImportCells(name, setCode, setName, collector, scryfallId, finish, quantity, language!, condition);
+        var cells = new CollectionImportCells(name, setCode, setName, collector, scryfallId, finish, quantity, language!, condition);
+        return Source == FullCsv ? Owned(cells, Cell, out error) : cells;
     }
+
+    // The full CSV's own columns for what the owner recorded: board, purchase price and currency,
+    // tags (joined with ";") and the card's note. An empty cell leaves the field unset.
+    private static CollectionImportCells? Owned(CollectionImportCells cells, Func<string, string?> cell, out string? error)
+    {
+        error = null;
+        var board = cell("board") ?? "main";
+        if (board is not ("main" or "side" or "maybe"))
+            error = "The board is not main, side or maybe.";
+        decimal? price = null;
+        if (cell("purchasePrice") is { } priceCell)
+        {
+            if (decimal.TryParse(priceCell, System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+                && parsed <= MaxPurchasePrice)
+                price = parsed;
+            else
+                error ??= "The purchase price is not an amount from 0 to 21,474,836.47.";
+        }
+        var currency = cell("currency");
+        if (currency is { Length: not 3 })
+            error ??= "The currency is not a three-letter code.";
+        var tags = Unquote(cell("tags"))?.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (tags is { Length: > 20 } || tags?.Any(t => t.Length > 64) == true)
+            error ??= "A card can have at most 20 tags of up to 64 characters.";
+        var notes = Unquote(cell("notes"));
+        if (notes is { Length: > CardRowLimits.Notes })
+            error ??= "The note is longer than 4,000 characters.";
+        return error is null ? cells with { Board = board, PurchasePrice = price, Currency = currency, Tags = tags is { Length: > 0 } ? tags : null, Notes = notes } : null;
+    }
+
+    private const decimal MaxPurchasePrice = 21474836.47m;
+
+    // The export puts a ' in front of text a spreadsheet would run as a formula (CsvCell); reading
+    // our own file back takes it off again.
+    private static string? Unquote(string? value) =>
+        value is ['\'', .. var rest] && rest.TrimStart() is ['=' or '+' or '-' or '@', ..] ? rest : value;
 
     private static string ScryfallIdColumn(string source) => source == FullCsv ? "scryfallId" : "Scryfall ID";
 

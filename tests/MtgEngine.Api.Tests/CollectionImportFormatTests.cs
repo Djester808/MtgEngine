@@ -82,6 +82,77 @@ public sealed class CollectionImportFormatTests
         Assert.Equal(new CollectionImportCells("Sol Ring", "cmr", null, "472", "0e000000-0000-4000-8000-000000000091", finish, 3, "zht", "DMG"), cells);
     }
 
+    // A full CSV row with the owner's own columns: board, currency, notes, tags and purchasePrice.
+    private static string OwnedRow(string board = "main", string currency = "", string notes = "", string tags = "", string price = "") =>
+        $"0e000000-0000-4000-8000-000000000091,o-1,False,Sol Ring,cmr,472,3,foil,en,{board},NM,,{currency},,,{notes},{tags},{price},,,2026-01-01T00:00:00.0000000Z,,";
+
+    [Fact]
+    public void Full_csv_cells_read_the_board_purchase_price_currency_tags_and_note_without_the_exports_formula_guard()
+    {
+        var cells = Cells(FullCsv, OwnedRow("side", "EUR", "'=SUM(1)", "'+1 deck; burn ;BURN;", "21474836.47"));
+
+        Assert.Equal(("side", 21474836.47m, "EUR", "=SUM(1)"), (cells.Board, cells.PurchasePrice, cells.Currency, cells.Notes));
+        Assert.Equal(["+1 deck", "burn"], cells.Tags!);
+    }
+
+    [Theory]
+    [InlineData("'plain")]
+    [InlineData("'")]
+    [InlineData("' x")]
+    public void A_leading_quote_the_export_did_not_add_stays_in_the_note(string notes)
+    {
+        Assert.Equal(notes, Cells(FullCsv, OwnedRow(notes: notes)).Notes);
+    }
+
+    [Theory]
+    [InlineData("'-a", "-a")]
+    [InlineData("'@a", "@a")]
+    [InlineData("' =a", " =a")]
+    public void The_exports_formula_guard_comes_off_before_each_formula_character(string notes, string expected)
+    {
+        Assert.Equal(expected, Cells(FullCsv, OwnedRow(notes: notes)).Notes);
+    }
+
+    [Fact]
+    public void Empty_owner_cells_leave_every_owner_field_unset()
+    {
+        var cells = Cells(FullCsv, OwnedRow(board: "", tags: ";"));
+
+        Assert.Equal(("main", null, null, null, null), (cells.Board, cells.PurchasePrice, cells.Currency, cells.Tags, cells.Notes));
+    }
+
+    [Theory]
+    [InlineData("sideboard", "", "", "The board is not main, side or maybe.")]
+    [InlineData("main", "-1", "", "The purchase price is not an amount from 0 to 21,474,836.47.")]
+    [InlineData("main", "21474836.48", "", "The purchase price is not an amount from 0 to 21,474,836.47.")]
+    [InlineData("main", "1.5e2", "", "The purchase price is not an amount from 0 to 21,474,836.47.")]
+    [InlineData("main", "", "EU", "The currency is not a three-letter code.")]
+    [InlineData("main", "", "EURO", "The currency is not a three-letter code.")]
+    public void A_full_csv_board_price_or_currency_out_of_bounds_is_a_bad_row(string board, string price, string currency, string expected)
+    {
+        Assert.Equal(expected, Error(FullCsv, OwnedRow(board, currency, price: price)));
+    }
+
+    [Fact]
+    public void Twenty_tags_of_sixty_four_characters_and_a_four_thousand_character_note_are_read_and_one_more_is_a_bad_row()
+    {
+        var tags = Enumerable.Range(0, 20).Select(i => i.ToString("D2") + new string('t', 62)).ToArray();
+        Assert.Equal(20, Cells(FullCsv, OwnedRow(tags: string.Join(";", tags), notes: new string('n', 4000))).Tags!.Length);
+
+        const string tagError = "A card can have at most 20 tags of up to 64 characters.";
+        Assert.Equal(tagError, Error(FullCsv, OwnedRow(tags: string.Join(";", tags.Append("extra")))));
+        Assert.Equal(tagError, Error(FullCsv, OwnedRow(tags: new string('t', 65))));
+        Assert.Equal("The note is longer than 4,000 characters.", Error(FullCsv, OwnedRow(notes: new string('n', 4001))));
+    }
+
+    [Fact]
+    public void Another_sources_tags_and_purchase_price_columns_are_not_read_as_the_full_csvs()
+    {
+        var cells = Cells(Moxfield, "1,0,Sol Ring,cmr,NM,English,,burn,,472,,,1.50");
+
+        Assert.Equal(("main", null, null, null), (cells.Board, cells.PurchasePrice, cells.Tags, cells.Notes));
+    }
+
     [Theory]
     [InlineData("normal")]
     [InlineData("Foil")]

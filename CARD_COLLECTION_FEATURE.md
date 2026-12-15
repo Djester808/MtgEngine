@@ -493,12 +493,12 @@ The server reads the uploaded file only. It never calls those services. There ar
    up to 12 `candidates`), `unmatched` (no card by that name) or `invalid` (`reason` says why:
    a quantity outside 1–9,999, an unknown finish or language, a column count that is not the
    header's, a quote that never closes). One bad row never fails the file.
-2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition? }] }` is the
+2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes? }] }` is the
    rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
    and unmatched rows). Lines for one printing and language are summed per finish.
 
 **The import is idempotent, not additive.** Each printing, language and finish the lines name is
-**set** to the lines' total on the main board; the finishes and cards the file does not name are
+**set** to the lines' total on the line's board (main unless the full CSV names one); the finishes and cards the file does not name are
 left alone. Importing the same file again changes nothing (`unchanged` in the result counts those
 rows). A new row gets today's price-at-add; a condition in the file sets that finish's condition.
 An unpinned row for the same card is not adopted; the import creates a pinned row beside it.
@@ -513,7 +513,7 @@ it is refused with 409 if any of them changed after the import.
 |---|---|---|
 | File size | 2 MB (`CollectionImportLimits.MaxFileBytes`, 2,097,152 bytes) of file. The preview's own `[RequestSizeLimit]` is 2 MB plus 16 KB for the multipart envelope (`MaxPreviewBodyBytes`), so a file of exactly 2 MB is read; the global 2 MB body cap (#67) alone refused one a few hundred bytes under it | 413 `Request too large` either way: `The file is larger than 2 MB. Split it and import each part.` from the service, or `The request body is too large.` from Kestrel past the body limit (`[ReadFormFirst]` stops the form reader from turning that into a 400). A body that stalls is a 408 and a malformed multipart body a 400, each with a fixed detail |
 | Card rows in a file | 5,000 | 400 `A file can have at most 5,000 card rows. Split it and import each part.` |
-| Lines in a commit | 1–5,000 (`[MaxLength]`), each `quantity` 1–9,999, `finish` nonfoil/foil/etched, `condition` NM/LP/MP/HP/DMG or null | 400 ValidationProblemDetails |
+| Lines in a commit | 1–5,000 (`[MaxLength]`), each `quantity` 1–9,999, `finish` nonfoil/foil/etched, `condition` NM/LP/MP/HP/DMG or null, `board` main/side/maybe, `purchasePrice` 0–21,474,836.47, `currency` 3 characters, `tags` at most 20 of 64 characters, `notes` at most 4,000 characters | 400 ValidationProblemDetails |
 | Copies of one finish of one printing | 9,999 | 400 |
 | Preview and commit per user | the `import` policy (5 a minute, shared with deck import) | 429 with `Retry-After` |
 
@@ -524,6 +524,22 @@ test (it did: every `nonfoil` row came back invalid). Its source is `csv`. It re
 `name`, `setCode`, `collectorNumber`, `quantity`, `finish` (only `nonfoil`, `foil` or `etched`, the
 app's own spellings), `language` (Scryfall codes, through the same language table as the other sources) and `condition` (the
 app's own NM/LP/MP/HP/DMG). An unpinned row has no `scryfallId`, set or number, so its name finds it.
+It also reads what the owner recorded, so an export imports back without loss: `board`
+(main/side/maybe), `purchasePrice` and `currency`, `tags` (split on `;`) and `notes`. The preview row
+carries them (`board`, `purchasePrice`, `currency`, `tags`, `notes`) and a commit line sends them
+back. Each has the add and edit cap (price 0–21,474,836.47, a three-letter currency, 20 tags of 64
+characters, a 4,000-character note); a cell past its cap makes the row invalid with the reason. The
+`'` the export puts in front of text starting with `=`, `+`, `-` or `@` is taken off again, so
+`-from a trade` comes back as written. Other sources' price and tag columns are not read.
+On commit, lines group by printing, language **and board**, and a row is created on its line's board.
+Price, currency and tags a line states **set** that finish's value, as the condition does; an empty
+cell keeps the row's own. Price and date at add stay the import's own. Notes are one per card
+(#121): the full CSV writes the card's note on each finish line, and the lines' notes join the row's
+note by the whole-note rule, so the same note on two finish lines is kept once, a different one
+becomes a line of its own, and committing the same file again adds nothing. A commit that would take
+a note past 4,000 characters is a 400 and writes nothing. Tests: `CollectionExportPresetTests`
+(export, preview, commit, compare every row, then commit again unchanged) and
+`CollectionImportFormatTests` (each owner column, its bounds and the formula guard).
 
 **Matching** uses the local catalogue only, never the live API, so an import cannot stall other
 users' lookups (#28). First the `Scryfall ID` column (ManaBox, Archidekt), then the name with the set
