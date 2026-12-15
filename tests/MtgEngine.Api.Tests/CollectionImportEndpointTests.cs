@@ -165,7 +165,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
 
         var empty = await PreviewAsync(token, collection, new MultipartFormDataContent { { new StringContent("x"), "note" } });
         Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
-        Assert.Equal("Choose a CSV file to import.", await DetailAsync(empty));
+        Assert.Equal("Choose a file to import.", await DetailAsync(empty));
         var source = await PreviewAsync(token, collection, Upload("Count,Name\n1,Sol Ring\n"), "?source=deckbox");
         Assert.Equal(HttpStatusCode.BadRequest, source.StatusCode);
         var named = await PreviewAsync(token, collection, Upload("Count,Name\n1,Sol Ring\n"), "?source=tcgplayer");

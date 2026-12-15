@@ -34,7 +34,9 @@ public sealed record CollectionImportPrintingDto(
 /// One row of the file as the preview read it. <c>Status</c> is <c>matched</c> (one printing),
 /// <c>ambiguous</c> (the card is known but the row names no single printing; pick one of
 /// <c>Candidates</c>), <c>unmatched</c> (no card by that name) or <c>invalid</c> (the row cannot be
-/// read; <c>Reason</c> says why). The cell values are the row's own, trimmed and capped.
+/// read; <c>Reason</c> says why). A text-list row that names no finish also carries
+/// <c>Finish not given; counted as nonfoil.</c> in <c>Reason</c>, whatever its status (#322).
+/// The cell values are the row's own, trimmed and capped.
 /// </summary>
 public sealed record CollectionImportRowDto(
     int Line,

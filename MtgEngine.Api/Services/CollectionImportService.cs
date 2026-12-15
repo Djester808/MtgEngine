@@ -8,7 +8,8 @@ using MtgEngine.Domain.ValueObjects;
 namespace MtgEngine.Api.Services;
 
 /// <summary>
-/// Imports a CSV collection export from ManaBox, Moxfield, Archidekt or TCGplayer (#116) in two
+/// Imports a CSV collection export from ManaBox, Moxfield, Archidekt or TCGplayer (#116), or a text
+/// list (#322: this app's text export, TCGplayer Mass Entry, deck text lines; see <see cref="CollectionTextList"/>), in two
 /// steps: a preview that reads the file and matches each row to a printing without writing
 /// anything, and a commit of the rows the user kept.
 /// </summary>
@@ -60,32 +61,68 @@ public sealed class CollectionImportService(
     {
         await OwnCollectionAsync(collectionId, owner, ct).ConfigureAwait(false);
         if (file is null || length == 0)
-            throw new InvalidRequestException("Choose a CSV file to import.");
+            throw new InvalidRequestException("Choose a file to import.");
         if (length > CollectionImportLimits.MaxFileBytes)
             throw new ContentTooLargeException("The file is larger than 2 MB. Split it and import each part.");
 
-        List<CsvRecord> records;
+        string text;
         using (var reader = new StreamReader(file, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
-            records = CsvFile.Read(reader, CollectionImportLimits.MaxRows + 1, ct);
-        if (records.Count == 0 || records[0].Error is not null)
-            throw new InvalidRequestException("The file has no header row.");
-        if (records.Count > CollectionImportLimits.MaxRows + 1)
+        {
+            // The declared length was checked above; the read is capped too, so a body longer than
+            // its declared length is refused rather than read whole. A file never decodes to more
+            // characters than it has bytes, so the buffer is sized to the body, not to the cap.
+            var cap = (int)length;
+            var buffer = new char[cap + 1];
+            var read = await reader.ReadBlockAsync(buffer, ct).ConfigureAwait(false);
+            if (read > cap)
+                throw new ContentTooLargeException("The file is larger than 2 MB. Split it and import each part.");
+            text = new string(buffer, 0, read);
+        }
+
+        // The text list is read when asked for, or when no source is named and the file starts
+        // with a counted card line, which no CSV header does (#322).
+        List<(int Line, CollectionImportCells? Cells, string? Error, string Name, bool FinishGiven)> lines;
+        if (source == CollectionTextList.Source || (source is null && CollectionTextList.LooksLikeText(text)))
+        {
+            source = CollectionTextList.Source;
+            lines = [.. CollectionTextList.Read(text, CollectionImportLimits.MaxRows, ct).Select(r => (r.Line, r.Cells, r.Error, r.Name, r.FinishGiven))];
+            if (lines.Count == 0)
+                throw new InvalidRequestException("The list has no card lines.");
+        }
+        else
+        {
+            List<CsvRecord> records;
+            using (var reader = new StringReader(text))
+                records = CsvFile.Read(reader, CollectionImportLimits.MaxRows + 1, ct);
+            if (records.Count == 0 || records[0].Error is not null)
+                throw new InvalidRequestException("The file has no header row.");
+            var format = CollectionImportFormat.For(records[0].Fields, source);
+            source = format.Source;
+            lines = [.. records.Skip(1).Select(record => Read(format, record))];
+        }
+        if (lines.Count > CollectionImportLimits.MaxRows)
             throw new InvalidRequestException("A file can have at most 5,000 card rows. Split it and import each part.");
 
-        var format = CollectionImportFormat.For(records[0].Fields, source);
-        var rows = new List<CollectionImportRowDto>(records.Count - 1);
+        var rows = new List<CollectionImportRowDto>(lines.Count);
         // A name the catalogue lacks costs a scan of every name (the front-face match), so each
         // distinct name is looked up once per file.
         var names = new Dictionary<string, CardDefinition?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var record in records.Skip(1))
+        foreach (var (line, cells, error, name, finishGiven) in lines)
         {
             ct.ThrowIfCancellationRequested();
-            rows.Add(await MatchAsync(format, record, names, ct).ConfigureAwait(false));
+            if (cells is null)
+            {
+                rows.Add(Invalid(line, error!, name));
+                continue;
+            }
+            var row = await MatchAsync(line, cells, names, ct).ConfigureAwait(false);
+            // A text line with no finish is counted as nonfoil; the preview says so before the commit.
+            rows.Add(finishGiven ? row : row with { Reason = row.Reason is null ? CollectionTextList.NoFinish : $"{row.Reason} {CollectionTextList.NoFinish}" });
         }
 
         var newLocations = await FlagLocationsAsync(owner, rows, ct).ConfigureAwait(false);
         int Count(string status) => rows.Count(r => r.Status == status);
-        var preview = new CollectionImportPreviewDto(format.Source, Count("matched"), Count("ambiguous"), Count("unmatched"), Count("invalid"), [.. rows], newLocations);
+        var preview = new CollectionImportPreviewDto(source, Count("matched"), Count("ambiguous"), Count("unmatched"), Count("invalid"), [.. rows], newLocations);
         logger.LogInformation("Import preview ({Source}): {Rows} rows, {Matched} matched, {Ambiguous} ambiguous, {Unmatched} unmatched, {Invalid} invalid",
             preview.Source, rows.Count, preview.Matched, preview.Ambiguous, preview.Unmatched, preview.Invalid);
         return preview;
@@ -123,19 +160,22 @@ public sealed class CollectionImportService(
     private static CollectionImportRowDto Invalid(int line, string reason, string name = "") =>
         new(line, "invalid", reason, Cap(name), null, null, "nonfoil", 0, "en", null, null, null, []);
 
-    private async Task<CollectionImportRowDto> MatchAsync(
-        CollectionImportFormat format, CsvRecord record, Dictionary<string, CardDefinition?> names, CancellationToken ct)
+    // One CSV row read through its source's columns: its cells, or why it cannot be imported.
+    private static (int Line, CollectionImportCells? Cells, string? Error, string Name, bool FinishGiven) Read(CollectionImportFormat format, CsvRecord record)
     {
         if (record.Error is not null)
-            return Invalid(record.Line, record.Error);
+            return (record.Line, null, record.Error, "", true);
         if (record.Fields.Length != format.Width)
-            return Invalid(record.Line, $"The row has {record.Fields.Length} columns; the header has {format.Width}.");
+            return (record.Line, null, $"The row has {record.Fields.Length} columns; the header has {format.Width}.", "", true);
         var cells = format.Read(record.Fields, out var error);
-        if (cells is null)
-            return Invalid(record.Line, error!, format.Name(record.Fields));
+        return (record.Line, cells, error, cells is null ? format.Name(record.Fields) : "", true);
+    }
 
+    private async Task<CollectionImportRowDto> MatchAsync(
+        int line, CollectionImportCells cells, Dictionary<string, CardDefinition?> names, CancellationToken ct)
+    {
         CollectionImportRowDto Row(string status, string? reason, string? oracleId, CollectionImportPrintingDto? match, CollectionImportPrintingDto[] candidates) =>
-            new(record.Line, status, reason, Cap(cells.Name), cells.SetCode is { } s ? Cap(s) : null, cells.CollectorNumber is { } n ? Cap(n) : null,
+            new(line, status, reason, Cap(cells.Name), cells.SetCode is { } s ? Cap(s) : null, cells.CollectorNumber is { } n ? Cap(n) : null,
                 cells.Finish, cells.Quantity, cells.Language, cells.Condition, oracleId, match, candidates,
                 cells.Board, cells.PurchasePrice, cells.Currency, cells.Tags, cells.Notes, cells.Location);
 

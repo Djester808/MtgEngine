@@ -33,7 +33,7 @@ public sealed class CollectionImportController(CollectionImportService importer,
     [RequestSizeLimit(CollectionImportLimits.MaxPreviewBodyBytes)]
     [ReadFormFirst]
     public async Task<ActionResult<CollectionImportPreviewDto>> Preview(Guid collectionId, IFormFile? file,
-        [FromQuery, AllowedValues(null, CollectionImportFormat.FullCsv, CollectionImportFormat.ManaBox, CollectionImportFormat.Moxfield, CollectionImportFormat.Archidekt, CollectionImportFormat.Tcgplayer)] string? source,
+        [FromQuery, AllowedValues(null, CollectionImportFormat.FullCsv, CollectionImportFormat.ManaBox, CollectionImportFormat.Moxfield, CollectionImportFormat.Archidekt, CollectionImportFormat.Tcgplayer, CollectionTextList.Source)] string? source,
         CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";

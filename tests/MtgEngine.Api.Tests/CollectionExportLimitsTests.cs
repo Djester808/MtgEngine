@@ -141,9 +141,36 @@ public sealed class CollectionExportLimitsTests
     [Fact]
     public void A_collection_nothing_is_lost_from_gives_no_warnings()
     {
-        Add(quantity: 3, foil: 1, language: "de");
+        Add(quantity: 3, language: "de");
 
         Assert.All(Limits().Values, preset => Assert.Empty(preset.Warnings));
+    }
+
+    [Fact]
+    public void Foil_copies_warn_only_for_mass_entry()
+    {
+        Add(quantity: 3, foil: 1, language: "de");
+
+        var limits = Limits();
+
+        Assert.Equal(["1 foil or etched card will be written without its finish. Imported back here, it counts as nonfoil."],
+            limits[CollectionExportPresets.MassEntry].Warnings);
+        Assert.All(CollectionExportPresets.Names, preset => Assert.Empty(limits[preset].Warnings));
+    }
+
+    [Fact]
+    public void Mass_entry_counts_foil_and_etched_copies_and_the_owned_details_but_not_board_or_language()
+    {
+        Add(quantity: 1, foil: 2, etched: 3, board: "side", language: "he");
+        var noted = Add(scryfallId: null, quantity: 4);
+        noted.Notes = "keep";
+
+        Assert.Equal(
+        [
+            "5 foil and etched cards will be written without their finish. Imported back here, they count as nonfoil.",
+            "4 cards have no chosen printing and will be matched by name only.",
+            "Notes on 4 cards will not be included.",
+        ], Limits()[CollectionExportPresets.MassEntry].Warnings);
     }
 
     [Fact]
@@ -151,13 +178,14 @@ public sealed class CollectionExportLimitsTests
     {
         var limits = Limits();
 
-        Assert.Equal(CollectionExportPresets.Names, limits.Keys);
+        Assert.Equal([.. CollectionExportPresets.Names, CollectionExportPresets.MassEntry], limits.Keys);
         const string always = "Added dates and prices at the time of adding are not included.";
         const string noScryfallId = "No Scryfall ID: each printing is matched by set code and collector number.";
         Assert.Equal([always], limits["manabox"].Fixed);
         Assert.Equal([always], limits["archidekt"].Fixed);
         Assert.Equal([always, noScryfallId], limits["moxfield"].Fixed);
         Assert.Equal([always, noScryfallId, "The card name is written in Name. Whether TCGplayer's import reads it there is unverified."], limits["tcgplayer"].Fixed);
+        Assert.Equal([always, noScryfallId, "Language, condition and board are not included."], limits[CollectionExportPresets.MassEntry].Fixed);
     }
 
     private sealed class Lookup : StubScryfallService;

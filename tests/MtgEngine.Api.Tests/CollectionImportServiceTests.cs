@@ -181,7 +181,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
         var preview = await PreviewAsync("Count,Name\n1,Sol Ring,extra\n2,Sol Ring\n1\n");
 
         Assert.Equal(["invalid", "matched", "invalid"], preview.Rows.Select(r => r.Status));
-        Assert.Equal("The row has 3 columns; the header has 2.", preview.Rows[0].Reason);
+        Assert.Equal(("The row has 3 columns; the header has 2.", ""), (preview.Rows[0].Reason, preview.Rows[0].Name));
         Assert.Equal(4, preview.Rows[2].Line);
     }
 
@@ -190,7 +190,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     {
         var preview = await PreviewAsync("Count,Name\n1,Sol Ring\n1,\"Sol Ring\n");
 
-        Assert.Equal(("invalid", 3, "A quoted field is never closed."), (preview.Rows[1].Status, preview.Rows[1].Line, preview.Rows[1].Reason));
+        Assert.Equal(("invalid", 3, "A quoted field is never closed.", ""), (preview.Rows[1].Status, preview.Rows[1].Line, preview.Rows[1].Reason, preview.Rows[1].Name));
     }
 
     [Fact]
@@ -202,7 +202,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     }
 
     [Theory]
-    [InlineData("", "Choose a CSV file to import.")]
+    [InlineData("", "Choose a file to import.")]
     [InlineData("\"never closed", "The file has no header row.")]
     public async Task A_file_with_no_header_is_refused(string csv, string message)
     {

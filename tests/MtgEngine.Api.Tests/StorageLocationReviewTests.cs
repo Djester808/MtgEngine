@@ -184,6 +184,26 @@ public sealed class StorageLocationReviewTests : IDisposable
     }
 
     [Fact]
+    public async Task ThePlainTextExportReadsBackWithItsNoteTagsAndLocation()
+    {
+        var shelf = Guid.NewGuid();
+        var row = new CollectionCard { ScryfallId = ImportCatalog.Bolt, OracleId = "o", Quantity = 1, Notes = "kept | tags=x", StorageLocationId = shelf };
+        CollectionFinishData.Write(row, "nonfoil", new CollectionFinishMetadata("NM", null, null, ["trade"], null));
+        var collection = new CollectionDetailDto { Cards = [new CollectionCardDto { Id = row.Id, ScryfallId = row.ScryfallId, OracleId = "o", Quantity = 1, CardDetails = new CardDto { Name = "Bolt" } }] };
+        var file = CollectionExportService.Format(collection, new Dictionary<Guid, CollectionCard> { [row.Id] = row }, "text", new Dictionary<Guid, string> { [shelf] = "Shelf, top" });
+        var bytes = Encoding.UTF8.GetBytes(file.Content);
+
+        var preview = await _importer.PreviewAsync(_collection.Id, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+
+        var read = Assert.Single(preview.Rows);
+        Assert.Equal("matched", read.Status);
+        Assert.Equal("Shelf, top", read.Location);
+        Assert.Equal(["trade"], read.Tags!);
+        Assert.Contains("kept", read.Notes);
+        Assert.Equal(["Shelf, top"], preview.NewLocations!);
+    }
+
+    [Fact]
     public async Task TwoCreatesOfOneNameAtOnceAnswerTheWinnersRow()
     {
         await using var winner = NewDb();
