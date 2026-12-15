@@ -220,4 +220,38 @@ public sealed class CollectionLanguageTests
         Assert.Equal((3m, "USD"), (root.GetProperty("foil").GetProperty("PurchasePrice").GetDecimal(), root.GetProperty("foil").GetProperty("Currency").GetString()));
         Assert.Equal((1.5m, "USD"), (root.GetProperty("etched").GetProperty("PurchasePrice").GetDecimal(), root.GetProperty("etched").GetProperty("Currency").GetString()));
     }
+
+    [Fact]
+    public async Task A_price_note_is_added_when_only_the_price_or_only_the_currency_differs_and_not_when_identical()
+    {
+        var rows = await MigrateAsync(
+            new Seed(Id(1), "ja", Quantity: 1, Foil: 1, Etched: 1, Finishes: """
+                {"nonfoil":{"PurchasePrice":1.00,"Currency":"USD"},
+                 "foil":{"PurchasePrice":3.00,"Currency":"USD"},
+                 "etched":{"PurchasePrice":1.5,"Currency":"USD"}}
+                """),
+            new Seed(Id(2), "jp", Quantity: 1, Foil: 1, Etched: 1, Finishes: """
+                {"nonfoil":{"PurchasePrice":2.00,"Currency":"USD"},
+                 "foil":{"PurchasePrice":3.00,"Currency":"EUR"},
+                 "etched":{"PurchasePrice":1.5,"Currency":"USD"}}
+                """));
+
+        var merged = Assert.Single(rows);
+        Assert.Equal("Nonfoil purchase price before merge: 2.00 USD\nFoil purchase price before merge: 3.00 EUR", merged.Notes);
+    }
+
+    [Fact]
+    public async Task No_condition_note_is_added_when_the_merged_rows_condition_is_blank()
+    {
+        var rows = await MigrateAsync(
+            new Seed(Id(1), "ja", Quantity: 1, Foil: 1, Finishes: """
+                {"nonfoil":{"Condition":"NM"},"foil":{"Condition":"LP"}}
+                """),
+            new Seed(Id(2), "jp", Quantity: 1, Foil: 1, Finishes: """
+                {"nonfoil":{"Condition":""},"foil":{"Condition":"   "}}
+                """));
+
+        var merged = Assert.Single(rows);
+        Assert.Null(merged.Notes);
+    }
 }
