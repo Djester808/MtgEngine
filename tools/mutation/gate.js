@@ -14,8 +14,9 @@
 // two characters. `--since` is not used: it was ignored on this codebase, and a changed test
 // file widens it to every mutant those tests cover.
 //
-// The reviewed ignores (ConfigureAwait, log calls) live in
-// tests/MtgEngine.Api.Tests/stryker-config.json, which a local `dotnet stryker` reads too.
+// The reviewed ignore (log calls) lives in tests/MtgEngine.Api.Tests/stryker-config.json, which a
+// local `dotnet stryker` reads too. `ConfigureAwait` is not there: ignore-methods would hide the
+// whole awaited statement. mutation-report.js excuses only its `false` to `true` flip.
 //
 // Settings (environment, so the workflow states them where a reviewer sees them):
 //   MUTATION_THRESHOLD    lowest passing score of the changed code, in percent (80)

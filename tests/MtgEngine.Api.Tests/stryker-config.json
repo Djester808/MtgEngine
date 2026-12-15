@@ -1,6 +1,6 @@
 {
   "stryker-config": {
-    "ignore-methods": ["ConfigureAwait", "Log*"],
+    "ignore-methods": ["Log*"],
     "concurrency": 2
   }
 }

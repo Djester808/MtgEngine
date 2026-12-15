@@ -266,8 +266,14 @@ the base because deny-by-default returned the same 401).
     test can reach. On a changed line the comment must open with `Stryker disable once` and be the only
     `Stryker disable` on the line; a plain `Stryker disable` runs to the end of the file and fails the gate. The gate also fails either comment when it gives no reason,
     fails a change whose every mutant is excused (nothing was measured), and lists every excused mutant
-    with its reason on the PR for the reviewer. Ignores that hold for a whole method name (`ConfigureAwait`,
-    `Log*`) live in `tests/MtgEngine.Api.Tests/stryker-config.json`, which a local `dotnet stryker` reads too.
+    with its reason on the PR for the reviewer. Never ignore a whole method name for `ConfigureAwait`:
+    Stryker.NET's `ignore-methods` drops every mutant on the whole call chain, so
+    `await db.SaveChangesAsync(ct).ConfigureAwait(false);` lost the removal of the save itself (#348). The
+    gate excuses only the `false` to `true` flip inside `ConfigureAwait(` (in `tools/mutation/mutation-report.js`)
+    and runs every other mutant on the line. The remaining ignore, `Log*`, lives in
+    `tests/MtgEngine.Api.Tests/stryker-config.json`, which a local `dotnet stryker` reads too. A probe
+    (#348) showed it hides only the log call and its arguments: a separate `var kept = a * b;` on its own
+    line next to a `LogInformation` call is still mutated.
   - The threshold is a plain percentage with no floor for small changes: on a six-mutant diff one
     unexplained survivor fails it. That is deliberate. An equivalent mutant costs one comment, and a floor
     would pass exactly the small fix whose test cannot fail, which is what this gate exists to catch.
