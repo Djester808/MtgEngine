@@ -39,6 +39,16 @@ public sealed class CollectionsController : ControllerBase
         return File(System.Text.Encoding.UTF8.GetBytes(file.Content), file.ContentType, file.FileName);
     }
 
+    /// <summary>What each export preset changes or leaves out of this collection (#329), for the export dialog.</summary>
+    [EnableRateLimiting(RateLimitPolicies.CollectionQuery)]
+    [HttpGet("{collectionId:guid}/export/limits")]
+    public async Task<ActionResult<CollectionExportLimitsDto>> ExportLimits(Guid collectionId, [FromServices] CollectionExportService exports, CancellationToken ct)
+    {
+        var limits = await exports.LimitsAsync(collectionId, UserId, ct);
+        Response.Headers.CacheControl = "no-store";
+        return Ok(limits);
+    }
+
     [HttpGet("owned")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<OwnedPrinting[]>> GetOwned([FromServices] CollectionOwnershipService ownership, CancellationToken ct) =>
