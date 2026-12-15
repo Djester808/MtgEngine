@@ -16,7 +16,6 @@ namespace MtgEngine.Api.Tests;
 public sealed class PublicSurfacePrivacyTests : IDisposable
 {
     private const string SecretNote = "SECRET-NOTE-24";
-    private const string SecretFinishNote = "SECRET-FINISH-NOTE-24";
     private const string SecretTag = "secret-tag-24";
     private const string CommanderId = "commander-24";
 
@@ -63,7 +62,7 @@ public sealed class PublicSurfacePrivacyTests : IDisposable
                 PriceUsdEtchedAtAdd = 456.78m,
                 FinishMetadataJson = JsonSerializer.Serialize(new Dictionary<string, CollectionFinishMetadata>
                 {
-                    ["foil"] = new("NM", 888.88m, "USD", [SecretTag], SecretFinishNote,
+                    ["foil"] = new("NM", 888.88m, "USD", [SecretTag],
                         new DateTime(2022, 1, 2, 3, 4, 5, DateTimeKind.Utc), 345.67m),
                 }),
             },
@@ -142,7 +141,7 @@ public sealed class PublicSurfacePrivacyTests : IDisposable
 
         string[] secrets =
         [
-            SecretNote, SecretFinishNote, SecretTag, "777.77", "888.88", "123.45", "234.56",
+            SecretNote, SecretTag, "777.77", "888.88", "123.45", "234.56",
             "345.67", "456.78", "2021-03-04", "2022-01-02", "leaky@example", "reader@example",
             _author.Id.ToString(), _reader.Id.ToString(),
         ];

@@ -31,7 +31,7 @@ public static class CollectionFinishData
     {
         values ??= All(row);
         return values.TryGetValue(finish, out var stored) ? stored : new(row.Condition, row.PurchasePrice, row.PurchaseCurrency,
-            CollectionMetadataService.Tags(row.TagsJson), row.Notes, row.AddedAt,
+            CollectionMetadataService.Tags(row.TagsJson), row.AddedAt,
             finish switch { "foil" => row.PriceUsdFoilAtAdd, "etched" => row.PriceUsdEtchedAtAdd, _ => row.PriceUsdAtAdd });
     }
     public static void Write(CollectionCard row, string finish, CollectionFinishMetadata value)
@@ -88,13 +88,6 @@ public static class CollectionFinishData
     {
         var values = All(row);
         return Finishes.Where(f => Quantity(row, f) > 0).ToDictionary(f => f, f => { var value = Read(row, f, values); return new CollectionFinishSummary(value.Condition, value.Tags ?? [], value.AddedAt, value.PriceAtAdd); });
-    }
-    public static void UpdateSharedNotes(CollectionCard row, string? notes)
-    {
-        var values = All(row);
-        foreach (var finish in Finishes.Where(f => Quantity(row, f) > 0))
-            values[finish] = Read(row, finish, values) with { Notes = notes };
-        row.FinishMetadataJson = JsonSerializer.Serialize(values);
     }
     public static void ApplyLegacy(CollectionCard row)
     {
