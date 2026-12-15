@@ -52,7 +52,7 @@ public sealed class CollectionExportLimitsEndpointTests : IDisposable
         Assert.Contains("no-store", response.Headers.CacheControl!.ToString());
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var presets = json.RootElement.GetProperty("presets").EnumerateArray().ToList();
-        Assert.Equal(["manabox", "moxfield", "archidekt", "tcgplayer"], presets.Select(p => p.GetProperty("format").GetString()));
+        Assert.Equal(["manabox", "moxfield", "archidekt", "tcgplayer", "tcgplayer-mass-entry"], presets.Select(p => p.GetProperty("format").GetString()));
         Assert.All(presets, p => Assert.Equal(0, p.GetProperty("warnings").GetArrayLength()));
         Assert.Equal(3, presets[3].GetProperty("fixed").GetArrayLength());
     }
