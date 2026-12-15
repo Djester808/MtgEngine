@@ -97,7 +97,7 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
                     continue;
                 var detail = CollectionFinishData.Read(row, finish);
                 yield return new(new(card.CardDetails?.Name ?? card.OracleId, pinned ? card.CardDetails?.SetCode : null, pinned ? card.CardDetails?.CollectorNumber : null,
-                    card.ScryfallId, quantity, finish, row.Language, detail.Condition), row.Board, detail);
+                    card.ScryfallId, quantity, finish, row.Language, detail.Condition), row.Board, row.Notes, detail);
             }
         }
     }

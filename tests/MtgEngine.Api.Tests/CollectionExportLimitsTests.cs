@@ -65,11 +65,11 @@ public sealed class CollectionExportLimitsTests
         row.Notes = "from a trade";
         row.TagsJson = "[\"trade\"]";
         row.PurchasePrice = 1.5m;
-        // A finish with its own details: only its own notes count, not the row's.
+        // A finish with its own details still carries the card note: the note belongs to the row.
         CollectionFinishData.Write(row, "foil", new CollectionFinishMetadata("NM", null, null, [], null));
 
         foreach (var preset in CollectionExportPresets.Names)
-            Assert.Equal(["Notes on 2 cards will not be included.", "Tags on 2 cards will not be included.", "Purchase prices on 2 cards will not be included."], Limits()[preset].Warnings);
+            Assert.Equal(["Notes on 3 cards will not be included.", "Tags on 2 cards will not be included.", "Purchase prices on 2 cards will not be included."], Limits()[preset].Warnings);
     }
 
     [Fact]
@@ -192,9 +192,7 @@ public sealed class CollectionExportLimitsTests
         db.CollectionCards.AddRange(
             new CollectionCard { CollectionId = collection.Id, OracleId = "o1", ScryfallId = "p1", Quantity = 1, QuantityFoil = 2, QuantityEtched = 3, Language = "qya", Board = "side", Notes = "n", PurchasePrice = 5m, TagsJson = "[\"t\"]" },
             new CollectionCard { CollectionId = collection.Id, OracleId = "o2", ScryfallId = null, Quantity = 4 });
-        var foilNote = new CollectionCard { CollectionId = collection.Id, OracleId = "o3", ScryfallId = "p3", Quantity = 2, QuantityFoil = 1 };
-        CollectionFinishData.Write(foilNote, "foil", new(Notes: "foil only"));
-        db.CollectionCards.Add(foilNote);
+        db.CollectionCards.Add(new CollectionCard { CollectionId = collection.Id, OracleId = "o3", ScryfallId = "p3", Quantity = 2, QuantityFoil = 1, Notes = "card note" });
         await db.SaveChangesAsync();
         // Lookup throws on every call, so any card resolution fails the test.
         var service = new CollectionExportService(new CollectionService(db, new Lookup(), new CardHistoryService(db)), db);
@@ -203,7 +201,7 @@ public sealed class CollectionExportLimitsTests
 
         Assert.Equal(
             ["3 etched cards will be marked Foil.", "6 cards are in languages TCGplayer may not accept.", "4 cards have no chosen printing and will be matched by name only.",
-                "Notes on 7 cards will not be included.", "Tags on 6 cards will not be included.", "Purchase prices on 6 cards will not be included.", "6 cards not on the main board will lose their board."],
+                "Notes on 9 cards will not be included.", "Tags on 6 cards will not be included.", "Purchase prices on 6 cards will not be included.", "6 cards not on the main board will lose their board."],
             limits["tcgplayer"].Warnings);
         Assert.DoesNotContain(limits["manabox"].Warnings, w => w.Contains("etched", StringComparison.Ordinal));
     }
