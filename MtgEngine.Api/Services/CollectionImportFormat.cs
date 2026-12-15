@@ -116,6 +116,12 @@ public sealed class CollectionImportFormat
         ["klingon"] = "tlh",
     };
 
+    /// <summary>Scryfall's language codes, the only values a card row stores (#121), in the table's order.</summary>
+    internal static IEnumerable<string> LanguageCodes => s_languages.Values.Distinct(StringComparer.Ordinal);
+
+    /// <summary>The code a language code or alias stands for, ignoring case and outer spaces; null when it is not on the list.</summary>
+    internal static string? CanonicalLanguage(string value) => s_languages.GetValueOrDefault(value.Trim());
+
     // ManaBox grades on the European scale (mint, near mint, excellent, good, light played,
     // played, poor); one step of it is not one step of the US scale the app keeps.
     private static readonly Dictionary<string, string> s_manaBoxConditions = new(StringComparer.OrdinalIgnoreCase)

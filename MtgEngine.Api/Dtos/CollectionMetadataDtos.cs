@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 namespace MtgEngine.Api.Dtos;
 
 public sealed record CollectionMetadataRequest(
-    [Required, StringLength(8, MinimumLength = 2)] string Language,
+    [Required, StringLength(CardRowLimits.Language, MinimumLength = 2)] string Language,
     [StringLength(8)] string? Condition,
     [Range(typeof(decimal), "0", "21474836.47")] decimal? PurchasePrice,
     [StringLength(3, MinimumLength = 3)] string? Currency,
@@ -11,6 +11,8 @@ public sealed record CollectionMetadataRequest(
     [StringLength(8)] string? Finish = null,
     // Accepted until the client drops its finish note box (#121 PR 3); folded into the card's note.
     [StringLength(CardRowLimits.Notes)] string? Notes = null);
+/// <summary>One language a card can be in: its Scryfall code and the name to show.</summary>
+public sealed record CardLanguageDto(string Code, string Name);
 public sealed record CollectionBulkRequest(
     [Required, MinLength(1), MaxLength(500)] Guid[] CardIds,
     [Required, RegularExpression("^(tag|untag|condition|remove)$")] string Action,

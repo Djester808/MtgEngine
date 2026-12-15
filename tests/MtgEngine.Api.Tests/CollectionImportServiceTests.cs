@@ -301,6 +301,20 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
+    public async Task A_commit_stores_an_alias_as_its_code_and_rejects_an_unknown_language_before_writing()
+    {
+        var error = await Assert.ThrowsAsync<InvalidRequestException>(() => CommitAsync(
+            new CollectionImportLine(ImportCatalog.Id(91), "jp", "nonfoil", 1),
+            new CollectionImportLine(ImportCatalog.Bolt, "xx", "nonfoil", 1)));
+        Assert.Equal("Choose one of the listed card languages.", error.Message);
+        Assert.Empty(await RowsAsync());
+
+        await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "jp", "nonfoil", 1));
+
+        Assert.Equal("ja", Assert.Single(await RowsAsync()).Language);
+    }
+
+    [Fact]
     public async Task An_import_writes_the_main_board_and_leaves_the_same_card_in_a_sideboard()
     {
         _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 4) { Board = "sideboard" });
