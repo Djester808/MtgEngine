@@ -272,8 +272,8 @@ the base because deny-by-default returned the same 401).
     gate excuses only the `false` to `true` flip inside `ConfigureAwait(` (in `tools/mutation/mutation-report.js`)
     and runs every other mutant on the line. The remaining ignore, `Log*`, lives in
     `tests/MtgEngine.Api.Tests/stryker-config.json`, which a local `dotnet stryker` reads too. A probe
-    (#348) showed it hides only the log call and its arguments: a separate `var kept = a * b;` beside a
-    `LogInformation` call is still mutated.
+    (#348) showed it hides only the log call and its arguments: a separate `var kept = a * b;` on its own
+    line next to a `LogInformation` call is still mutated.
   - The threshold is a plain percentage with no floor for small changes: on a six-mutant diff one
     unexplained survivor fails it. That is deliberate. An equivalent mutant costs one comment, and a floor
     would pass exactly the small fix whose test cannot fail, which is what this gate exists to catch.
