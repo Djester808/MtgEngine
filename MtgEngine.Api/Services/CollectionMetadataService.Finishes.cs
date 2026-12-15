@@ -26,9 +26,9 @@ public sealed partial class CollectionMetadataService
                 target = new CollectionCard(card.CollectionId, card.OracleId, card.ScryfallId, 0, 0, card.Notes, card.Board) { Language = language, AddedAt = previous.AddedAt ?? card.AddedAt, PriceUsdAtAdd = card.PriceUsdAtAdd, PriceUsdFoilAtAdd = card.PriceUsdFoilAtAdd, PriceUsdEtchedAtAdd = card.PriceUsdEtchedAtAdd };
                 db.CollectionCards.Add(target);
             }
-            else if (!string.IsNullOrEmpty(card.Notes) && !(target.Notes ?? "").Contains(card.Notes, StringComparison.Ordinal))
+            else
                 // A card keeps one note (#121): the moved copies bring theirs along rather than lose it.
-                target.Notes = string.IsNullOrEmpty(target.Notes) ? card.Notes : target.Notes + "\n" + card.Notes;
+                target.Notes = MergeNote(target.Notes, card.Notes);
             CollectionFinishData.PreserveOwned(target);
             CollectionFinishData.SetQuantity(target, finish, quantity);
             CollectionFinishData.Write(target, finish, updated);
@@ -40,5 +40,31 @@ public sealed partial class CollectionMetadataService
         collection.UpdatedAt = Now;
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
+    }
+
+    // Until the client drops its "Notes for this finish" box (#121 PR 3), text sent there joins the
+    // card's one note under the finish's name, as the MergeFinishNotes migration does.
+    private static void FoldFinishNote(CollectionCard card, CollectionMetadataRequest request)
+    {
+        var label = request.Finish is null ? null : CollectionFinishData.Normalize(request.Finish) switch { "foil" => "Foil", "etched" => "Etched", _ => "Nonfoil" };
+        var merged = MergeNote(card.Notes, request.Notes, label);
+        if (merged is not null && merged.Length > CardRowLimits.Notes && !string.Equals(merged, card.Notes, StringComparison.Ordinal))
+            throw new InvalidRequestException("The card's note would pass 4,000 characters. Shorten it first.");
+        card.Notes = merged;
+    }
+
+    // Adds text to a card note on its own line. The text is skipped only when it is the whole note or
+    // one whole line of it (so a retry adds nothing); never on a substring, which would drop "NM"
+    // next to "Bought NM copy".
+    private static string? MergeNote(string? note, string? addition, string? label = null)
+    {
+        var text = addition?.Trim();
+        if (string.IsNullOrEmpty(text))
+            return note;
+        var line = label is null ? text : label + ": " + text;
+        if (string.IsNullOrWhiteSpace(note))
+            return line;
+        var lines = note.Split('\n').Select(l => l.Trim()).ToArray();
+        return note.Trim() == text || lines.Contains(text) || lines.Contains(line) ? note : note + "\n" + line;
     }
 }

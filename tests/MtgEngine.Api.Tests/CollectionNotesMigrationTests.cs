@@ -54,6 +54,21 @@ public sealed class CollectionNotesMigrationTests
         Assert.DoesNotContain("Notes", row.FinishMetadataJson, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("Bought NM copy at GP", """{"foil":{"Notes":"NM"}}""", "Bought NM copy at GP\nFoil: NM")]
+    [InlineData(null, """{"nonfoil":{"Notes":"n"},"foil":{"Notes":"f"},"etched":{"Notes":"e"}}""", "Nonfoil: n\nFoil: f\nEtched: e")]
+    [InlineData("card", """{"nonfoil":{"Notes":"x"},"foil":{"Notes":"x"}}""", "card\nNonfoil, Foil: x")]
+    [InlineData("card", """{"foil":{"Notes":"x"},"etched":{"Notes":" x "}}""", "card\nFoil, Etched: x")]
+    [InlineData("Signed by the artist", """{"etched":{"Notes":"artist"}}""", "Signed by the artist\nEtched: artist")]
+    [InlineData(" kept ", """{"nonfoil":{"Notes":"kept"},"foil":{"Notes":"other"}}""", " kept \nFoil: other")]
+    public async Task A_finish_note_is_skipped_only_when_it_equals_the_whole_card_note_or_an_earlier_finish_note(string? notes, string finishJson, string expected)
+    {
+        var (connection, db) = await SeedAsync(notes, finishJson);
+        await using var _ = connection;
+        await using var __ = db;
+        Assert.Equal(expected, (await db.CollectionCards.AsNoTracking().SingleAsync()).Notes);
+    }
+
     [Fact]
     public async Task Rows_without_finish_notes_and_unreadable_metadata_are_left_as_they_were()
     {

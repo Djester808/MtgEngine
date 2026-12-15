@@ -63,6 +63,7 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
             throw new InvalidRequestException("Use a three-letter currency code.");
         if (request.PurchasePrice.HasValue && currency is null)
             throw new InvalidRequestException("Choose the purchase currency.");
+        FoldFinishNote(card, request);
         if (request.Finish is not null)
         {
             await UpdateFinishAsync(collection, card, request, language, condition, currency, ct).ConfigureAwait(false);

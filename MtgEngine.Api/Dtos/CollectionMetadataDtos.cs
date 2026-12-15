@@ -8,7 +8,9 @@ public sealed record CollectionMetadataRequest(
     [Range(typeof(decimal), "0", "21474836.47")] decimal? PurchasePrice,
     [StringLength(3, MinimumLength = 3)] string? Currency,
     [MaxLength(20), EachStringLength(64)] string[] Tags,
-    [StringLength(8)] string? Finish = null);
+    [StringLength(8)] string? Finish = null,
+    // Accepted until the client drops its finish note box (#121 PR 3); folded into the card's note.
+    [StringLength(CardRowLimits.Notes)] string? Notes = null);
 public sealed record CollectionBulkRequest(
     [Required, MinLength(1), MaxLength(500)] Guid[] CardIds,
     [Required, RegularExpression("^(tag|untag|condition|remove)$")] string Action,
