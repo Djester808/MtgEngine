@@ -67,6 +67,17 @@ public sealed class CollectionMetadataTests : IDisposable
         await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("fr", null, null, null, [], "foil"), default);
         Assert.Equal("French copy\nNotes", (await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.Language == "fr")).Notes);
     }
+    [Theory]
+    [InlineData(null, "Notes")]
+    [InlineData("", "Notes")]
+    [InlineData("Old Notes kept", "Old Notes kept")]
+    public async Task A_finish_moved_onto_a_row_takes_the_note_only_when_that_row_lacks_it(string? existing, string expected)
+    {
+        _db.CollectionCards.Add(new CollectionCard(_collection.Id, "oracle", "printing", 1, 0, existing) { Language = "fr" });
+        await _db.SaveChangesAsync();
+        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("fr", null, null, null, [], "foil"), default);
+        Assert.Equal(expected, (await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.Language == "fr")).Notes);
+    }
     [Fact]
     public async Task Metadata_is_owner_only_validated_and_purchase_money_never_enters_shared_card_dtos()
     {
