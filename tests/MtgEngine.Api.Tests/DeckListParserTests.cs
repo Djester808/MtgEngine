@@ -67,6 +67,19 @@ public class DeckListParserTests
     }
 
     [Fact]
+    public void Commander_marker_is_read_in_any_case_and_anywhere_in_the_line()
+    {
+        var card = DeckListLine.Parse("2 *cmdr* Atraxa, Praetors' Voice");
+        Assert.Equal((2, "Atraxa, Praetors' Voice", true), (card!.Quantity, card.Name, card.IsCommander));
+    }
+
+    [Theory]
+    [InlineData("*CMDR*")]
+    [InlineData("[Commander]")]
+    public void Line_with_only_markers_names_no_card(string line) =>
+        Assert.Null(DeckListLine.Parse(line));
+
+    [Fact]
     public void Mass_entry_printing_is_stripped_from_a_deck_line()
     {
         var (qty, name) = Assert.Single(DeckListParser.Parse("4 Lightning Bolt [SLD] 84").Cards);

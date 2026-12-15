@@ -26,8 +26,13 @@ public static class CollectionTextList
 
     private static readonly CollectionImportFormat s_format = CollectionImportFormat.For(s_header, CollectionImportFormat.FullCsv);
 
-    // Fields the text export writes that the import does not need: unpinned follows from an empty scryfallId.
-    private static readonly HashSet<string> s_ignored = new(StringComparer.OrdinalIgnoreCase) { "unpinned" };
+    // The text export's fields that are full-CSV columns of the same name. Two more are read: unpinned,
+    // which follows from an empty scryfallId and is skipped, and purchasePriceCents, read into purchasePrice.
+    private static readonly HashSet<string> s_exportFields = new(StringComparer.Ordinal)
+        { "scryfallId", "finish", "language", "board", "condition", "currency", "notes", "tags" };
+
+    private const string Unpinned = "unpinned";
+    private const string PurchasePriceCents = "purchasePriceCents";
 
     /// <summary>
     /// True when the text's first card-bearing line starts with a count, as every text list this app
@@ -43,7 +48,7 @@ public static class CollectionTextList
             var digits = 0;
             while (digits < line.Length && char.IsAsciiDigit(line[digits]))
                 digits++;
-            if (digits < line.Length && line[digits] is 'x' or 'X')
+            if (digits > 0 && digits < line.Length && line[digits] is 'x' or 'X')
                 digits++;
             return digits > 0 && digits < line.Length && char.IsWhiteSpace(line[digits]);
         }
@@ -92,20 +97,18 @@ public static class CollectionTextList
         string? key = null;
         foreach (var part in parts.Skip(1))
         {
-            var equals = part.IndexOf('=', StringComparison.Ordinal);
-            var candidate = equals > 0 ? part[..equals].Trim() : null;
-            if (candidate is not null && (s_ignored.Contains(candidate) || candidate == "purchasePriceCents" || Column(candidate) >= 0))
+            var pair = part.Split('=', 2);
+            if (pair.Length == 2 && (s_exportFields.Contains(pair[0]) || pair[0] is Unpinned or PurchasePriceCents))
             {
-                key = candidate;
-                var value = part[(equals + 1)..];
-                if (key == "purchasePriceCents")
-                    Set("purchasePrice", Cents(value));
-                else if (!s_ignored.Contains(key))
-                    fields[Column(key)] = value;
+                key = pair[0];
+                if (key == PurchasePriceCents)
+                    Set("purchasePrice", Cents(pair[1]));
+                else if (key != Unpinned)
+                    Set(key, pair[1]);
             }
             // A note or tag that holds " | " was split with it: the piece joins the field before it.
             else if (key is "notes" or "tags")
-                fields[Column(key)] += " | " + part;
+                fields[Array.IndexOf(s_header, key)] += " | " + part;
             else
                 return new Row(number, null, "The line has a field this app does not read.", card.Name);
         }
@@ -113,8 +116,6 @@ public static class CollectionTextList
         var cells = s_format.Read(fields, out var error);
         return new Row(number, cells, error, card.Name);
     }
-
-    private static int Column(string key) => Array.FindIndex(s_header, c => c.Equals(key, StringComparison.OrdinalIgnoreCase) && c != "name" && c != "quantity" && c != "setCode" && c != "collectorNumber" && c != "purchasePrice");
 
     // Whole cents become the decimal amount the full CSV holds; anything else is passed on for the CSV rules to refuse.
     private static string Cents(string value) =>

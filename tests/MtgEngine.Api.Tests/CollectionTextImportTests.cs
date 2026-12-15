@@ -106,13 +106,68 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
         var bolt = metadata.Values.Single(r => r.ScryfallId == ImportCatalog.Bolt);
         bolt.Board = "side";
         bolt.Notes = "from a trade | keep";
-        CollectionFinishData.Write(bolt, "nonfoil", new CollectionFinishMetadata("NM", 1.25m, "USD", ["burn", "deck"], null));
+        CollectionFinishData.Write(bolt, "nonfoil", new CollectionFinishMetadata("NM", 1.25m, "USD", ["burn", "deck | edh"], null));
         var file = CollectionExportService.Format(collection, metadata, "text");
 
         var row = (await PreviewAsync(file.Content)).Rows.Single(r => r.Match?.ScryfallId == ImportCatalog.Bolt && r.Finish == "nonfoil");
 
-        Assert.Equal(("side", 1.25m, "USD", "burn;deck", "from a trade | keep"),
+        Assert.Equal(("side", 1.25m, "USD", "burn;deck | edh", "from a trade | keep"),
             (row.Board, row.PurchasePrice, row.Currency, string.Join(";", row.Tags ?? []), row.Notes));
+    }
+
+    [Fact]
+    public async Task A_list_with_a_byte_order_mark_is_still_told_as_text()
+    {
+        var preview = await PreviewAsync("﻿1 Sol Ring\n");
+
+        Assert.Equal((CollectionTextList.Source, 1), (preview.Source, preview.Matched));
+    }
+
+    [Fact]
+    public async Task A_body_of_exactly_the_size_cap_is_read()
+    {
+        var line = "1 Sol Ring\n";
+        var text = string.Concat(Enumerable.Repeat(line, (int)CollectionImportLimits.MaxFileBytes / line.Length));
+        text += new string(' ', (int)CollectionImportLimits.MaxFileBytes - text.Length);
+
+        // Read whole, so the row cap answers, not the size cap.
+        var error = await Assert.ThrowsAsync<InvalidRequestException>(() => PreviewAsync(text));
+
+        Assert.StartsWith("A file can have at most 5,000 card rows.", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Text_detection_needs_a_count_then_a_space_on_the_first_card_line()
+    {
+        Assert.True(CollectionTextList.LooksLikeText("// list\n\nDeck\n4 Sol Ring"));
+        Assert.True(CollectionTextList.LooksLikeText("4x Sol Ring"));
+        Assert.True(CollectionTextList.LooksLikeText("12\tSol Ring"));
+        Assert.False(CollectionTextList.LooksLikeText("Count,Name"));
+        Assert.False(CollectionTextList.LooksLikeText("44"));
+        Assert.False(CollectionTextList.LooksLikeText("4x"));
+        Assert.False(CollectionTextList.LooksLikeText("4Sol Ring"));
+        Assert.False(CollectionTextList.LooksLikeText("x Sol Ring"));
+        Assert.False(CollectionTextList.LooksLikeText("// only a comment\n"));
+    }
+
+    [Fact]
+    public void Reading_stops_one_line_past_the_cap_and_honours_cancellation()
+    {
+        Assert.Equal(2, CollectionTextList.Read("1 A\n1 B\n1 C\n1 D", 1, default).Count);
+        Assert.Throws<OperationCanceledException>(() => CollectionTextList.Read("1 A", 1, new CancellationToken(canceled: true)));
+    }
+
+    [Fact]
+    public void Mass_entry_writes_one_line_per_finish_and_leaves_a_missing_number_off()
+    {
+        var text = CollectionExportPresets.WriteMassEntry(
+        [
+            new("Lightning\nBolt", "clb", "187", null, 2, "foil", "en", null),
+            new("Sol Ring", "cmr", "", null, 1, "nonfoil", "en", null),
+            new("Counterspell", null, "54", null, 3, "nonfoil", "en", null),
+        ]);
+
+        Assert.Equal("2 Lightning Bolt [CLB] 187\r\n1 Sol Ring [CMR]\r\n3 Counterspell\r\n", text);
     }
 
     [Fact]
@@ -153,6 +208,7 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
     [InlineData("2 Lightning Bolt [M11] 149", "m11#149 nonfoil x2")]
     [InlineData("2x Lightning Bolt (CLB) 401 *F*", "clb#401 foil x2")]
     [InlineData("1 Demonic Tutor (CMM) 509 *E*", "cmm#509 etched x1")]
+    [InlineData("1 Counterspell [LEA]", "lea#54 nonfoil x1")]
     public async Task Deck_and_mass_entry_lines_match_their_printing_and_finish(string line, string expected)
     {
         var row = Assert.Single((await PreviewAsync(line)).Rows);
@@ -169,7 +225,7 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
             "Sideboard",
             "1 Sol Ring",
             "0 Lightning Bolt",
-            "1 Counterspell | colour=blue",
+            "1 Counterspell | name=Sol Ring",
             "1 Counterspell | language=xx",
             "1 Counterspell | finish=shiny",
             "99999999999 Sol Ring",
@@ -228,7 +284,9 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
     {
         var bytes = Encoding.UTF8.GetBytes(new string('1', (int)CollectionImportLimits.MaxFileBytes + 1));
 
-        await Assert.ThrowsAsync<ContentTooLargeException>(() =>
+        var error = await Assert.ThrowsAsync<ContentTooLargeException>(() =>
             _importer.PreviewAsync(_collection, Owner, new MemoryStream(bytes), 10, CollectionTextList.Source, default));
+
+        Assert.Equal("The file is larger than 2 MB. Split it and import each part.", error.Message);
     }
 }
