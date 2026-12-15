@@ -632,7 +632,11 @@ the service clamps again). A day the worker missed has no point. `no-store`.
 Owner-only, because money is never public: another user's collection, a deck, a deleted
 collection or an unknown id is 404 (`ResourceNotFoundException`). A query filter hides a
 hidden collection's series with it, the foreign key cascades so the purge and account deletion
-remove it, and the worker deletes rows older than 365 days in the same pass.
+remove it, and the worker deletes rows older than 365 days in the same pass. The worker saves
+each collection's row on its own (#332): a collection deleted mid-pass, or one whose read fails,
+is logged as a warning and skipped, gets no row (so the next six-hourly pass retries it) and is
+not counted as recorded; every other collection is still snapshotted. Cancellation still stops
+the pass.
 `PublicDtoPrivacyTests` lists `CollectionValuePointDto`, `CollectionValuation` and the names
 `ValueUsd`, `PricedCopies`, `Valuation` as private, so no anonymous response can carry them.
 Tests: `CollectionValueHistoryTests` (valuation, once a day, decks and deleted collections,
