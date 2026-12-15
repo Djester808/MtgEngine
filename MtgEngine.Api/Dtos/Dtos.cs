@@ -172,6 +172,11 @@ public static class CardRowLimits
     /// <summary>A row's free-text notes; the same cap as <see cref="CollectionMetadataRequest"/>'s.</summary>
     public const int Notes = 4000;
 
+    /// <summary>A row's language as sent on add and metadata edit: the longest alias the language
+    /// table accepts (<c>portuguese (brazil)</c>, <c>traditional chinese</c>), so every alias reaches
+    /// <c>NormalizeLanguage</c> instead of failing model validation.</summary>
+    public const int Language = 19;
+
     internal static IEnumerable<ValidationResult> AtLeastOneCopy(int quantity, int foil, int? etched)
     {
         if (quantity + foil + (etched ?? 0) < 1)
@@ -191,7 +196,7 @@ public sealed record AddCardToCollectionRequest(
     [StringLength(CardRowLimits.Notes)] string? Notes = null,
     // The boards the client offers; anything else used to be filed under main without a word.
     [AllowedValues("main", "side", "maybe")] string Board = "main",
-    [Required, StringLength(8, MinimumLength = 2)] string Language = "en",
+    [Required, StringLength(CardRowLimits.Language, MinimumLength = 2)] string Language = "en",
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null
 ) : IValidatableObject
 {

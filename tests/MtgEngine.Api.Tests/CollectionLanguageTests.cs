@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.Models;
 
@@ -63,6 +64,16 @@ public sealed class CollectionLanguageTests
         Assert.All(Migrations.CanonicalCardLanguages.Aliases, a => Assert.Equal(a.Code, CollectionMetadataService.NormalizeLanguage(a.Alias)));
         Assert.Equal(CollectionImportFormat.LanguageCodes.Order(StringComparer.Ordinal),
             Migrations.CanonicalCardLanguages.Aliases.Select(a => a.Code).Distinct().Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void The_add_and_edit_language_cap_is_the_longest_alias()
+    {
+        Assert.Equal(CardRowLimits.Language, Migrations.CanonicalCardLanguages.Aliases.Max(a => a.Alias.Length));
+        Assert.All([typeof(AddCardToCollectionRequest), typeof(CollectionMetadataRequest)], type => Assert.Equal(CardRowLimits.Language,
+            type.GetConstructors().Single().GetParameters().Single(p => p.Name == "Language")
+                .GetCustomAttributes(typeof(System.ComponentModel.DataAnnotations.StringLengthAttribute), false)
+                .Cast<System.ComponentModel.DataAnnotations.StringLengthAttribute>().Single().MaximumLength));
     }
 
     // ---- Migration CanonicalCardLanguages ----
@@ -134,7 +145,7 @@ public sealed class CollectionLanguageTests
         Assert.Equal([Id(2), Id(4)], rows.Select(r => r.Id.ToString()));
         var merged = rows[0];
         Assert.Equal(("ja", 3, 1, 3), (merged.Language, merged.Quantity, merged.QuantityFoil, merged.QuantityEtched));
-        Assert.Equal("a\nb", merged.Notes);
+        Assert.Equal("a\nb\nNonfoil condition before merge: LP", merged.Notes);
         Assert.Equal(["x", "y"], JsonSerializer.Deserialize<string[]>(merged.TagsJson)!);
         using var finishes = JsonDocument.Parse(merged.FinishMetadataJson);
         Assert.Equal("NM", finishes.RootElement.GetProperty("nonfoil").GetProperty("Condition").GetString());
@@ -157,5 +168,56 @@ public sealed class CollectionLanguageTests
         Assert.Equal("first\nLanguage before cleanup: xx\nlater", rows[0].Notes);
         Assert.Equal("""{"nonfoil":{"Condition":"DMG"}}""", rows[0].FinishMetadataJson);
         Assert.Equal(("en", 5), (rows[1].Language, rows[1].Quantity));
+    }
+
+    [Fact]
+    public async Task An_empty_stored_language_becomes_english_without_a_note_line()
+    {
+        var rows = await MigrateAsync(new Seed(Id(1), "", "p1"), new Seed(Id(2), "  ", "p2", Notes: "keep"));
+
+        Assert.Equal(["en", "en"], rows.Select(r => r.Language));
+        Assert.Equal([null, "keep"], rows.Select(r => r.Notes));
+    }
+
+    [Fact]
+    public async Task Merged_rows_union_the_tags_of_a_finish_both_carry_and_note_the_condition_the_survivor_replaced()
+    {
+        var rows = await MigrateAsync(
+            new Seed(Id(1), "jp", Foil: 1, AddedAt: "2020-01-01", Finishes: """{"foil":{"Condition":"LP","Tags":["f1"," shared ",""]}}"""),
+            new Seed(Id(2), "Japanese", Foil: 1, AddedAt: "2018-01-01", Finishes: """{"foil":{"Condition":"MP","Tags":["f2","Shared"]}}"""));
+
+        var merged = Assert.Single(rows);
+        Assert.Equal((Id(2), "ja", 2), (merged.Id.ToString(), merged.Language, merged.QuantityFoil));
+        using var finishes = JsonDocument.Parse(merged.FinishMetadataJson);
+        var foil = finishes.RootElement.GetProperty("foil");
+        Assert.Equal("MP", foil.GetProperty("Condition").GetString());
+        Assert.Equal(["Shared", "f1", "f2"], foil.GetProperty("Tags").EnumerateArray().Select(t => t.GetString()));
+        Assert.Equal("Foil condition before merge: LP", merged.Notes);
+    }
+
+    [Fact]
+    public async Task Merged_rows_keep_the_survivors_purchase_price_and_note_each_one_it_replaced()
+    {
+        var rows = await MigrateAsync(
+            new Seed(Id(1), "ja", Quantity: 1, Foil: 1, Etched: 1, Notes: "a", AddedAt: "2020-01-01", Finishes: """
+                {"nonfoil":{"Condition":"NM","PurchasePrice":null,"Currency":null,"Tags":null},
+                 "foil":{"PurchasePrice":3.00,"Currency":"USD"},
+                 "etched":{"Condition":"NM","PurchasePrice":1.5,"Currency":"USD"}}
+                """),
+            new Seed(Id(2), "jp", Quantity: 1, Foil: 1, Etched: 1, AddedAt: "2018-01-01", Finishes: """
+                {"nonfoil":{"Condition":"NM","PurchasePrice":4,"Currency":"USD","Tags":["n"]},
+                 "foil":{"PurchasePrice":2.5,"Currency":"EUR"},
+                 "etched":{"Condition":"NM","PurchasePrice":1.5,"Currency":"USD"}}
+                """));
+
+        var merged = Assert.Single(rows);
+        Assert.Equal(Id(1), merged.Id.ToString());
+        Assert.Equal("a\nNonfoil purchase price before merge: 4.00 USD\nFoil purchase price before merge: 2.50 EUR", merged.Notes);
+        using var finishes = JsonDocument.Parse(merged.FinishMetadataJson);
+        var root = finishes.RootElement;
+        Assert.False(root.GetProperty("nonfoil").TryGetProperty("PurchasePrice", out _));
+        Assert.Equal(["n"], root.GetProperty("nonfoil").GetProperty("Tags").EnumerateArray().Select(t => t.GetString()));
+        Assert.Equal((3m, "USD"), (root.GetProperty("foil").GetProperty("PurchasePrice").GetDecimal(), root.GetProperty("foil").GetProperty("Currency").GetString()));
+        Assert.Equal((1.5m, "USD"), (root.GetProperty("etched").GetProperty("PurchasePrice").GetDecimal(), root.GetProperty("etched").GetProperty("Currency").GetString()));
     }
 }

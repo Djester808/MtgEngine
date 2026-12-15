@@ -72,6 +72,17 @@ public sealed class CollectionLanguageEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task Adding_a_card_under_the_longest_alias_stores_its_code()
+    {
+        var collection = await CreateAsync();
+
+        var add = await SendAsync("POST", $"/api/collections/{collection}/cards", new { oracleId = Bolt, quantity = 1, language = "Portuguese (Brazil)" });
+
+        Assert.Equal(HttpStatusCode.Created, add.StatusCode);
+        Assert.Equal("pt", (await add.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("language").GetString());
+    }
+
+    [Fact]
     public async Task Adding_a_card_in_an_unknown_language_is_a_400_and_adds_nothing()
     {
         var collection = await CreateAsync();

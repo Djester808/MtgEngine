@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 namespace MtgEngine.Api.Dtos;
 
 public sealed record CollectionMetadataRequest(
-    [Required, StringLength(8, MinimumLength = 2)] string Language,
+    [Required, StringLength(CardRowLimits.Language, MinimumLength = 2)] string Language,
     [StringLength(8)] string? Condition,
     [Range(typeof(decimal), "0", "21474836.47")] decimal? PurchasePrice,
     [StringLength(3, MinimumLength = 3)] string? Currency,
