@@ -153,9 +153,13 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         if (Hash(Serialize(current.Select(Snapshot.From))) != undo.AfterHash)
             throw new InvalidResourceStateException("These cards changed after the bulk edit. Undo would overwrite newer work.");
         var existing = await db.CollectionCards.Where(c => c.CollectionId == undo.CollectionId && ids.Contains(c.Id)).ToDictionaryAsync(c => c.Id, ct).ConfigureAwait(false);
+        // A location deleted since the edit cannot be put back: those rows come back with none.
+        var locations = await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).Select(l => l.Id).ToListAsync(ct).ConfigureAwait(false);
         foreach (var snapshot in before)
         {
             var restored = snapshot.ToCard();
+            if (restored.StorageLocationId is { } locationId && !locations.Contains(locationId))
+                restored.StorageLocationId = null;
             if (existing.TryGetValue(snapshot.Id, out var row))
             { db.Entry(row).CurrentValues.SetValues(restored); db.Entry(row).State = EntityState.Modified; }
             else

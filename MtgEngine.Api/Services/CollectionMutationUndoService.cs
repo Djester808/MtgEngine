@@ -98,6 +98,8 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
             throw new InvalidResourceStateException("These cards changed after the action. Undo would overwrite newer work.");
         var live = await db.CollectionCards.Where(c => state.Collections.Contains(c.CollectionId) && state.Oracles.Contains(c.OracleId)).ToDictionaryAsync(c => c.Id, ct).ConfigureAwait(false);
         var original = state.Before.ToDictionary(c => c.Id);
+        // A location deleted since the action cannot be put back: those rows come back with none.
+        var locations = await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).Select(l => l.Id).ToListAsync(ct).ConfigureAwait(false);
         // A deleted collection kept its rows; the delete recorded them as removed, so they come back as added.
         foreach (var row in live.Values.Where(c => c.CollectionId == state.Restore))
             history.RecordFinishes(collections[row.CollectionId], row, CollectionCardEventType.Added, row.Quantity, row.QuantityFoil, row.Quantity, row.QuantityFoil, quantityEtchedDelta: row.QuantityEtched, quantityEtchedAfter: row.QuantityEtched);
@@ -109,6 +111,8 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
         foreach (var snapshot in state.Before)
         {
             var restored = snapshot.ToCard();
+            if (restored.StorageLocationId is { } locationId && !locations.Contains(locationId))
+                restored.StorageLocationId = null;
             if (live.TryGetValue(snapshot.Id, out var row))
             {
                 var etchedChange = restored.QuantityEtched - row.QuantityEtched;

@@ -1,0 +1,268 @@
+using System.Text;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Services;
+using MtgEngine.Domain.Models;
+
+namespace MtgEngine.Api.Tests;
+
+/// <summary>Storage locations (#122): what a review found missing. Saved renames, the error texts, the
+/// per-user cap on create and import, the create race, the ASCII name rule and Undo after a delete.</summary>
+public sealed class StorageLocationReviewTests : IDisposable
+{
+    private const string Owner = "owner";
+    private readonly SqliteConnection _connection = new("Data Source=:memory:");
+    private readonly MtgEngineDbContext _db;
+    private readonly StorageLocationService _locations;
+    private readonly CollectionImportService _importer;
+    private readonly Collection _collection = new(Owner, "Binder");
+
+    public StorageLocationReviewTests()
+    {
+        _connection.Open();
+        _db = NewDb();
+        _db.Database.EnsureCreated();
+        _db.Collections.Add(_collection);
+        _db.SaveChanges();
+        _locations = new(_db, TimeProvider.System);
+        _importer = Importer(_db);
+    }
+
+    private MtgEngineDbContext NewDb(params IInterceptor[] interceptors) =>
+        new(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_connection).AddInterceptors(interceptors).Options);
+
+    private static CollectionImportService Importer(MtgEngineDbContext db) =>
+        new(db, ImportCatalog.Samples(), new CardHistoryService(db), TimeProvider.System, NullLogger<CollectionImportService>.Instance);
+
+    private void Seed(string user, int count, string prefix)
+    {
+        _db.StorageLocations.AddRange(Enumerable.Range(0, count).Select(i => new StorageLocation { UserId = user, Name = $"{prefix}{i}" }));
+        _db.SaveChanges();
+    }
+
+    private static CollectionImportLine Line(string language, string? location) => new(ImportCatalog.Bolt, language, "nonfoil", 1, Location: location);
+
+    private static async Task<CollectionImportResultDto> ApplyAsync(CollectionImportService importer, Guid collectionId, params CollectionImportLine[] lines) =>
+        await importer.ApplyAsync(await importer.PlanAsync(collectionId, Owner, new CollectionImportRequest(lines), default), Owner, default);
+
+    private static string Csv(IEnumerable<string> locations)
+    {
+        var cards = new List<CollectionCardDto>();
+        var metadata = new Dictionary<Guid, CollectionCard>();
+        var names = new Dictionary<Guid, string>();
+        foreach (var name in locations)
+        {
+            var id = Guid.NewGuid();
+            names[id] = name;
+            var row = new CollectionCard { ScryfallId = ImportCatalog.Bolt, OracleId = "o", Quantity = 1, StorageLocationId = id };
+            metadata[row.Id] = row;
+            cards.Add(new CollectionCardDto { Id = row.Id, ScryfallId = row.ScryfallId, OracleId = "o", Quantity = 1, CardDetails = new CardDto { Name = $"Bolt {cards.Count:D3}" } });
+        }
+        return CollectionExportService.Format(new CollectionDetailDto { Cards = [.. cards] }, metadata, "csv", names).Content;
+    }
+
+    private Task<CollectionImportPreviewDto> PreviewAsync(params string[] locations)
+    {
+        var bytes = Encoding.UTF8.GetBytes(Csv(locations));
+        return _importer.PreviewAsync(_collection.Id, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+    }
+
+    /// <summary>Runs once before the first save: another request makes the same location first.</summary>
+    private sealed class RaceOnce(MtgEngineDbContext winner, string name) : SaveChangesInterceptor
+    {
+        private bool _done;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken ct = default)
+        {
+            if (!_done)
+            {
+                _done = true;
+                winner.StorageLocations.Add(new StorageLocation { UserId = Owner, Name = name });
+                await winner.SaveChangesAsync(ct);
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task ARenameIsSavedNotOnlyTrackedByTheContextThatMadeIt()
+    {
+        var box = await _locations.CreateAsync(Owner, new("Box A"), default);
+
+        await _locations.RenameAsync(Owner, box.Location.Id, new("Box Z"), default);
+
+        await using var fresh = NewDb();
+        Assert.Equal(["Box Z"], await fresh.StorageLocations.Select(l => l.Name).ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task EachRefusalCarriesItsOwnShortDetail()
+    {
+        var box = await _locations.CreateAsync(Owner, new("Box A"), default);
+        var other = await _locations.CreateAsync(Owner, new("Box B"), default);
+
+        Assert.Equal("Enter a location name up to 64 characters.", (await Assert.ThrowsAsync<InvalidRequestException>(() => _locations.CreateAsync(Owner, new(" "), default))).Message);
+        Assert.Equal("Another location already has that name.", (await Assert.ThrowsAsync<InvalidResourceStateException>(() => _locations.RenameAsync(Owner, other.Location.Id, new("box a"), default))).Message);
+        Assert.Equal("Location not found", (await Assert.ThrowsAsync<ResourceNotFoundException>(() => _locations.RenameAsync(Owner, Guid.NewGuid(), new("X"), default))).Message);
+        Assert.Equal("Location not found", (await Assert.ThrowsAsync<ResourceNotFoundException>(() => _locations.DeleteAsync(Owner, Guid.NewGuid(), default))).Message);
+        Assert.Equal("Location not found", (await Assert.ThrowsAsync<ResourceNotFoundException>(() => StorageLocationService.EnsureOwnedAsync(_db, Owner, Guid.NewGuid(), default))).Message);
+        Assert.NotEqual(box.Location.Id, other.Location.Id);
+    }
+
+    [Fact]
+    public async Task AFullListRefusesAnotherNameButStillAnswersAnExistingOneAndOtherUsersDoNotCount()
+    {
+        Seed("stranger", StorageLocation.MaxPerUser, "S");
+        Seed(Owner, StorageLocation.MaxPerUser - 1, "L");
+        Assert.True((await _locations.CreateAsync(Owner, new("last one"), default)).Created);
+
+        var refused = await Assert.ThrowsAsync<InvalidResourceStateException>(() => _locations.CreateAsync(Owner, new("one too many"), default));
+        var again = await _locations.CreateAsync(Owner, new("LAST ONE"), default);
+
+        Assert.Equal($"You can keep up to {StorageLocation.MaxPerUser} storage locations.", refused.Message);
+        Assert.False(again.Created);
+        Assert.Equal(StorageLocation.MaxPerUser, await _db.StorageLocations.CountAsync(l => l.UserId == Owner));
+    }
+
+    [Fact]
+    public async Task AnImportThatWouldPassTheCapIsRefusedAndWritesNothing()
+    {
+        Seed(Owner, StorageLocation.MaxPerUser - 1, "L");
+
+        var refused = await Assert.ThrowsAsync<InvalidResourceStateException>(() => ApplyAsync(_importer, _collection.Id, Line("en", "New A"), Line("de", "New B")));
+
+        Assert.Equal(StorageLocationNames.CapDetail, refused.Message);
+        _db.ChangeTracker.Clear();
+        Assert.Equal(StorageLocation.MaxPerUser - 1, await _db.StorageLocations.CountAsync());
+        Assert.Empty(_db.CollectionCards);
+    }
+
+    [Fact]
+    public async Task AnImportThatFillsTheListToTheCapIsAccepted()
+    {
+        Seed(Owner, StorageLocation.MaxPerUser - 2, "L");
+
+        await ApplyAsync(_importer, _collection.Id, Line("en", "New A"), Line("de", "New B"));
+
+        Assert.Equal(StorageLocation.MaxPerUser, await _db.StorageLocations.CountAsync());
+    }
+
+    [Fact]
+    public async Task ThePreviewListsTheNamesTheCommitWouldCreateOnceEachAndNotTheOnesTheOwnerHas()
+    {
+        _db.StorageLocations.Add(new StorageLocation { UserId = Owner, Name = "Bin" });
+        _db.StorageLocations.Add(new StorageLocation { UserId = "stranger", Name = "Crate" });
+        await _db.SaveChangesAsync();
+
+        var preview = await PreviewAsync("Shelf", "bin", "SHELF", "Crate");
+
+        Assert.Equal(["Shelf", "Crate"], preview.NewLocations!);
+        Assert.Equal(4, preview.Matched);
+    }
+
+    [Fact]
+    public async Task ThePreviewMarksRowsWhoseNewNameWouldPassTheCap()
+    {
+        Seed(Owner, StorageLocation.MaxPerUser - 1, "L");
+
+        var preview = await PreviewAsync("N1", "N2", "N1");
+
+        Assert.Equal(["N1"], preview.NewLocations!);
+        Assert.Equal(["matched", "invalid", "matched"], preview.Rows.Select(r => r.Status));
+        Assert.Equal(StorageLocationNames.CapDetail, preview.Rows[1].Reason);
+        Assert.Equal((2, 1), (preview.Matched, preview.Invalid));
+    }
+
+    [Fact]
+    public async Task ThePreviewOfAFileWithoutLocationsListsNoNewNames()
+    {
+        Assert.Empty((await PreviewAsync("")).NewLocations!);
+    }
+
+    [Fact]
+    public async Task TwoCreatesOfOneNameAtOnceAnswerTheWinnersRow()
+    {
+        await using var winner = NewDb();
+        await using var loser = NewDb(new RaceOnce(winner, "Shelf"));
+
+        var created = await new StorageLocationService(loser, TimeProvider.System).CreateAsync(Owner, new("shelf"), default);
+
+        Assert.False(created.Created);
+        Assert.Equal("Shelf", created.Location.Name);
+        Assert.Equal(1, await _db.StorageLocations.CountAsync());
+    }
+
+    [Fact]
+    public async Task TwoImportsCreatingOneNameAtOnceBothEndUpOnTheWinnersLocation()
+    {
+        await using var winner = NewDb();
+        await using var loserDb = NewDb(new RaceOnce(winner, "Shelf"));
+
+        var result = await ApplyAsync(Importer(loserDb), _collection.Id, Line("en", "shelf"));
+
+        Assert.Equal(1, result.Created);
+        var location = await _db.StorageLocations.SingleAsync();
+        Assert.Equal("Shelf", location.Name);
+        Assert.Equal(location.Id, (await _db.CollectionCards.SingleAsync()).StorageLocationId);
+    }
+
+    [Fact]
+    public async Task NamesThatDifferOnlyByANonAsciiCaseAreTwoLocationsInTheImportAsTheyAreInTheList()
+    {
+        var first = await _locations.CreateAsync(Owner, new("Ä box"), default);
+        var second = await _locations.CreateAsync(Owner, new("ä box"), default);
+        Assert.True(second.Created);
+        Assert.NotEqual(first.Location.Id, second.Location.Id);
+
+        await ApplyAsync(_importer, _collection.Id, Line("en", "Ö shelf"), Line("de", "ö shelf"), Line("ja", "Ä BOX"), Line("fr", "ä box"));
+
+        var rows = await _db.CollectionCards.AsNoTracking().ToDictionaryAsync(c => c.Language, c => c.StorageLocationId);
+        Assert.NotEqual(rows["en"], rows["de"]);
+        Assert.Equal(first.Location.Id, rows["ja"]);
+        Assert.Equal(second.Location.Id, rows["fr"]);
+        Assert.Equal(4, await _db.StorageLocations.CountAsync());
+    }
+
+    [Fact]
+    public async Task AnUndoAfterTheEarlierLocationWasDeletedPutsTheRowBackWithNoLocation()
+    {
+        var binder = await _locations.CreateAsync(Owner, new("Binder"), default);
+        var box = await _locations.CreateAsync(Owner, new("Box"), default);
+        var row = new CollectionCard(_collection.Id, "o1", "p1") { StorageLocationId = binder.Location.Id };
+        _db.CollectionCards.Add(row);
+        await _db.SaveChangesAsync();
+        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db));
+        var moved = await metadata.BulkAsync(_collection.Id, Owner, new([row.Id], "location", LocationId: box.Location.Id), default);
+        await _locations.DeleteAsync(Owner, binder.Location.Id, default);
+        _db.ChangeTracker.Clear();
+
+        await metadata.UndoAsync(moved.UndoToken, Owner, default);
+
+        Assert.Null((await _db.CollectionCards.AsNoTracking().SingleAsync()).StorageLocationId);
+    }
+
+    [Fact]
+    public async Task SplittingARowIntoANewLanguageKeepsItsLocation()
+    {
+        var box = await _locations.CreateAsync(Owner, new("Box"), default);
+        var row = new CollectionCard(_collection.Id, "o1", "p1", quantity: 2) { StorageLocationId = box.Location.Id };
+        _db.CollectionCards.Add(row);
+        await _db.SaveChangesAsync();
+        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db));
+
+        await metadata.UpdateAsync(_collection.Id, row.Id, Owner, new("ja", null, null, null, [], "nonfoil"), default);
+
+        var japanese = await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.Language == "ja");
+        Assert.Equal(box.Location.Id, japanese.StorageLocationId);
+    }
+
+    public void Dispose()
+    {
+        _db.Dispose();
+        _connection.Dispose();
+    }
+}

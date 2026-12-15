@@ -57,9 +57,10 @@ public sealed record CollectionImportRowDto(
     string? Notes = null,
     string? Location = null);
 
-/// <summary>What a file would import, row by row; nothing is written.</summary>
+/// <summary>What a file would import, row by row; nothing is written. <c>NewLocations</c> lists the
+/// storage location names the commit would create, so the user can see them before saying yes.</summary>
 public sealed record CollectionImportPreviewDto(
-    string Source, int Matched, int Ambiguous, int Unmatched, int Invalid, CollectionImportRowDto[] Rows);
+    string Source, int Matched, int Ambiguous, int Unmatched, int Invalid, CollectionImportRowDto[] Rows, string[]? NewLocations = null);
 
 /// <summary>
 /// One file row the user chose to import, pinned to a printing. Board, purchase price, currency,

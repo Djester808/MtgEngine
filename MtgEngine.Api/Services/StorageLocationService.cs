@@ -23,6 +23,8 @@ public sealed class StorageLocationService(MtgEngineDbContext db, TimeProvider c
         var existing = await FindByNameAsync(userId, name, ct).ConfigureAwait(false);
         if (existing is not null)
             return new(existing, false);
+        if (await db.StorageLocations.CountAsync(l => l.UserId == userId, ct).ConfigureAwait(false) >= StorageLocation.MaxPerUser)
+            throw new InvalidResourceStateException(StorageLocationNames.CapDetail);
         var location = new StorageLocation { UserId = userId, Name = name, CreatedAt = clock.GetUtcNow().UtcDateTime };
         db.StorageLocations.Add(location);
         try

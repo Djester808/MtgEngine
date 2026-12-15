@@ -83,11 +83,39 @@ public sealed class CollectionImportService(
             rows.Add(await MatchAsync(format, record, names, ct).ConfigureAwait(false));
         }
 
+        var newLocations = await FlagLocationsAsync(owner, rows, ct).ConfigureAwait(false);
         int Count(string status) => rows.Count(r => r.Status == status);
-        var preview = new CollectionImportPreviewDto(format.Source, Count("matched"), Count("ambiguous"), Count("unmatched"), Count("invalid"), [.. rows]);
+        var preview = new CollectionImportPreviewDto(format.Source, Count("matched"), Count("ambiguous"), Count("unmatched"), Count("invalid"), [.. rows], newLocations);
         logger.LogInformation("Import preview ({Source}): {Rows} rows, {Matched} matched, {Ambiguous} ambiguous, {Unmatched} unmatched, {Invalid} invalid",
             preview.Source, rows.Count, preview.Matched, preview.Ambiguous, preview.Unmatched, preview.Invalid);
         return preview;
+    }
+
+    /// <summary>
+    /// The location names this file would create, in the order the file first names them. A name that
+    /// would take the owner past <see cref="StorageLocation.MaxPerUser"/> turns its rows invalid, so the
+    /// user sees the limit before the commit refuses it.
+    /// </summary>
+    private async Task<string[]> FlagLocationsAsync(string owner, List<CollectionImportRowDto> rows, CancellationToken ct)
+    {
+        var named = rows.Select(r => r.Location?.Trim()).Where(n => !string.IsNullOrEmpty(n)).Cast<string>().Distinct(StorageLocationNames.Comparer).ToArray();
+        if (named.Length == 0)
+            return [];
+        var known = (await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).Select(l => l.Name).ToListAsync(ct).ConfigureAwait(false)).ToHashSet(StorageLocationNames.Comparer);
+        var created = new List<string>();
+        var refused = new HashSet<string>(StorageLocationNames.Comparer);
+        foreach (var name in named.Where(n => !known.Contains(n)))
+        {
+            if (known.Count + created.Count < StorageLocation.MaxPerUser)
+                created.Add(name);
+            else
+                refused.Add(name);
+        }
+        if (refused.Count > 0)
+            for (var i = 0; i < rows.Count; i++)
+                if (rows[i].Location?.Trim() is { } n && refused.Contains(n))
+                    rows[i] = rows[i] with { Status = "invalid", Reason = StorageLocationNames.CapDetail };
+        return [.. created];
     }
 
     private static string Cap(string? value) => value is null ? "" : value.Length <= MaxCell ? value : value[..MaxCell];
@@ -193,13 +221,16 @@ public sealed class CollectionImportService(
     // is added to the context here and saved with the rows, so a failed import leaves no location.
     private async Task<Dictionary<string, Guid>> ResolveLocationsAsync(string owner, Group[] groups, DateTime now, CancellationToken ct)
     {
-        var named = groups.Select(g => g.Location).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var known = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        var named = groups.Select(g => g.Location).OfType<string>().Distinct(StorageLocationNames.Comparer).ToArray();
+        var known = new Dictionary<string, Guid>(StorageLocationNames.Comparer);
         if (named.Length == 0)
             return known;
         foreach (var location in await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).ToListAsync(ct).ConfigureAwait(false))
             known[location.Name] = location.Id;
-        foreach (var name in named.Where(n => !known.ContainsKey(n)))
+        var fresh = named.Where(n => !known.ContainsKey(n)).ToArray();
+        if (known.Count + fresh.Length > StorageLocation.MaxPerUser)
+            throw new InvalidResourceStateException(StorageLocationNames.CapDetail);
+        foreach (var name in fresh)
         {
             var location = new StorageLocation { UserId = owner, Name = name, CreatedAt = now };
             db.StorageLocations.Add(location);
@@ -215,6 +246,21 @@ public sealed class CollectionImportService(
     /// The plan's note joins the row's note by the whole-note rule (#121), so a retry adds nothing.
     /// </summary>
     public async Task<CollectionImportResultDto> ApplyAsync(Plan plan, string owner, CancellationToken ct)
+    {
+        try
+        {
+            return await ApplyOnceAsync(plan, owner, ct).ConfigureAwait(false);
+        }
+        catch (DbUpdateException) when (db.ChangeTracker.Entries<StorageLocation>().Any(e => e.State == EntityState.Added))
+        {
+            // Another request made one of the new names first and won the unique index. Nothing was
+            // saved, so read again: the name is now the winner's, and the rows go to it.
+            db.ChangeTracker.Clear();
+            return await ApplyOnceAsync(plan, owner, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<CollectionImportResultDto> ApplyOnceAsync(Plan plan, string owner, CancellationToken ct)
     {
         var collection = await db.Collections.FirstAsync(c => c.Id == plan.CollectionId && c.UserId == owner, ct).ConfigureAwait(false);
         var ids = plan.Groups.Select(g => g.ScryfallId).Distinct().ToArray();

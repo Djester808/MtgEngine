@@ -226,6 +226,13 @@ public sealed class CollectionImportFormatTests
     }
 
     [Fact]
+    public void A_row_with_an_earlier_bad_cell_and_a_long_location_reports_the_earlier_one()
+    {
+        var header = FullCsv + ",location";
+        Assert.Equal("The currency is not a three-letter code.", Error(header, OwnedRow(currency: "EU") + "," + new string('l', 65)));
+    }
+
+    [Fact]
     public void A_location_cell_loses_the_exports_formula_guard_and_a_blank_one_names_no_location()
     {
         var header = FullCsv + ",location";
