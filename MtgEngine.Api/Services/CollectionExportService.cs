@@ -11,8 +11,8 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
 {
     public async Task<CollectionExport> ExportAsync(Guid id, string owner, string format, CancellationToken ct)
     {
-        if (format is not ("csv" or "text") && !CollectionExportPresets.Names.Contains(format))
-            throw new InvalidRequestException("Choose CSV, plain text, ManaBox, Moxfield, Archidekt or TCGplayer.");
+        if (format is not ("csv" or "text" or CollectionExportPresets.MassEntry) && !CollectionExportPresets.Names.Contains(format))
+            throw new InvalidRequestException("Choose CSV, plain text, ManaBox, Moxfield, Archidekt, TCGplayer or TCGplayer Mass Entry.");
         var (collection, metadata) = await LoadAsync(id, owner, ct);
         return Format(collection, metadata, format);
     }
@@ -51,6 +51,8 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
     {
         if (CollectionExportPresets.Names.Contains(format))
             return new(CollectionExportPresets.Write(format, LimitLines(collection, metadata).Select(l => l.Line)), "text/csv; charset=utf-8", $"collection-{format}.csv");
+        if (format == CollectionExportPresets.MassEntry)
+            return new(CollectionExportPresets.WriteMassEntry(LimitLines(collection, metadata).Select(l => l.Line)), "text/plain; charset=utf-8", $"collection-{format}.txt");
         var csv = new StringBuilder("scryfallId,oracleId,unpinned,name,setCode,collectorNumber,quantity,finish,language,board,condition,purchasePriceCents,currency,priceUsdAtAddCents,priceUsdFoilAtAddCents,notes,tags,purchasePrice,priceUsdAtAdd,priceUsdFoilAtAdd,addedAt,priceUsdEtchedAtAdd,priceUsdEtchedAtAddCents\r\n");
         var text = new StringBuilder();
         foreach (var card in collection.Cards.OrderBy(c => c.CardDetails?.Name ?? c.OracleId, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id))

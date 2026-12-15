@@ -341,8 +341,9 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
         var service = new CollectionExportService(new CollectionService(_db, new Lookup(), new CardHistoryService(_db)), _db);
         foreach (var preset in CollectionExportPresets.Names)
             Assert.Equal($"collection-{preset}.csv", (await service.ExportAsync(_collection, Owner, preset, default)).FileName);
+        Assert.Equal("collection-tcgplayer-mass-entry.txt", (await service.ExportAsync(_collection, Owner, CollectionExportPresets.MassEntry, default)).FileName);
         var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => service.ExportAsync(_collection, Owner, "deckbox", default));
-        Assert.Equal("Choose CSV, plain text, ManaBox, Moxfield, Archidekt or TCGplayer.", refused.Message);
+        Assert.Equal("Choose CSV, plain text, ManaBox, Moxfield, Archidekt, TCGplayer or TCGplayer Mass Entry.", refused.Message);
     }
 
     private sealed class Lookup : StubScryfallService;

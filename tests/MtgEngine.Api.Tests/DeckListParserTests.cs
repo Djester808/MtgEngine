@@ -49,6 +49,29 @@ public class DeckListParserTests
         Assert.Equal(3, qty);
         Assert.Equal("Shock", name);
     }
+
+    [Theory]
+    [InlineData("1 Lightning Bolt [SLD] 84", 1, "Lightning Bolt", "SLD", "84", "nonfoil")]
+    [InlineData("1 Lightning Bolt [SLD]", 1, "Lightning Bolt", "SLD", null, "nonfoil")]
+    [InlineData("3x Shock (M21) 159 *F*", 3, "Shock", "M21", "159", "foil")]
+    [InlineData("Shock (M21) *E*", null, "Shock", "M21", null, "etched")]
+    [InlineData("2 Sol Ring", 2, "Sol Ring", null, null, "nonfoil")]
+    public void Line_reads_count_name_printing_and_finish(string line, int? qty, string name, string? set, string? number, string finish) =>
+        Assert.Equal(new DeckListLine.Parsed(qty, name, set, number, finish, false), DeckListLine.Parse(line));
+
+    [Fact]
+    public void Commander_marker_in_brackets_is_not_a_mass_entry_set()
+    {
+        var card = DeckListLine.Parse("1 Atraxa, Praetors' Voice [Commander]");
+        Assert.Equal(("Atraxa, Praetors' Voice", null, true), (card!.Name, card.SetCode, card.IsCommander));
+    }
+
+    [Fact]
+    public void Mass_entry_printing_is_stripped_from_a_deck_line()
+    {
+        var (qty, name) = Assert.Single(DeckListParser.Parse("4 Lightning Bolt [SLD] 84").Cards);
+        Assert.Equal((4, "Lightning Bolt"), (qty, name));
+    }
 }
 
 /// <summary>

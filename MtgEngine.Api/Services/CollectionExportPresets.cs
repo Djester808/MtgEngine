@@ -217,6 +217,29 @@ public static class CollectionExportPresets
         return csv.ToString();
     }
 
+    /// <summary>TCGplayer Mass Entry (#322): a text list of <c>N Name [SET] number</c> lines.</summary>
+    public const string MassEntry = "tcgplayer-mass-entry";
+
+    /// <summary>
+    /// Writes <paramref name="lines"/> as TCGplayer Mass Entry. A line carries the count and the printing
+    /// only: Mass Entry picks the finish in its own menu, so foil and etched copies read back as
+    /// nonfoil, and language and condition are left out. A row with no printing is written by name alone.
+    /// </summary>
+    public static string WriteMassEntry(IEnumerable<CollectionExportLine> lines)
+    {
+        var text = new StringBuilder();
+        foreach (var line in lines)
+        {
+            text.Append(line.Quantity.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(line.Name.ReplaceLineEndings(" "));
+            if (line.SetCode is { Length: > 0 } set)
+                text.Append(" [").Append(set.ToUpperInvariant()).Append(']');
+            if (line.SetCode is { Length: > 0 } && line.CollectorNumber is { Length: > 0 } number)
+                text.Append(' ').Append(number);
+            text.Append("\r\n");
+        }
+        return text.ToString();
+    }
+
     private static string? Map(Dictionary<string, string> map, string? condition) =>
         condition is null ? null : map.GetValueOrDefault(condition);
 

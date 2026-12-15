@@ -486,7 +486,7 @@ Imports a collection CSV that the user exported from this app (the full CSV expo
 Moxfield, Archidekt or TCGplayer.
 The server reads the uploaded file only. It never calls those services. There are two steps:
 
-1. `POST .../import/preview` (multipart, field `file`; optional `?source=csv|manabox|moxfield|archidekt|tcgplayer`,
+1. `POST .../import/preview` (multipart, field `file`; optional `?source=csv|manabox|moxfield|archidekt|tcgplayer|text`,
    otherwise the header row tells the source) reads the file and writes nothing. The response,
    `CollectionImportPreviewDto`, carries every row with its file line and a status:
    `matched` (one printing), `ambiguous` (the card is known, the row does not name one printing;
@@ -565,6 +565,31 @@ breaks, CRLF, LF and CR line ends, blank lines and a byte order mark.
 
 Tests: `CsvFileTests`, `CollectionImportFormatTests`, `CollectionImportServiceTests` (one sample export per
 source in `tests/MtgEngine.Api.Tests/Fixtures/collection-import`), `CollectionImportEndpointTests`.
+
+**Text lists (#322).** The preview also reads a text list, source `text`: asked for with
+`?source=text`, or chosen when no source is named and the first card-bearing line starts with a count
+(`4 ` or `4x `), which no CSV header does. A list of bare names needs `?source=text`. `CollectionTextList`
+reads it line by line; blank lines, `//` and `#` comments and the deck section headers (`Sideboard`,
+`Creatures:`) are skipped. The card part of each line goes through `DeckListLine`, the one line grammar
+the deck import also uses: an optional count, the name, an optional printing — `(SET) number` from a
+deck line or `[SET] number` from TCGplayer Mass Entry (two to six characters, so `[Commander]` stays a
+marker) — and an optional `*F*` foil or `*E*` etched marker. The app's own `text` export adds
+` | key=value` fields after the card (`scryfallId`, `finish`, `language`, `board`, `condition`,
+`purchasePriceCents`, `currency`, `notes`, `tags`; `unpinned` is ignored), and a piece of a note or
+tags that holds ` | ` joins the field before it. Each line is then laid out as a full CSV row and read
+by `CollectionImportFormat`, so a text line has exactly the CSV rules: quantity 1–9,999, finish,
+language through the one language table (#121), board, price, tags and note. A line it cannot use —
+an unknown ` | key=` field, a bad count, finish or language — is an `invalid` row in the preview with
+the reason, beside the rows it can use, so nothing fails only at commit. A line with no printing is
+matched by name: one printing matches, more than one is `ambiguous`. The 2 MB and 5,000-row caps are
+the CSV's (a body longer than its declared length is refused too), and an empty list is a 400
+`The list has no card lines.` Every pattern carries a 50 ms match timeout; a line that times out
+names no card. Round trip: the `text` export reads back to the same printing, finish, quantity,
+language, condition and owned fields (its note is one line, as it was written); the
+`tcgplayer-mass-entry` export (`N Name [SET] number`, `text/plain`, `collection-tcgplayer-mass-entry.txt`,
+an unpinned row by name alone) reads back to the same printing and quantity, as nonfoil and English,
+since a Mass Entry line carries no finish, language or condition. Tests: `CollectionTextImportTests`,
+`DeckListParserTests` (the line grammar).
 
 ### Not found and undo across the collection and deck endpoints (#66)
 
@@ -995,7 +1020,7 @@ The collection card sheet exposes owned details alongside personal notes. Select
 
 GET /api/collections/{collectionId}/export?format=csv|text is authenticated and owner-only; deck ids and foreign ids return 404. It exports the full collection, independent of client filters. CSV splits regular, foil and etched quantities into separate rows, preserving printing/oracle IDs, name, set, language, condition, purchase price/currency, original market prices, tags, multiline notes and added time. Prices appear twice: invariant decimal units (purchasePrice, priceUsdAtAdd, ...) and whole cents (purchasePriceCents, priceUsdAtAddCents, ...). Fields are quoted; formula-leading text is neutralized for spreadsheets. Plain text is one line per card and finish: the count, the name (*F* foil, *E* etched), then its details. It is for reading, not for importing. Each line ends with ` | scryfallId=… | unpinned=… | finish=… | language=… | board=… | condition=… | purchasePriceCents=… | currency=… | notes=… | tags=…`, so the lines do not paste into another app's list import. Empty collections export a CSV header or empty text file. Responses use no-store. A read transaction keeps row metadata consistent with quantities.
 
-**Presets for other apps (#117).** `format=manabox|moxfield|archidekt|tcgplayer` writes `collection-<preset>.csv` in that app's collection CSV layout (`CollectionExportPresets`), one row per row and finish, with name, set code, collector number, finish, quantity, condition and language (and the Scryfall ID where the layout has one: ManaBox, Archidekt). Each layout is the one the CSV import (#116) reads, so every preset imports back to the same printing, finish, quantity, language and condition. What a layout cannot carry is left out: TCGplayer's `Printing` has no etched value, so an etched copy is written as `Foil`; board, purchase price, tags and notes stay in the full CSV. Sources are cited in `CollectionExportPresets`.
+**Presets for other apps (#117).** `format=manabox|moxfield|archidekt|tcgplayer` writes `collection-<preset>.csv` in that app's collection CSV layout (`CollectionExportPresets`), one row per row and finish, with name, set code, collector number, finish, quantity, condition and language (and the Scryfall ID where the layout has one: ManaBox, Archidekt). Each layout is the one the CSV import (#116) reads, so every preset imports back to the same printing, finish, quantity, language and condition. What a layout cannot carry is left out: TCGplayer's `Printing` has no etched value, so an etched copy is written as `Foil`; board, purchase price, tags and notes stay in the full CSV. Sources are cited in `CollectionExportPresets`. `format=tcgplayer-mass-entry` (#322) writes `collection-tcgplayer-mass-entry.txt`, a TCGplayer Mass Entry list of `N Name [SET] number` lines (an unpinned row by name alone); Mass Entry picks finish in its own menu, so the list carries no finish, language or condition, and it reads back through the text import to the same printing and quantity. The export-limits warnings (#329) cover the four CSV presets only.
 
 Language spellings are sourced for 11 of Scryfall's 20 languages only (en, es, fr, de, it, pt, ja, ko, ru, zhs, zht, from MtgCsvHelper's per-site maps). The other nine — `he`, `la`, `grc`, `ar`, `sa`, `ph`, `qya`, `dw`, `tlh` — have **no documented spelling in any of the four apps**. They are written in the spelling this app's import reads (Scryfall's language name for Moxfield and TCGplayer, the code in capitals for Archidekt, the code as it is for ManaBox), so they round-trip here, but the other app may reject them. They are never written as English. The import accepts all 20 codes and Scryfall's names for them (`Quenya`, `Dwarvish`, `Klingon` included). The TCGplayer preset puts the card name in `Name`; TCGplayer's own export also has `Simple Name`, and which one its import needs is unverified. Tests: `CollectionExportPresetTests` (round trip through the import per preset, the exact header and the 11 sourced language spellings, asserted per app, with no assertion on the nine undocumented ones; those are checked only through our own import and the word layouts, the etched-to-Foil case).
 
