@@ -61,7 +61,8 @@ public sealed partial class CollectionMetadataService
         var text = addition?.Trim();
         if (string.IsNullOrEmpty(text))
             return note;
-        var line = label is null ? text : label + ": " + text;
+        // A note without a label is kept as typed, edge spaces included; they never decide a match.
+        var line = label is null ? addition! : label + ": " + text;
         if (string.IsNullOrWhiteSpace(note))
             return line;
         var lines = note.Split('\n').Select(l => l.Trim()).ToArray();

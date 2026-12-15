@@ -199,6 +199,10 @@ public sealed class CollectionImportFormat
         return string.IsNullOrEmpty(value) ? null : value;
     }
 
+    // A cell as written, edge spaces kept; blank when it holds only whitespace.
+    private string? RawCell(string[] fields, string name) =>
+        _columns.TryGetValue(name, out var i) && i < fields.Length && !string.IsNullOrWhiteSpace(fields[i]) ? fields[i] : null;
+
     /// <summary>
     /// Reads one row's cells. Returns the reason in <paramref name="error"/> when the row cannot be
     /// used: no name, a quantity that is not 1 to 9,999, a finish or language this app does not know.
@@ -267,12 +271,12 @@ public sealed class CollectionImportFormat
             _ => Cell("Collector number"),
         };
         var cells = new CollectionImportCells(name, setCode, setName, collector, scryfallId, finish, quantity, language!, condition);
-        return Source == FullCsv ? Owned(cells, Cell, out error) : cells;
+        return Source == FullCsv ? Owned(cells, Cell, RawCell(fields, "notes"), out error) : cells;
     }
 
     // The full CSV's own columns for what the owner recorded: board, purchase price and currency,
     // tags (joined with ";") and the card's note. An empty cell leaves the field unset.
-    private static CollectionImportCells? Owned(CollectionImportCells cells, Func<string, string?> cell, out string? error)
+    private static CollectionImportCells? Owned(CollectionImportCells cells, Func<string, string?> cell, string? rawNotes, out string? error)
     {
         error = null;
         var board = cell("board") ?? "main";
@@ -294,7 +298,7 @@ public sealed class CollectionImportFormat
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (tags is { Length: > 20 } || tags?.Any(t => t.Length > 64) == true)
             error ??= "A card can have at most 20 tags of up to 64 characters.";
-        var notes = Unquote(cell("notes"));
+        var notes = Unquote(rawNotes);
         if (notes is { Length: > CardRowLimits.Notes })
             error ??= "The note is longer than 4,000 characters.";
         return error is null ? cells with { Board = board, PurchasePrice = price, Currency = currency, Tags = tags is { Length: > 0 } ? tags : null, Notes = notes } : null;

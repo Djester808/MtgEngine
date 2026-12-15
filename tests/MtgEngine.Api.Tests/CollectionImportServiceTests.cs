@@ -467,6 +467,29 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
         Assert.Equal(new[] { "burn" }, CollectionFinishData.Read(bolt, "nonfoil").Tags);
     }
 
+    // Commit tags are stored as the metadata path stores them (#359): trimmed, no blanks, no
+    // case-insensitive duplicates, sorted. A re-commit of the same file then changes nothing.
+    [Fact]
+    public async Task Commit_tags_are_trimmed_deduplicated_and_sorted_and_a_retry_changes_nothing()
+    {
+        var line = new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 2, Tags: [" b ", "A", "a", " ", "'=x"]);
+
+        await CommitAsync(line);
+        var retry = await CommitAsync(line);
+
+        Assert.Equal(new[] { "'=x", "A", "b" }, CollectionFinishData.Read(Assert.Single(await RowsAsync()), "nonfoil").Tags);
+        Assert.Equal(new CollectionImportResultDto(0, 0, 1, 2), retry);
+    }
+
+    // The edit path keeps a note as typed; a commit into a new row does too (#359).
+    [Fact]
+    public async Task A_commit_keeps_a_notes_edge_spaces()
+    {
+        await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 1, Notes: " plain lead "));
+
+        Assert.Equal(" plain lead ", Assert.Single(await RowsAsync()).Notes);
+    }
+
     // A finish written with no tags stores Tags as null; tags from the file still apply to it.
     [Fact]
     public async Task Tags_from_the_file_are_set_on_a_finish_stored_with_no_tags()
@@ -480,7 +503,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
 
         Assert.Equal(new CollectionImportResultDto(0, 1, 0, 2), result);
         var stored = CollectionFinishData.Read(Assert.Single(await RowsAsync()), "nonfoil");
-        Assert.Equal(("NM", "trade;binder"), (stored.Condition, string.Join(";", stored.Tags ?? [])));
+        Assert.Equal(("NM", "binder;trade"), (stored.Condition, string.Join(";", stored.Tags ?? [])));
     }
 
     // The commit reads only this collection's pinned rows: the same printing in the owner's other

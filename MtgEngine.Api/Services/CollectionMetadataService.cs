@@ -26,7 +26,7 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         return condition is "NM" or "LP" or "MP" or "HP" or "DMG" ? condition : throw new InvalidRequestException("Choose NM, LP, MP, HP or DMG.");
     }
     internal static string[] Tags(string json) => JsonSerializer.Deserialize<string[]>(json) ?? [];
-    private static string[] NormalizeTags(IEnumerable<string>? tags)
+    internal static string[] NormalizeTags(IEnumerable<string>? tags)
     {
         var values = (tags ?? []).Select(t => t.Trim()).Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
         if (values.Length > 20 || values.Any(t => t.Length > 64))

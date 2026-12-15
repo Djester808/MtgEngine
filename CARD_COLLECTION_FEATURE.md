@@ -537,7 +537,10 @@ rule did not guard a leading `'`, so a real note or first tag that starts with `
 `'@` in such a file loses its `'` on import. Other sources' price and tag columns are not read.
 On commit, lines group by printing, language **and board**, and a row is created on its line's board.
 Price, currency and tags a line states **set** that finish's value, as the condition does; an empty
-cell keeps the row's own. Price and date at add stay the import's own. Notes are one per card
+cell keeps the row's own. Price and date at add stay the import's own. A commit line's tags are
+stored as the metadata path stores them (trimmed, no blanks, no case-insensitive duplicates,
+sorted; `CollectionMetadataService.NormalizeTags`), and the full CSV's notes cell is read with its
+leading and trailing spaces, as the edit path keeps a note as typed (#359). Notes are one per card
 (#121): the full CSV writes the card's note on each finish line, and the lines' notes join the row's
 note by the whole-note rule, so the same note on two finish lines is kept once, a different one
 becomes a line of its own, and committing the same file again adds nothing. A commit that would take

@@ -104,6 +104,33 @@ public sealed class CollectionImportFormatTests
         Assert.Equal(notes, Cells(FullCsv, OwnedRow(notes: notes)).Notes);
     }
 
+    // The edit path keeps a note as typed, so the full CSV reader does not trim its edges (#359).
+    [Theory]
+    [InlineData(" plain lead")]
+    [InlineData("trail ")]
+    [InlineData(" '=x")]
+    public void A_notes_leading_and_trailing_spaces_are_read_as_written(string notes)
+    {
+        Assert.Equal(notes, Cells(FullCsv, OwnedRow(notes: notes)).Notes);
+    }
+
+    [Fact]
+    public void A_note_of_only_spaces_is_read_as_no_note()
+    {
+        Assert.Null(Cells(FullCsv, OwnedRow(notes: "   ")).Notes);
+    }
+
+    [Fact]
+    public void A_row_that_ends_before_the_notes_column_has_no_note()
+    {
+        var fields = Split(OwnedRow(notes: "x"))[..15];
+
+        var cells = CollectionImportFormat.For(Split(FullCsv), null).Read(fields, out var error);
+
+        Assert.Null(error);
+        Assert.Null(cells!.Notes);
+    }
+
     [Theory]
     [InlineData("'-a", "-a")]
     [InlineData("'@a", "@a")]

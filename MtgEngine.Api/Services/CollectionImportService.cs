@@ -148,6 +148,11 @@ public sealed class CollectionImportService(
         new(scryfallId, card.OracleId, card.Name, printing?.SetCode ?? card.SetCode ?? "", printing?.SetName ?? "",
             printing?.CollectorNumber ?? card.CollectorNumber, printing?.ImageUriSmall ?? card.ImageUriSmall);
 
+    // A commit line's tags are stored the way the metadata path stores them: trimmed, no blanks, no
+    // case-insensitive duplicates, sorted. No tags left means the file stated none.
+    private static string[]? FileTags(string[]? tags) =>
+        tags is null || CollectionMetadataService.NormalizeTags(tags) is not { Length: > 0 } normalised ? null : normalised;
+
     /// <summary>
     /// Checks a commit's lines against the catalogue and groups them by printing and language.
     /// Runs before the write so the Undo snapshot can cover exactly the cards the import touches.
@@ -172,7 +177,7 @@ public sealed class CollectionImportService(
                 throw new InvalidRequestException("One finish of a printing can hold at most 9,999 copies.");
             // The first row that states a detail decides it; a row holds one of each per finish.
             group.Finishes[line.Finish] = new Finish(finish.Quantity + line.Quantity, finish.Condition ?? line.Condition,
-                finish.PurchasePrice ?? line.PurchasePrice, finish.Currency ?? line.Currency, finish.Tags ?? line.Tags);
+                finish.PurchasePrice ?? line.PurchasePrice, finish.Currency ?? line.Currency, finish.Tags ?? FileTags(line.Tags));
             // The full CSV writes the card's one note on every finish line; the whole-note rule (#121)
             // keeps it once, and a different note on another line joins it as a line of its own.
             group.Notes = CollectionMetadataService.MergeNote(group.Notes, line.Notes);
