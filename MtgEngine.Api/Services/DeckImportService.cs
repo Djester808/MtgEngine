@@ -21,6 +21,9 @@ public static class DeckListParser
         "Other Spells", "MTGA Format", "Arena Deck",
     };
 
+    /// <summary>True for a bare section header ("Sideboard", "Creatures:"), which names no card.</summary>
+    public static bool IsSectionHeader(string line) => SectionHeaders.Contains(line.TrimEnd(':'));
+
     public record ParseResult(
         string? DetectedFormat,
         string? CommanderName,
@@ -65,44 +68,16 @@ public static class DeckListParser
                 continue;
             }
 
-            // Strip a trailing finish marker (*F* foil, *E* etched), then set/collector
-            // notation: " (M21) 148a", " (NEO) A-232", " (SLD) 123★" or " (M21)"
-            var cleaned = Regex.Replace(line, @"\s+\*[FE]\*$", "");
-            cleaned = Regex.Replace(cleaned, @"\s+\([A-Za-z0-9]+\)(\s+\S+)?$", "").Trim();
-
-            // Commander marker (*CMDR* or [Commander])
-            bool isCommanderCard =
-                Regex.IsMatch(cleaned, @"\*CMDR\*", RegexOptions.IgnoreCase) ||
-                Regex.IsMatch(cleaned, @"\[Commander\]", RegexOptions.IgnoreCase);
-            cleaned = Regex.Replace(cleaned, @"\s*(\*CMDR\*|\[Commander\])\s*", " ", RegexOptions.IgnoreCase).Trim();
-
-            // "N[x] <name>" or just "<name>" (qty = 1). TryParse + clamp: a pasted line
-            // like "99999999999 Sol Ring" used to overflow int.Parse into a 500, and
-            // nothing bounded the quantity a single line could insert.
-            var m = Regex.Match(cleaned, @"^(\d+)[xX]?\s+(.+)$");
-            string name;
-            int qty;
-            if (m.Success)
-            {
-                // A count too large for int still names a real card — clamp it rather
-                // than mistaking the whole line for a card name.
-                qty = int.TryParse(m.Groups[1].Value, out var parsedQty)
-                    ? Math.Clamp(parsedQty, 1, MaxQuantityPerLine)
-                    : MaxQuantityPerLine;
-                name = m.Groups[2].Value.Trim();
-            }
-            else
-            {
-                qty = 1;
-                name = cleaned;
-            }
-
-            if (string.IsNullOrWhiteSpace(name))
+            // "N[x] <name>" or just "<name>" (qty = 1), with any printing and finish taken off.
+            // The count is clamped: a pasted line like "99999999999 Sol Ring" used to overflow
+            // int.Parse into a 500, and nothing bounded the quantity a single line could insert.
+            if (DeckListLine.Parse(line) is not { } card)
                 continue;
+            var qty = Math.Clamp(card.Quantity ?? 1, 1, MaxQuantityPerLine);
 
-            cards.Add((qty, name));
-            if ((inCommanderSection || isCommanderCard) && commanderName == null)
-                commanderName = name;
+            cards.Add((qty, card.Name));
+            if ((inCommanderSection || card.IsCommander) && commanderName == null)
+                commanderName = card.Name;
         }
 
         return new ParseResult(format, commanderName, cards, deckName);
