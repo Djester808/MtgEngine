@@ -247,6 +247,13 @@ namespace MtgEngine.Api.Migrations
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(false);
 
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("collection");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(256)

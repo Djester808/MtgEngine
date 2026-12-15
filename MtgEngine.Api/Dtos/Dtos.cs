@@ -139,6 +139,7 @@ public sealed record CollectionDto
     public string? Description { get; init; }
     public string? CoverUri { get; init; }
     public int CardCount { get; init; }
+    public string Kind { get; init; } = CollectionKinds.Collection;
     public DateTime CreatedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
 }
@@ -150,6 +151,7 @@ public sealed record CollectionDetailDto
     public string Name { get; init; } = string.Empty;
     public string? Description { get; init; }
     public string? CoverUri { get; init; }
+    public string Kind { get; init; } = CollectionKinds.Collection;
     public DateTime CreatedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
     public CollectionCardDto[] Cards { get; init; } = [];
@@ -160,7 +162,8 @@ public sealed record CollectionDetailDto
 // unbounded blob written to disk.
 public sealed record CreateCollectionRequest(
     [Required, StringLength(200, MinimumLength = 1)] string Name,
-    [StringLength(4000)] string? Description = null);
+    [StringLength(4000)] string? Description = null,
+    [StringLength(16), RegularExpression(CollectionKinds.Pattern)] string? Kind = null);
 public sealed record UpdateCollectionRequest(
     [Required, StringLength(200, MinimumLength = 1)] string Name,
     [StringLength(4000)] string? Description = null,

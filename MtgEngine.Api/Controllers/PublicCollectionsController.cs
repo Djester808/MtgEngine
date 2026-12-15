@@ -15,6 +15,10 @@ public sealed class PublicCollectionsController(PublicCollectionService service)
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public Task<PublicCollectionSummary> Summary(string username, CancellationToken ct) => service.Summary(username, ct);
 
+    [AllowAnonymous, EnableRateLimiting(RateLimitPolicies.PublicRead), HttpGet("public-collections/{username}/trade")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<PublicTradeList> TradeList(string username, CancellationToken ct) => service.TradeList(username, ct);
+
     [Authorize, HttpGet("profile/me/collection-visibility")]
     public async Task<ActionResult<CollectionVisibilityRequest>> Visibility(CancellationToken ct)
     {

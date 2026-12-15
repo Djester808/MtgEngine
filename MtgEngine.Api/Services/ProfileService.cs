@@ -254,10 +254,11 @@ public sealed class ProfileService : IProfileService
         var userId = user.Id.ToString();
 
         // One pass over everything the user owns. Decks and collections share this table,
-        // so IsDeck is what separates "decks I built" from "cards I own".
+        // so IsDeck is what separates "decks I built" from "cards I own". A wishlist holds
+        // cards the user wants, not owns, so it is not part of either (#119).
         var owned = await _db.Collections
             .AsNoTracking()
-            .Where(c => c.UserId == userId)
+            .Where(c => c.UserId == userId && c.Kind != CollectionKinds.Wishlist)
             .Select(c => new OwnedCollection(
                 c.Id,
                 c.Name,
@@ -297,6 +298,7 @@ public sealed class ProfileService : IProfileService
             .AsNoTracking()
             .Where(cc => cc.Collection.UserId == userId
                          && !cc.Collection.IsDeck
+                         && cc.Collection.Kind != CollectionKinds.Wishlist
                          && cc.Quantity + cc.QuantityFoil + cc.QuantityEtched > 0)
             .Select(cc => cc.OracleId)
             .Distinct()
@@ -409,6 +411,7 @@ public sealed class ProfileService : IProfileService
             .AsNoTracking()
             .Where(cc => cc.Collection.UserId == userId
                          && !cc.Collection.IsDeck
+                         && cc.Collection.Kind != CollectionKinds.Wishlist
                          && cc.Quantity + cc.QuantityFoil + cc.QuantityEtched > 0)
             .Select(cc => new { cc.OracleId, cc.ScryfallId, cc.Quantity, cc.QuantityFoil, cc.QuantityEtched })
             .Take(MaxRowsValued)
