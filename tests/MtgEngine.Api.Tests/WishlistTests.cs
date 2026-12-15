@@ -276,8 +276,9 @@ public sealed class WishlistTests : IDisposable
         await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>()
             .UseSqlite(_connection).AddInterceptors(racer).Options);
 
-        await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+        var error = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
             new WishlistService(db, new Lookup(), new CardHistoryService(db)).AddAsync(Owner, new AddToWishlistRequest(Vial, 3), default));
+        Assert.Equal("Your wishlist changed while saving. Try again.", error.Message);
     }
 
     /// <summary>

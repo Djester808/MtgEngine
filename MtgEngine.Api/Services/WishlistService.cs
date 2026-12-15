@@ -106,7 +106,6 @@ public sealed class WishlistService(MtgEngineDbContext db, ICardLookup cards, IC
         }
         catch (DbUpdateException)
         {
-            db.ChangeTracker.Clear();
             throw new InvalidResourceStateException("Your wishlist changed while saving. Try again.");
         }
     }
