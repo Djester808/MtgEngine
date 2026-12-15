@@ -618,6 +618,20 @@ describe('ConfigureAwait flips', () => {
     assert.equal(r.undetected.length, 1);
   });
 
+  test('does not excuse the argument when a false only follows it later on the line', () => {
+    const src = 'await x.ConfigureAwait(flag).Foo(false);';
+    const r = onLine(src, src.indexOf('flag') + 1);
+    assert.equal(r.ignored.length, 0);
+    assert.equal(r.undetected.length, 1);
+  });
+
+  test('does not excuse an argument that merely starts with false', () => {
+    const src = 'await x.ConfigureAwait(falsey);';
+    const r = onLine(src, src.indexOf('falsey') + 1);
+    assert.equal(r.ignored.length, 0);
+    assert.equal(r.undetected.length, 1);
+  });
+
   test('excuses the flip when ConfigureAwait( is followed by spaces before false', () => {
     const src = 'await x.ConfigureAwait( false);';
     const r = onLine(src, src.indexOf('false') + 1);
