@@ -64,7 +64,7 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
                 var detail = CollectionFinishData.Read(row, finish);
                 var tags = string.Join(";", detail.Tags ?? []);
                 var values = new object?[] { card.ScryfallId, card.OracleId, card.ScryfallId is null, name, card.ScryfallId is null ? null : card.CardDetails?.SetCode, card.ScryfallId is null ? null : card.CardDetails?.CollectorNumber, quantity, finish,
-                    row.Language, row.Board, detail.Condition, Cents(detail.PurchasePrice), detail.Currency, Cents(card.PriceUsdAtAdd), Cents(card.PriceUsdFoilAtAdd), detail.Notes, tags,
+                    row.Language, row.Board, detail.Condition, Cents(detail.PurchasePrice), detail.Currency, Cents(card.PriceUsdAtAdd), Cents(card.PriceUsdFoilAtAdd), row.Notes, tags,
                     detail.PurchasePrice, card.PriceUsdAtAdd, card.PriceUsdFoilAtAdd, (detail.AddedAt ?? row.AddedAt).ToString("O", CultureInfo.InvariantCulture), card.PriceUsdEtchedAtAdd, Cents(card.PriceUsdEtchedAtAdd) };
                 csv.AppendLine(string.Join(",", values.Select(CsvCell.Format)));
                 text.Append(quantity.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(name.Replace('\r', ' ').Replace('\n', ' '));
@@ -75,7 +75,7 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
                 text.Append(" | scryfallId=").Append(card.ScryfallId).Append(" | unpinned=").Append(card.ScryfallId is null)
                     .Append(" | finish=").Append(finish).Append(" | language=").Append(row.Language).Append(" | board=").Append(row.Board)
                     .Append(" | condition=").Append(detail.Condition).Append(" | purchasePriceCents=").Append(Cents(detail.PurchasePrice)?.ToString(CultureInfo.InvariantCulture))
-                    .Append(" | currency=").Append(detail.Currency).Append(" | notes=").Append(OneLine(detail.Notes)).Append(" | tags=").Append(OneLine(tags)).AppendLine();
+                    .Append(" | currency=").Append(detail.Currency).Append(" | notes=").Append(OneLine(row.Notes)).Append(" | tags=").Append(OneLine(tags)).AppendLine();
             }
         }
         return format == "text" ? new(text.ToString(), "text/plain; charset=utf-8", "collection.txt")
@@ -97,7 +97,7 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
                     continue;
                 var detail = CollectionFinishData.Read(row, finish);
                 yield return new(new(card.CardDetails?.Name ?? card.OracleId, pinned ? card.CardDetails?.SetCode : null, pinned ? card.CardDetails?.CollectorNumber : null,
-                    card.ScryfallId, quantity, finish, row.Language, detail.Condition), row.Board, detail);
+                    card.ScryfallId, quantity, finish, row.Language, detail.Condition), row.Board, row.Notes, detail);
             }
         }
     }

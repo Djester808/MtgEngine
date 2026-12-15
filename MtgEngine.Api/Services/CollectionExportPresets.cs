@@ -10,7 +10,7 @@ public sealed record CollectionExportLine(
     string Name, string? SetCode, string? CollectorNumber, string? ScryfallId, int Quantity, string Finish, string Language, string? Condition);
 
 /// <summary>One finish of one row, with the board and details only the full CSV keeps (#329).</summary>
-public sealed record CollectionExportLimitLine(CollectionExportLine Line, string Board, CollectionFinishMetadata Detail);
+public sealed record CollectionExportLimitLine(CollectionExportLine Line, string Board, string? Notes, CollectionFinishMetadata Detail);
 
 /// <summary>
 /// Export presets in the CSV layouts of other collection apps (#117), so a collection can leave
@@ -194,7 +194,7 @@ public static class CollectionExportPresets
             $"1 card is in a language {layout.App} may not accept.");
         Warn(l => l.Line.ScryfallId is null, n => $"{n} cards have no chosen printing and will be matched by name only.",
             "1 card has no chosen printing and will be matched by name only.");
-        Warn(l => !string.IsNullOrWhiteSpace(l.Detail.Notes), n => $"Notes on {n} cards will not be included.", "Notes on 1 card will not be included.");
+        Warn(l => !string.IsNullOrWhiteSpace(l.Notes), n => $"Notes on {n} cards will not be included.", "Notes on 1 card will not be included.");
         Warn(l => l.Detail.Tags is { Length: > 0 }, n => $"Tags on {n} cards will not be included.", "Tags on 1 card will not be included.");
         Warn(l => l.Detail.PurchasePrice is not null, n => $"Purchase prices on {n} cards will not be included.", "Purchase price on 1 card will not be included.");
         Warn(l => l.Board != "main", n => $"{n} cards not on the main board will lose their board.", "1 card not on the main board will lose its board.");

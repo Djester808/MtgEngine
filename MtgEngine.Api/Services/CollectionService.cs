@@ -436,10 +436,7 @@ public sealed class CollectionService : ICollectionService
         CollectionFinishData.Initialize(card, qtyDelta, foilDelta, etchedDelta, updatedDefinition, DateTime.UtcNow);
         CollectionFinishData.ClearEmpty(card);
         if (request.Notes is not null || request.UpdateNotes)
-        {
             card.Notes = request.Notes;
-            CollectionFinishData.UpdateSharedNotes(card, request.Notes);
-        }
         if (request.ScryfallId is not null)
             card.ScryfallId = request.ScryfallId;
         collection.UpdatedAt = DateTime.UtcNow;
