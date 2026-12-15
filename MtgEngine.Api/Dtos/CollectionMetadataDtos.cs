@@ -15,6 +15,11 @@ public sealed record CollectionBulkRequest(
     [Required, RegularExpression("^(tag|untag|condition|remove)$")] string Action,
     [StringLength(64)] string? Tag = null,
     [StringLength(8)] string? Condition = null);
-public sealed record CollectionBulkResponse(Guid UndoToken, DateTime ExpiresAt, int Affected);
+public sealed record CollectionBulkResponse(Guid UndoToken, DateTime ExpiresAt, int Affected)
+{
+    /// <summary>The edited rows as they now stand, the removed row ids and the collection's new
+    /// totals, so the page updates without refetching (#115).</summary>
+    public CollectionCardsChangedDto? Changes { get; init; }
+}
 
 public sealed record CollectionFinishSummary(string? Condition, string[] Tags, DateTime? AddedAt, decimal? PriceAtAdd);
