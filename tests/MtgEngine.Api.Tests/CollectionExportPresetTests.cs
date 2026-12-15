@@ -122,6 +122,21 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
         Assert.Equal(Expected("foil"), Actual(preview));
     }
 
+    [Fact]
+    public async Task Full_csv_export_imports_back_as_its_own_source_with_every_printing_finish_quantity_language_and_condition()
+    {
+        var (collection, metadata) = Sample();
+        var bytes = Encoding.UTF8.GetBytes(CollectionExportService.Format(collection, metadata, "csv").Content);
+
+        var preview = await _importer.PreviewAsync(_collection, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+
+        Assert.Equal("csv", preview.Source);
+        Assert.Equal((8, 0), (preview.Matched, preview.Invalid));
+        Assert.Equal(Expected("etched"), Actual(preview));
+        // The unpinned row has no set or number in the full CSV, so only its name can find it.
+        Assert.Equal(("Abandon the Post", null, null), (preview.Rows[0].Name, preview.Rows[0].SetCode, preview.Rows[0].CollectorNumber));
+    }
+
     [Theory]
     [InlineData(CollectionExportPresets.ManaBox,
         "Name,Set code,Collector number,Foil,Quantity,Scryfall ID,Condition,Language",

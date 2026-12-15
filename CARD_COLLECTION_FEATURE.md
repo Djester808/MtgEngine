@@ -482,10 +482,11 @@ JSON type errors and EF Core messages) and of any `HttpRequestException` (host n
 errors), and a body that was not JSON was a bare 500. Tests: `ControllerErrorEndpointTests`.
 
 #### CSV collection import — POST /api/collections/{collectionId}/import (#116)
-Imports a collection CSV that the user exported from ManaBox, Moxfield, Archidekt or TCGplayer.
+Imports a collection CSV that the user exported from this app (the full CSV export), ManaBox,
+Moxfield, Archidekt or TCGplayer.
 The server reads the uploaded file only. It never calls those services. There are two steps:
 
-1. `POST .../import/preview` (multipart, field `file`; optional `?source=manabox|moxfield|archidekt|tcgplayer`,
+1. `POST .../import/preview` (multipart, field `file`; optional `?source=csv|manabox|moxfield|archidekt|tcgplayer`,
    otherwise the header row tells the source) reads the file and writes nothing. The response,
    `CollectionImportPreviewDto`, carries every row with its file line and a status:
    `matched` (one printing), `ambiguous` (the card is known, the row does not name one printing;
@@ -515,6 +516,14 @@ it is refused with 409 if any of them changed after the import.
 | Lines in a commit | 1–5,000 (`[MaxLength]`), each `quantity` 1–9,999, `finish` nonfoil/foil/etched, `condition` NM/LP/MP/HP/DMG or null | 400 ValidationProblemDetails |
 | Copies of one finish of one printing | 9,999 | 400 |
 | Preview and commit per user | the `import` policy (5 a minute, shared with deck import) | 429 with `Retry-After` |
+
+**The app's own full CSV (#338)** is told from its header by the `oracleId` and `unpinned` columns,
+which no other app writes. That rule runs before the other apps' rules, because header names are
+compared without case and the full CSV's `finish` column would otherwise pass Archidekt's `Finish`
+test (it did: every `nonfoil` row came back invalid). Its source is `csv`. It reads `scryfallId`,
+`name`, `setCode`, `collectorNumber`, `quantity`, `finish` (only `nonfoil`, `foil` or `etched`, the
+app's own spellings), `language` (Scryfall codes, through the same language table as the other sources) and `condition` (the
+app's own NM/LP/MP/HP/DMG). An unpinned row has no `scryfallId`, set or number, so its name finds it.
 
 **Matching** uses the local catalogue only, never the live API, so an import cannot stall other
 users' lookups (#28). First the `Scryfall ID` column (ManaBox, Archidekt), then the name with the set

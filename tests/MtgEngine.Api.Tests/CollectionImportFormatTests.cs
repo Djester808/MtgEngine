@@ -46,7 +46,55 @@ public sealed class CollectionImportFormatTests
     {
         var error = Assert.Throws<InvalidRequestException>(() => CollectionImportFormat.For(["Qty", "Card"], null));
 
-        Assert.Equal("The file's columns do not match a ManaBox, Moxfield, Archidekt or TCGplayer export.", error.Message);
+        Assert.Equal("The file's columns do not match this app's CSV or a ManaBox, Moxfield, Archidekt or TCGplayer export.", error.Message);
+    }
+
+    // The full CSV export's header, as CollectionExportService writes it.
+    private const string FullCsv = "scryfallId,oracleId,unpinned,name,setCode,collectorNumber,quantity,finish,language,board,condition,purchasePriceCents,currency,priceUsdAtAddCents,priceUsdFoilAtAddCents,notes,tags,purchasePrice,priceUsdAtAdd,priceUsdFoilAtAdd,addedAt,priceUsdEtchedAtAdd,priceUsdEtchedAtAddCents";
+
+    private static string FullRow(string scryfallId, string finish, string language = "en", string condition = "NM") =>
+        $"{scryfallId},o-1,False,Sol Ring,cmr,472,3,{finish},{language},main,{condition},,,,,,,,,,2026-01-01T00:00:00.0000000Z,,";
+
+    [Theory]
+    [InlineData(FullCsv)]
+    [InlineData("oracleId,unpinned,quantity,name,finish")]
+    public void The_full_csv_is_told_by_its_oracle_id_and_unpinned_columns_before_archidekts_finish(string header)
+    {
+        Assert.Equal("csv", CollectionImportFormat.For(Split(header), null).Source);
+    }
+
+    [Theory]
+    [InlineData("oracleId,quantity,name,finish", "archidekt")]
+    [InlineData("unpinned,quantity,name,finish", "archidekt")]
+    public void One_of_the_full_csvs_own_columns_alone_does_not_make_a_full_csv(string header, string source)
+    {
+        Assert.Equal(source, CollectionImportFormat.For(Split(header), null).Source);
+    }
+
+    [Theory]
+    [InlineData("nonfoil")]
+    [InlineData("foil")]
+    [InlineData("etched")]
+    public void Full_csv_cells_read_its_own_columns_finish_language_and_grade(string finish)
+    {
+        var cells = Cells(FullCsv, FullRow("0e000000-0000-4000-8000-000000000091", finish, "zht", "DMG"));
+
+        Assert.Equal(new CollectionImportCells("Sol Ring", "cmr", null, "472", "0e000000-0000-4000-8000-000000000091", finish, 3, "zht", "DMG"), cells);
+    }
+
+    [Theory]
+    [InlineData("normal")]
+    [InlineData("Foil")]
+    [InlineData("")]
+    public void A_full_csv_finish_that_is_not_the_apps_own_spelling_is_a_bad_row(string finish)
+    {
+        Assert.Equal("The finish is not normal, foil or etched.", Error(FullCsv, FullRow("", finish)));
+    }
+
+    [Fact]
+    public void A_full_csv_with_only_a_scryfall_id_column_and_no_name_is_read()
+    {
+        Assert.Equal("csv", CollectionImportFormat.For(Split("scryfallId,oracleId,unpinned,quantity,finish"), null).Source);
     }
 
     [Theory]

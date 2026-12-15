@@ -33,12 +33,26 @@ public sealed record CollectionImportCells(
 /// </remarks>
 public sealed class CollectionImportFormat
 {
+    /// <summary>This app's own full CSV export (<see cref="CollectionExportService"/>, format <c>csv</c>).</summary>
+    public const string FullCsv = "csv";
     public const string ManaBox = "manabox";
     public const string Moxfield = "moxfield";
     public const string Archidekt = "archidekt";
     public const string Tcgplayer = "tcgplayer";
 
-    public static readonly string[] Sources = [ManaBox, Moxfield, Archidekt, Tcgplayer];
+    public static readonly string[] Sources = [FullCsv, ManaBox, Moxfield, Archidekt, Tcgplayer];
+
+    // Header detection, in order: the first source whose test passes reads the file. The full CSV
+    // comes first because its lower-case "finish" column also passes Archidekt's test, header names
+    // being compared without case (#338). Only the full CSV has "oracleId" and "unpinned".
+    private static readonly (string Source, Func<Func<string, bool>, bool> Matches)[] s_detection =
+    [
+        (FullCsv, has => has("oracleId") && has("unpinned")),
+        (ManaBox, has => has("ManaBox ID") || (has("Set code") && has("Foil"))),
+        (Moxfield, has => has("Count") || has("Tradelist Count")),
+        (Archidekt, has => has("Edition Code") || has("Finish")),
+        (Tcgplayer, has => has("Simple Name") || has("Card Number") || has("Printing")),
+    ];
 
     private static readonly Dictionary<string, string> s_languages = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -155,16 +169,13 @@ public sealed class CollectionImportFormat
             columns.TryAdd(header[i].Trim(), i);
         bool Has(string name) => columns.ContainsKey(name);
 
-        source ??= Has("ManaBox ID") || (Has("Set code") && Has("Foil")) ? ManaBox
-            : Has("Count") || Has("Tradelist Count") ? Moxfield
-            : Has("Edition Code") || Has("Finish") ? Archidekt
-            : Has("Simple Name") || Has("Card Number") || Has("Printing") ? Tcgplayer
-            : throw new InvalidRequestException("The file's columns do not match a ManaBox, Moxfield, Archidekt or TCGplayer export.");
+        source ??= s_detection.FirstOrDefault(rule => rule.Matches(Has)) is { Source: { } found } ? found
+            : throw new InvalidRequestException("The file's columns do not match this app's CSV or a ManaBox, Moxfield, Archidekt or TCGplayer export.");
 
         var quantity = source == Moxfield ? "Count" : "Quantity";
         if (!Has(quantity))
             throw new InvalidRequestException($"This file has no {quantity} column.");
-        if (!Has("Name") && !Has("Scryfall ID") && !Has("Simple Name"))
+        if (!Has("Name") && !Has(ScryfallIdColumn(source)) && !Has("Simple Name"))
             throw new InvalidRequestException("This file has no Name column.");
         return new CollectionImportFormat(source, columns) { Width = header.Length };
     }
@@ -192,7 +203,7 @@ public sealed class CollectionImportFormat
 
         error = null;
         var name = Name(fields);
-        var scryfallId = Cell("Scryfall ID");
+        var scryfallId = Cell(ScryfallIdColumn(Source));
         if (name.Length == 0 && scryfallId is null)
         {
             error = "The row has no card name.";
@@ -204,7 +215,14 @@ public sealed class CollectionImportFormat
             error = "The quantity must be a whole number from 1 to 9,999.";
             return null;
         }
-        var finish = Finish(Source switch { Archidekt => Cell("Finish"), Tcgplayer => Cell("Printing"), _ => Cell("Foil") });
+        var finish = Source switch
+        {
+            // The full CSV spells the app's own finishes, one row per finish, and always writes one.
+            FullCsv => Cell("finish") is "nonfoil" or "foil" or "etched" ? Cell("finish") : null,
+            Archidekt => Finish(Cell("Finish")),
+            Tcgplayer => Finish(Cell("Printing")),
+            _ => Finish(Cell("Foil")),
+        };
         if (finish is null)
         {
             error = "The finish is not normal, foil or etched.";
@@ -222,6 +240,7 @@ public sealed class CollectionImportFormat
             : (Source == ManaBox ? s_manaBoxConditions : s_conditions).GetValueOrDefault(conditionCell);
         var setCode = Source switch
         {
+            FullCsv => Cell("setCode"),
             Moxfield => Cell("Edition"),
             Archidekt => Cell("Edition Code"),
             _ => Cell("Set code"),
@@ -232,12 +251,19 @@ public sealed class CollectionImportFormat
         {
             Archidekt => Cell("Edition Name"),
             Tcgplayer => Cell("Set"),
-            Moxfield => null,
+            Moxfield or FullCsv => null,
             _ => Cell("Set name"),
         };
-        var collector = Source == Tcgplayer ? Cell("Card Number") : Cell("Collector number");
+        var collector = Source switch
+        {
+            FullCsv => Cell("collectorNumber"),
+            Tcgplayer => Cell("Card Number"),
+            _ => Cell("Collector number"),
+        };
         return new CollectionImportCells(name, setCode, setName, collector, scryfallId, finish, quantity, language!, condition);
     }
+
+    private static string ScryfallIdColumn(string source) => source == FullCsv ? "scryfallId" : "Scryfall ID";
 
     private static string? Finish(string? value) => value?.Trim().ToLowerInvariant() switch
     {
