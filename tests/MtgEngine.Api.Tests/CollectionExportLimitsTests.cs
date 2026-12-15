@@ -162,4 +162,49 @@ public sealed class CollectionExportLimitsTests
         var limits = await service.LimitsAsync(collection.Id, "owner", default);
         Assert.All(limits.Presets, preset => Assert.Empty(preset.Warnings));
     }
+
+    [Fact]
+    public async Task Limits_refuse_a_foreign_collection_with_the_fixed_detail()
+    {
+        using var conn = new SqliteConnection("Data Source=:memory:");
+        conn.Open();
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(conn).Options);
+        await db.Database.EnsureCreatedAsync();
+        var collection = new Collection("owner", "Binder");
+        db.Collections.Add(collection);
+        await db.SaveChangesAsync();
+        var service = new CollectionExportService(new CollectionService(db, new Lookup(), new CardHistoryService(db)), db);
+
+        var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.LimitsAsync(collection.Id, "stranger", default));
+
+        Assert.Equal("Collection not found.", error.Message);
+    }
+
+    [Fact]
+    public async Task Limits_count_from_the_rows_without_looking_up_a_card()
+    {
+        using var conn = new SqliteConnection("Data Source=:memory:");
+        conn.Open();
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(conn).Options);
+        await db.Database.EnsureCreatedAsync();
+        var collection = new Collection("owner", "Binder");
+        db.Collections.Add(collection);
+        db.CollectionCards.AddRange(
+            new CollectionCard { CollectionId = collection.Id, OracleId = "o1", ScryfallId = "p1", Quantity = 1, QuantityFoil = 2, QuantityEtched = 3, Language = "qya", Board = "side", Notes = "n", PurchasePrice = 5m, TagsJson = "[\"t\"]" },
+            new CollectionCard { CollectionId = collection.Id, OracleId = "o2", ScryfallId = null, Quantity = 4 });
+        var foilNote = new CollectionCard { CollectionId = collection.Id, OracleId = "o3", ScryfallId = "p3", Quantity = 2, QuantityFoil = 1 };
+        CollectionFinishData.Write(foilNote, "foil", new(Notes: "foil only"));
+        db.CollectionCards.Add(foilNote);
+        await db.SaveChangesAsync();
+        // Lookup throws on every call, so any card resolution fails the test.
+        var service = new CollectionExportService(new CollectionService(db, new Lookup(), new CardHistoryService(db)), db);
+
+        var limits = (await service.LimitsAsync(collection.Id, "owner", default)).Presets.ToDictionary(p => p.Format);
+
+        Assert.Equal(
+            ["3 etched cards will be marked Foil.", "6 cards are in languages TCGplayer may not accept.", "4 cards have no chosen printing and will be matched by name only.",
+                "Notes on 7 cards will not be included.", "Tags on 6 cards will not be included.", "Purchase prices on 6 cards will not be included.", "6 cards not on the main board will lose their board."],
+            limits["tcgplayer"].Warnings);
+        Assert.DoesNotContain(limits["manabox"].Warnings, w => w.Contains("etched", StringComparison.Ordinal));
+    }
 }

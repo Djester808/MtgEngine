@@ -20,8 +20,14 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
     /// <summary>What each preset changes or leaves out of the owner's collection (#329). A read: nothing is written.</summary>
     public async Task<CollectionExportLimitsDto> LimitsAsync(Guid id, string owner, CancellationToken ct)
     {
-        var (collection, metadata) = await LoadAsync(id, owner, ct);
-        return Limits(collection, metadata);
+        // Every warning reads columns of the row itself, so one query over the rows is enough: no card
+        // definition is resolved, and no Scryfall call is made, on a dialog the owner may only look at.
+        await using var snapshot = await db.Database.BeginTransactionAsync(ct);
+        if (!await db.Collections.AnyAsync(c => c.Id == id && c.UserId == owner && !c.IsDeck, ct))
+            throw new ResourceNotFoundException("Collection not found.");
+        var rows = await db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == id).ToListAsync(ct);
+        var cards = rows.Select(r => new CollectionCardDto { Id = r.Id, OracleId = r.OracleId, ScryfallId = r.ScryfallId, Quantity = r.Quantity, QuantityFoil = r.QuantityFoil, QuantityEtched = r.QuantityEtched });
+        return Limits(new CollectionDetailDto { Cards = [.. cards] }, rows.ToDictionary(r => r.Id));
     }
 
     public static CollectionExportLimitsDto Limits(CollectionDetailDto collection, IReadOnlyDictionary<Guid, CollectionCard> metadata)
