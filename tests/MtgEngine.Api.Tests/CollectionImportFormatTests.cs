@@ -133,6 +133,18 @@ public sealed class CollectionImportFormatTests
         Assert.Equal(expected, Error(FullCsv, OwnedRow(board, currency, price: price)));
     }
 
+    // A row with two bad cells reports the first one in column order, so the reason a user reads
+    // does not depend on which later cell happens to be wrong too.
+    [Theory]
+    [InlineData("sideboard", "-1", "", 0, 0, "The board is not main, side or maybe.")]
+    [InlineData("main", "-1", "EU", 0, 0, "The purchase price is not an amount from 0 to 21,474,836.47.")]
+    [InlineData("main", "", "EU", 65, 0, "The currency is not a three-letter code.")]
+    [InlineData("main", "", "", 65, 4001, "A card can have at most 20 tags of up to 64 characters.")]
+    public void A_full_csv_row_with_two_bad_cells_reports_the_first(string board, string price, string currency, int tagLength, int noteLength, string expected)
+    {
+        Assert.Equal(expected, Error(FullCsv, OwnedRow(board, currency, new string('n', noteLength), new string('t', tagLength), price)));
+    }
+
     [Fact]
     public void Twenty_tags_of_sixty_four_characters_and_a_four_thousand_character_note_are_read_and_one_more_is_a_bad_row()
     {
