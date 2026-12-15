@@ -46,7 +46,7 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         {
             var selected = CollectionFinishData.Normalize(finish);
             var value = CollectionFinishData.Read(card, selected);
-            return new(card.Language, value.Condition, value.PurchasePrice, value.Currency, value.Tags ?? [], selected, value.Notes);
+            return new(card.Language, value.Condition, value.PurchasePrice, value.Currency, value.Tags ?? [], selected);
         }
         return new(card.Language, card.Condition, card.PurchasePrice, card.PurchaseCurrency, Tags(card.TagsJson));
     }

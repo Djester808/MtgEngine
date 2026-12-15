@@ -33,13 +33,12 @@ public sealed class CollectionMetadataTests : IDisposable
     {
         _row.QuantityEtched = 1;
         await _db.SaveChangesAsync();
-        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", "NM", 1m, "USD", ["regular"], "nonfoil", "regular note"), default);
-        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", "LP", 2m, "EUR", ["foil"], "foil", "foil private note"), default);
-        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", "DMG", 3m, "JPY", ["etched"], "etched", "etched note"), default);
+        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", "NM", 1m, "USD", ["regular"], "nonfoil"), default);
+        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", "LP", 2m, "EUR", ["foil"], "foil"), default);
+        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", "DMG", 3m, "JPY", ["etched"], "etched"), default);
         Assert.Equal("NM", (await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, "nonfoil")).Condition);
         var foil = await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, "foil");
         Assert.Equal(2m, foil.PurchasePrice);
-        Assert.Equal("foil private note", foil.Notes);
         Assert.Equal("DMG", (await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, "etched")).Condition);
         await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", foil with { Language = "ja" }, default);
         var rows = await _db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == _collection.Id).ToArrayAsync();
@@ -51,7 +50,22 @@ public sealed class CollectionMetadataTests : IDisposable
         Assert.Equal(1, japanese.QuantityFoil);
         var shared = JsonSerializer.Serialize(DomainMapper.ToDto(japanese, null));
         Assert.DoesNotContain("PurchasePrice", shared);
-        Assert.DoesNotContain("foil private note", shared);
+    }
+    [Fact]
+    public async Task A_finish_moved_to_another_language_takes_the_card_note_with_it()
+    {
+        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("ja", null, null, null, [], "foil"), default);
+        var japanese = await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.Language == "ja");
+        Assert.Equal("Notes", japanese.Notes);
+        Assert.Equal("Notes", (await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.Language == "en")).Notes);
+    }
+    [Fact]
+    public async Task A_finish_moved_onto_a_row_with_its_own_note_appends_the_card_note()
+    {
+        _db.CollectionCards.Add(new CollectionCard(_collection.Id, "oracle", "printing", 1, 0, "French copy") { Language = "fr" });
+        await _db.SaveChangesAsync();
+        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("fr", null, null, null, [], "foil"), default);
+        Assert.Equal("French copy\nNotes", (await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.Language == "fr")).Notes);
     }
     [Fact]
     public async Task Metadata_is_owner_only_validated_and_purchase_money_never_enters_shared_card_dtos()

@@ -12,7 +12,7 @@ public sealed partial class CollectionMetadataService
         if (quantity < 1)
             throw new InvalidRequestException("Add a copy in this finish before editing its details.");
         var previous = CollectionFinishData.Read(card, finish);
-        var updated = previous with { Condition = condition, PurchasePrice = request.PurchasePrice, Currency = currency, Tags = NormalizeTags(request.Tags), Notes = request.Notes };
+        var updated = previous with { Condition = condition, PurchasePrice = request.PurchasePrice, Currency = currency, Tags = NormalizeTags(request.Tags) };
         await using var transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         if (language == card.Language)
             CollectionFinishData.Write(card, finish, updated);
@@ -23,9 +23,12 @@ public sealed partial class CollectionMetadataService
                 throw new InvalidResourceStateException("This finish already has copies in that language. Edit those copies instead.");
             if (target is null)
             {
-                target = new CollectionCard(card.CollectionId, card.OracleId, card.ScryfallId, 0, 0, null, card.Board) { Language = language, AddedAt = previous.AddedAt ?? card.AddedAt, PriceUsdAtAdd = card.PriceUsdAtAdd, PriceUsdFoilAtAdd = card.PriceUsdFoilAtAdd, PriceUsdEtchedAtAdd = card.PriceUsdEtchedAtAdd };
+                target = new CollectionCard(card.CollectionId, card.OracleId, card.ScryfallId, 0, 0, card.Notes, card.Board) { Language = language, AddedAt = previous.AddedAt ?? card.AddedAt, PriceUsdAtAdd = card.PriceUsdAtAdd, PriceUsdFoilAtAdd = card.PriceUsdFoilAtAdd, PriceUsdEtchedAtAdd = card.PriceUsdEtchedAtAdd };
                 db.CollectionCards.Add(target);
             }
+            else if (!string.IsNullOrEmpty(card.Notes) && !(target.Notes ?? "").Contains(card.Notes, StringComparison.Ordinal))
+                // A card keeps one note (#121): the moved copies bring theirs along rather than lose it.
+                target.Notes = string.IsNullOrEmpty(target.Notes) ? card.Notes : target.Notes + "\n" + card.Notes;
             CollectionFinishData.PreserveOwned(target);
             CollectionFinishData.SetQuantity(target, finish, quantity);
             CollectionFinishData.Write(target, finish, updated);

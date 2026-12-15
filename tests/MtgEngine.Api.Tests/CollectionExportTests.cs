@@ -31,13 +31,24 @@ public sealed class CollectionExportTests
     public void EtchedExportUsesItsOwnDetailsAndLeavesUnpinnedSetUnspecified()
     {
         var row = new CollectionCard { OracleId = "o", Quantity = 1, QuantityEtched = 2, Condition = "NM", PurchasePrice = 1m };
-        CollectionFinishData.Write(row, "etched", new CollectionFinishMetadata("LP", 4m, "USD", ["Etched tag"], "Etched note"));
+        CollectionFinishData.Write(row, "etched", new CollectionFinishMetadata("LP", 4m, "USD", ["Etched tag"]));
         var collection = new CollectionDetailDto { Cards = [new CollectionCardDto { Id = row.Id, OracleId = "o", Quantity = 1, QuantityEtched = 2, CardDetails = new CardDto { Name = "Card", SetCode = "DEFAULT", CollectorNumber = "42" } }] };
         var csv = CollectionExportService.Format(collection, new Dictionary<Guid, CollectionCard> { { row.Id, row } }, "csv").Content;
         Assert.Contains("\"2\",\"etched\",\"en\",\"main\",\"LP\",\"400\"", csv);
-        Assert.Contains("Etched note", csv);
+        Assert.Contains("Etched tag", csv);
         Assert.DoesNotContain("DEFAULT", csv);
         Assert.Contains("*E*", CollectionExportService.Format(collection, new Dictionary<Guid, CollectionCard> { { row.Id, row } }, "text").Content);
+    }
+    [Fact]
+    public void Every_finish_exports_the_card_note_and_never_a_stale_per_finish_note()
+    {
+        var row = new CollectionCard { OracleId = "o", Quantity = 1, QuantityFoil = 1, Notes = "the one note", FinishMetadataJson = """{"foil":{"Notes":"stale finish note"}}""" };
+        var collection = new CollectionDetailDto { Cards = [new CollectionCardDto { Id = row.Id, OracleId = "o", Quantity = 1, QuantityFoil = 1, CardDetails = new CardDto { Name = "Card" } }] };
+        var metadata = new Dictionary<Guid, CollectionCard> { { row.Id, row } };
+        var text = CollectionExportService.Format(collection, metadata, "text").Content;
+        Assert.Equal(2, text.Split("notes=the one note").Length - 1);
+        Assert.DoesNotContain("stale finish note", text);
+        Assert.DoesNotContain("stale finish note", CollectionExportService.Format(collection, metadata, "csv").Content);
     }
     private sealed class Lookup : StubScryfallService;
     [Fact]
