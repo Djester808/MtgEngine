@@ -17,8 +17,14 @@ public static class CollectionTextList
     /// <summary>The import source a text list is read as.</summary>
     public const string Source = "text";
 
-    /// <summary>One line: its cells, or why it cannot be imported.</summary>
-    public sealed record Row(int Line, CollectionImportCells? Cells, string? Error, string Name);
+    /// <summary>
+    /// One line: its cells, or why it cannot be imported. <paramref name="FinishGiven"/> is false when the
+    /// line has no finish marker or field, so its copies are counted as nonfoil.
+    /// </summary>
+    public sealed record Row(int Line, CollectionImportCells? Cells, string? Error, string Name, bool FinishGiven = true);
+
+    /// <summary>The preview's note on a line that names no finish, as a Mass Entry line never does.</summary>
+    public const string NoFinish = "Finish not given; counted as nonfoil.";
 
     // The full CSV's columns a text line can fill. The export's purchasePriceCents is read into purchasePrice.
     private static readonly string[] s_header =
@@ -28,8 +34,9 @@ public static class CollectionTextList
 
     // The text export's fields that are full-CSV columns of the same name. Two more are read: unpinned,
     // which follows from an empty scryfallId and is skipped, and purchasePriceCents, read into purchasePrice.
+    // Notes and tags are read apart (SplitOwnText), since their text can hold " | ".
     private static readonly HashSet<string> s_exportFields = new(StringComparer.Ordinal)
-        { "scryfallId", "finish", "language", "board", "condition", "currency", "notes", "tags" };
+        { "scryfallId", "finish", "language", "board", "condition", "currency" };
 
     private const string Unpinned = "unpinned";
     private const string PurchasePriceCents = "purchasePriceCents";
@@ -82,7 +89,11 @@ public static class CollectionTextList
 
     private static Row ReadLine(int number, string line)
     {
-        var parts = line.Split(" | ");
+        // The export writes notes and then tags last, and either can hold " | key=" text of its own. So
+        // the note runs from the first " | notes=" to the last " | tags=", and only the part before the
+        // note is split into fields.
+        var (head, notes, tags) = SplitOwnText(line);
+        var parts = head.Split(" | ");
         if (DeckListLine.Parse(parts[0].Trim()) is not { } card)
             return new Row(number, null, "The line names no card.", parts[0]);
 
@@ -94,27 +105,39 @@ public static class CollectionTextList
         Set("quantity", (card.Quantity ?? 1).ToString(CultureInfo.InvariantCulture));
         Set("finish", card.Finish);
 
-        string? key = null;
+        var finishGiven = card.Finish != "nonfoil";
         foreach (var part in parts.Skip(1))
         {
             var pair = part.Split('=', 2);
-            if (pair.Length == 2 && (s_exportFields.Contains(pair[0]) || pair[0] is Unpinned or PurchasePriceCents))
-            {
-                key = pair[0];
-                if (key == PurchasePriceCents)
-                    Set("purchasePrice", Cents(pair[1]));
-                else if (key != Unpinned)
-                    Set(key, pair[1]);
-            }
-            // A note or tag that holds " | " was split with it: the piece joins the field before it.
-            else if (key is "notes" or "tags")
-                fields[Array.IndexOf(s_header, key)] += " | " + part;
-            else
+            if (pair.Length != 2 || !(s_exportFields.Contains(pair[0]) || pair[0] is Unpinned or PurchasePriceCents))
                 return new Row(number, null, "The line has a field this app does not read.", card.Name);
+            finishGiven |= pair[0] == "finish";
+            if (pair[0] == PurchasePriceCents)
+                Set("purchasePrice", Cents(pair[1]));
+            else if (pair[0] != Unpinned)
+                Set(pair[0], pair[1]);
         }
+        if (notes is not null)
+            Set("notes", notes);
+        if (tags is not null)
+            Set("tags", tags);
 
         var cells = s_format.Read(fields, out var error);
-        return new Row(number, cells, error, card.Name);
+        return new Row(number, cells, error, card.Name, finishGiven);
+    }
+
+    private const string NotesField = " | notes=";
+    private const string TagsField = " | tags=";
+
+    // The line before its note and tags, then the note and the tags, each null when the line has none.
+    private static (string Head, string? Notes, string? Tags) SplitOwnText(string line)
+    {
+        var notesAt = line.IndexOf(NotesField, StringComparison.Ordinal);
+        var tagsAt = line.LastIndexOf(TagsField, StringComparison.Ordinal);
+        if (notesAt < 0)
+            return tagsAt < 0 ? (line, null, null) : (line[..tagsAt], null, line[(tagsAt + TagsField.Length)..]);
+        var notesEnd = tagsAt > notesAt ? tagsAt : line.Length;
+        return (line[..notesAt], line[(notesAt + NotesField.Length)..notesEnd], tagsAt > notesAt ? line[(tagsAt + TagsField.Length)..] : null);
     }
 
     // Whole cents become the decimal amount the full CSV holds; anything else is passed on for the CSV rules to refuse.

@@ -182,29 +182,56 @@ public static class CollectionExportPresets
     {
         var layout = s_layouts[preset];
         var warnings = new List<string>();
-        void Warn(Func<CollectionExportLimitLine, bool> affected, Func<string, string> many, string one)
-        {
-            var copies = lines.Where(affected).Sum(l => l.Line.Quantity);
-            if (copies > 0)
-                warnings.Add(copies == 1 ? one : many(copies.ToString(CultureInfo.InvariantCulture)));
-        }
         if (!layout.KeepsEtched)
-            Warn(l => l.Line.Finish == "etched", n => $"{n} etched cards will be marked Foil.", "1 etched card will be marked Foil.");
-        Warn(l => !s_sourcedLanguages.Contains(l.Line.Language), n => $"{n} cards are in languages {layout.App} may not accept.",
+            Warn(warnings, lines, l => l.Line.Finish == "etched", n => $"{n} etched cards will be marked Foil.", "1 etched card will be marked Foil.");
+        Warn(warnings, lines, l => !s_sourcedLanguages.Contains(l.Line.Language), n => $"{n} cards are in languages {layout.App} may not accept.",
             $"1 card is in a language {layout.App} may not accept.");
-        Warn(l => l.Line.ScryfallId is null, n => $"{n} cards have no chosen printing and will be matched by name only.",
-            "1 card has no chosen printing and will be matched by name only.");
-        Warn(l => !string.IsNullOrWhiteSpace(l.Notes), n => $"Notes on {n} cards will not be included.", "Notes on 1 card will not be included.");
-        Warn(l => l.Detail.Tags is { Length: > 0 }, n => $"Tags on {n} cards will not be included.", "Tags on 1 card will not be included.");
-        Warn(l => l.Detail.PurchasePrice is not null, n => $"Purchase prices on {n} cards will not be included.", "Purchase price on 1 card will not be included.");
-        Warn(l => l.Board != "main", n => $"{n} cards not on the main board will lose their board.", "1 card not on the main board will lose its board.");
+        WarnOwned(warnings, lines);
+        Warn(warnings, lines, l => l.Board != "main", n => $"{n} cards not on the main board will lose their board.", "1 card not on the main board will lose its board.");
 
-        List<string> fixedLimits = ["Added dates and prices at the time of adding are not included."];
+        List<string> fixedLimits = [AddedLimit];
         if (!layout.KeepsScryfallId)
-            fixedLimits.Add("No Scryfall ID: each printing is matched by set code and collector number.");
+            fixedLimits.Add(NoScryfallIdLimit);
         if (layout.NameNote is { } nameNote)
             fixedLimits.Add(nameNote);
         return new(preset, warnings, fixedLimits);
+    }
+
+    /// <summary>
+    /// What the Mass Entry export (#322) changes or leaves out: a line holds a count and a printing only,
+    /// so foil and etched copies lose their finish, which the warning counts, and language, condition and
+    /// board are never written.
+    /// </summary>
+    public static CollectionExportPresetLimitsDto MassEntryLimits(IReadOnlyCollection<CollectionExportLimitLine> lines)
+    {
+        var warnings = new List<string>();
+        Warn(warnings, lines, l => l.Line.Finish != "nonfoil",
+            n => $"{n} foil and etched cards will be written without their finish. Imported back here, they count as nonfoil.",
+            "1 foil or etched card will be written without its finish. Imported back here, it counts as nonfoil.");
+        WarnOwned(warnings, lines);
+        return new(MassEntry, warnings, [AddedLimit, NoScryfallIdLimit, "Language, condition and board are not included."]);
+    }
+
+    private const string AddedLimit = "Added dates and prices at the time of adding are not included.";
+    private const string NoScryfallIdLimit = "No Scryfall ID: each printing is matched by set code and collector number.";
+
+    // Adds a warning counted in copies of the lines it affects, or nothing when none are.
+    private static void Warn(List<string> warnings, IReadOnlyCollection<CollectionExportLimitLine> lines,
+        Func<CollectionExportLimitLine, bool> affected, Func<string, string> many, string one)
+    {
+        var copies = lines.Where(affected).Sum(l => l.Line.Quantity);
+        if (copies > 0)
+            warnings.Add(copies == 1 ? one : many(copies.ToString(CultureInfo.InvariantCulture)));
+    }
+
+    // The warnings every layout shares: copies with no printing, and the owner's notes, tags and prices.
+    private static void WarnOwned(List<string> warnings, IReadOnlyCollection<CollectionExportLimitLine> lines)
+    {
+        Warn(warnings, lines, l => l.Line.ScryfallId is null, n => $"{n} cards have no chosen printing and will be matched by name only.",
+            "1 card has no chosen printing and will be matched by name only.");
+        Warn(warnings, lines, l => !string.IsNullOrWhiteSpace(l.Notes), n => $"Notes on {n} cards will not be included.", "Notes on 1 card will not be included.");
+        Warn(warnings, lines, l => l.Detail.Tags is { Length: > 0 }, n => $"Tags on {n} cards will not be included.", "Tags on 1 card will not be included.");
+        Warn(warnings, lines, l => l.Detail.PurchasePrice is not null, n => $"Purchase prices on {n} cards will not be included.", "Purchase price on 1 card will not be included.");
     }
 
     /// <summary>Writes <paramref name="lines"/> as a CSV file in <paramref name="preset"/>'s layout.</summary>
@@ -223,20 +250,31 @@ public static class CollectionExportPresets
     /// <summary>
     /// Writes <paramref name="lines"/> as TCGplayer Mass Entry. A line carries the count and the printing
     /// only: Mass Entry picks the finish in its own menu, so foil and etched copies read back as
-    /// nonfoil, and language and condition are left out. A row with no printing is written by name alone.
+    /// nonfoil, and language and condition are left out. The finishes and boards of one printing are
+    /// summed into one line, so a reader never sees the same printing twice. A row with no printing is
+    /// written by name alone, summed by name.
     /// </summary>
     public static string WriteMassEntry(IEnumerable<CollectionExportLine> lines)
     {
-        var text = new StringBuilder();
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var order = new List<string>();
         foreach (var line in lines)
         {
-            text.Append(line.Quantity.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(line.Name.ReplaceLineEndings(" "));
+            var entry = line.Name.ReplaceLineEndings(" ");
             if (line.SetCode is { Length: > 0 } set)
-                text.Append(" [").Append(set.ToUpperInvariant()).Append(']');
-            if (line.SetCode is { Length: > 0 } && line.CollectorNumber is { Length: > 0 } number)
-                text.Append(' ').Append(number);
-            text.Append("\r\n");
+            {
+                entry += " [" + set.ToUpperInvariant() + "]";
+                if (line.CollectorNumber is { Length: > 0 } number)
+                    entry += " " + number;
+            }
+            if (counts.TryAdd(entry, line.Quantity))
+                order.Add(entry);
+            else
+                counts[entry] += line.Quantity;
         }
+        var text = new StringBuilder();
+        foreach (var entry in order)
+            text.Append(counts[entry].ToString(CultureInfo.InvariantCulture)).Append(' ').Append(entry).Append("\r\n");
         return text.ToString();
     }
 

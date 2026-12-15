@@ -33,7 +33,7 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
     public static CollectionExportLimitsDto Limits(CollectionDetailDto collection, IReadOnlyDictionary<Guid, CollectionCard> metadata)
     {
         var lines = LimitLines(collection, metadata).ToList();
-        return new([.. CollectionExportPresets.Names.Select(preset => CollectionExportPresets.Limits(preset, lines))]);
+        return new([.. CollectionExportPresets.Names.Select(preset => CollectionExportPresets.Limits(preset, lines)), CollectionExportPresets.MassEntryLimits(lines)]);
     }
 
     // One read transaction, so the row metadata matches the quantities the reader returns.

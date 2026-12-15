@@ -202,7 +202,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     }
 
     [Theory]
-    [InlineData("", "Choose a CSV file to import.")]
+    [InlineData("", "Choose a file to import.")]
     [InlineData("\"never closed", "The file has no header row.")]
     public async Task A_file_with_no_header_is_refused(string csv, string message)
     {

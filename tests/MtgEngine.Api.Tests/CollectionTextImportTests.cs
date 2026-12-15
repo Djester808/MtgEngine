@@ -158,20 +158,117 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
-    public void Mass_entry_writes_one_line_per_finish_and_leaves_a_missing_number_off()
+    public void Mass_entry_writes_one_line_per_printing_and_leaves_a_missing_number_off()
     {
         var text = CollectionExportPresets.WriteMassEntry(
         [
             new("Lightning\nBolt", "clb", "187", null, 2, "foil", "en", null),
             new("Sol Ring", "cmr", "", null, 1, "nonfoil", "en", null),
             new("Counterspell", null, "54", null, 3, "nonfoil", "en", null),
+            new("Lightning\nBolt", "CLB", "187", null, 4, "nonfoil", "ja", null),
+            new("Counterspell", null, null, null, 1, "etched", "en", null),
+            new("Lightning Bolt", "clb", "401", null, 1, "nonfoil", "en", null),
         ]);
 
-        Assert.Equal("2 Lightning Bolt [CLB] 187\r\n1 Sol Ring [CMR]\r\n3 Counterspell\r\n", text);
+        Assert.Equal("6 Lightning Bolt [CLB] 187\r\n1 Sol Ring [CMR]\r\n4 Counterspell\r\n1 Lightning Bolt [CLB] 401\r\n", text);
     }
 
     [Fact]
-    public async Task Mass_entry_export_imports_back_to_the_same_printing_and_quantity_as_nonfoil()
+    public async Task Mass_entry_round_trip_of_foil_copies_is_one_nonfoil_line_the_preview_and_limits_warn_about()
+    {
+        // 4 nonfoil and 2 foil of one printing. Mass Entry has no finish, so the file says 6 copies.
+        var line = new CollectionImportLine(ImportCatalog.Id(52), "en", "nonfoil", 4);
+        await CommitAsync(line, line with { Finish = "foil", Quantity = 2 });
+        var (collection, metadata) = await LoadAsync();
+
+        var file = CollectionExportService.Format(collection, metadata, CollectionExportPresets.MassEntry);
+        var limits = CollectionExportService.Limits(collection, metadata).Presets.Single(p => p.Format == CollectionExportPresets.MassEntry);
+        var row = Assert.Single((await PreviewAsync(file.Content)).Rows);
+
+        Assert.Equal("6 Lightning Bolt [M11] 149\r\n", file.Content);
+        Assert.Equal(["2 foil and etched cards will be written without their finish. Imported back here, they count as nonfoil."], limits.Warnings);
+        Assert.Equal(("matched", "nonfoil", 6, CollectionTextList.NoFinish), (row.Status, row.Finish, row.Quantity, row.Reason));
+
+        // Committed into the same collection, nonfoil is set to 6 and foil is left alone: 8 copies.
+        // That is the warned behaviour; the file cannot say which 2 were foil.
+        await CommitAsync(new CollectionImportLine(row.Match!.ScryfallId, row.Language, row.Finish, row.Quantity));
+        var bolt = await _db.CollectionCards.AsNoTracking().SingleAsync();
+        Assert.Equal((6, 2), (bolt.Quantity, bolt.QuantityFoil));
+    }
+
+    [Fact]
+    public async Task A_line_that_names_its_finish_carries_no_finish_note()
+    {
+        var preview = await PreviewAsync("1 Sol Ring | finish=nonfoil\n1 Sol Ring *F*\n1 Sol Ring\n");
+
+        Assert.Equal([null, null, CollectionTextList.NoFinish], preview.Rows.Select(r => r.Reason));
+    }
+
+    [Fact]
+    public async Task A_note_or_tag_that_holds_a_field_is_read_as_text_not_as_the_field()
+    {
+        var preview = await PreviewAsync(
+            "1 Sol Ring | finish=foil | board=main | notes=swap | board=side | finish=etched | tags=a | tags=b;c | board=maybe\n");
+
+        var row = Assert.Single(preview.Rows);
+        Assert.Equal(("foil", "main", "swap | board=side | finish=etched | tags=a"), (row.Finish, row.Board, row.Notes));
+        Assert.Equal(["b", "c | board=maybe"], row.Tags ?? []);
+    }
+
+    [Fact]
+    public async Task Text_export_of_a_note_that_holds_a_field_imports_back_unchanged()
+    {
+        var (collection, metadata) = Sample();
+        var bolt = metadata.Values.Single(r => r.ScryfallId == ImportCatalog.Bolt);
+        bolt.Notes = "trade | board=side | finish=etched";
+        var file = CollectionExportService.Format(collection, metadata, "text");
+
+        var rows = (await PreviewAsync(file.Content)).Rows.Where(r => r.Match?.ScryfallId == ImportCatalog.Bolt).ToArray();
+
+        Assert.Equal(["main nonfoil trade | board=side | finish=etched", "main foil trade | board=side | finish=etched"],
+            rows.Select(r => $"{r.Board} {r.Finish} {r.Notes}"));
+    }
+
+    [Fact]
+    public async Task A_utf16_list_with_a_byte_order_mark_is_read()
+    {
+        // Notepad's "Unicode" and Excel's "Unicode Text" save UTF-16LE with a byte order mark.
+        var bytes = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("1 Sol Ring\r\n")).ToArray();
+
+        var preview = await _importer.PreviewAsync(_collection, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+
+        Assert.Equal((CollectionTextList.Source, 1, "Sol Ring"), (preview.Source, preview.Matched, preview.Rows[0].Name));
+    }
+
+    private async Task CommitAsync(params CollectionImportLine[] lines) =>
+        await _importer.ApplyAsync(await _importer.PlanAsync(_collection, Owner, new CollectionImportRequest(lines), default), Owner, default);
+
+    // The collection's rows as the export reads them, with the catalogue's name and printing.
+    private async Task<(CollectionDetailDto Collection, Dictionary<Guid, CollectionCard> Metadata)> LoadAsync()
+    {
+        var rows = await _db.CollectionCards.AsNoTracking().ToListAsync();
+        var catalog = ImportCatalog.Samples();
+        var cards = new List<CollectionCardDto>();
+        foreach (var row in rows)
+        {
+            var card = (await catalog.GetLocalByScryfallIdAsync(row.ScryfallId!, default))!;
+            var printing = (await catalog.GetPrintingsAsync(card.OracleId, default)).Single(p => p.ScryfallId == row.ScryfallId);
+            cards.Add(new CollectionCardDto
+            {
+                Id = row.Id,
+                ScryfallId = row.ScryfallId,
+                OracleId = row.OracleId,
+                Quantity = row.Quantity,
+                QuantityFoil = row.QuantityFoil,
+                QuantityEtched = row.QuantityEtched,
+                CardDetails = new CardDto { Name = card.Name, SetCode = printing.SetCode, CollectorNumber = printing.CollectorNumber },
+            });
+        }
+        return (new CollectionDetailDto { Cards = [.. cards] }, rows.ToDictionary(r => r.Id));
+    }
+
+    [Fact]
+    public async Task Mass_entry_export_imports_back_to_the_same_printing_and_summed_quantity_as_nonfoil()
     {
         var (collection, metadata) = Sample();
         var file = CollectionExportService.Format(collection, metadata, CollectionExportPresets.MassEntry);
@@ -181,17 +278,17 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
 
         var preview = await PreviewAsync(file.Content);
 
-        Assert.Equal((CollectionTextList.Source, 7, 0), (preview.Source, preview.Matched, preview.Invalid));
+        Assert.Equal((CollectionTextList.Source, 6, 0), (preview.Source, preview.Matched, preview.Invalid));
         Assert.Equal(
         [
             $"{ImportCatalog.Id(61)} nonfoil x5 en ",
             $"{ImportCatalog.Id(121)} nonfoil x1 en ",
             $"{ImportCatalog.Id(82)} nonfoil x3 en ",
             $"{Tutor} nonfoil x1 en ",
-            $"{ImportCatalog.Bolt} nonfoil x2 en ",
-            $"{ImportCatalog.Bolt} nonfoil x1 en ",
+            $"{ImportCatalog.Bolt} nonfoil x3 en ",
             $"{ImportCatalog.Id(91)} nonfoil x4 en ",
         ], Actual(preview));
+        Assert.All(preview.Rows, r => Assert.Equal(CollectionTextList.NoFinish, r.Reason));
     }
 
     [Fact]
@@ -200,7 +297,7 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
         var preview = await PreviewAsync("4 Lightning Bolt\n");
 
         var bolt = Assert.Single(preview.Rows);
-        Assert.Equal(("ambiguous", "Choose which printing.", 4), (bolt.Status, bolt.Reason, bolt.Quantity));
+        Assert.Equal(("ambiguous", "Choose which printing. " + CollectionTextList.NoFinish, 4), (bolt.Status, bolt.Reason, bolt.Quantity));
         Assert.Equal(["187", "401", "149"], bolt.Candidates.Select(c => c.CollectorNumber));
     }
 
@@ -235,7 +332,7 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
         Assert.Equal((1, 6), (preview.Matched, preview.Invalid));
         Assert.Equal(
         [
-            "3 matched ",
+            "3 matched " + CollectionTextList.NoFinish,
             "4 invalid The quantity must be a whole number from 1 to 9,999.",
             "5 invalid The line has a field this app does not read.",
             "6 invalid The language is not one this app knows.",
