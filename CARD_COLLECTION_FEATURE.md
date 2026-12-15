@@ -580,7 +580,8 @@ marker) — and an optional `*F*` foil or `*E*` etched marker. The app's own `te
 `purchasePriceCents`, `currency`, `notes`, `tags`; `unpinned` is ignored). The export always writes
 `notes` and then `tags` last, and either can hold ` | key=` text of its own, so the note runs from the
 first ` | notes=` to the last ` | tags=` and the tags to the end of the line; only the part before the
-note is read as fields. A note `trade | board=side` comes back as that note, not as the side board. Each line is then laid out as a full CSV row and read
+note is read as fields. A note `trade | board=side` comes back as that note, not as the side board.
+A hand-written line that puts `tags=` before `notes=` is invalid (`The line has a field this app does not read.`). Each line is then laid out as a full CSV row and read
 by `CollectionImportFormat`, so a text line has exactly the CSV rules: quantity 1–9,999, finish,
 language through the one language table (#121), board, price, tags and note. A line it cannot use —
 an unknown ` | key=` field, a bad count, finish or language — is an `invalid` row in the preview with

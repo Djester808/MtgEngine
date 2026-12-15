@@ -199,9 +199,23 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
     [Fact]
     public async Task A_line_that_names_its_finish_carries_no_finish_note()
     {
-        var preview = await PreviewAsync("1 Sol Ring | finish=nonfoil\n1 Sol Ring *F*\n1 Sol Ring\n");
+        var preview = await PreviewAsync("1 Sol Ring | finish=nonfoil\n1 Sol Ring *F*\n1 Sol Ring *F* | finish=foil\n1 Sol Ring\n");
 
-        Assert.Equal([null, null, CollectionTextList.NoFinish], preview.Rows.Select(r => r.Reason));
+        Assert.Equal([null, null, null, CollectionTextList.NoFinish], preview.Rows.Select(r => r.Reason));
+    }
+
+    [Fact]
+    public async Task A_note_alone_or_tags_alone_run_to_the_end_of_the_line_and_tags_before_a_note_are_refused()
+    {
+        var preview = await PreviewAsync("1 Sol Ring | notes=x | board=side\n1 Sol Ring | tags=a | board=side\n1 Sol Ring | tags=a | notes=b\n");
+
+        Assert.Equal(
+        [
+            "matched main x | board=side ",
+            "matched main  a | board=side",
+            "invalid main  ",
+        ], preview.Rows.Select(r => $"{r.Status} {r.Board} {r.Notes} {string.Join(";", r.Tags ?? [])}"));
+        Assert.Equal("The line has a field this app does not read.", preview.Rows[2].Reason);
     }
 
     [Fact]
