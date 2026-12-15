@@ -991,6 +991,29 @@ Owner-only GET/PUT /api/collections/{id}/cards/{rowId}/metadata serves purchase 
 
 The collection card sheet exposes owned details alongside personal notes. Select mode exposes Edit selected, with all four bulk actions and Undo.
 
+## Storage locations (#122)
+
+A user keeps a list of places their physical cards live (a box, a binder, a shelf): `StorageLocation` (`Id`, `UserId`, `Name` up to 64 characters, `CreatedAt`), unique on `(UserId, Name)` with SQLite `NOCASE`, so "Box A" and "box a" are one location. A card row names at most one through the nullable `CollectionCard.StorageLocationId` (foreign key `ON DELETE SET NULL`, indexed). Migration `StorageLocations`.
+
+| Endpoint | Behaviour |
+|---|---|
+| `GET /api/storage-locations` | The caller's locations, by name: `StorageLocationDto[]` (`id`, `name`) |
+| `POST /api/storage-locations` `{ name }` | Trims the name. 201 with the new location; **200 with the existing one** when the caller already has that name in any case, so a retried create makes nothing new. A concurrent create of the same name answers with the winner's row |
+| `PUT /api/storage-locations/{id}` `{ name }` | Renames. Renaming to its own name is a no-op; another of the caller's locations with that name is 409 |
+| `DELETE /api/storage-locations/{id}` | 204. In one transaction: bumps `UpdatedAt` on every collection with a row in that location (the page cache is keyed on it), clears the location on those rows (`ExecuteUpdate`, hidden collections included), deletes the location (`ExecuteDelete`). Unknown or another user's id is 404 |
+
+`name` is `[Required, StringLength(64, MinimumLength = 1)]`; a name that is blank once trimmed is 400.
+
+**On card rows.** `CollectionCardDto.storageLocationId` carries the id only; the client maps ids to names from the list, so renaming a location never makes a cached page stale. Every path that points a row at a location first checks the location is the caller's (`StorageLocationService.EnsureOwnedAsync`), else 404 and nothing is written.
+- Add (`POST .../cards`, also the scanner's path): `storageLocationId` files the row there, **also when the copies fold into an existing row**, so a scanner session files every scan into its box. Absent keeps the row's location.
+- Edit (`PUT .../cards/{id}`): `storageLocationId` sets it; `updateLocation: true` with no id clears it; neither keeps it.
+- Bulk (`POST .../cards/bulk`): action `location` with `locationId` (absent clears), one `ExecuteUpdate` over the selected rows inside the bulk transaction. The Undo snapshot records `StorageLocationId`, so Undo after any bulk edit, edit, move or remove puts the earlier location back.
+- Move and the language split keep the row's location: they are the same physical cards.
+
+**Collection page.** `CollectionPageQuery.location` is a location id or `none` (rows with no location); anything else is 400. `group: "location"` orders by location name without case, with rows that have no location last; the names are read fresh per request, not from the snapshot cache.
+
+Tests: `StorageLocationServiceTests`, `StorageLocationCardRowTests`, `StorageLocationBulkTests`, `StorageLocationReadTests`, and the `location` group row of `CollectionQueryLimitsTests`.
+
 ## Collection export and local value visibility
 
 GET /api/collections/{collectionId}/export?format=csv|text is authenticated and owner-only; deck ids and foreign ids return 404. It exports the full collection, independent of client filters. CSV splits regular, foil and etched quantities into separate rows, preserving printing/oracle IDs, name, set, language, condition, purchase price/currency, original market prices, tags, multiline notes and added time. Prices appear twice: invariant decimal units (purchasePrice, priceUsdAtAdd, ...) and whole cents (purchasePriceCents, priceUsdAtAddCents, ...). Fields are quoted; formula-leading text is neutralized for spreadsheets. Plain text is one line per card and finish: the count, the name (*F* foil, *E* etched), then its details. It is for reading, not for importing. Each line ends with ` | scryfallId=… | unpinned=… | finish=… | language=… | board=… | condition=… | purchasePriceCents=… | currency=… | notes=… | tags=…`, so the lines do not paste into another app's list import. Empty collections export a CSV header or empty text file. Responses use no-store. A read transaction keeps row metadata consistent with quantities.
