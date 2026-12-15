@@ -111,13 +111,17 @@ public sealed class CollectionValueSnapshotWorker(
         var pending = due.Where(c => !captured.Contains(c.Id)).ToList();
         var added = 0;
         var failed = 0;
+        var gone = 0;
         foreach (var collection in pending)
         {
             try
             {
                 var detail = await reader.GetCollectionAsync(collection.Id, collection.UserId, ct).ConfigureAwait(false);
                 if (detail is null)
+                {
+                    gone++;
                     continue;
+                }
                 var (valuation, _) = CollectionReadSummary.Build(detail.Cards);
                 db.CollectionValueSnapshots.Add(new CollectionValueSnapshot
                 {
@@ -140,7 +144,8 @@ public sealed class CollectionValueSnapshotWorker(
         }
 
         // Every per-collection Warning alone would hide a total outage from an alert keyed on Error.
-        if (failed > 0 && failed == pending.Count)
+        // A collection deleted mid-pass reads as gone and is not a failure, so it is left out of the comparison.
+        if (failed > 0 && failed == pending.Count - gone)
             logger.LogError("Collection value snapshot: all {Count} due collections failed", failed);
 
         await db.CollectionValueSnapshots

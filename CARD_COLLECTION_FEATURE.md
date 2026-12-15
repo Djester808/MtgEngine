@@ -635,8 +635,10 @@ hidden collection's series with it, the foreign key cascades so the purge and ac
 remove it, and the worker deletes rows older than 365 days in the same pass. The worker saves
 each collection's row on its own (#332): a collection deleted mid-pass, or one whose read fails,
 is logged as a warning and skipped, gets no row (so the next six-hourly pass retries it) and is
-not counted as recorded; every other collection is still snapshotted. Cancellation still stops
-the pass.
+not counted as recorded; every other collection is still snapshotted. When every collection
+that still exists fails (#349) the pass logs one Error with the count; a collection that reads as
+gone (hard-deleted mid-pass) is not a failure and is left out of that comparison. Cancellation
+still stops the pass.
 `PublicDtoPrivacyTests` lists `CollectionValuePointDto`, `CollectionValuation` and the names
 `ValueUsd`, `PricedCopies`, `Valuation` as private, so no anonymous response can carry them.
 Tests: `CollectionValueHistoryTests` (valuation, once a day, decks and deleted collections,
