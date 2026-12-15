@@ -19,16 +19,49 @@ public sealed class PublicCollectionService(MtgEngineDbContext db, ICardLookup c
         await db.SaveChangesAsync(ct);
     }
 
-    public async Task<PublicCollectionSummary> Summary(string username, CancellationToken ct)
+    private async Task<User> SharingOwner(string username, CancellationToken ct)
     {
         if (username.Length > 64)
             throw new ResourceNotFoundException("No public collection.");
         var normalized = username.ToLowerInvariant();
-        var owner = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Username.ToLower() == normalized
+        return await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Username.ToLower() == normalized
             && u.DeletedAt == null && u.PublicCollection, ct) ?? throw new ResourceNotFoundException("No public collection.");
+    }
+
+    /// <summary>
+    /// The owner's trade binders (#119) as one list: card name and copies across every finish,
+    /// summed over all trade-kind collections. Shared under the same opt-in as the summary.
+    /// Counts are public, money is not: no price, printing, note, tag or collection name.
+    /// </summary>
+    public async Task<PublicTradeList> TradeList(string username, CancellationToken ct)
+    {
+        var owner = await SharingOwner(username, ct);
         var ownerId = owner.Id.ToString();
+        var counts = await db.CollectionCards.AsNoTracking()
+            .Where(c => c.Collection.UserId == ownerId && !c.Collection.IsDeck && c.Collection.Kind == CollectionKinds.Trade)
+            .GroupBy(c => c.OracleId)
+            .Select(g => new { OracleId = g.Key, Count = g.Sum(c => c.Quantity + c.QuantityFoil + c.QuantityEtched) })
+            .Where(g => g.Count > 0)
+            .ToListAsync(ct);
+        var cardsOut = new List<PublicTradeCard>(counts.Count);
+        foreach (var row in counts)
+        {
+            ct.ThrowIfCancellationRequested();
+            // Local catalogue only: an anonymous read must never queue live Scryfall lookups.
+            var card = await cards.GetLocalByOracleIdAsync(row.OracleId, ct);
+            cardsOut.Add(new(row.OracleId, card?.Name ?? "Unknown card", row.Count));
+        }
+        return new(owner.Username, [.. cardsOut.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.OracleId, StringComparer.Ordinal)]);
+    }
+
+    public async Task<PublicCollectionSummary> Summary(string username, CancellationToken ct)
+    {
+        var owner = await SharingOwner(username, ct);
+        var ownerId = owner.Id.ToString();
+        // Wishlist cards are wanted, not owned, so they are not part of the collection's counts.
         var rows = await db.CollectionCards.AsNoTracking().Where(c => c.Collection.UserId == ownerId
-            && !c.Collection.IsDeck && c.Quantity + c.QuantityFoil + c.QuantityEtched > 0).ToListAsync(ct);
+            && !c.Collection.IsDeck && c.Collection.Kind != CollectionKinds.Wishlist
+            && c.Quantity + c.QuantityFoil + c.QuantityEtched > 0).ToListAsync(ct);
         var definitions = new Dictionary<string, CardDefinition?>();
         var colors = new Dictionary<string, int>();
         var types = new Dictionary<string, int>();
