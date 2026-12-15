@@ -467,6 +467,43 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
         Assert.Equal(new[] { "burn" }, CollectionFinishData.Read(bolt, "nonfoil").Tags);
     }
 
+    // A finish written with no tags stores Tags as null; tags from the file still apply to it.
+    [Fact]
+    public async Task Tags_from_the_file_are_set_on_a_finish_stored_with_no_tags()
+    {
+        var row = new CollectionCard(_collection, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 2);
+        CollectionFinishData.Write(row, "nonfoil", new CollectionFinishMetadata("NM"));
+        _db.CollectionCards.Add(row);
+        await _db.SaveChangesAsync();
+
+        var result = await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 2, Tags: ["trade", "binder"]));
+
+        Assert.Equal(new CollectionImportResultDto(0, 1, 0, 2), result);
+        var stored = CollectionFinishData.Read(Assert.Single(await RowsAsync()), "nonfoil");
+        Assert.Equal(("NM", "trade;binder"), (stored.Condition, string.Join(";", stored.Tags ?? [])));
+    }
+
+    // The commit reads only this collection's pinned rows: the same printing in the owner's other
+    // collection is neither updated nor counted, and an unpinned row of the card is left alone.
+    [Fact]
+    public async Task A_commit_touches_only_this_collections_pinned_rows()
+    {
+        var other = new Collection(Owner, "Trade binder");
+        _db.Collections.Add(other);
+        await _db.SaveChangesAsync();
+        _db.CollectionCards.Add(new CollectionCard(other.Id, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 5));
+        _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(9), quantity: 6));
+        await _db.SaveChangesAsync();
+
+        var result = await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 2));
+
+        Assert.Equal(new CollectionImportResultDto(1, 0, 0, 2), result);
+        var rows = await RowsAsync();
+        Assert.Equal(
+            [(other.Id, ImportCatalog.Id(91), 5), (_collection, null, 6), (_collection, ImportCatalog.Id(91), 2)],
+            rows.Select(r => (r.CollectionId, r.ScryfallId, r.Quantity)).OrderBy(r => r.CollectionId == other.Id ? 0 : 1).ThenBy(r => r.ScryfallId is null ? 0 : 1));
+    }
+
     [Fact]
     public async Task A_note_that_would_pass_4000_characters_fails_the_commit_and_one_of_exactly_4000_is_kept()
     {
