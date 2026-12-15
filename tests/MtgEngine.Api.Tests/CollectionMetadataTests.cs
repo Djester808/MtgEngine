@@ -84,6 +84,7 @@ public sealed class CollectionMetadataTests : IDisposable
     [InlineData("foil", "Bought NM", "Notes\nFoil: Bought NM")]
     [InlineData("etched", " NM ", "Notes\nEtched: NM")]
     [InlineData("nonfoil", "Notes", "Notes")]
+    [InlineData("nonfoil", "Played", "Notes\nNonfoil: Played")]
     [InlineData(null, "Binder 3", "Notes\nBinder 3")]
     [InlineData("foil", "   ", "Notes")]
     public async Task A_finish_note_sent_by_the_old_client_joins_the_card_note_under_its_finish(string? finish, string sent, string expected)
@@ -101,7 +102,8 @@ public sealed class CollectionMetadataTests : IDisposable
         // "\nFoil: x" is eight characters.
         _row.Notes = new string('a', CardRowLimits.Notes - 7);
         await _db.SaveChangesAsync();
-        await Assert.ThrowsAsync<InvalidRequestException>(() => _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", null, null, null, [], "foil", "x"), default));
+        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", null, null, null, [], "foil", "x"), default));
+        Assert.Equal("The card's note would pass 4,000 characters. Shorten it first.", refused.Message);
         Assert.Equal(CardRowLimits.Notes - 7, (await _db.CollectionCards.AsNoTracking().SingleAsync()).Notes!.Length);
         _row.Notes = new string('a', CardRowLimits.Notes - 8);
         await _db.SaveChangesAsync();
@@ -115,6 +117,15 @@ public sealed class CollectionMetadataTests : IDisposable
         await _db.SaveChangesAsync();
         await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", "LP", null, null, [], "foil"), default);
         Assert.Equal("LP", (await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, "foil")).Condition);
+    }
+    [Fact]
+    public async Task A_finish_moved_onto_a_row_with_the_same_multi_line_note_does_not_repeat_it()
+    {
+        _row.Notes = "Binder 3\nPage 2";
+        _db.CollectionCards.Add(new CollectionCard(_collection.Id, "oracle", "printing", 1, 0, "Binder 3\nPage 2") { Language = "fr" });
+        await _db.SaveChangesAsync();
+        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("fr", null, null, null, [], "foil"), default);
+        Assert.Equal("Binder 3\nPage 2", (await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.Language == "fr")).Notes);
     }
     [Fact]
     public async Task Metadata_is_owner_only_validated_and_purchase_money_never_enters_shared_card_dtos()
