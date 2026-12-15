@@ -229,9 +229,10 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
             "1 Counterspell | language=xx",
             "1 Counterspell | finish=shiny",
             "99999999999 Sol Ring",
+            "*CMDR*",
             ""));
 
-        Assert.Equal((1, 5), (preview.Matched, preview.Invalid));
+        Assert.Equal((1, 6), (preview.Matched, preview.Invalid));
         Assert.Equal(
         [
             "3 matched ",
@@ -240,7 +241,9 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
             "6 invalid The language is not one this app knows.",
             "7 invalid The finish is not normal, foil or etched.",
             "8 invalid The quantity must be a whole number from 1 to 9,999.",
+            "9 invalid The line names no card.",
         ], preview.Rows.Select(r => $"{r.Line} {r.Status} {r.Reason}"));
+        Assert.Equal("*CMDR*", preview.Rows[^1].Name);
     }
 
     [Fact]
