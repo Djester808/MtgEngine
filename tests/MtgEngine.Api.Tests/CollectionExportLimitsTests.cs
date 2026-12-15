@@ -106,6 +106,21 @@ public sealed class CollectionExportLimitsTests
     }
 
     [Fact]
+    public void One_copy_reads_in_the_singular_and_two_on_other_boards_in_the_plural()
+    {
+        var row = Add(scryfallId: null, quantity: 1);
+        row.Notes = "signed";
+        row.TagsJson = "[\"trade\"]";
+        row.PurchasePrice = 2m;
+        Add(quantity: 2, board: "side");
+
+        Assert.Equal(
+            ["1 card has no chosen printing and will be matched by name only.", "Notes on 1 card will not be included.", "Tags on 1 card will not be included.",
+                "Purchase price on 1 card will not be included.", "2 cards not on the main board will lose their board."],
+            Limits()["moxfield"].Warnings);
+    }
+
+    [Fact]
     public void A_collection_nothing_is_lost_from_gives_no_warnings()
     {
         Add(quantity: 3, foil: 1, language: "de");

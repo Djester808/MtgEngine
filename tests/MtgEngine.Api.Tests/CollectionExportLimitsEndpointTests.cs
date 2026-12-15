@@ -64,6 +64,8 @@ public sealed class CollectionExportLimitsEndpointTests : IDisposable
         var collection = await CreateAsync("/api/collections", new { name = "Binder" }, owner);
         var deck = await CreateAsync("/api/decks", new { name = "Mono Red", format = "modern" }, owner);
         var stranger = await TokenAsync("Stranger");
+        // The route exists for the owner, so the 404s below are refusals, not a missing endpoint.
+        Assert.Equal(HttpStatusCode.OK, (await _http.SendAsync(ApiFactory.Get($"/api/collections/{collection}/export/limits", owner))).StatusCode);
 
         Assert.Equal(HttpStatusCode.NotFound, (await _http.SendAsync(ApiFactory.Get($"/api/collections/{collection}/export/limits", stranger))).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await _http.SendAsync(ApiFactory.Get($"/api/collections/{deck}/export/limits", owner))).StatusCode);
