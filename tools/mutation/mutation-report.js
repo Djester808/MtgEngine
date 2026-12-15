@@ -104,8 +104,31 @@ function collectMutants(reports, changedFiles) {
   const mutants = [...byKey.values()].sort(
     (a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.column - b.column,
   );
+  excuseConfigureAwaitFlips(mutants, sources);
   excuseEquivalents(mutants, sources);
   return mutants;
+}
+
+/**
+ * `ConfigureAwait(false)` -> `ConfigureAwait(true)` is excused for every file, not by an
+ * `ignore-methods` entry: that setting drops every mutant on the whole call chain, including the
+ * removal of the awaited statement itself (MtgEngine#348). Only the flipped literal is excused:
+ * the mutant must replace `false` with `true`, and the text just before it must be
+ * `ConfigureAwait(`. API code runs with no synchronization context, so the flag changes nothing a
+ * test can see. Every other mutant on the line still runs and counts.
+ */
+function excuseConfigureAwaitFlips(mutants, sources) {
+  for (const m of mutants) {
+    if (!UNDETECTED.has(m.status) || m.endLine !== m.line) continue;
+    if (m.mutator !== 'Boolean mutation' || squash(m.replacement) !== 'true') continue;
+    const text = (sources[m.path] ?? [])[m.line - 1] ?? '';
+    if (!/ConfigureAwait\(\s*$/.test(text.slice(0, m.column - 1))) continue;
+    if (!/^false\b/.test(text.slice(m.column - 1))) continue;
+    Object.assign(m, {
+      status: 'Ignored',
+      reason: 'ConfigureAwait(false) to (true): no synchronization context in the API',
+    });
+  }
 }
 
 /**
