@@ -46,7 +46,171 @@ public sealed class CollectionImportFormatTests
     {
         var error = Assert.Throws<InvalidRequestException>(() => CollectionImportFormat.For(["Qty", "Card"], null));
 
-        Assert.Equal("The file's columns do not match a ManaBox, Moxfield, Archidekt or TCGplayer export.", error.Message);
+        Assert.Equal("The file's columns do not match this app's CSV or a ManaBox, Moxfield, Archidekt or TCGplayer export.", error.Message);
+    }
+
+    // The full CSV export's header, as CollectionExportService writes it.
+    private const string FullCsv = "scryfallId,oracleId,unpinned,name,setCode,collectorNumber,quantity,finish,language,board,condition,purchasePriceCents,currency,priceUsdAtAddCents,priceUsdFoilAtAddCents,notes,tags,purchasePrice,priceUsdAtAdd,priceUsdFoilAtAdd,addedAt,priceUsdEtchedAtAdd,priceUsdEtchedAtAddCents";
+
+    private static string FullRow(string scryfallId, string finish, string language = "en", string condition = "NM") =>
+        $"{scryfallId},o-1,False,Sol Ring,cmr,472,3,{finish},{language},main,{condition},,,,,,,,,,2026-01-01T00:00:00.0000000Z,,";
+
+    [Theory]
+    [InlineData(FullCsv)]
+    [InlineData("oracleId,unpinned,quantity,name,finish")]
+    public void The_full_csv_is_told_by_its_oracle_id_and_unpinned_columns_before_archidekts_finish(string header)
+    {
+        Assert.Equal("csv", CollectionImportFormat.For(Split(header), null).Source);
+    }
+
+    [Theory]
+    [InlineData("oracleId,quantity,name,finish", "archidekt")]
+    [InlineData("unpinned,quantity,name,finish", "archidekt")]
+    public void One_of_the_full_csvs_own_columns_alone_does_not_make_a_full_csv(string header, string source)
+    {
+        Assert.Equal(source, CollectionImportFormat.For(Split(header), null).Source);
+    }
+
+    [Theory]
+    [InlineData("nonfoil")]
+    [InlineData("foil")]
+    [InlineData("etched")]
+    public void Full_csv_cells_read_its_own_columns_finish_language_and_grade(string finish)
+    {
+        var cells = Cells(FullCsv, FullRow("0e000000-0000-4000-8000-000000000091", finish, "zht", "DMG"));
+
+        Assert.Equal(new CollectionImportCells("Sol Ring", "cmr", null, "472", "0e000000-0000-4000-8000-000000000091", finish, 3, "zht", "DMG"), cells);
+    }
+
+    // A full CSV row with the owner's own columns: board, currency, notes, tags and purchasePrice.
+    private static string OwnedRow(string board = "main", string currency = "", string notes = "", string tags = "", string price = "") =>
+        $"0e000000-0000-4000-8000-000000000091,o-1,False,Sol Ring,cmr,472,3,foil,en,{board},NM,,{currency},,,{notes},{tags},{price},,,2026-01-01T00:00:00.0000000Z,,";
+
+    [Fact]
+    public void Full_csv_cells_read_the_board_purchase_price_currency_tags_and_note_without_the_exports_formula_guard()
+    {
+        var cells = Cells(FullCsv, OwnedRow("side", "EUR", "'=SUM(1)", "'+1 deck; burn ;BURN;", "21474836.47"));
+
+        Assert.Equal(("side", 21474836.47m, "EUR", "=SUM(1)"), (cells.Board, cells.PurchasePrice, cells.Currency, cells.Notes));
+        Assert.Equal(["+1 deck", "burn"], cells.Tags!);
+    }
+
+    [Theory]
+    [InlineData("'plain")]
+    [InlineData("'")]
+    [InlineData("' x")]
+    public void A_leading_quote_the_export_did_not_add_stays_in_the_note(string notes)
+    {
+        Assert.Equal(notes, Cells(FullCsv, OwnedRow(notes: notes)).Notes);
+    }
+
+    [Theory]
+    [InlineData("'-a", "-a")]
+    [InlineData("'@a", "@a")]
+    [InlineData("' =a", " =a")]
+    public void The_exports_formula_guard_comes_off_before_each_formula_character(string notes, string expected)
+    {
+        Assert.Equal(expected, Cells(FullCsv, OwnedRow(notes: notes)).Notes);
+    }
+
+    // The guard is reversible only if text that already starts with ' is guarded too: otherwise the
+    // import cannot tell a real '-dash note from a guarded -dash one.
+    [Theory]
+    [InlineData("'-dash", "\"''-dash\"")]
+    [InlineData("''x", "\"'''x\"")]
+    [InlineData("'plain", "\"''plain\"")]
+    [InlineData("=SUM(1)", "\"'=SUM(1)\"")]
+    [InlineData("'=x", "\"''=x\"")]
+    [InlineData(" 'x", "\"' 'x\"")]
+    [InlineData("plain", "\"plain\"")]
+    public void The_export_guards_a_leading_quote_as_well_as_a_formula(string text, string cell)
+    {
+        Assert.Equal(cell, CsvCell.Format(text));
+    }
+
+    [Theory]
+    [InlineData("'-dash")]
+    [InlineData("''x")]
+    [InlineData("'plain")]
+    [InlineData("=SUM(1)")]
+    [InlineData("'=x")]
+    [InlineData("'")]
+    public void A_note_and_a_tag_come_back_from_the_export_exactly_as_written(string text)
+    {
+        var cell = CsvCell.Format(text);
+        var fields = CsvFile.Read(new StringReader(OwnedRow(notes: cell, tags: cell)), 1, default).Single().Fields;
+
+        var cells = CollectionImportFormat.For(Split(FullCsv), null).Read(fields, out var error);
+
+        Assert.Null(error);
+        Assert.Equal((text, text), (cells!.Notes, cells.Tags!.Single()));
+    }
+
+    [Fact]
+    public void Empty_owner_cells_leave_every_owner_field_unset()
+    {
+        var cells = Cells(FullCsv, OwnedRow(board: "", tags: ";"));
+
+        Assert.Equal(("main", null, null, null, null), (cells.Board, cells.PurchasePrice, cells.Currency, cells.Tags, cells.Notes));
+    }
+
+    [Theory]
+    [InlineData("sideboard", "", "", "The board is not main, side or maybe.")]
+    [InlineData("main", "-1", "", "The purchase price is not an amount from 0 to 21,474,836.47.")]
+    [InlineData("main", "21474836.48", "", "The purchase price is not an amount from 0 to 21,474,836.47.")]
+    [InlineData("main", "1.5e2", "", "The purchase price is not an amount from 0 to 21,474,836.47.")]
+    [InlineData("main", "", "EU", "The currency is not a three-letter code.")]
+    [InlineData("main", "", "EURO", "The currency is not a three-letter code.")]
+    public void A_full_csv_board_price_or_currency_out_of_bounds_is_a_bad_row(string board, string price, string currency, string expected)
+    {
+        Assert.Equal(expected, Error(FullCsv, OwnedRow(board, currency, price: price)));
+    }
+
+    // A row with two bad cells reports the first one in column order, so the reason a user reads
+    // does not depend on which later cell happens to be wrong too.
+    [Theory]
+    [InlineData("sideboard", "-1", "", 0, 0, "The board is not main, side or maybe.")]
+    [InlineData("main", "-1", "EU", 0, 0, "The purchase price is not an amount from 0 to 21,474,836.47.")]
+    [InlineData("main", "", "EU", 65, 0, "The currency is not a three-letter code.")]
+    [InlineData("main", "", "", 65, 4001, "A card can have at most 20 tags of up to 64 characters.")]
+    public void A_full_csv_row_with_two_bad_cells_reports_the_first(string board, string price, string currency, int tagLength, int noteLength, string expected)
+    {
+        Assert.Equal(expected, Error(FullCsv, OwnedRow(board, currency, new string('n', noteLength), new string('t', tagLength), price)));
+    }
+
+    [Fact]
+    public void Twenty_tags_of_sixty_four_characters_and_a_four_thousand_character_note_are_read_and_one_more_is_a_bad_row()
+    {
+        var tags = Enumerable.Range(0, 20).Select(i => i.ToString("D2") + new string('t', 62)).ToArray();
+        Assert.Equal(20, Cells(FullCsv, OwnedRow(tags: string.Join(";", tags), notes: new string('n', 4000))).Tags!.Length);
+
+        const string tagError = "A card can have at most 20 tags of up to 64 characters.";
+        Assert.Equal(tagError, Error(FullCsv, OwnedRow(tags: string.Join(";", tags.Append("extra")))));
+        Assert.Equal(tagError, Error(FullCsv, OwnedRow(tags: new string('t', 65))));
+        Assert.Equal("The note is longer than 4,000 characters.", Error(FullCsv, OwnedRow(notes: new string('n', 4001))));
+    }
+
+    [Fact]
+    public void Another_sources_tags_and_purchase_price_columns_are_not_read_as_the_full_csvs()
+    {
+        var cells = Cells(Moxfield, "1,0,Sol Ring,cmr,NM,English,,burn,,472,,,1.50");
+
+        Assert.Equal(("main", null, null, null), (cells.Board, cells.PurchasePrice, cells.Tags, cells.Notes));
+    }
+
+    [Theory]
+    [InlineData("normal")]
+    [InlineData("Foil")]
+    [InlineData("")]
+    public void A_full_csv_finish_that_is_not_the_apps_own_spelling_is_a_bad_row(string finish)
+    {
+        Assert.Equal("The finish is not normal, foil or etched.", Error(FullCsv, FullRow("", finish)));
+    }
+
+    [Fact]
+    public void A_full_csv_with_only_a_scryfall_id_column_and_no_name_is_read()
+    {
+        Assert.Equal("csv", CollectionImportFormat.For(Split("scryfallId,oracleId,unpinned,quantity,finish"), null).Source);
     }
 
     [Theory]

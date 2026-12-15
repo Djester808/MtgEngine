@@ -418,6 +418,118 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
+    public async Task The_first_price_currency_and_tags_given_for_a_finish_win()
+    {
+        var sol = ImportCatalog.Id(91);
+
+        await CommitAsync(
+            new CollectionImportLine(sol, "en", "nonfoil", 1),
+            new CollectionImportLine(sol, "en", "nonfoil", 1, PurchasePrice: 1.5m, Currency: "EUR", Tags: ["trade"]),
+            new CollectionImportLine(sol, "en", "nonfoil", 1, PurchasePrice: 9m, Currency: "GBP", Tags: ["keep"]));
+
+        var stored = CollectionFinishData.Read(Assert.Single(await RowsAsync()), "nonfoil");
+        Assert.Equal((1.5m, "EUR", "trade"), (stored.PurchasePrice, stored.Currency, string.Join(";", stored.Tags ?? [])));
+    }
+
+    [Fact]
+    public async Task Details_a_line_leaves_empty_keep_the_rows_own_and_stated_ones_replace_them()
+    {
+        var row = new CollectionCard(_collection, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 2);
+        CollectionFinishData.Write(row, "nonfoil", new CollectionFinishMetadata("HP", 4m, "USD", ["binder"]));
+        _db.CollectionCards.Add(row);
+        await _db.SaveChangesAsync();
+
+        Assert.Equal(new CollectionImportResultDto(0, 0, 1, 2), await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 2)));
+        var kept = CollectionFinishData.Read(Assert.Single(await RowsAsync()), "nonfoil");
+        Assert.Equal(("HP", 4m, "USD", "binder"), (kept.Condition, kept.PurchasePrice, kept.Currency, string.Join(";", kept.Tags ?? [])));
+
+        Assert.Equal(new CollectionImportResultDto(0, 1, 0, 2), await CommitAsync(
+            new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 2, "LP", PurchasePrice: 6m, Currency: "EUR", Tags: ["deck"])));
+        var replaced = CollectionFinishData.Read(Assert.Single(await RowsAsync()), "nonfoil");
+        Assert.Equal(("LP", 6m, "EUR", "deck"), (replaced.Condition, replaced.PurchasePrice, replaced.Currency, string.Join(";", replaced.Tags ?? [])));
+    }
+
+    // The row's tags live in TagsJson until a finish is written; the same tags from the file are
+    // not a change, and tags on a row that has none are set.
+    [Fact]
+    public async Task The_same_tags_as_the_row_are_unchanged_and_tags_on_an_untagged_row_are_set()
+    {
+        _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 2) { TagsJson = "[\"binder\"]" });
+        _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(5), ImportCatalog.Bolt, quantity: 1));
+        await _db.SaveChangesAsync();
+
+        var result = await CommitAsync(
+            new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 2, Tags: ["binder"]),
+            new CollectionImportLine(ImportCatalog.Bolt, "en", "nonfoil", 1, Tags: ["burn"]));
+
+        Assert.Equal(new CollectionImportResultDto(0, 1, 1, 3), result);
+        var bolt = (await RowsAsync()).Single(r => r.ScryfallId == ImportCatalog.Bolt);
+        Assert.Equal(new[] { "burn" }, CollectionFinishData.Read(bolt, "nonfoil").Tags);
+    }
+
+    // A finish written with no tags stores Tags as null; tags from the file still apply to it.
+    [Fact]
+    public async Task Tags_from_the_file_are_set_on_a_finish_stored_with_no_tags()
+    {
+        var row = new CollectionCard(_collection, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 2);
+        CollectionFinishData.Write(row, "nonfoil", new CollectionFinishMetadata("NM"));
+        _db.CollectionCards.Add(row);
+        await _db.SaveChangesAsync();
+
+        var result = await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 2, Tags: ["trade", "binder"]));
+
+        Assert.Equal(new CollectionImportResultDto(0, 1, 0, 2), result);
+        var stored = CollectionFinishData.Read(Assert.Single(await RowsAsync()), "nonfoil");
+        Assert.Equal(("NM", "trade;binder"), (stored.Condition, string.Join(";", stored.Tags ?? [])));
+    }
+
+    // The commit reads only this collection's pinned rows: the same printing in the owner's other
+    // collection is neither updated nor counted, and an unpinned row of the card is left alone.
+    [Fact]
+    public async Task A_commit_touches_only_this_collections_pinned_rows()
+    {
+        var other = new Collection(Owner, "Trade binder");
+        _db.Collections.Add(other);
+        await _db.SaveChangesAsync();
+        _db.CollectionCards.Add(new CollectionCard(other.Id, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 5));
+        _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(9), quantity: 6));
+        await _db.SaveChangesAsync();
+
+        var result = await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 2));
+
+        Assert.Equal(new CollectionImportResultDto(1, 0, 0, 2), result);
+        var rows = await RowsAsync();
+        Assert.Equal(
+            [(other.Id, ImportCatalog.Id(91), 5), (_collection, null, 6), (_collection, ImportCatalog.Id(91), 2)],
+            rows.Select(r => (r.CollectionId, r.ScryfallId, r.Quantity)).OrderBy(r => r.CollectionId == other.Id ? 0 : 1).ThenBy(r => r.ScryfallId is null ? 0 : 1));
+    }
+
+    [Fact]
+    public async Task A_note_that_would_pass_4000_characters_fails_the_commit_and_one_of_exactly_4000_is_kept()
+    {
+        _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 2) { Notes = new string('a', 3990) });
+        await _db.SaveChangesAsync();
+
+        var error = await Assert.ThrowsAsync<InvalidRequestException>(() =>
+            CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 3, Notes: new string('b', 10))));
+        Assert.Equal("A card's note would pass 4,000 characters. Shorten it first.", error.Message);
+        Assert.Equal((2, 3990), (await RowsAsync()).Select(r => (r.Quantity, r.Notes!.Length)).Single());
+
+        Assert.Equal(new CollectionImportResultDto(0, 1, 0, 3), await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 3, Notes: new string('b', 9))));
+        Assert.Equal(4000, Assert.Single(await RowsAsync()).Notes!.Length);
+    }
+
+    [Fact]
+    public async Task A_count_only_change_to_the_normal_finish_is_an_update()
+    {
+        _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 2, quantityFoil: 1));
+        await _db.SaveChangesAsync();
+
+        Assert.Equal(new CollectionImportResultDto(0, 1, 0, 3), await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 3)));
+        Assert.Equal((3, 1), (await RowsAsync()).Select(r => (r.Quantity, r.QuantityFoil)).Single());
+    }
+
+    [Fact]
     public async Task A_condition_only_change_is_an_update_with_no_history()
     {
         _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(9), ImportCatalog.Id(91), quantity: 2));

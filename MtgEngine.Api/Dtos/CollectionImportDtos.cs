@@ -48,19 +48,32 @@ public sealed record CollectionImportRowDto(
     string? Condition,
     string? OracleId,
     CollectionImportPrintingDto? Match,
-    CollectionImportPrintingDto[] Candidates);
+    CollectionImportPrintingDto[] Candidates,
+    string Board = "main",
+    decimal? PurchasePrice = null,
+    string? Currency = null,
+    string[]? Tags = null,
+    string? Notes = null);
 
 /// <summary>What a file would import, row by row; nothing is written.</summary>
 public sealed record CollectionImportPreviewDto(
     string Source, int Matched, int Ambiguous, int Unmatched, int Invalid, CollectionImportRowDto[] Rows);
 
-/// <summary>One file row the user chose to import, pinned to a printing.</summary>
+/// <summary>
+/// One file row the user chose to import, pinned to a printing. Board, purchase price, currency,
+/// tags and notes come from this app's own full CSV (#338); the caps are the add and edit caps.
+/// </summary>
 public sealed record CollectionImportLine(
     [CardId] string ScryfallId,
     [Required, StringLength(8, MinimumLength = 2)] string Language,
     [Required, AllowedValues("nonfoil", "foil", "etched")] string Finish,
     [Range(1, CollectionImportLimits.MaxCopies)] int Quantity,
-    [AllowedValues(null, "NM", "LP", "MP", "HP", "DMG")] string? Condition = null);
+    [AllowedValues(null, "NM", "LP", "MP", "HP", "DMG")] string? Condition = null,
+    [Required, AllowedValues("main", "side", "maybe")] string Board = "main",
+    [Range(typeof(decimal), "0", "21474836.47")] decimal? PurchasePrice = null,
+    [StringLength(3, MinimumLength = 3)] string? Currency = null,
+    [MaxLength(20), EachStringLength(64)] string[]? Tags = null,
+    [StringLength(CardRowLimits.Notes)] string? Notes = null);
 
 /// <summary>Body of <c>POST api/collections/{id}/import</c>.</summary>
 public sealed record CollectionImportRequest(

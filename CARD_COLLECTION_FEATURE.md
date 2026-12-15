@@ -426,7 +426,7 @@ no Commander line.
 | `arena` | `<name>-arena.txt` | `About` / `Name <deck name>`, then `Commander`, `Deck` (always written), `Sideboard`; `N Name`, front face only for a multi-face card | `Commander` section | Wizards, [MTG Arena announcements, 19 Feb 2024](https://magic.wizards.com/en/news/mtg-arena/mtg-arena-announcements-february-19-2024) (About/Name, Deck); [Arena companion article](https://mtgarena-support.wizards.com/hc/en-us/articles/360042359531-MTG-Arena-Mechanic-Spotlight-Companion) (sideboard); real Arena exports name DFCs, adventures and split cards by their front face (`Fable of the Mirror-Breaker (NEO) 141`, `Bonecrusher Giant (ELD) 115`, `Discovery (GRN) 223`) |
 | `moxfield` | `<name>-moxfield.txt` | `N Name (SET) number`, one line per finish, `*F*` foil, `*E*` etched; an unpinned row by name only; the same section headers as `text` | `Commander` section | Moxfield publishes no format spec. This is the printing line most deck sites read (`N Name (SET) number`, e.g. ManaBox's import guide) with the `*F*`/`*E*` finish markers deck importers document |
 | `mtgo` | `<name>.dek` | MTGO's XML: `<Deck>` with `NetDeckID`/`PreconstructedDeckID` 0 and one `<Cards CatID Quantity Sideboard Name />` per row, CRLF; a split card (and a Room) as `Refuse/Cooperate`, a double-faced, adventure or flip card by its front face; the catalog keeps no layout, so a one-image card whose first half is a permanent other than a Room counts as adventure or flip | `Sideboard="true"` | Real MTGO `.dek` files (CatID, Quantity, Sideboard, Name; `Refuse/Cooperate`, `Dead/Gone`, `Murderous Rider`, `Nezumi Shortfang`, `Kessig Prowler` in magefree/mage `testdeck.dek`); no real export with a Room was found, so its spelling follows the split rule; CatID is Scryfall's `mtgo_id`, "also known as the Catalog ID", 0 when the printing has none; MTGO keeps a Commander deck's commander in the sideboard |
-| `csv` | `<name>.csv` | `quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId`, one row per row and finish, board `commander`/`main`/`side`/`maybe`, set and number blank when unpinned | `board` = `commander` | RFC 4180; every field goes through `CsvCell`, the same quoting and formula guard (`=`, `+`, `-`, `@`) as the collection export |
+| `csv` | `<name>.csv` | `quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId`, one row per row and finish, board `commander`/`main`/`side`/`maybe`, set and number blank when unpinned | `board` = `commander` | RFC 4180; every field goes through `CsvCell`, the same quoting and formula guard (`=`, `+`, `-`, `@`, and a leading `'` so the guard reverses) as the collection export |
 
 **Re-import.** `DeckListParser` reads `text`, `arena` and `moxfield` back to the same names,
 copies and commander: it skips Arena's `About` section (taking its `Name` as the new deck's name
@@ -482,22 +482,23 @@ JSON type errors and EF Core messages) and of any `HttpRequestException` (host n
 errors), and a body that was not JSON was a bare 500. Tests: `ControllerErrorEndpointTests`.
 
 #### CSV collection import — POST /api/collections/{collectionId}/import (#116)
-Imports a collection CSV that the user exported from ManaBox, Moxfield, Archidekt or TCGplayer.
+Imports a collection CSV that the user exported from this app (the full CSV export), ManaBox,
+Moxfield, Archidekt or TCGplayer.
 The server reads the uploaded file only. It never calls those services. There are two steps:
 
-1. `POST .../import/preview` (multipart, field `file`; optional `?source=manabox|moxfield|archidekt|tcgplayer`,
+1. `POST .../import/preview` (multipart, field `file`; optional `?source=csv|manabox|moxfield|archidekt|tcgplayer`,
    otherwise the header row tells the source) reads the file and writes nothing. The response,
    `CollectionImportPreviewDto`, carries every row with its file line and a status:
    `matched` (one printing), `ambiguous` (the card is known, the row does not name one printing;
    up to 12 `candidates`), `unmatched` (no card by that name) or `invalid` (`reason` says why:
    a quantity outside 1–9,999, an unknown finish or language, a column count that is not the
    header's, a quote that never closes). One bad row never fails the file.
-2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition? }] }` is the
+2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes? }] }` is the
    rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
    and unmatched rows). Lines for one printing and language are summed per finish.
 
 **The import is idempotent, not additive.** Each printing, language and finish the lines name is
-**set** to the lines' total on the main board; the finishes and cards the file does not name are
+**set** to the lines' total on the line's board (main unless the full CSV names one); the finishes and cards the file does not name are
 left alone. Importing the same file again changes nothing (`unchanged` in the result counts those
 rows). A new row gets today's price-at-add; a condition in the file sets that finish's condition.
 An unpinned row for the same card is not adopted; the import creates a pinned row beside it.
@@ -512,9 +513,38 @@ it is refused with 409 if any of them changed after the import.
 |---|---|---|
 | File size | 2 MB (`CollectionImportLimits.MaxFileBytes`, 2,097,152 bytes) of file. The preview's own `[RequestSizeLimit]` is 2 MB plus 16 KB for the multipart envelope (`MaxPreviewBodyBytes`), so a file of exactly 2 MB is read; the global 2 MB body cap (#67) alone refused one a few hundred bytes under it | 413 `Request too large` either way: `The file is larger than 2 MB. Split it and import each part.` from the service, or `The request body is too large.` from Kestrel past the body limit (`[ReadFormFirst]` stops the form reader from turning that into a 400). A body that stalls is a 408 and a malformed multipart body a 400, each with a fixed detail |
 | Card rows in a file | 5,000 | 400 `A file can have at most 5,000 card rows. Split it and import each part.` |
-| Lines in a commit | 1–5,000 (`[MaxLength]`), each `quantity` 1–9,999, `finish` nonfoil/foil/etched, `condition` NM/LP/MP/HP/DMG or null | 400 ValidationProblemDetails |
+| Lines in a commit | 1–5,000 (`[MaxLength]`), each `quantity` 1–9,999, `finish` nonfoil/foil/etched, `condition` NM/LP/MP/HP/DMG or null, `board` main/side/maybe, `purchasePrice` 0–21,474,836.47, `currency` 3 characters, `tags` at most 20 of 64 characters, `notes` at most 4,000 characters | 400 ValidationProblemDetails |
 | Copies of one finish of one printing | 9,999 | 400 |
 | Preview and commit per user | the `import` policy (5 a minute, shared with deck import) | 429 with `Retry-After` |
+
+**The app's own full CSV (#338)** is told from its header by the `oracleId` and `unpinned` columns,
+which no other app writes. That rule runs before the other apps' rules, because header names are
+compared without case and the full CSV's `finish` column would otherwise pass Archidekt's `Finish`
+test (it did: every `nonfoil` row came back invalid). Its source is `csv`. It reads `scryfallId`,
+`name`, `setCode`, `collectorNumber`, `quantity`, `finish` (only `nonfoil`, `foil` or `etched`, the
+app's own spellings), `language` (Scryfall codes, through the same language table as the other sources) and `condition` (the
+app's own NM/LP/MP/HP/DMG). An unpinned row has no `scryfallId`, set or number, so its name finds it.
+It also reads what the owner recorded, so an export imports back without loss: `board`
+(main/side/maybe), `purchasePrice` and `currency`, `tags` (split on `;`) and `notes`. The preview row
+carries them (`board`, `purchasePrice`, `currency`, `tags`, `notes`) and a commit line sends them
+back. Each has the add and edit cap (price 0–21,474,836.47, a three-letter currency, 20 tags of 64
+characters, a 4,000-character note); a cell past its cap makes the row invalid with the reason. The
+export (`CsvCell`) puts one `'` in front of text whose first non-space character is `=`, `+`, `-`,
+`@` or `'`, and the import takes exactly one `'` off a notes or tags cell when the rest, trimmed,
+starts with one of those five. So `-from a trade` exports as `'-from a trade`, a note `'-dash`
+exports as `''-dash`, and both come back as written. **Known limit:** a file exported before this
+rule did not guard a leading `'`, so a real note or first tag that starts with `'=`, `'+`, `'-` or
+`'@` in such a file loses its `'` on import. Other sources' price and tag columns are not read.
+On commit, lines group by printing, language **and board**, and a row is created on its line's board.
+Price, currency and tags a line states **set** that finish's value, as the condition does; an empty
+cell keeps the row's own. Price and date at add stay the import's own. Notes are one per card
+(#121): the full CSV writes the card's note on each finish line, and the lines' notes join the row's
+note by the whole-note rule, so the same note on two finish lines is kept once, a different one
+becomes a line of its own, and committing the same file again adds nothing. A commit that would take
+a note past 4,000 characters is a 400 and writes nothing. Tests: `CollectionExportPresetTests`
+(export, preview, commit, compare every row, then commit again unchanged) and
+`CollectionImportFormatTests` (each owner column, its bounds, the formula guard, and an export ->
+import round trip of notes and tags that start with `'`).
 
 **Matching** uses the local catalogue only, never the live API, so an import cannot stall other
 users' lookups (#28). First the `Scryfall ID` column (ManaBox, Archidekt), then the name with the set

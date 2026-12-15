@@ -26,8 +26,20 @@ public sealed class CollectionImportService(
         public string[] OracleIds => [.. Groups.Select(g => g.Card.OracleId).Distinct()];
     }
 
-    /// <summary>Every line for one printing in one language, summed per finish.</summary>
-    public sealed record Group(string ScryfallId, string Language, CardDefinition Card, Dictionary<string, (int Quantity, string? Condition)> Finishes);
+    /// <summary>
+    /// Every line for one printing in one language on one board, summed per finish, with the
+    /// card's note built from the lines' notes.
+    /// </summary>
+    public sealed record Group(string ScryfallId, string Language, string Board, CardDefinition Card, Dictionary<string, Finish> Finishes)
+    {
+        public string? Notes { get; set; }
+    }
+
+    /// <summary>
+    /// One finish of a group: its copies, and the details the first line that states each one gave.
+    /// A null detail leaves the row's own value alone.
+    /// </summary>
+    public sealed record Finish(int Quantity, string? Condition, decimal? PurchasePrice, string? Currency, string[]? Tags);
 
     private const int MaxCell = 200;
 
@@ -93,7 +105,8 @@ public sealed class CollectionImportService(
 
         CollectionImportRowDto Row(string status, string? reason, string? oracleId, CollectionImportPrintingDto? match, CollectionImportPrintingDto[] candidates) =>
             new(record.Line, status, reason, Cap(cells.Name), cells.SetCode is { } s ? Cap(s) : null, cells.CollectorNumber is { } n ? Cap(n) : null,
-                cells.Finish, cells.Quantity, cells.Language, cells.Condition, oracleId, match, candidates);
+                cells.Finish, cells.Quantity, cells.Language, cells.Condition, oracleId, match, candidates,
+                cells.Board, cells.PurchasePrice, cells.Currency, cells.Tags, cells.Notes);
 
         // The Scryfall id names one English printing. Other languages have ids of their own that
         // the catalogue does not hold, so those rows fall through to the name, set and number.
@@ -142,24 +155,27 @@ public sealed class CollectionImportService(
     public async Task<Plan> PlanAsync(Guid collectionId, string owner, CollectionImportRequest request, CancellationToken ct)
     {
         await OwnCollectionAsync(collectionId, owner, ct).ConfigureAwait(false);
-        var groups = new Dictionary<(string, string), Group>();
+        var groups = new Dictionary<(string, string, string), Group>();
         foreach (var line in request.Lines)
         {
             ct.ThrowIfCancellationRequested();
             var scryfallId = CardId.Normalize(line.ScryfallId)!;
             var language = CollectionMetadataService.NormalizeLanguage(line.Language);
-            if (!groups.TryGetValue((scryfallId, language), out var group))
+            if (!groups.TryGetValue((scryfallId, language, line.Board), out var group))
             {
                 var card = await cards.GetLocalByScryfallIdAsync(scryfallId, ct).ConfigureAwait(false)
                     ?? throw new InvalidRequestException("A card in the import is not in the catalogue. Preview the file again.");
-                groups[(scryfallId, language)] = group = new Group(scryfallId, language, card, []);
+                groups[(scryfallId, language, line.Board)] = group = new Group(scryfallId, language, line.Board, card, []);
             }
-            var (quantity, condition) = group.Finishes.GetValueOrDefault(line.Finish);
-            quantity += line.Quantity;
-            if (quantity > CollectionImportLimits.MaxCopies)
+            var finish = group.Finishes.GetValueOrDefault(line.Finish) ?? new Finish(0, null, null, null, null);
+            if (finish.Quantity + line.Quantity > CollectionImportLimits.MaxCopies)
                 throw new InvalidRequestException("One finish of a printing can hold at most 9,999 copies.");
-            // The first row that states a condition decides it; a row holds one condition per finish.
-            group.Finishes[line.Finish] = (quantity, condition ?? line.Condition);
+            // The first row that states a detail decides it; a row holds one of each per finish.
+            group.Finishes[line.Finish] = new Finish(finish.Quantity + line.Quantity, finish.Condition ?? line.Condition,
+                finish.PurchasePrice ?? line.PurchasePrice, finish.Currency ?? line.Currency, finish.Tags ?? line.Tags);
+            // The full CSV writes the card's one note on every finish line; the whole-note rule (#121)
+            // keeps it once, and a different note on another line joins it as a line of its own.
+            group.Notes = CollectionMetadataService.MergeNote(group.Notes, line.Notes);
         }
         return new Plan(collectionId, [.. groups.Values]);
     }
@@ -167,39 +183,57 @@ public sealed class CollectionImportService(
     /// <summary>
     /// Writes a plan in one save. Each printing, language and finish the plan names is set to the
     /// plan's count, which makes the import idempotent; finishes and cards the file does not name
-    /// are left alone. Rows are created on the main board.
+    /// are left alone. Rows are created on the line's board (main unless the full CSV names one).
+    /// The plan's note joins the row's note by the whole-note rule (#121), so a retry adds nothing.
     /// </summary>
     public async Task<CollectionImportResultDto> ApplyAsync(Plan plan, string owner, CancellationToken ct)
     {
         var collection = await db.Collections.FirstAsync(c => c.Id == plan.CollectionId && c.UserId == owner, ct).ConfigureAwait(false);
         var ids = plan.Groups.Select(g => g.ScryfallId).Distinct().ToArray();
         var existing = (await db.CollectionCards
-                .Where(c => c.CollectionId == plan.CollectionId && c.Board == "main" && c.ScryfallId != null && ids.Contains(c.ScryfallId))
+                .Where(c => c.CollectionId == plan.CollectionId && c.ScryfallId != null && ids.Contains(c.ScryfallId))
                 .ToListAsync(ct).ConfigureAwait(false))
-            .ToDictionary(c => (c.ScryfallId!, c.Language));
+            .ToDictionary(c => (c.ScryfallId!, c.Language, c.Board));
         var now = clock.GetUtcNow().UtcDateTime;
         int created = 0, updated = 0, unchanged = 0;
         foreach (var group in plan.Groups)
         {
             ct.ThrowIfCancellationRequested();
-            var isNew = !existing.TryGetValue((group.ScryfallId, group.Language), out var row);
+            var isNew = !existing.TryGetValue((group.ScryfallId, group.Language, group.Board), out var row);
             row ??= new CollectionCard(plan.CollectionId, group.Card.OracleId, group.ScryfallId, quantity: 0)
             {
                 Language = group.Language,
+                Board = group.Board,
                 AddedAt = now,
                 PriceUsdAtAdd = group.Card.Prices.Usd,
                 PriceUsdFoilAtAdd = group.Card.Prices.UsdFoil,
                 PriceUsdEtchedAtAdd = group.Card.Prices.UsdEtched,
             };
             var before = CollectionFinishData.Finishes.ToDictionary(f => f, f => CollectionFinishData.Quantity(row, f));
-            var metadataBefore = row.FinishMetadataJson;
-            foreach (var (finish, (quantity, _)) in group.Finishes)
-                CollectionFinishData.SetQuantity(row, finish, quantity);
+            var (metadataBefore, notesBefore) = (row.FinishMetadataJson, row.Notes);
+            foreach (var (finish, value) in group.Finishes)
+                CollectionFinishData.SetQuantity(row, finish, value.Quantity);
             int Added(string finish) => before[finish] == 0 ? CollectionFinishData.Quantity(row, finish) : 0;
             CollectionFinishData.Initialize(row, Added("nonfoil"), Added("foil"), Added("etched"), group.Card, now);
-            foreach (var (finish, (_, condition)) in group.Finishes)
-                if (condition is not null)
-                    CollectionFinishData.Write(row, finish, CollectionFinishData.Read(row, finish) with { Condition = condition });
+            // A detail the file states sets that finish's value, as the count does; one it leaves
+            // empty keeps the row's own. Price and date at add stay the import's own.
+            foreach (var (finish, value) in group.Finishes)
+            {
+                var stored = CollectionFinishData.Read(row, finish);
+                var tags = value.Tags is { } fileTags && !fileTags.SequenceEqual(stored.Tags ?? []) ? fileTags : stored.Tags;
+                var stated = stored with
+                {
+                    Condition = value.Condition ?? stored.Condition,
+                    PurchasePrice = value.PurchasePrice ?? stored.PurchasePrice,
+                    Currency = value.Currency ?? stored.Currency,
+                    Tags = tags,
+                };
+                if (stated != stored)
+                    CollectionFinishData.Write(row, finish, stated);
+            }
+            row.Notes = CollectionMetadataService.MergeNote(row.Notes, group.Notes);
+            if (row.Notes?.Length > CardRowLimits.Notes && row.Notes != notesBefore)
+                throw new InvalidRequestException("A card's note would pass 4,000 characters. Shorten it first.");
 
             int Delta(string finish) => CollectionFinishData.Quantity(row, finish) - before[finish];
             if (isNew)
@@ -207,7 +241,7 @@ public sealed class CollectionImportService(
                 db.CollectionCards.Add(row);
                 created++;
             }
-            else if (Delta("nonfoil") == 0 && Delta("foil") == 0 && Delta("etched") == 0 && row.FinishMetadataJson == metadataBefore)
+            else if (Delta("nonfoil") == 0 && Delta("foil") == 0 && Delta("etched") == 0 && row.FinishMetadataJson == metadataBefore && row.Notes == notesBefore)
             {
                 unchanged++;
                 continue;

@@ -1,9 +1,15 @@
+using MtgEngine.Api.Dtos;
+
 namespace MtgEngine.Api.Services;
 
-/// <summary>One file row read through a source's column layout, before any card is looked up.</summary>
+/// <summary>
+/// One file row read through a source's column layout, before any card is looked up. Board,
+/// purchase price, currency, tags and notes are read from this app's own full CSV only.
+/// </summary>
 public sealed record CollectionImportCells(
     string Name, string? SetCode, string? SetName, string? CollectorNumber, string? ScryfallId,
-    string Finish, int Quantity, string Language, string? Condition);
+    string Finish, int Quantity, string Language, string? Condition,
+    string Board = "main", decimal? PurchasePrice = null, string? Currency = null, string[]? Tags = null, string? Notes = null);
 
 /// <summary>
 /// The CSV collection exports this app reads, and how each one's columns map to a card row. Only
@@ -33,12 +39,26 @@ public sealed record CollectionImportCells(
 /// </remarks>
 public sealed class CollectionImportFormat
 {
+    /// <summary>This app's own full CSV export (<see cref="CollectionExportService"/>, format <c>csv</c>).</summary>
+    public const string FullCsv = "csv";
     public const string ManaBox = "manabox";
     public const string Moxfield = "moxfield";
     public const string Archidekt = "archidekt";
     public const string Tcgplayer = "tcgplayer";
 
-    public static readonly string[] Sources = [ManaBox, Moxfield, Archidekt, Tcgplayer];
+    public static readonly string[] Sources = [FullCsv, ManaBox, Moxfield, Archidekt, Tcgplayer];
+
+    // Header detection, in order: the first source whose test passes reads the file. The full CSV
+    // comes first because its lower-case "finish" column also passes Archidekt's test, header names
+    // being compared without case (#338). Only the full CSV has "oracleId" and "unpinned".
+    private static readonly (string Source, Func<Func<string, bool>, bool> Matches)[] s_detection =
+    [
+        (FullCsv, has => has("oracleId") && has("unpinned")),
+        (ManaBox, has => has("ManaBox ID") || (has("Set code") && has("Foil"))),
+        (Moxfield, has => has("Count") || has("Tradelist Count")),
+        (Archidekt, has => has("Edition Code") || has("Finish")),
+        (Tcgplayer, has => has("Simple Name") || has("Card Number") || has("Printing")),
+    ];
 
     private static readonly Dictionary<string, string> s_languages = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -155,16 +175,13 @@ public sealed class CollectionImportFormat
             columns.TryAdd(header[i].Trim(), i);
         bool Has(string name) => columns.ContainsKey(name);
 
-        source ??= Has("ManaBox ID") || (Has("Set code") && Has("Foil")) ? ManaBox
-            : Has("Count") || Has("Tradelist Count") ? Moxfield
-            : Has("Edition Code") || Has("Finish") ? Archidekt
-            : Has("Simple Name") || Has("Card Number") || Has("Printing") ? Tcgplayer
-            : throw new InvalidRequestException("The file's columns do not match a ManaBox, Moxfield, Archidekt or TCGplayer export.");
+        source ??= s_detection.FirstOrDefault(rule => rule.Matches(Has)) is { Source: { } found } ? found
+            : throw new InvalidRequestException("The file's columns do not match this app's CSV or a ManaBox, Moxfield, Archidekt or TCGplayer export.");
 
         var quantity = source == Moxfield ? "Count" : "Quantity";
         if (!Has(quantity))
             throw new InvalidRequestException($"This file has no {quantity} column.");
-        if (!Has("Name") && !Has("Scryfall ID") && !Has("Simple Name"))
+        if (!Has("Name") && !Has(ScryfallIdColumn(source)) && !Has("Simple Name"))
             throw new InvalidRequestException("This file has no Name column.");
         return new CollectionImportFormat(source, columns) { Width = header.Length };
     }
@@ -192,7 +209,7 @@ public sealed class CollectionImportFormat
 
         error = null;
         var name = Name(fields);
-        var scryfallId = Cell("Scryfall ID");
+        var scryfallId = Cell(ScryfallIdColumn(Source));
         if (name.Length == 0 && scryfallId is null)
         {
             error = "The row has no card name.";
@@ -204,7 +221,14 @@ public sealed class CollectionImportFormat
             error = "The quantity must be a whole number from 1 to 9,999.";
             return null;
         }
-        var finish = Finish(Source switch { Archidekt => Cell("Finish"), Tcgplayer => Cell("Printing"), _ => Cell("Foil") });
+        var finish = Source switch
+        {
+            // The full CSV spells the app's own finishes, one row per finish, and always writes one.
+            FullCsv => Cell("finish") is "nonfoil" or "foil" or "etched" ? Cell("finish") : null,
+            Archidekt => Finish(Cell("Finish")),
+            Tcgplayer => Finish(Cell("Printing")),
+            _ => Finish(Cell("Foil")),
+        };
         if (finish is null)
         {
             error = "The finish is not normal, foil or etched.";
@@ -222,6 +246,7 @@ public sealed class CollectionImportFormat
             : (Source == ManaBox ? s_manaBoxConditions : s_conditions).GetValueOrDefault(conditionCell);
         var setCode = Source switch
         {
+            FullCsv => Cell("setCode"),
             Moxfield => Cell("Edition"),
             Archidekt => Cell("Edition Code"),
             _ => Cell("Set code"),
@@ -232,12 +257,57 @@ public sealed class CollectionImportFormat
         {
             Archidekt => Cell("Edition Name"),
             Tcgplayer => Cell("Set"),
-            Moxfield => null,
+            Moxfield or FullCsv => null,
             _ => Cell("Set name"),
         };
-        var collector = Source == Tcgplayer ? Cell("Card Number") : Cell("Collector number");
-        return new CollectionImportCells(name, setCode, setName, collector, scryfallId, finish, quantity, language!, condition);
+        var collector = Source switch
+        {
+            FullCsv => Cell("collectorNumber"),
+            Tcgplayer => Cell("Card Number"),
+            _ => Cell("Collector number"),
+        };
+        var cells = new CollectionImportCells(name, setCode, setName, collector, scryfallId, finish, quantity, language!, condition);
+        return Source == FullCsv ? Owned(cells, Cell, out error) : cells;
     }
+
+    // The full CSV's own columns for what the owner recorded: board, purchase price and currency,
+    // tags (joined with ";") and the card's note. An empty cell leaves the field unset.
+    private static CollectionImportCells? Owned(CollectionImportCells cells, Func<string, string?> cell, out string? error)
+    {
+        error = null;
+        var board = cell("board") ?? "main";
+        if (board is not ("main" or "side" or "maybe"))
+            error = "The board is not main, side or maybe.";
+        decimal? price = null;
+        if (cell("purchasePrice") is { } priceCell)
+        {
+            if (decimal.TryParse(priceCell, System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+                && parsed <= MaxPurchasePrice)
+                price = parsed;
+            else
+                error ??= "The purchase price is not an amount from 0 to 21,474,836.47.";
+        }
+        var currency = cell("currency");
+        if (currency is { Length: not 3 })
+            error ??= "The currency is not a three-letter code.";
+        var tags = Unquote(cell("tags"))?.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (tags is { Length: > 20 } || tags?.Any(t => t.Length > 64) == true)
+            error ??= "A card can have at most 20 tags of up to 64 characters.";
+        var notes = Unquote(cell("notes"));
+        if (notes is { Length: > CardRowLimits.Notes })
+            error ??= "The note is longer than 4,000 characters.";
+        return error is null ? cells with { Board = board, PurchasePrice = price, Currency = currency, Tags = tags is { Length: > 0 } ? tags : null, Notes = notes } : null;
+    }
+
+    private const decimal MaxPurchasePrice = 21474836.47m;
+
+    // The export puts a ' in front of text that starts with =, +, -, @ or ' (CsvCell); reading our
+    // own file back takes exactly that one ' off again.
+    private static string? Unquote(string? value) =>
+        value is ['\'', .. var rest] && rest.TrimStart() is ['=' or '+' or '-' or '@' or '\'', ..] ? rest : value;
+
+    private static string ScryfallIdColumn(string source) => source == FullCsv ? "scryfallId" : "Scryfall ID";
 
     private static string? Finish(string? value) => value?.Trim().ToLowerInvariant() switch
     {

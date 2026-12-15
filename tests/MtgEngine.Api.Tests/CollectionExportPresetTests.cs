@@ -122,6 +122,65 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
         Assert.Equal(Expected("foil"), Actual(preview));
     }
 
+    [Fact]
+    public async Task Full_csv_export_imports_back_as_its_own_source_with_every_printing_finish_quantity_language_and_condition()
+    {
+        var (collection, metadata) = Sample();
+        var bytes = Encoding.UTF8.GetBytes(CollectionExportService.Format(collection, metadata, "csv").Content);
+
+        var preview = await _importer.PreviewAsync(_collection, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+
+        Assert.Equal("csv", preview.Source);
+        Assert.Equal((8, 0), (preview.Matched, preview.Invalid));
+        Assert.Equal(Expected("etched"), Actual(preview));
+        // The unpinned row has no set or number in the full CSV, so only its name can find it.
+        Assert.Equal(("Abandon the Post", null, null), (preview.Rows[0].Name, preview.Rows[0].SetCode, preview.Rows[0].CollectorNumber));
+    }
+
+    [Fact]
+    public async Task Full_csv_export_commits_back_to_the_same_rows_with_board_purchase_price_currency_tags_and_one_note()
+    {
+        var (collection, metadata) = Sample();
+        var rows = metadata.Values.ToDictionary(r => r.ScryfallId ?? ImportCatalog.Id(61));
+        // Two finish lines carry Bolt's one note; it has to come back once, multi-line and quoted,
+        // with the spreadsheet guard the export puts in front of "-" and "=" taken off again.
+        var bolt = rows[ImportCatalog.Bolt];
+        bolt.Board = "side";
+        bolt.Notes = "-from a trade\nsecond line, \"quoted\"";
+        CollectionFinishData.Write(bolt, "nonfoil", new CollectionFinishMetadata("NM", 1.25m, "USD", ["+1 deck", "burn"], null));
+        CollectionFinishData.Write(bolt, "foil", new CollectionFinishMetadata("LP", 3.5m, "EUR", [], null));
+        var tutor = rows[Tutor];
+        tutor.Board = "maybe";
+        tutor.Notes = "=SUM(1)";
+        CollectionFinishData.Write(tutor, "etched", new CollectionFinishMetadata("MP", 10m, "GBP", ["staple"], null));
+        var bytes = Encoding.UTF8.GetBytes(CollectionExportService.Format(collection, metadata, "csv").Content);
+
+        var preview = await _importer.PreviewAsync(_collection, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+        // What the import sheet sends for the rows it kept: every preview row, as the file read it.
+        var request = new CollectionImportRequest([.. preview.Rows.Select(r => new CollectionImportLine(
+            r.Match!.ScryfallId, r.Language, r.Finish, r.Quantity, r.Condition, r.Board, r.PurchasePrice, r.Currency, r.Tags, r.Notes))]);
+        var result = await _importer.ApplyAsync(await _importer.PlanAsync(_collection, Owner, request, default), Owner, default);
+
+        Assert.Equal((7, 0, 0), (result.Created, result.Updated, result.Unchanged));
+        Assert.Equal(Owned(rows.Values), Owned(await _db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == _collection).ToListAsync()));
+        // Committing the same file again changes nothing, the note included.
+        var again = await _importer.ApplyAsync(await _importer.PlanAsync(_collection, Owner, request, default), Owner, default);
+        Assert.Equal((0, 0, 7), (again.Created, again.Updated, again.Unchanged));
+        Assert.Equal(bolt.Notes, (await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.ScryfallId == ImportCatalog.Bolt)).Notes);
+    }
+
+    // What the owner recorded on a row, finish by finish. The unpinned row comes back pinned to the
+    // printing its name and set found, so it is keyed by that printing.
+    private static string[] Owned(IEnumerable<CollectionCard> rows) =>
+    [
+        .. rows.Select(r => $"{r.ScryfallId ?? ImportCatalog.Id(61)} {r.Language} {r.Board} {r.Quantity}/{r.QuantityFoil}/{r.QuantityEtched} note=[{r.Notes}] "
+            + string.Join(" ", CollectionFinishData.Finishes.Where(f => CollectionFinishData.Quantity(r, f) > 0).Select(f =>
+            {
+                var m = CollectionFinishData.Read(r, f);
+                return $"{f}:{m.Condition}:{m.PurchasePrice}:{m.Currency}:[{string.Join(";", m.Tags ?? [])}]";
+            }))).Order(StringComparer.Ordinal),
+    ];
+
     [Theory]
     [InlineData(CollectionExportPresets.ManaBox,
         "Name,Set code,Collector number,Foil,Quantity,Scryfall ID,Condition,Language",
