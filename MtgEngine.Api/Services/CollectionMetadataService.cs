@@ -11,13 +11,13 @@ namespace MtgEngine.Api.Services;
 public sealed partial class CollectionMetadataService(MtgEngineDbContext db, TimeProvider clock, ICardHistoryService history)
 {
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
-    internal static string NormalizeLanguage(string value)
-    {
-        var language = value.Trim().ToLowerInvariant();
-        if (language.Length is < 2 or > 8 || language.Any(c => !char.IsAsciiLetter(c) && c != '-'))
-            throw new InvalidRequestException("Choose a valid card language.");
-        return language;
-    }
+    /// <summary>Every language a card can be in, for the client's picker (#121): the import's codes, named as the export names them.</summary>
+    public static IReadOnlyList<CardLanguageDto> Languages { get; } =
+        [.. CollectionImportFormat.LanguageCodes.Select(code => new CardLanguageDto(code, CollectionExportPresets.Word(code)))];
+
+    /// <summary>A language code or one of its aliases (<c>jp</c>, <c>Japanese</c>, <c>zh_CN</c> …) as its Scryfall code; anything else is a 400.</summary>
+    internal static string NormalizeLanguage(string value) =>
+        CollectionImportFormat.CanonicalLanguage(value) ?? throw new InvalidRequestException("Choose one of the listed card languages.");
     private static string? NormalizeCondition(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))

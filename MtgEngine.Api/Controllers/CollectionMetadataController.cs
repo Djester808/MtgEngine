@@ -10,6 +10,8 @@ namespace MtgEngine.Api.Controllers;
 public sealed class CollectionMetadataController(CollectionMetadataService metadata, CollectionMutationUndoService mutations) : ControllerBase
 {
     private string Me => User.FindFirstValue(ClaimTypes.NameIdentifier)!;
+    [HttpGet("languages")]
+    public ActionResult<IReadOnlyList<CardLanguageDto>> Languages() => Ok(CollectionMetadataService.Languages);
     [HttpGet("{collectionId:guid}/cards/{rowId:guid}/metadata")]
     public Task<CollectionMetadataRequest> Get(Guid collectionId, Guid rowId, CancellationToken ct, [FromQuery] string? finish = null) => metadata.GetAsync(collectionId, rowId, Me, ct, finish);
     [HttpPut("{collectionId:guid}/cards/{rowId:guid}/metadata")]

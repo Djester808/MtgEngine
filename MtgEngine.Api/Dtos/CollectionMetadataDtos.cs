@@ -11,6 +11,8 @@ public sealed record CollectionMetadataRequest(
     [StringLength(8)] string? Finish = null,
     // Accepted until the client drops its finish note box (#121 PR 3); folded into the card's note.
     [StringLength(CardRowLimits.Notes)] string? Notes = null);
+/// <summary>One language a card can be in: its Scryfall code and the name to show.</summary>
+public sealed record CardLanguageDto(string Code, string Name);
 public sealed record CollectionBulkRequest(
     [Required, MinLength(1), MaxLength(500)] Guid[] CardIds,
     [Required, RegularExpression("^(tag|untag|condition|remove)$")] string Action,

@@ -220,7 +220,8 @@ public static class CollectionExportPresets
     private static string? Map(Dictionary<string, string> map, string? condition) =>
         condition is null ? null : map.GetValueOrDefault(condition);
 
-    private static string Word(string language) => s_languageWords.GetValueOrDefault(language, language);
+    /// <summary>The name of a language code (English for <c>en</c>), or the code itself when it has none.</summary>
+    internal static string Word(string language) => s_languageWords.GetValueOrDefault(language, language);
 
     private static string Capital(string value) => char.ToUpper(value[0], CultureInfo.InvariantCulture) + value[1..];
 }
