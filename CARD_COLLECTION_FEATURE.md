@@ -1085,12 +1085,32 @@ Owner-only GET/PUT /api/collections/{id}/cards/{rowId}/metadata serves purchase 
 
 The collection card sheet exposes owned details alongside personal notes. Select mode exposes Edit selected, with all four bulk actions and Undo.
 
+**Editing owned copies (#121, #374).** In [mtg-client#98](https://github.com/Djester808/mtg-client/pull/98),
+open Owned details, pick the finish, then use Language of these copies to choose the language
+by name. The separate picker beside the art sets the language for adding or removing copies.
+Each tag has its own remove button. The counter shows how many tags the finish has out of 20.
+At 20, remove one to make room for another. A merge can leave more than 20 visible.
+
 **Tags preserved by a language merge (#377).** A metadata PUT naming an owned finish can keep
 its existing tags or remove some even when more than 20 remain. Above 20, each tag must already
 belong to that finish after trimming and case-insensitive comparison. A replacement, an increase
 or reuse of another finish's allowance returns 400. The saved count becomes the next limit
 until it reaches 20. The 64-character per-tag limit and the 20-tag limit for ordinary edits,
 legacy whole-row saves and imports still apply.
+
+The API change shipped in [#385](https://github.com/Djester808/MtgEngine/pull/385).
+The editor in mtg-client#98 requires trimming to 20 before saving. The proposed client change
+[mtg-client#102](https://github.com/Djester808/mtg-client/pull/102) lets players save
+without removing any tags, or save after a partial trim. For example, with 22 tags,
+they can keep all 22 or save 21. Adding a new tag still requires reducing the list to 19.
+
+**Finish controls at larger text sizes (#384).** The [layout proposed in mtg-client#100](https://github.com/Djester808/mtg-client/pull/100)
+keeps Normal, Foil and Etched inside the art column. The add and remove groups wrap when
+the labels no longer fit, leaving the details and Save button clear. The deck modal keeps
+its single add and remove buttons. Check both hosts at 320, 375 and 1280 px with 100% and
+160% text. Verify that labels and focus outlines stay visible and touch targets are at least
+44 px. The [prototype](https://github.com/Djester808/MtgEngine/issues/384#issuecomment-7754844562)
+shows the expected wrapping.
 
 ## Storage locations (#122)
 
@@ -1147,13 +1167,18 @@ history are excluded from the cache. Starting the app without a connection is tr
 
 ## Collection export and local value visibility
 
-### Pending collection client changes
+**Collection header (#366).** Since [mtg-client#99](https://github.com/Djester808/mtg-client/pull/99),
+the binder name shares a line with Collections on phones. The header shows the card count,
+the USD market value and the number of copies with known prices. Unknown prices are excluded.
+The eye button hides the amount and priced-copy count on this device. This preference leaves
+public sharing and exported files unchanged.
 
-These client changes ship independently of the API release. Until each lands, the existing client behavior described below still applies.
-
-- [Collection header, mtg-client#99](https://github.com/Djester808/mtg-client/pull/99) (#366). The binder name shares a line with Collections on phones. The header shows the card count, value visibility toggle and priced-copy count. Insights opens a horizontally scrollable row of charts. Focus the row and use the arrow keys, or swipe across it. Import, Scan and Add cards retain their existing flows. Export offers Full CSV and Plain text directly. More formats opens the shared export dialog. The exports include the whole binder regardless of the active filters.
-- [Card details, mtg-client#98](https://github.com/Djester808/mtg-client/pull/98) (#121 and #374). Choose the language of owned copies from the language list. Tags appear as individually removable chips with a count. At 20 tags, remove a tag to make room for another. Existing records over the limit keep their tags visible. Saving while above the limit is tracked in #377.
-- [Card art controls at larger text sizes (#384)](https://github.com/Djester808/MtgEngine/issues/384#issuecomment-7754844562). The proposed layout keeps the collection's Normal, Foil and Etched controls in the art column. When the labels no longer fit on one line, the add and remove groups wrap so Etched stays clear of the adjacent details and Save button. The deck modal keeps its single add and remove buttons. Check both hosts at 320, 375 and 1280 px with 100% and 160% text. Verify that the labels and focus outlines remain visible and touch targets are at least 44 px.
+Insights opens a row of charts. Swipe horizontally or focus the row and press the arrow keys.
+Import, Scan and Add cards retain their existing flows. Export covers the whole binder even
+when filters are active. Choose Full CSV or Plain text directly, or choose More formats to
+open the same export dialog used by the deck page (`app-export-dialog`, mtg-client#117). It lists
+Full CSV first, then Plain text, ManaBox, Moxfield, Archidekt and TCGplayer. Each format
+has a short description and a Download button. The file name comes from Content-Disposition.
 
 GET /api/collections/{collectionId}/export?format=csv|text is authenticated and owner-only; deck ids and foreign ids return 404. It exports the full collection, independent of client filters. CSV splits regular, foil and etched quantities into separate rows, preserving printing/oracle IDs, name, set, language, condition, purchase price/currency, original market prices, tags, multiline notes and added time. Prices appear twice: invariant decimal units (purchasePrice, priceUsdAtAdd, ...) and whole cents (purchasePriceCents, priceUsdAtAddCents, ...). Fields are quoted; formula-leading text is neutralized for spreadsheets. Plain text is one line per card and finish: the count, the name (*F* foil, *E* etched), then its details. Each line ends with ` | scryfallId=… | unpinned=… | finish=… | language=… | board=… | condition=… | purchasePriceCents=… | currency=… | notes=… | tags=…`, so the lines do not paste into another app's list import, but this app's import reads them back (#322, "Text lists" above), with the note on one line. Empty collections export a CSV header or empty text file. Responses use no-store. A read transaction keeps row metadata consistent with quantities.
 
@@ -1162,8 +1187,6 @@ GET /api/collections/{collectionId}/export?format=csv|text is authenticated and 
 Language spellings are sourced for 11 of Scryfall's 20 languages only (en, es, fr, de, it, pt, ja, ko, ru, zhs, zht, from MtgCsvHelper's per-site maps). The other nine — `he`, `la`, `grc`, `ar`, `sa`, `ph`, `qya`, `dw`, `tlh` — have **no documented spelling in any of the four apps**. They are written in the spelling this app's import reads (Scryfall's language name for Moxfield and TCGplayer, the code in capitals for Archidekt, the code as it is for ManaBox), so they round-trip here, but the other app may reject them. They are never written as English. The import accepts all 20 codes and Scryfall's names for them (`Quenya`, `Dwarvish`, `Klingon` included). The TCGplayer preset puts the card name in `Name`; TCGplayer's own export also has `Simple Name`, and which one its import needs is unverified. Tests: `CollectionExportPresetTests` (round trip through the import per preset, the exact header and the 11 sourced language spellings, asserted per app, with no assertion on the nine undocumented ones; those are checked only through our own import and the word layouts, the etched-to-Foil case).
 
 **What each preset loses (#329).** `GET /api/collections/{collectionId}/export/limits` is owner-only (404 for decks and foreign ids), `no-store`, in the `collection-query` rate limit, and a read of the collection's rows in one transaction with the owner check. It counts straight from those rows (one `AsNoTracking` query) and resolves no card definition, so it makes no catalogue or Scryfall call: opening the dialog costs milliseconds, not a full export. It returns `{ presets: [{ format, warnings, fixed }] }` for the four presets and then `tcgplayer-mass-entry` (#322), as sentences ready to show. Each layout in `CollectionExportPresets` declares what it cannot carry beside its column map, and `CollectionExportPresets.Limits` turns that into the sentences, so the client keeps no copy. `warnings` are counted in copies, across every board and finish, and are empty when nothing in the collection is affected: etched copies written as Foil (TCGplayer); copies in the nine undocumented languages ("N cards are in languages Moxfield may not accept", every preset); copies with no chosen printing, matched by name only; copies with notes, tags or a purchase price; copies not on the main board. `fixed` hold for every collection: added dates and prices at add are never written (every preset); no Scryfall ID, so the printing is matched by set code and collector number (Moxfield, TCGplayer); the card name is in `Name` and whether TCGplayer's import reads it there is unverified (TCGplayer). Mass Entry (`CollectionExportPresets.MassEntryLimits`) warns for foil and etched copies (`N foil and etched cards will be written without their finish. Imported back here, they count as nonfoil.`), copies with no printing, and notes, tags and prices; its fixed lines are the added-date line, no Scryfall ID, and `Language, condition and board are not included.` Tests: `CollectionExportLimitsTests` (each warning and its count, singular and plural, finish-level notes, no warnings for a collection nothing is lost from, the fixed lines per preset, owner and deck guards, and the counts from the rows with a card lookup that throws if called) and `CollectionExportLimitsEndpointTests` (the real pipeline: `no-store`, the four presets in order, 404s).
-
-The collection header has Import CSV, Export, and an eye control for its USD market-value summary. Export opens the app's shared export dialog (`app-export-dialog`, the same one the deck page uses) with one row per format: Full CSV first, as the default that keeps everything, then Plain text, ManaBox, Moxfield, Archidekt and TCGplayer, each with a one-line description and a Download that saves the file under the name the server's Content-Disposition gives (mtg-client, #117). Unknown prices are excluded and the priced-copy count is shown. Hide value removes the amount from the rendered content; the preference persists on this device and does not change public collection sharing or the contents of an explicitly requested export.
 
 
 ## Compleat parity extension (2026-10-21)
