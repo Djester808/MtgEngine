@@ -145,12 +145,21 @@ public sealed class CollectionLanguageEndpointTests : IDisposable
         var padded = await SendAsync("PUT", movedPath, new { language = "ja", finish = "foil", tags = kept.Append(kept[0]) });
         var legacy = await SendAsync("PUT", movedPath, new { language = "ja", tags = kept });
         Assert.Equal(HttpStatusCode.BadRequest, grow.StatusCode);
+        var problem = await grow.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Use at most 20 tags, each up to 64 characters.", problem.GetProperty("detail").GetString());
         Assert.Equal(HttpStatusCode.BadRequest, replace.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, other.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, padded.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, legacy.StatusCode);
         var unchanged = await SendAsync("GET", movedPath + "?finish=foil");
         Assert.Equal(saved.GetRawText(), await unchanged.Content.ReadAsStringAsync());
+
+        // At the ordinary cap the owner can swap in a new tag, including a full-length label.
+        var ordinary = tags.Take(19).Append(new string('x', 64)).ToArray();
+        var trim = await SendAsync("PUT", movedPath, new { language = "ja", finish = "foil", tags = ordinary });
+        Assert.Equal(HttpStatusCode.NoContent, trim.StatusCode);
+        var stale = await SendAsync("PUT", movedPath, new { language = "ja", finish = "foil", tags = kept });
+        Assert.Equal(HttpStatusCode.BadRequest, stale.StatusCode);
     }
 
     private async Task<Guid> CreateAsync()
