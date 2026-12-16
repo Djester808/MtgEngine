@@ -286,6 +286,7 @@ public sealed class CollectionService : ICollectionService
             .Where(c => c.Id == collectionId && c.UserId == userId)
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection not found");
+        await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
 
         var board = NormalizeBoard(request.Board);
         var language = CollectionMetadataService.NormalizeLanguage(request.Language);
@@ -339,7 +340,7 @@ public sealed class CollectionService : ICollectionService
                 request.QuantityFoil,
                 request.Notes,
                 board)
-            { Language = language, QuantityEtched = request.QuantityEtched ?? 0 };
+            { Language = language, QuantityEtched = request.QuantityEtched ?? 0, StorageLocationId = request.StorageLocationId };
             // Baseline for the price-change display: snapshot today's market price once,
             // on the row's creation. Increments to an existing row keep the original.
             var defAtAdd = request.ScryfallId is not null
@@ -388,7 +389,10 @@ public sealed class CollectionService : ICollectionService
         // with the default printing's art until the next full reload.
         var cardDef = await _scryfallService.ResolveForEntryAsync(cardRecord, ct);
         CollectionFinishData.Initialize(cardRecord, request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0, cardDef, DateTime.UtcNow);
-        await _context.CollectionCards.Where(c => c.Id == cardRecord.Id).ExecuteUpdateAsync(setters => setters.SetProperty(c => c.FinishMetadataJson, cardRecord.FinishMetadataJson), ct);
+        cardRecord.StorageLocationId = request.StorageLocationId ?? cardRecord.StorageLocationId;
+        await _context.CollectionCards.Where(c => c.Id == cardRecord.Id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(c => c.FinishMetadataJson, cardRecord.FinishMetadataJson)
+            .SetProperty(c => c.StorageLocationId, cardRecord.StorageLocationId), ct);
 
         // Recorded here rather than beside each branch above: the increment paths run as
         // ExecuteUpdate, which bypasses the change tracker, so the post-write row read is
@@ -444,6 +448,11 @@ public sealed class CollectionService : ICollectionService
         CollectionFinishData.ClearEmpty(card);
         if (request.Notes is not null || request.UpdateNotes)
             card.Notes = request.Notes;
+        if (request.StorageLocationId is not null || request.UpdateLocation)
+        {
+            await StorageLocationService.EnsureCanFileAsync(_context, userId, collection.Id, request.StorageLocationId, ct);
+            card.StorageLocationId = request.StorageLocationId;
+        }
         if (request.ScryfallId is not null)
             card.ScryfallId = request.ScryfallId;
         collection.UpdatedAt = DateTime.UtcNow;
@@ -602,6 +611,8 @@ public sealed class CollectionService : ICollectionService
             PurchasePrice = source.PurchasePrice,
             PurchaseCurrency = source.PurchaseCurrency,
             TagsJson = source.TagsJson,
+            // The copies are the same physical cards, still in the same box (#122).
+            StorageLocationId = source.StorageLocationId is not null && await _context.Collections.AnyAsync(c => c.Id == targetCollectionId && c.Kind == CollectionKinds.Wishlist, ct) ? null : source.StorageLocationId,
             AddedAt = source.AddedAt,
             PriceUsdAtAdd = source.PriceUsdAtAdd,
             PriceUsdFoilAtAdd = source.PriceUsdFoilAtAdd,

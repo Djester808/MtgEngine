@@ -169,6 +169,81 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
         Assert.Equal(bolt.Notes, (await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.ScryfallId == ImportCatalog.Bolt)).Notes);
     }
 
+    [Fact]
+    public async Task Full_csv_export_commits_back_each_rows_storage_location_by_name_and_a_second_commit_changes_nothing()
+    {
+        var (collection, metadata) = Sample();
+        var rows = metadata.Values.ToDictionary(r => r.ScryfallId ?? ImportCatalog.Id(61));
+        // "bin, 3" already exists in another case: the import has to reuse it, not add a twin.
+        var existing = new StorageLocation { UserId = Owner, Name = "bin, 3" };
+        _db.StorageLocations.Add(existing);
+        await _db.SaveChangesAsync();
+        var shelf = new StorageLocation { UserId = Owner, Name = "-Shelf \"A\"" };
+        var names = new Dictionary<Guid, string> { [shelf.Id] = shelf.Name, [Guid.NewGuid()] = "Bin, 3" };
+        rows[ImportCatalog.Bolt].StorageLocationId = shelf.Id;
+        rows[Tutor].StorageLocationId = names.Keys.Last();
+        var csv = CollectionExportService.Format(collection, metadata, "csv", names).Content;
+        var bytes = Encoding.UTF8.GetBytes(csv);
+
+        var preview = await _importer.PreviewAsync(_collection, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+        var request = new CollectionImportRequest([.. preview.Rows.Select(r => new CollectionImportLine(
+            r.Match!.ScryfallId, r.Language, r.Finish, r.Quantity, r.Condition, r.Board, r.PurchasePrice, r.Currency, r.Tags, r.Notes, r.Location))]);
+        await _importer.ApplyAsync(await _importer.PlanAsync(_collection, Owner, request, default), Owner, default);
+
+        var saved = await _db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == _collection).ToListAsync();
+        var shelfId = (await _db.StorageLocations.AsNoTracking().SingleAsync(l => l.Name == shelf.Name)).Id;
+        Assert.Equal(shelfId, saved.Single(c => c.ScryfallId == ImportCatalog.Bolt).StorageLocationId);
+        Assert.Equal(existing.Id, saved.Single(c => c.ScryfallId == Tutor).StorageLocationId);
+        Assert.Equal(2, saved.Count(c => c.StorageLocationId is not null));
+        Assert.Equal(["-Shelf \"A\"", "bin, 3"], [.. _db.StorageLocations.AsNoTracking().Select(l => l.Name).OrderBy(n => n)]);
+
+        var again = await _importer.ApplyAsync(await _importer.PlanAsync(_collection, Owner, request, default), Owner, default);
+        Assert.Equal((0, 0), (again.Created, again.Updated));
+        Assert.Equal(2, await _db.StorageLocations.CountAsync());
+    }
+
+    [Fact]
+    public async Task A_line_with_no_location_keeps_the_location_the_row_already_has()
+    {
+        var shelf = new StorageLocation { UserId = Owner, Name = "Shelf" };
+        _db.StorageLocations.Add(shelf);
+        await _db.SaveChangesAsync();
+        CollectionImportLine Line(string? location) => new(ImportCatalog.Bolt, "en", "nonfoil", 1, Location: location);
+        async Task Commit(string? location) => await _importer.ApplyAsync(
+            await _importer.PlanAsync(_collection, Owner, new CollectionImportRequest([Line(location)]), default), Owner, default);
+
+        await Commit("shelf");
+        await Commit(null);
+
+        Assert.Equal(shelf.Id, (await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.CollectionId == _collection)).StorageLocationId);
+    }
+
+    [Fact]
+    public async Task The_first_line_of_a_card_names_its_location_and_later_finish_lines_do_not_replace_it()
+    {
+        await _importer.ApplyAsync(await _importer.PlanAsync(_collection, Owner, new CollectionImportRequest([
+            new(ImportCatalog.Bolt, "en", "nonfoil", 1, Location: "First"),
+            new(ImportCatalog.Bolt, "en", "foil", 1, Location: "Second")]), default), Owner, default);
+
+        var row = await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.CollectionId == _collection);
+        Assert.Equal("First", (await _db.StorageLocations.SingleAsync(l => l.Id == row.StorageLocationId)).Name);
+    }
+
+    [Fact]
+    public async Task Another_users_location_with_the_same_name_is_not_used_and_the_owner_gets_one_of_their_own()
+    {
+        var theirs = new StorageLocation { UserId = "someone-else", Name = "Shelf" };
+        _db.StorageLocations.Add(theirs);
+        await _db.SaveChangesAsync();
+
+        await _importer.ApplyAsync(await _importer.PlanAsync(_collection, Owner,
+            new CollectionImportRequest([new(ImportCatalog.Bolt, "en", "nonfoil", 1, Location: "Shelf")]), default), Owner, default);
+
+        var row = await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.CollectionId == _collection);
+        Assert.NotEqual(theirs.Id, row.StorageLocationId);
+        Assert.Equal(Owner, (await _db.StorageLocations.SingleAsync(l => l.Id == row.StorageLocationId)).UserId);
+    }
+
     // What the owner recorded on a row, finish by finish. The unpinned row comes back pinned to the
     // printing its name and set found, so it is keyed by that printing.
     private static string[] Owned(IEnumerable<CollectionCard> rows) =>

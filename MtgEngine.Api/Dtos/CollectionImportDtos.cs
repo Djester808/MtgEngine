@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Dtos;
 
@@ -55,11 +56,13 @@ public sealed record CollectionImportRowDto(
     decimal? PurchasePrice = null,
     string? Currency = null,
     string[]? Tags = null,
-    string? Notes = null);
+    string? Notes = null,
+    string? Location = null);
 
-/// <summary>What a file would import, row by row; nothing is written.</summary>
+/// <summary>What a file would import, row by row; nothing is written. <c>NewLocations</c> lists the
+/// storage location names the commit would create, so the user can see them before saying yes.</summary>
 public sealed record CollectionImportPreviewDto(
-    string Source, int Matched, int Ambiguous, int Unmatched, int Invalid, CollectionImportRowDto[] Rows);
+    string Source, int Matched, int Ambiguous, int Unmatched, int Invalid, CollectionImportRowDto[] Rows, string[]? NewLocations = null);
 
 /// <summary>
 /// One file row the user chose to import, pinned to a printing. Board, purchase price, currency,
@@ -75,7 +78,8 @@ public sealed record CollectionImportLine(
     [Range(typeof(decimal), "0", "21474836.47")] decimal? PurchasePrice = null,
     [StringLength(3, MinimumLength = 3)] string? Currency = null,
     [MaxLength(20), EachStringLength(64)] string[]? Tags = null,
-    [StringLength(CardRowLimits.Notes)] string? Notes = null);
+    [StringLength(CardRowLimits.Notes)] string? Notes = null,
+    [StringLength(StorageLocation.NameMaxLength)] string? Location = null);
 
 /// <summary>Body of <c>POST api/collections/{id}/import</c>.</summary>
 public sealed record CollectionImportRequest(

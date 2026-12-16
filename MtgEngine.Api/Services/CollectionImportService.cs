@@ -34,6 +34,9 @@ public sealed class CollectionImportService(
     public sealed record Group(string ScryfallId, string Language, string Board, CardDefinition Card, Dictionary<string, Finish> Finishes)
     {
         public string? Notes { get; set; }
+
+        /// <summary>The storage location the file names for the row; the first line that states one decides it.</summary>
+        public string? Location { get; set; }
     }
 
     /// <summary>
@@ -117,12 +120,61 @@ public sealed class CollectionImportService(
             rows.Add(finishGiven ? row : row with { Reason = row.Reason is null ? CollectionTextList.NoFinish : $"{row.Reason} {CollectionTextList.NoFinish}" });
         }
 
+        var newLocations = await FlagLocationsAsync(collectionId, owner, rows, ct).ConfigureAwait(false);
         int Count(string status) => rows.Count(r => r.Status == status);
-        var preview = new CollectionImportPreviewDto(source, Count("matched"), Count("ambiguous"), Count("unmatched"), Count("invalid"), [.. rows]);
+        var preview = new CollectionImportPreviewDto(source, Count("matched"), Count("ambiguous"), Count("unmatched"), Count("invalid"), [.. rows], newLocations);
         logger.LogInformation("Import preview ({Source}): {Rows} rows, {Matched} matched, {Ambiguous} ambiguous, {Unmatched} unmatched, {Invalid} invalid",
             preview.Source, rows.Count, preview.Matched, preview.Ambiguous, preview.Unmatched, preview.Invalid);
         return preview;
     }
+
+    /// <summary>
+    /// The location names this file would create, in the order the file first names them. A name that
+    /// would take the owner past <see cref="StorageLocation.MaxPerUser"/> turns its rows invalid, so the
+    /// user sees the limit before the commit refuses it.
+    /// </summary>
+    private async Task<string[]> FlagLocationsAsync(Guid collectionId, string owner, List<CollectionImportRowDto> rows, CancellationToken ct)
+    {
+        if (rows.Any(r => !string.IsNullOrWhiteSpace(r.Location)) && await IsWishlistAsync(collectionId, ct).ConfigureAwait(false))
+        {
+            for (var i = 0; i < rows.Count; i++)
+                if (!string.IsNullOrWhiteSpace(rows[i].Location))
+                    rows[i] = rows[i] with { Status = "invalid", Reason = StorageLocationService.WishlistDetail };
+            return [];
+        }
+        // Like PlanAsync, take the first nonblank location per printing, language and board.
+        // An unresolved printing cannot claim a slot until the user chooses it.
+        if (!rows.Any(r => r.Match is not null && !string.IsNullOrWhiteSpace(r.Location)))
+            return [];
+        var known = (await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).Select(l => l.Name).ToListAsync(ct).ConfigureAwait(false)).ToHashSet(StorageLocationNames.Comparer);
+        var created = new List<string>();
+        var assigned = new HashSet<(string, string, string)>();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.Match is null || string.IsNullOrWhiteSpace(row.Location))
+                continue;
+            var key = (row.Match.ScryfallId, row.Language, row.Board);
+            var name = row.Location.Trim();
+            if (assigned.Contains(key))
+                continue;
+            if (!known.Contains(name))
+            {
+                if (known.Count >= StorageLocation.MaxPerUser)
+                {
+                    rows[i] = row with { Status = "invalid", Reason = StorageLocationNames.CapDetail };
+                    continue;
+                }
+                known.Add(name);
+                created.Add(name);
+            }
+            assigned.Add(key);
+        }
+        return [.. created];
+    }
+
+    private Task<bool> IsWishlistAsync(Guid collectionId, CancellationToken ct) =>
+        db.Collections.AnyAsync(c => c.Id == collectionId && c.Kind == CollectionKinds.Wishlist, ct);
 
     private static string Cap(string? value) => value is null ? "" : value.Length <= MaxCell ? value : value[..MaxCell];
 
@@ -146,7 +198,7 @@ public sealed class CollectionImportService(
         CollectionImportRowDto Row(string status, string? reason, string? oracleId, CollectionImportPrintingDto? match, CollectionImportPrintingDto[] candidates) =>
             new(line, status, reason, Cap(cells.Name), cells.SetCode is { } s ? Cap(s) : null, cells.CollectorNumber is { } n ? Cap(n) : null,
                 cells.Finish, cells.Quantity, cells.Language, cells.Condition, oracleId, match, candidates,
-                cells.Board, cells.PurchasePrice, cells.Currency, cells.Tags, cells.Notes);
+                cells.Board, cells.PurchasePrice, cells.Currency, cells.Tags, cells.Notes, cells.Location);
 
         // The Scryfall id names one English printing. Other languages have ids of their own that
         // the catalogue does not hold, so those rows fall through to the name, set and number.
@@ -221,8 +273,31 @@ public sealed class CollectionImportService(
             // The full CSV writes the card's one note on every finish line; the whole-note rule (#121)
             // keeps it once, and a different note on another line joins it as a line of its own.
             group.Notes = CollectionMetadataService.MergeNote(group.Notes, line.Notes);
+            group.Location ??= string.IsNullOrWhiteSpace(line.Location) ? null : line.Location.Trim();
         }
         return new Plan(collectionId, [.. groups.Values]);
+    }
+
+    // The owner's location for each name the plan states, matched without case. A name that is new
+    // is added to the context here and saved with the rows, so a failed import leaves no location.
+    private async Task<Dictionary<string, Guid>> ResolveLocationsAsync(string owner, Group[] groups, DateTime now, CancellationToken ct)
+    {
+        var named = groups.Select(g => g.Location).OfType<string>().Distinct(StorageLocationNames.Comparer).ToArray();
+        var known = new Dictionary<string, Guid>(StorageLocationNames.Comparer);
+        if (named.Length == 0)
+            return known;
+        foreach (var location in await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).ToListAsync(ct).ConfigureAwait(false))
+            known[location.Name] = location.Id;
+        var fresh = named.Where(n => !known.ContainsKey(n)).ToArray();
+        if (known.Count + fresh.Length > StorageLocation.MaxPerUser)
+            throw new InvalidResourceStateException(StorageLocationNames.CapDetail);
+        foreach (var name in fresh)
+        {
+            var location = new StorageLocation { UserId = owner, Name = name, CreatedAt = now };
+            db.StorageLocations.Add(location);
+            known[name] = location.Id;
+        }
+        return known;
     }
 
     /// <summary>
@@ -233,13 +308,31 @@ public sealed class CollectionImportService(
     /// </summary>
     public async Task<CollectionImportResultDto> ApplyAsync(Plan plan, string owner, CancellationToken ct)
     {
+        try
+        {
+            return await ApplyOnceAsync(plan, owner, ct).ConfigureAwait(false);
+        }
+        catch (DbUpdateException) when (db.ChangeTracker.Entries<StorageLocation>().Any(e => e.State == EntityState.Added))
+        {
+            // Another request made one of the new names first and won the unique index. Nothing was
+            // saved, so read again: the name is now the winner's, and the rows go to it.
+            db.ChangeTracker.Clear();
+            return await ApplyOnceAsync(plan, owner, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<CollectionImportResultDto> ApplyOnceAsync(Plan plan, string owner, CancellationToken ct)
+    {
         var collection = await db.Collections.FirstAsync(c => c.Id == plan.CollectionId && c.UserId == owner, ct).ConfigureAwait(false);
+        if (collection.Kind == CollectionKinds.Wishlist && plan.Groups.Any(g => g.Location is not null))
+            throw new InvalidRequestException(StorageLocationService.WishlistDetail);
         var ids = plan.Groups.Select(g => g.ScryfallId).Distinct().ToArray();
         var existing = (await db.CollectionCards
                 .Where(c => c.CollectionId == plan.CollectionId && c.ScryfallId != null && ids.Contains(c.ScryfallId))
                 .ToListAsync(ct).ConfigureAwait(false))
             .ToDictionary(c => (c.ScryfallId!, c.Language, c.Board));
         var now = clock.GetUtcNow().UtcDateTime;
+        var locations = await ResolveLocationsAsync(owner, plan.Groups, now, ct).ConfigureAwait(false);
         int created = 0, updated = 0, unchanged = 0;
         foreach (var group in plan.Groups)
         {
@@ -255,7 +348,9 @@ public sealed class CollectionImportService(
                 PriceUsdEtchedAtAdd = group.Card.Prices.UsdEtched,
             };
             var before = CollectionFinishData.Finishes.ToDictionary(f => f, f => CollectionFinishData.Quantity(row, f));
-            var (metadataBefore, notesBefore) = (row.FinishMetadataJson, row.Notes);
+            var (metadataBefore, notesBefore, locationBefore) = (row.FinishMetadataJson, row.Notes, row.StorageLocationId);
+            if (group.Location is { } locationName)
+                row.StorageLocationId = locations[locationName];
             foreach (var (finish, value) in group.Finishes)
                 CollectionFinishData.SetQuantity(row, finish, value.Quantity);
             int Added(string finish) => before[finish] == 0 ? CollectionFinishData.Quantity(row, finish) : 0;
@@ -286,7 +381,8 @@ public sealed class CollectionImportService(
                 db.CollectionCards.Add(row);
                 created++;
             }
-            else if (Delta("nonfoil") == 0 && Delta("foil") == 0 && Delta("etched") == 0 && row.FinishMetadataJson == metadataBefore && row.Notes == notesBefore)
+            else if (Delta("nonfoil") == 0 && Delta("foil") == 0 && Delta("etched") == 0 && row.FinishMetadataJson == metadataBefore && row.Notes == notesBefore
+                && row.StorageLocationId == locationBefore)
             {
                 unchanged++;
                 continue;

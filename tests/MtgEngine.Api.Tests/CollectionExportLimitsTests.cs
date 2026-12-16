@@ -59,6 +59,24 @@ public sealed class CollectionExportLimitsTests
     }
 
     [Fact]
+    public void One_copy_with_a_storage_location_is_named_in_the_singular()
+    {
+        Add(quantity: 1).StorageLocationId = Guid.NewGuid();
+
+        foreach (var preset in CollectionExportPresets.Names)
+            Assert.Equal(["Storage location on 1 card will not be included."], Limits()[preset].Warnings);
+    }
+
+    [Fact]
+    public void A_storage_location_warns_for_every_preset_once_per_copy()
+    {
+        Add(quantity: 2, foil: 1).StorageLocationId = Guid.NewGuid();
+
+        foreach (var preset in CollectionExportPresets.Names)
+            Assert.Equal(["Storage locations on 3 cards will not be included."], Limits()[preset].Warnings);
+    }
+
+    [Fact]
     public void Notes_tags_and_purchase_prices_warn_for_every_preset()
     {
         var row = Add(quantity: 2, foil: 1);

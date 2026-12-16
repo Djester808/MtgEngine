@@ -22,6 +22,10 @@ public sealed record CollectionPageQuery
     [StringLength(64)] public string? Tag { get; init; }
     public bool DuplicatesOnly { get; init; }
     [StringLength(32)] public string? Set { get; init; }
+    /// <summary>Rows filed in one storage location (its id), or <see cref="NoLocation"/> for rows with none (#122).</summary>
+    [StringLength(36), RegularExpression("^(none|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")]
+    public string? Location { get; init; }
+    public const string NoLocation = "none";
     [MaxLength(MaxFacetEntries), EachStringLength(MaxFacetEntryLength, MinimumLength = 1)] public string[] Colors { get; init; } = [];
     [MaxLength(MaxFacetEntries), EachStringLength(MaxFacetEntryLength, MinimumLength = 1)] public string[] Types { get; init; } = [];
     [MaxLength(MaxFacetEntries), EachStringLength(MaxFacetEntryLength, MinimumLength = 1)] public string[] Rarities { get; init; } = [];
@@ -29,7 +33,7 @@ public sealed record CollectionPageQuery
     [AllowedValues("name", "cmc", "quantity", "set", "rarity", "price", "added")]
     public string Sort { get; init; } = "name";
     [AllowedValues("asc", "desc")] public string SortDir { get; init; } = "asc";
-    [AllowedValues("none", "name", "cmc", "type", "creature-split", "color", "color-identity", "rarity", "artist", "set", "subtype", "month", "price")]
+    [AllowedValues("none", "name", "cmc", "type", "creature-split", "color", "color-identity", "rarity", "artist", "set", "subtype", "month", "price", "location")]
     public string Group { get; init; } = "none";
     public bool GroupSameCard { get; init; }
 }
