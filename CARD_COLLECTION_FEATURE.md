@@ -1125,15 +1125,35 @@ Creation checks for an existing name and enforces the 200-location limit inside 
 
 Tests: `StorageLocationServiceTests`, `StorageLocationReviewTests`, `StorageLocationOwnerScopeTests`, `StorageLocationCardRowTests`, `StorageLocationBulkTests`, `StorageLocationReadTests`, and the `location` group row of `CollectionQueryLimitsTests`.
 
+## Reading saved collections and decks offline (#152)
+
+Since [mtg-client#96](https://github.com/Djester808/mtg-client/pull/96), a signed-in player
+can reopen a previously loaded list or binder page when the server is unreachable. The app
+tries the network first. Only a connection failure (HTTP status 0) can use a saved response.
+A server rejection still reaches the caller. The status line below the navigation bar shows
+when the copy was saved and warns that changes cannot be saved.
+
+The app keeps up to 200 responses in IndexedDB and ignores copies older than 30 days.
+Each key includes the username and
+request URL. A binder query also includes a hash of its request body, so changing the page,
+sort order or filters can require a new online visit. The cache stores response bodies and
+timestamps without authentication headers. Signing out or starting without a session clears
+saved reads.
+
+While the offline notice is visible, the binder disables Add Cards, Scan, import, export and
+the quantity controls. Creating a collection or deck, importing a deck and opening Build with AI
+from the deck list also require a connection. The app does not queue writes. Exports and value
+history are excluded from the cache. Starting the app without a connection is tracked in #150.
+
 ## Collection export and local value visibility
 
 ### Pending collection client changes
 
-These client pull requests are independent of the API release. Until each lands, the existing client behavior described below still applies.
+These client changes ship independently of the API release. Until each lands, the existing client behavior described below still applies.
 
 - [Collection header, mtg-client#99](https://github.com/Djester808/mtg-client/pull/99) (#366). The binder name shares a line with Collections on phones. The header shows the card count, value visibility toggle and priced-copy count. Insights opens a horizontally scrollable row of charts. Focus the row and use the arrow keys, or swipe across it. Import, Scan and Add cards retain their existing flows. Export offers Full CSV and Plain text directly. More formats opens the shared export dialog. The exports include the whole binder regardless of the active filters.
 - [Card details, mtg-client#98](https://github.com/Djester808/mtg-client/pull/98) (#121 and #374). Choose the language of owned copies from the language list. Tags appear as individually removable chips with a count. At 20 tags, remove a tag to make room for another. Existing records over the limit keep their tags visible. Saving while above the limit is tracked in #377.
-- [Offline reads, mtg-client#96](https://github.com/Djester808/mtg-client/pull/96) (#152). Once the client is loaded, a previously saved list or binder query can be shown during a connection failure. The IndexedDB cache distinguishes users and requests, including the filters for a binder query. Signing out clears saved reads. Exports and value history require a connection. The client does not queue offline writes. Loading the app itself without a network connection is separate work (#150).
+- [Card art controls at larger text sizes (#384)](https://github.com/Djester808/MtgEngine/issues/384#issuecomment-7754844562). The proposed layout keeps the collection's Normal, Foil and Etched controls in the art column. When the labels no longer fit on one line, the add and remove groups wrap so Etched stays clear of the adjacent details and Save button. The deck modal keeps its single add and remove buttons. Check both hosts at 320, 375 and 1280 px with 100% and 160% text. Verify that the labels and focus outlines remain visible and touch targets are at least 44 px.
 
 GET /api/collections/{collectionId}/export?format=csv|text is authenticated and owner-only; deck ids and foreign ids return 404. It exports the full collection, independent of client filters. CSV splits regular, foil and etched quantities into separate rows, preserving printing/oracle IDs, name, set, language, condition, purchase price/currency, original market prices, tags, multiline notes and added time. Prices appear twice: invariant decimal units (purchasePrice, priceUsdAtAdd, ...) and whole cents (purchasePriceCents, priceUsdAtAddCents, ...). Fields are quoted; formula-leading text is neutralized for spreadsheets. Plain text is one line per card and finish: the count, the name (*F* foil, *E* etched), then its details. Each line ends with ` | scryfallId=… | unpinned=… | finish=… | language=… | board=… | condition=… | purchasePriceCents=… | currency=… | notes=… | tags=…`, so the lines do not paste into another app's list import, but this app's import reads them back (#322, "Text lists" above), with the note on one line. Empty collections export a CSV header or empty text file. Responses use no-store. A read transaction keeps row metadata consistent with quantities.
 
