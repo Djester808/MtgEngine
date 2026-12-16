@@ -14,7 +14,10 @@ public sealed partial class CollectionMetadataService
         var previous = CollectionFinishData.Read(card, finish);
         var updated = previous with { Condition = condition, PurchasePrice = request.PurchasePrice, Currency = currency, Tags = NormalizeTags(request.Tags, previous.Tags) };
         if (language == card.Language)
+        {
             CollectionFinishData.Write(card, finish, updated);
+            ApplyLocation(card, request);
+        }
         else
         {
             var target = await db.CollectionCards.FirstOrDefaultAsync(c => c.CollectionId == card.CollectionId && c.Id != card.Id && c.OracleId == card.OracleId && c.ScryfallId == card.ScryfallId && c.Board == card.Board && c.Language == language, ct).ConfigureAwait(false);
@@ -31,6 +34,7 @@ public sealed partial class CollectionMetadataService
             CollectionFinishData.PreserveOwned(target);
             CollectionFinishData.SetQuantity(target, finish, quantity);
             CollectionFinishData.Write(target, finish, updated);
+            ApplyLocation(target, request);
             CollectionFinishData.SetQuantity(card, finish, 0);
             CollectionFinishData.ClearEmpty(card);
             if (card.Quantity + card.QuantityFoil + card.QuantityEtched == 0)
