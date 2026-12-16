@@ -49,9 +49,9 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         {
             var selected = CollectionFinishData.Normalize(finish);
             var value = CollectionFinishData.Read(card, selected);
-            return new(card.Language, value.Condition, value.PurchasePrice, value.Currency, value.Tags ?? [], selected);
+            return new(card.Language, value.Condition, value.PurchasePrice, value.Currency, value.Tags ?? [], selected, StorageLocationId: card.StorageLocationId);
         }
-        return new(card.Language, card.Condition, card.PurchasePrice, card.PurchaseCurrency, Tags(card.TagsJson));
+        return new(card.Language, card.Condition, card.PurchasePrice, card.PurchaseCurrency, Tags(card.TagsJson), StorageLocationId: card.StorageLocationId);
     }
 
     public async Task UpdateAsync(Guid collectionId, Guid rowId, string owner, CollectionMetadataRequest request, CancellationToken ct)
@@ -68,6 +68,7 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
             throw new InvalidRequestException("Use a three-letter currency code.");
         if (request.PurchasePrice.HasValue && currency is null)
             throw new InvalidRequestException("Choose the purchase currency.");
+        await StorageLocationService.EnsureCanFileAsync(db, owner, collectionId, request.StorageLocationId, ct).ConfigureAwait(false);
         FoldFinishNote(card, request);
         if (request.Finish is not null)
         {
@@ -82,10 +83,17 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         card.PurchasePrice = request.PurchasePrice;
         card.PurchaseCurrency = currency;
         card.TagsJson = JsonSerializer.Serialize(NormalizeTags(request.Tags));
+        ApplyLocation(card, request);
         CollectionFinishData.ApplyLegacy(card);
         collection.UpdatedAt = Now;
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
+    }
+
+    private static void ApplyLocation(CollectionCard row, CollectionMetadataRequest request)
+    {
+        if (request.UpdateLocation || request.StorageLocationId.HasValue)
+            row.StorageLocationId = request.StorageLocationId;
     }
 
     public async Task<CollectionBulkResponse> BulkAsync(Guid collectionId, string owner, CollectionBulkRequest request, CancellationToken ct)
