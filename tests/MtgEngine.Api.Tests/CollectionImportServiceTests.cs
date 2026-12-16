@@ -1,6 +1,8 @@
+using System.Data.Common;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
@@ -144,6 +146,29 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
         Assert.False(preview.Rows[0].FinishAssumed);
         Assert.Equal(new CollectionImportCounts(0, 0, 0), preview.Rows[0].Candidates[0].Owned);
         Assert.Equal(new CollectionImportCounts(4, 0, 0), preview.Rows[^1].Candidates[^1].Owned);
+    }
+
+    private sealed class CancelAfterCounts(CancellationTokenSource cancellation) : DbCommandInterceptor
+    {
+        public override InterceptionResult DataReaderDisposing(DbCommand command, DataReaderDisposingEventData eventData, InterceptionResult result)
+        {
+            if (command.CommandText.Contains(nameof(CollectionCard.QuantityEtched), StringComparison.Ordinal))
+                cancellation.Cancel();
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task A_disconnect_after_reading_counts_stops_before_building_the_preview()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var options = new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_connection)
+            .AddInterceptors(new CancelAfterCounts(cancellation)).Options;
+        await using var db = new MtgEngineDbContext(options);
+        _importer = new CollectionImportService(db, ImportCatalog.Samples(), new CardHistoryService(db), TimeProvider.System, NullLogger<CollectionImportService>.Instance);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PreviewAsync("1 Sol Ring\n", ct: cancellation.Token));
+        Assert.True(cancellation.IsCancellationRequested);
     }
 
     [Fact]
