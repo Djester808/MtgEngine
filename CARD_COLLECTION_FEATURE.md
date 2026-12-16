@@ -1099,8 +1099,7 @@ until it reaches 20. The 64-character per-tag limit and the 20-tag limit for ord
 legacy whole-row saves and imports still apply.
 
 The API change shipped in [#385](https://github.com/Djester808/MtgEngine/pull/385).
-The editor in mtg-client#98 requires trimming to 20 before saving. The proposed client change
-[mtg-client#102](https://github.com/Djester808/mtg-client/pull/102) lets players save
+Since [mtg-client#102](https://github.com/Djester808/mtg-client/pull/102), players can save
 without removing any tags, or save after a partial trim. For example, with 22 tags,
 they can keep all 22 or save 21. Adding a new tag still requires reducing the list to 19.
 
@@ -1110,7 +1109,10 @@ the labels no longer fit, leaving the details and Save button clear. The deck mo
 its single add and remove buttons. Check both hosts at 320, 375 and 1280 px with 100% and
 160% text. Verify that labels and focus outlines stay visible and touch targets are at least
 44 px. The [prototype](https://github.com/Djester808/MtgEngine/issues/384#issuecomment-7754844562)
-shows the expected wrapping.
+shows the expected wrapping. With the printings carousel open, the proposed
+[desktop layout](https://github.com/Djester808/MtgEngine/issues/384#issuecomment-7755332197)
+keeps the main art at least 150 px tall and lets the art column scroll vertically when
+space is tight. On phones the sheet still handles scrolling.
 
 ## Storage locations (#122)
 
