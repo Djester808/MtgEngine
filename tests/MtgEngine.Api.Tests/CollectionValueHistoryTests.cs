@@ -323,6 +323,32 @@ public sealed class CollectionValueHistoryTests : IDisposable
     }
 
     [Fact]
+    public void WorkerClockOnlySignalsATimerOnceItCanBeAdvanced()
+    {
+        var time = new RegistrationProbe();
+        var clock = new TimerCountingClock(time);
+        var delay = TimeSpan.FromMinutes(2);
+        var fired = false;
+        time.BeforeRegistration = () => Assert.Equal(0, clock.Timers);
+
+        using var timer = clock.CreateTimer(_ => fired = true, null, delay, Timeout.InfiniteTimeSpan);
+        Assert.Equal(1, clock.Timers);
+        time.Advance(delay);
+        Assert.True(fired);
+    }
+
+    private sealed class RegistrationProbe : FakeTimeProvider
+    {
+        public Action? BeforeRegistration { get; set; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            BeforeRegistration?.Invoke();
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+    }
+
+    [Fact]
     public async Task WorkerLoopRecordsEachDayOnceAndStopsWhenTheHostStops()
     {
         await SeedAsync();
@@ -376,8 +402,10 @@ public sealed class CollectionValueHistoryTests : IDisposable
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
+            var timer = time.CreateTimer(callback, state, dueTime, period);
+            // The test can advance fake time as soon as it sees this count.
             Interlocked.Increment(ref _timers);
-            return time.CreateTimer(callback, state, dueTime, period);
+            return timer;
         }
 
         public async Task WaitForTimersAsync(int count)
