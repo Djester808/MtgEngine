@@ -64,6 +64,16 @@ public sealed class CollectionsController : ControllerBase
         return page is null ? NotFound() : Ok(page);
     }
 
+    [EnableRateLimiting(RateLimitPolicies.CollectionQuery)]
+    [HttpPost("{collectionId:guid}/filter-choices")]
+    public async Task<ActionResult<CollectionFilterChoices>> FilterChoices(Guid collectionId,
+        [FromBody] CollectionFilterRequest request, [FromServices] CollectionReadService reads, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var choices = await reads.FilterChoicesAsync(collectionId, UserId, request.TagPrefix, ct);
+        return choices is null ? NotFound() : Ok(choices);
+    }
+
     [HttpPost("{collectionId:guid}/rows")]
     public async Task<ActionResult<CollectionCardDto[]>> LookupCollectionRows(Guid collectionId,
         [FromBody, Required, MaxLength(CollectionReadService.MaxLookupIds), CardId] string[] oracleIds,

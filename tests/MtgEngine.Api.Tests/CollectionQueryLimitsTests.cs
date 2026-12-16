@@ -51,6 +51,24 @@ public sealed class CollectionQueryLimitsTests : IDisposable
 
     // ---- 400: each bound, with the value at the limit accepted ----
 
+    [Fact]
+    public async Task Filter_choices_are_owner_only_uncacheable_and_accept_the_same_tag_length_as_query()
+    {
+        var owner = await OwnerAsync("facetowner");
+        var stranger = await OwnerAsync("facetstranger");
+        var path = $"/api/collections/{owner.Collection}/filter-choices";
+        var response = await _http.SendAsync(ApiFactory.Post(path, new { tagPrefix = new string('z', 64) }, owner.Token));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Empty(body.RootElement.GetProperty("types").EnumerateArray());
+        Assert.Empty(body.RootElement.GetProperty("tags").EnumerateArray());
+        await AssertRejectedAsync(await _http.SendAsync(ApiFactory.Post(path, new { tagPrefix = new string('z', 65) }, owner.Token)), "tagPrefix");
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.SendAsync(ApiFactory.Post(path, new { }, stranger.Token))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.SendAsync(ApiFactory.Post($"/api/collections/{Guid.NewGuid()}/filter-choices", new { }, owner.Token))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(ApiFactory.Post(path, new { }))).StatusCode);
+    }
+
     [Theory]
     [InlineData("query", 200)]
     [InlineData("finish", 8)]

@@ -34,6 +34,11 @@ public sealed class CollectionReadTests
         var service = new CollectionReadService(db, reader, new Lookup(), cache);
         await service.PageAsync(collection.Id, "owner", new(), default);
         await service.PageAsync(collection.Id, "owner", new() { Page = 2 }, default);
+        var choices = await service.FilterChoicesAsync(collection.Id, "owner", "TRA", default);
+        Assert.Equal(["Creature"], choices!.Types);
+        Assert.Equal(["trade"], choices.Tags);
+        Assert.Empty((await service.FilterChoicesAsync(collection.Id, "owner", "rade", default))!.Tags);
+        Assert.Null(await service.FilterChoicesAsync(collection.Id, "stranger", null, default));
         Assert.Equal(1, reader.Reads);
         collection.UpdatedAt = collection.UpdatedAt.AddSeconds(1);
         await db.SaveChangesAsync();
@@ -57,6 +62,42 @@ public sealed class CollectionReadTests
             CardDetails = new CardDto { Name = $"Card {i:D3}", ManaValue = i % 8, SetCode = i == 204 ? "LAST" : "FIRST", Rarity = "common", CardTypes = [CardTypeDto.Creature], ColorIdentity = [ManaColorDto.R], Prices = new() { Usd = 2, UsdEtched = 4 } }
         }).ToArray()
     };
+
+    [Fact]
+    public void Filter_choices_match_exact_tags_first_and_only_offer_finishes_that_have_copies()
+    {
+        var binder = Fixture();
+        binder.Cards[0] = binder.Cards[0] with
+        {
+            Quantity = 0,
+            QuantityFoil = 1,
+            Tags = ["not owned"],
+            FinishData = new()
+            {
+                ["nonfoil"] = new(null, ["empty"], null, null),
+                ["foil"] = new(null, ["Trade 9", "Trade", "TRADE", "Trade 1", "Trade 8", "Trade 7", "Trade 6",
+                    "Trade 5", "Trade 4", "Trade 3", "Trade 2", "A tag", "Z tag"], null, null),
+            },
+            CardDetails = new CardDto { CardTypes = [CardTypeDto.Instant, CardTypeDto.Artifact] }
+        };
+        binder.Cards[1] = binder.Cards[1] with { CardDetails = null, Tags = ["legacy"] };
+        var index = CollectionFilterIndex.For(binder, default);
+        var matches = index.Match("tRaDe");
+        Assert.Equal(["Artifact", "Creature", "Instant"], matches.Types);
+        Assert.Equal(["Trade", "Trade 1", "Trade 2", "Trade 3", "Trade 4", "Trade 5", "Trade 6", "Trade 7"], matches.Tags);
+        Assert.Equal(["A tag", "legacy", "Trade", "Trade 1", "Trade 2", "Trade 3", "Trade 4", "Trade 5"], index.Match(null).Tags);
+        Assert.Equal(["Trade 9"], index.Match("trade 9").Tags);
+        Assert.Equal(["A tag"], index.Match("A TAG").Tags);
+        Assert.Equal(["Z tag"], index.Match("z").Tags);
+        Assert.Empty(index.Match("zz").Tags);
+        Assert.Empty(index.Match("empty").Tags);
+        Assert.Empty(index.Match("not owned").Tags);
+        Assert.Same(index, CollectionFilterIndex.For(binder, default));
+        Assert.Empty(CollectionFilterIndex.For(Fixture(1), default).Match(null).Tags);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => CollectionFilterIndex.For(Fixture(1), cancelled.Token));
+    }
 
     [Fact]
     public void Page_is_bounded_and_summaries_cover_every_row()

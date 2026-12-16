@@ -13,6 +13,13 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
     /// <summary>Oracle ids one row lookup may name; the client asks in pages of this size.</summary>
     public const int MaxLookupIds = 100;
 
+    /// <summary>Choices span the owner's whole binder, including rows outside the current page.</summary>
+    public async Task<CollectionFilterChoices?> FilterChoicesAsync(Guid id, string owner, string? prefix, CancellationToken ct)
+    {
+        var snapshot = await SnapshotAsync(id, owner, ct);
+        return snapshot is null ? null : CollectionFilterIndex.For(snapshot, ct).Match(prefix);
+    }
+
     public async Task<CollectionDetailDto?> PageAsync(Guid id, string owner, CollectionPageQuery query, CancellationToken ct)
     {
         if (await SnapshotAsync(id, owner, ct) is not { } collection)

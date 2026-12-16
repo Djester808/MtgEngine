@@ -1184,6 +1184,21 @@ Collection mutations return X-Compleat-Undo, X-Compleat-Undo-Expires, X-Compleat
 
 CSV and text export include every owned finish and owner metadata. An unspecified printing exports empty set/collector fields. CSV formula-leading values are escaped. Global printing ownership excludes decks and other owners. The collection UI pages 100 matching rows and releases offscreen tile/text content; global filtering and Insights still use the complete collection in memory.
 
+## Binder filter choices (#365)
+
+The collection command bar can request `POST /api/collections/{id}/filter-choices` with
+`{}` or a `tagPrefix` up to 64 characters long. The response includes the card type
+names present across all pages in `types` and up to eight matching values in `tags`.
+Tags are distinct and sorted without regard to case. An exact match comes first. Only
+finishes with copies contribute tags, using the same finish metadata and row fallback
+as the exact tag filter in the page query. The prefix lookup leaves that filter unchanged.
+
+The owner check precedes each lookup. Missing collections, decks and binders belonging to
+another user return 404. Responses carry `Cache-Control: no-store`. The server builds an
+index on first use of the current collection snapshot and searches the sorted tags by
+prefix. A new snapshot after a card edit or a catalog update gets its own index. No typed
+prefix becomes a cache key, and ordinary page and card update responses stay the same size.
+
 ## Server collection reads and complete regex (2026-10-21 follow-up)
 
 The collection screen now uses owner-only POST /api/collections/{id}/query, returning a CollectionDetailDto whose Cards contain only the requested page. PageData contains the actual page, page size, matching total, full row count, full valuation, ten compact Insights summaries, set options and a query notice. Default pages contain 100 rows; supported page sizes are 20–200. Filters and sorting run across the collection before pagination, including finish-specific condition/tag matching and language. Page indices clamp after removals. Section ordering is global. Same-card mode pages whole oracle groups so a printing group cannot be split; its page may consequently contain multiple stored printing/language rows per tile. Filtering/group changes reset to page one; mutations and Undo retain the current query and refresh authoritative totals. The browser no longer downloads the full collection to compute filters or Insights.

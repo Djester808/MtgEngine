@@ -2,6 +2,14 @@ using System.ComponentModel.DataAnnotations;
 
 namespace MtgEngine.Api.Dtos;
 
+/// <summary>An empty prefix requests the first tag choices when Filters opens.</summary>
+public sealed record CollectionFilterRequest
+{
+    [StringLength(64)] public string? TagPrefix { get; init; }
+}
+
+public sealed record CollectionFilterChoices(string[] Types, string[] Tags);
+
 /// <summary>Body of <c>POST api/collections/{id}/query</c>. Every field is bounded so one request
 /// cannot buy unbounded work: the allow-lists are the values <c>CollectionReadService.Order</c> and
 /// <c>CollectionReadOrdering.Group</c> handle, which are also exactly what the client offers.</summary>
