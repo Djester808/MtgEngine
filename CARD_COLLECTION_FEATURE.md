@@ -1203,7 +1203,9 @@ the USD market value and the number of copies with known prices. Unknown prices 
 The eye button hides the amount and priced-copy count on this device. This preference leaves
 public sharing and exported files unchanged.
 
-Insights opens a row of charts. Swipe horizontally or focus the row and press the arrow keys.
+Insights opens a grid of charts (#427): one column on a phone, more as the width allows, with
+Value over time across two columns once two fit. Nothing in it scrolls; the page scrolls past
+it. Colour rows show each mana symbol once beside the colour's name (#435).
 Import, Scan and Add cards retain their existing flows. Export covers the whole binder even
 when filters are active. Choose Full CSV or Plain text directly, or choose More formats to
 open the same export dialog used by the deck page (`app-export-dialog`). The collection
