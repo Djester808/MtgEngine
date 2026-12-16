@@ -12,7 +12,10 @@ public sealed record CollectionMetadataRequest(
     [Required, MaxLength(2 * 1024 * 1024 / 4), EachStringLength(64)] string[] Tags,
     [StringLength(8)] string? Finish = null,
     // Accepted until the client drops its finish note box (#121 PR 3); folded into the card's note.
-    [StringLength(CardRowLimits.Notes)] string? Notes = null);
+    [StringLength(CardRowLimits.Notes)] string? Notes = null,
+    // A location applies to the destination row across finishes. Omit both fields to keep it.
+    Guid? StorageLocationId = null,
+    bool UpdateLocation = false);
 /// <summary>One language a card can be in: its Scryfall code and the name to show.</summary>
 public sealed record CardLanguageDto(string Code, string Name);
 public sealed record CollectionBulkRequest(
