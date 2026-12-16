@@ -1103,13 +1103,13 @@ Since [mtg-client#102](https://github.com/Djester808/mtg-client/pull/102), playe
 without removing any tags, or save after a partial trim. For example, with 22 tags,
 they can keep all 22 or save 21. Adding a new tag still requires reducing the list to 19.
 
-**Finish controls at larger text sizes (#384).** The [layout proposed in mtg-client#100](https://github.com/Djester808/mtg-client/pull/100)
+**Finish controls at larger text sizes (#384).** The [layout shipped in mtg-client#100](https://github.com/Djester808/mtg-client/pull/100)
 keeps Normal, Foil and Etched inside the art column. The add and remove groups wrap when
 the labels no longer fit, leaving the details and Save button clear. The deck modal keeps
 its single add and remove buttons. Check both hosts at 320, 375 and 1280 px with 100% and
 160% text. Verify that labels and focus outlines stay visible and touch targets are at least
 44 px. The [prototype](https://github.com/Djester808/MtgEngine/issues/384#issuecomment-7754844562)
-shows the expected wrapping. With the printings carousel open, the proposed
+shows the expected wrapping. With the printings carousel open, the
 [desktop layout](https://github.com/Djester808/MtgEngine/issues/384#issuecomment-7755332197)
 keeps the main art at least 150 px tall and lets the art column scroll vertically when
 space is tight. On phones the sheet still handles scrolling.
@@ -1208,6 +1208,21 @@ Migration AddIndependentCollectionFinishes adds fields with zero/empty defaults 
 Collection mutations return X-Compleat-Undo, X-Compleat-Undo-Expires, X-Compleat-Undo-Collections and X-Compleat-Undo-Kind. Undo atomically restores both transfer ends, verifies owner, expiry and single use, and rejects a newer-state hash mismatch. Edit/move offers last five seconds; last-add offers last one hour. Deck additions use the same mechanism for Explore visit Undo. No operation silently overwrites newer card changes.
 
 CSV and text export include every owned finish and owner metadata. An unspecified printing exports empty set/collector fields. CSV formula-leading values are escaped. Global printing ownership excludes decks and other owners. The collection UI pages 100 matching rows and releases offscreen tile/text content; global filtering and Insights still use the complete collection in memory.
+
+## Binder filter choices (#365)
+
+The collection command bar can request `POST /api/collections/{id}/filter-choices` with
+`{}` or a `tagPrefix` up to 64 characters long. The response includes the card type
+names present across all pages in `types` and up to eight matching values in `tags`.
+Tags are distinct and sorted without regard to case. An exact match comes first. Only
+finishes with copies contribute tags, using the same finish metadata and row fallback
+as the exact tag filter in the page query. The prefix lookup leaves that filter unchanged.
+
+The owner check precedes each lookup. Missing collections, decks and binders belonging to
+another user return 404. Responses carry `Cache-Control: no-store`. The server builds an
+index on first use of the current collection snapshot and searches the sorted tags by
+prefix. A new snapshot after a card edit or a catalog update gets its own index. No typed
+prefix becomes a cache key, and ordinary page and card update responses stay the same size.
 
 ## Server collection reads and complete regex (2026-10-21 follow-up)
 
