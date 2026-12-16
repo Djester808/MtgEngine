@@ -54,11 +54,26 @@ public sealed class CollectionMetadataTests : IDisposable
         var details = await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, finish);
         Assert.Equal(box.Id, details.StorageLocationId);
         Assert.Equal("LP", details.Condition);
+        Assert.Equal("Keep", Assert.Single(details.Tags!));
 
         await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", "NM", null, null, [], finish), default);
         Assert.Equal(box.Id, (await rows.SingleAsync()).StorageLocationId);
         await SaveLocationAsync(finish, null, clear: true);
         Assert.Null((await rows.SingleAsync()).StorageLocationId);
+    }
+
+    [Fact]
+    public async Task Reading_a_stored_finish_without_tags_returns_an_empty_list_and_the_location()
+    {
+        var box = await BoxAsync();
+        _row.StorageLocationId = box.Id;
+        _row.FinishMetadataJson = """{"foil":{"Condition":"LP"}}""";
+        await _db.SaveChangesAsync();
+
+        var details = await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, "foil");
+        Assert.Equal(box.Id, details.StorageLocationId);
+        Assert.Equal("LP", details.Condition);
+        Assert.Empty(details.Tags!);
     }
 
     [Theory]
