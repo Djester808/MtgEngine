@@ -62,6 +62,29 @@ public sealed class StorageLocationReadTests
     }
 
     [Fact]
+    public void LocationOrderFoldsBothAsciiEndpointsAndPutsPrefixesFirst()
+    {
+        var third = Guid.NewGuid();
+        var names = new Dictionary<Guid, string> { [Box] = "ZA", [Binder] = "zaa", [third] = "z[" };
+        var collection = new CollectionDetailDto { Cards = [Row("A", Box), Row("B", Binder), Row("C", third)] };
+
+        var page = CollectionReadService.Project(collection, new() { Group = "location" }, names);
+
+        Assert.Equal(["C", "A", "B"], Names_(page));
+    }
+
+    [Fact]
+    public void NonAsciiLocationsStayInDistinctContiguousGroups()
+    {
+        var names = new Dictionary<Guid, string> { [Box] = "Ä", [Binder] = "ä" };
+        var collection = new CollectionDetailDto { Cards = [Row("A", Box), Row("B", Binder), Row("C", Box)] };
+
+        var page = CollectionReadService.Project(collection, new() { Group = "location" }, names);
+
+        Assert.Equal(["A", "C", "B"], Names_(page));
+    }
+
+    [Fact]
     public void GroupByLocationOrdersLocationsByNameThenRowsWithNoLocationLast()
     {
         var page = CollectionReadService.Project(Collection, new() { Group = "location" }, Names);

@@ -142,23 +142,34 @@ public sealed class CollectionImportService(
                     rows[i] = rows[i] with { Status = "invalid", Reason = StorageLocationService.WishlistDetail };
             return [];
         }
-        var named = rows.Select(r => r.Location?.Trim()).Where(n => !string.IsNullOrEmpty(n)).Cast<string>().Distinct(StorageLocationNames.Comparer).ToArray();
-        if (named.Length == 0)
+        // Like PlanAsync, take the first nonblank location per printing, language and board.
+        // An unresolved printing cannot claim a slot until the user chooses it.
+        if (!rows.Any(r => r.Match is not null && !string.IsNullOrWhiteSpace(r.Location)))
             return [];
         var known = (await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).Select(l => l.Name).ToListAsync(ct).ConfigureAwait(false)).ToHashSet(StorageLocationNames.Comparer);
         var created = new List<string>();
-        var refused = new HashSet<string>(StorageLocationNames.Comparer);
-        foreach (var name in named.Where(n => !known.Contains(n)))
+        var assigned = new HashSet<(string, string, string)>();
+        for (var i = 0; i < rows.Count; i++)
         {
-            if (known.Count + created.Count < StorageLocation.MaxPerUser)
+            var row = rows[i];
+            if (row.Match is null || string.IsNullOrWhiteSpace(row.Location))
+                continue;
+            var key = (row.Match.ScryfallId, row.Language, row.Board);
+            var name = row.Location.Trim();
+            if (assigned.Contains(key))
+                continue;
+            if (!known.Contains(name))
+            {
+                if (known.Count >= StorageLocation.MaxPerUser)
+                {
+                    rows[i] = row with { Status = "invalid", Reason = StorageLocationNames.CapDetail };
+                    continue;
+                }
+                known.Add(name);
                 created.Add(name);
-            else
-                refused.Add(name);
+            }
+            assigned.Add(key);
         }
-        if (refused.Count > 0)
-            for (var i = 0; i < rows.Count; i++)
-                if (rows[i].Location?.Trim() is { } n && refused.Contains(n))
-                    rows[i] = rows[i] with { Status = "invalid", Reason = StorageLocationNames.CapDetail };
         return [.. created];
     }
 

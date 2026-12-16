@@ -1098,6 +1098,8 @@ A user keeps a list of places their physical cards live (a box, a binder, a shel
 
 `name` is `[Required, StringLength(64, MinimumLength = 1)]`; a name that is blank once trimmed is 400.
 
+Creation checks for an existing name and enforces the 200-location limit inside one SQLite write transaction. Two simultaneous requests cannot both claim the last slot. Deleting an account also deletes all its storage locations, including empty boxes. Grouping keeps distinct names such as “Ä” and “ä” in separate, contiguous groups.
+
 **On card rows.** `CollectionCardDto.storageLocationId` carries the id only; the client maps ids to names from the list, so renaming a location never makes a cached page stale. Every path that points a row at a location first checks the location is the caller's (`StorageLocationService.EnsureOwnedAsync`), else 404 and nothing is written.
 - Add (`POST .../cards`, also the scanner's path): `storageLocationId` files the row there, **also when the copies fold into an existing row**, so a scanner session files every scan into its box. Absent keeps the row's location.
 - Edit (`PUT .../cards/{id}`): `storageLocationId` sets it; `updateLocation: true` with no id clears it; neither keeps it.
@@ -1110,7 +1112,7 @@ A user keeps a list of places their physical cards live (a box, a binder, a shel
 **Export and import (#122).** The full CSV ends with a `location` column (the location name, empty for none; the formula guard of every text cell applies). The plain-text export adds `| location=<name>` to a row that has one. The four app presets have no location column; the export dialog warns `Storage locations on N cards will not be included.` (singular for one card). Import reads the `location` column of the app's own full CSV, the `| location=` field of its plain-text export (the last field of a line, after notes and tags; a location name that itself contains " | location=" is read short), and the `location` field of a commit line (`CollectionImportLine.location`, at most 64 characters; a longer cell is an invalid row, and an earlier bad cell is the reason shown). Rules, in `CollectionImportService`:
 - The location is matched by name among the importer's own locations (letters A to Z folded); another user's location is never used.
 - **An unknown name creates the location** for the importer, in the same transaction and save as the rows, so a failed import leaves none. The preview lists the names the commit would create in `CollectionImportPreviewDto.newLocations`, in the order the file first names them, so the client can show "Creates 3 new locations".
-- The first line of a card names its location; later finish lines of the same card do not replace it. A blank cell keeps the row's current location.
+- Preview and commit use the first nonblank location for each printing, language and board. Later finishes of that row consume no extra slots. If every location cell is blank, the row keeps its current location.
 - The 200-location cap applies here too: the preview marks every row whose new name would pass it as `invalid` (`You can keep up to 200 storage locations.`), and a commit that would pass it is 409 with the same text and writes nothing.
 - Two imports that create the same name at once: the one that loses the unique index rereads and uses the winner's location (no 500).
 

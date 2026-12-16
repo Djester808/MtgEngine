@@ -20,26 +20,19 @@ public sealed class StorageLocationService(MtgEngineDbContext db, TimeProvider c
     public async Task<StorageLocationCreated> CreateAsync(string userId, StorageLocationRequest request, CancellationToken ct)
     {
         var name = CleanName(request.Name);
+        var createdAt = clock.GetUtcNow().UtcDateTime;
+        // SQLite takes the write lock at BEGIN IMMEDIATE. The lookup, limit and insert
+        // share that lock with other writers, including collection imports.
+        await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         var existing = await FindByNameAsync(userId, name, ct).ConfigureAwait(false);
         if (existing is not null)
             return new(existing, false);
         if (await db.StorageLocations.CountAsync(l => l.UserId == userId, ct).ConfigureAwait(false) >= StorageLocation.MaxPerUser)
             throw new InvalidResourceStateException(StorageLocationNames.CapDetail);
-        var location = new StorageLocation { UserId = userId, Name = name, CreatedAt = clock.GetUtcNow().UtcDateTime };
+        var location = new StorageLocation { UserId = userId, Name = name, CreatedAt = createdAt };
         db.StorageLocations.Add(location);
-        try
-        {
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        }
-        catch (DbUpdateException)
-        {
-            // A concurrent create of the same name won the unique index; answer with its row.
-            db.Entry(location).State = EntityState.Detached;
-            var winner = await FindByNameAsync(userId, name, ct).ConfigureAwait(false);
-            if (winner is null)
-                throw;
-            return new(winner, false);
-        }
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
         return new(new(location.Id, location.Name), true);
     }
 

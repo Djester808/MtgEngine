@@ -140,6 +140,7 @@ public sealed partial class AccountManagementService
         await db.ForumComments.IgnoreQueryFilters().Where(c => c.AuthorId == owner || posts.Contains(c.ForumPostId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.ForumPosts.IgnoreQueryFilters().Where(p => p.AuthorId == owner || collections.Contains(p.DeckId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.CollectionCards.IgnoreQueryFilters().Where(c => collections.Contains(c.CollectionId)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await db.StorageLocations.Where(l => l.UserId == owner).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.Collections.IgnoreQueryFilters().Where(c => c.UserId == owner).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.UserAvatars.Where(a => a.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await db.AccountCodes.Where(c => c.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);

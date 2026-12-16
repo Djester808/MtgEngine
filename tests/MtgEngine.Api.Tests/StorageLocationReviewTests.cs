@@ -49,7 +49,7 @@ public sealed class StorageLocationReviewTests : IDisposable
     private static async Task<CollectionImportResultDto> ApplyAsync(CollectionImportService importer, Guid collectionId, params CollectionImportLine[] lines) =>
         await importer.ApplyAsync(await importer.PlanAsync(collectionId, Owner, new CollectionImportRequest(lines), default), Owner, default);
 
-    private static string Csv(IEnumerable<string> locations)
+    private static string Csv(IEnumerable<string> locations, bool twoFinishes = false)
     {
         var cards = new List<CollectionCardDto>();
         var metadata = new Dictionary<Guid, CollectionCard>();
@@ -59,8 +59,12 @@ public sealed class StorageLocationReviewTests : IDisposable
             var id = Guid.NewGuid();
             names[id] = name;
             var row = new CollectionCard { ScryfallId = ImportCatalog.Bolt, OracleId = "o", Quantity = 1, StorageLocationId = id };
+            if (!twoFinishes)
+                row.Language = CollectionMetadataService.Languages[cards.Count].Code;
+            else if (cards.Count == 1)
+                (row.Quantity, row.QuantityFoil) = (0, 1);
             metadata[row.Id] = row;
-            cards.Add(new CollectionCardDto { Id = row.Id, ScryfallId = row.ScryfallId, OracleId = "o", Quantity = 1, CardDetails = new CardDto { Name = $"Bolt {cards.Count:D3}" } });
+            cards.Add(new CollectionCardDto { Id = row.Id, ScryfallId = row.ScryfallId, OracleId = "o", Quantity = row.Quantity, QuantityFoil = row.QuantityFoil, CardDetails = new CardDto { Name = $"Bolt {cards.Count:D3}" } });
         }
         return CollectionExportService.Format(new CollectionDetailDto { Cards = [.. cards] }, metadata, "csv", names).Content;
     }
@@ -165,6 +169,31 @@ public sealed class StorageLocationReviewTests : IDisposable
     }
 
     [Fact]
+    public async Task PreviewCountsOnlyTheFirstLocationForOneOwnedRowEvenAtTheLimit()
+    {
+        Seed(Owner, StorageLocation.MaxPerUser - 1, "L");
+        var bytes = Encoding.UTF8.GetBytes(Csv(["Shelf", "Box"], twoFinishes: true));
+        var preview = await _importer.PreviewAsync(_collection.Id, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+
+        Assert.Equal(["Shelf"], preview.NewLocations!);
+        Assert.Equal(2, preview.Matched);
+        Assert.Equal(["nonfoil", "foil"], preview.Rows.Select(r => r.Finish));
+        await ApplyAsync(_importer, _collection.Id, [.. preview.Rows.Select(r => new CollectionImportLine(r.Match!.ScryfallId, r.Language, r.Finish, r.Quantity, Location: r.Location))]);
+        var location = await _db.StorageLocations.SingleAsync(l => l.Name == "Shelf");
+        Assert.Equal(location.Id, (await _db.CollectionCards.SingleAsync()).StorageLocationId);
+    }
+
+    [Fact]
+    public async Task UnmatchedPrintingsDoNotConsumeLocationSlots()
+    {
+        var csv = Csv(["Unknown box"]).Replace(ImportCatalog.Bolt, string.Empty, StringComparison.Ordinal);
+        var bytes = Encoding.UTF8.GetBytes(csv);
+        var preview = await _importer.PreviewAsync(_collection.Id, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+        Assert.Equal("unmatched", Assert.Single(preview.Rows).Status);
+        Assert.Empty(preview.NewLocations!);
+    }
+
+    [Fact]
     public async Task ThePreviewMarksRowsWhoseNewNameWouldPassTheCap()
     {
         Seed(Owner, StorageLocation.MaxPerUser - 1, "L");
@@ -204,12 +233,34 @@ public sealed class StorageLocationReviewTests : IDisposable
     }
 
     [Fact]
+    public async Task TwoDifferentLocationsCannotBothTakeTheLastSlot()
+    {
+        Seed(Owner, StorageLocation.MaxPerUser - 1, "L");
+        await using var winner = NewDb();
+        var other = new StorageLocationService(_db, new ConcurrentCreate(winner, "Last box"));
+        var refusal = await Assert.ThrowsAsync<InvalidResourceStateException>(() => other.CreateAsync(Owner, new("Extra box"), default));
+
+        Assert.Equal(StorageLocationNames.CapDetail, refusal.Message);
+        Assert.Equal(StorageLocation.MaxPerUser, await _db.StorageLocations.CountAsync());
+        Assert.True(await _db.StorageLocations.AnyAsync(l => l.Name == "Last box"));
+    }
+
+    // Another writer finishes while the caller prepares the new row, before the insert.
+    private sealed class ConcurrentCreate(MtgEngineDbContext winner, string name) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow()
+        {
+            winner.StorageLocations.Add(new StorageLocation { UserId = Owner, Name = name });
+            winner.SaveChanges();
+            return DateTimeOffset.UnixEpoch;
+        }
+    }
+
+    [Fact]
     public async Task TwoCreatesOfOneNameAtOnceAnswerTheWinnersRow()
     {
         await using var winner = NewDb();
-        await using var loser = NewDb(new RaceOnce(winner, "Shelf"));
-
-        var created = await new StorageLocationService(loser, TimeProvider.System).CreateAsync(Owner, new("shelf"), default);
+        var created = await new StorageLocationService(_db, new ConcurrentCreate(winner, "Shelf")).CreateAsync(Owner, new("shelf"), default);
 
         Assert.False(created.Created);
         Assert.Equal("Shelf", created.Location.Name);
@@ -247,8 +298,10 @@ public sealed class StorageLocationReviewTests : IDisposable
         Assert.Equal(4, await _db.StorageLocations.CountAsync());
     }
 
-    [Fact]
-    public async Task AnUndoAfterTheEarlierLocationWasDeletedPutsTheRowBackWithNoLocation()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UndoRestoresTheEarlierLocationOnlyIfItStillExists(bool deleteOriginal)
     {
         var binder = await _locations.CreateAsync(Owner, new("Binder"), default);
         var box = await _locations.CreateAsync(Owner, new("Box"), default);
@@ -257,12 +310,13 @@ public sealed class StorageLocationReviewTests : IDisposable
         await _db.SaveChangesAsync();
         var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db));
         var moved = await metadata.BulkAsync(_collection.Id, Owner, new([row.Id], "location", LocationId: box.Location.Id), default);
-        await _locations.DeleteAsync(Owner, binder.Location.Id, default);
+        if (deleteOriginal)
+            await _locations.DeleteAsync(Owner, binder.Location.Id, default);
         _db.ChangeTracker.Clear();
 
         await metadata.UndoAsync(moved.UndoToken, Owner, default);
 
-        Assert.Null((await _db.CollectionCards.AsNoTracking().SingleAsync()).StorageLocationId);
+        Assert.Equal(deleteOriginal ? (Guid?)null : binder.Location.Id, (await _db.CollectionCards.AsNoTracking().SingleAsync()).StorageLocationId);
     }
 
     [Fact]
@@ -309,12 +363,12 @@ public sealed class StorageLocationReviewTests : IDisposable
     public async Task ImportingLocationsIntoAWishlistIsInvalidInThePreviewAndRefusedOnCommit()
     {
         var (wishlist, _) = await WishlistAsync();
-        var bytes = Encoding.UTF8.GetBytes(Csv(["Shelf"]));
+        var bytes = Encoding.UTF8.GetBytes(Csv(["Shelf", ""]));
 
         var preview = await _importer.PreviewAsync(wishlist.Id, Owner, new MemoryStream(bytes), bytes.Length, null, default);
-        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => ApplyAsync(_importer, wishlist.Id, Line("en", "Shelf")));
+        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => ApplyAsync(_importer, wishlist.Id, Line("en", "Shelf"), Line("ja", null)));
 
-        Assert.Equal(["invalid"], preview.Rows.Select(r => r.Status));
+        Assert.Equal(["invalid", "matched"], preview.Rows.Select(r => r.Status));
         Assert.Equal(StorageLocationService.WishlistDetail, preview.Rows[0].Reason);
         Assert.Empty(preview.NewLocations!);
         Assert.Equal(StorageLocationService.WishlistDetail, refused.Message);

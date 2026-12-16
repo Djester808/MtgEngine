@@ -39,7 +39,7 @@ public static class CollectionReadOrdering
             "month" => rows.OrderBy(c => c.AddedAt.ToString("yyyy-MM")).ThenBy(Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id),
             "price" => rows.OrderBy(PriceBucket).ThenBy(Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id),
             // Locations by name, then rows with no location last (#122).
-            "location" => rows.OrderBy(c => Location(c, locationNames) is null).ThenBy(c => Location(c, locationNames), StringComparer.OrdinalIgnoreCase)
+            "location" => rows.OrderBy(c => Location(c, locationNames), StorageLocationNames.Comparer)
                 .ThenBy(Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id),
             _ => byName
         };
