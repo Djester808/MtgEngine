@@ -26,9 +26,13 @@ public static class CollectionImportLimits
     public const int MaxCopies = 9999;
 }
 
-/// <summary>A printing a file row matched, or one it could be.</summary>
+/// <summary>Existing copies on the previewed printing, language and board before any import.</summary>
+public sealed record CollectionImportCounts(int Nonfoil, int Foil, int Etched);
+
+/// <summary>A printing a file row matched, or one it could be. Invalid rows have no counts.</summary>
 public sealed record CollectionImportPrintingDto(
-    string ScryfallId, string OracleId, string Name, string SetCode, string SetName, string? CollectorNumber, string? ImageUriSmall);
+    string ScryfallId, string OracleId, string Name, string SetCode, string SetName, string? CollectorNumber, string? ImageUriSmall,
+    CollectionImportCounts? Owned = null);
 
 /// <summary>
 /// One row of the file as the preview read it. <c>Status</c> is <c>matched</c> (one printing),
@@ -57,7 +61,8 @@ public sealed record CollectionImportRowDto(
     string? Currency = null,
     string[]? Tags = null,
     string? Notes = null,
-    string? Location = null);
+    string? Location = null,
+    bool FinishAssumed = false);
 
 /// <summary>What a file would import, row by row; nothing is written. <c>NewLocations</c> lists the
 /// storage location names the commit would create, so the user can see them before saying yes.</summary>

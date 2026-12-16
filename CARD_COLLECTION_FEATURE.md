@@ -551,6 +551,12 @@ The server reads the uploaded file only. It never calls those services. There ar
    up to 12 `candidates`), `unmatched` (no card by that name) or `invalid` (`reason` says why:
    a quantity outside 1–9,999, an unknown finish or language, a column count that is not the
    header's, a quote that never closes). One bad row never fails the file.
+   Each matched printing and each candidate on an ambiguous row includes `owned` counts
+   (`nonfoil`, `foil`, `etched`) for that printing, language and board in this collection (#371).
+   Missing rows count as zero. Invalid and unmatched rows have no counts. The counts describe the
+   collection at preview time, before applying any lines. Sum kept lines by finish to replace
+   the stated quantities and leave other finishes alone. A parsed text line that omits the finish
+   has `finishAssumed: true` even if a location error replaces its reason.
 2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes?, location? }] }` is the
    rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
    and unmatched rows). Lines for one printing and language are summed per finish.

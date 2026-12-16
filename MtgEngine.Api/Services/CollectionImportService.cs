@@ -117,15 +117,54 @@ public sealed class CollectionImportService(
             }
             var row = await MatchAsync(line, cells, names, ct).ConfigureAwait(false);
             // A text line with no finish is counted as nonfoil; the preview says so before the commit.
-            rows.Add(finishGiven ? row : row with { Reason = row.Reason is null ? CollectionTextList.NoFinish : $"{row.Reason} {CollectionTextList.NoFinish}" });
+            rows.Add(finishGiven ? row : row with
+            {
+                FinishAssumed = true,
+                Reason = row.Reason is null ? CollectionTextList.NoFinish : $"{row.Reason} {CollectionTextList.NoFinish}"
+            });
         }
 
         var newLocations = await FlagLocationsAsync(collectionId, owner, rows, ct).ConfigureAwait(false);
+        await IncludeOwnedAsync(collectionId, rows, ct).ConfigureAwait(false);
         int Count(string status) => rows.Count(r => r.Status == status);
         var preview = new CollectionImportPreviewDto(source, Count("matched"), Count("ambiguous"), Count("unmatched"), Count("invalid"), [.. rows], newLocations);
         logger.LogInformation("Import preview ({Source}): {Rows} rows, {Matched} matched, {Ambiguous} ambiguous, {Unmatched} unmatched, {Invalid} invalid",
             preview.Source, rows.Count, preview.Matched, preview.Ambiguous, preview.Unmatched, preview.Invalid);
         return preview;
+    }
+
+    // Use the commit's row identity. The user can still skip lines and change printings, so each
+    // occurrence sees the same starting quantities, independent of other lines in the file.
+    private async Task IncludeOwnedAsync(Guid collectionId, List<CollectionImportRowDto> rows, CancellationToken ct)
+    {
+        var offered = rows.Where(r => r.Status is "matched" or "ambiguous")
+            .SelectMany(r => r.Match is { } match ? [match] : r.Candidates)
+            .Select(p => p.ScryfallId).Distinct();
+        var counts = new Dictionary<(string, string, string), CollectionImportCounts>();
+        // A preview can offer 12 times as many distinct printings as a commit. Keep each SQLite
+        // parameter list within the same bound as the commit query.
+        foreach (var ids in offered.Chunk(CollectionImportLimits.MaxRows))
+        {
+            var cards = await db.CollectionCards.AsNoTracking()
+                .Where(c => c.CollectionId == collectionId && c.ScryfallId != null && ids.Contains(c.ScryfallId))
+                .Select(c => new { c.ScryfallId, c.Language, c.Board, c.Quantity, c.QuantityFoil, c.QuantityEtched })
+                .ToListAsync(ct).ConfigureAwait(false);
+            foreach (var card in cards)
+                counts.Add((card.ScryfallId!, card.Language, card.Board), new(card.Quantity, card.QuantityFoil, card.QuantityEtched));
+        }
+
+        var none = new CollectionImportCounts(0, 0, 0);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var row = rows[i];
+            CollectionImportPrintingDto WithCounts(CollectionImportPrintingDto p) =>
+                p with { Owned = counts.GetValueOrDefault((p.ScryfallId, row.Language, row.Board), none) };
+            if (row.Status == "matched")
+                rows[i] = row with { Match = WithCounts(row.Match!) };
+            else if (row.Status == "ambiguous")
+                rows[i] = row with { Candidates = [.. row.Candidates.Select(WithCounts)] };
+        }
     }
 
     /// <summary>
