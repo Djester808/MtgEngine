@@ -630,13 +630,26 @@ breaks, CRLF, LF and CR line ends, blank lines and a byte order mark.
 Tests: `CsvFileTests`, `CollectionImportFormatTests`, `CollectionImportServiceTests` (one sample export per
 source in `tests/MtgEngine.Api.Tests/Fixtures/collection-import`), `CollectionImportEndpointTests`.
 
-**Import sheet (#371).** The proposed client update accepts TXT and CSV files. Leave File format
+**Import sheet (#371).** The client accepts TXT and CSV files. Leave File format
 on Find out from the file for automatic detection, or choose Text list (TXT) for a text export
 or TCGplayer Mass Entry file. Preview import shows the detected format and explains that each
 listed finish replaces its current count. Other finishes stay unchanged. Ready to import shows
 each displayed match's reason, including a missing finish. When the API supplies `finishAssumed`,
 the summary counts ready rows that default to nonfoil, including those beyond the first 100.
 Choosing or skipping a printing updates that count. Invalid rows never contribute.
+
+**Copy counts (#371, proposed).** Expand Copy counts to compare Now with After for each
+printing, language and board in this collection. The comparison adds repeated lines for
+each finish before replacing its count. A finish with more than 9,999 incoming copies
+blocks import until you change a choice or correct the file. The section opens automatically
+for eight groups or fewer. Above 100 groups, use the range selector.
+
+Choosing a printing, correcting a card name or skipping a choice updates the comparison.
+The preview provides the current counts for matches and candidates. After a manual name
+correction, the client requests this collection's rows for that card and checks the exact
+printing, language and board. An empty result means zero copies. If the lookup fails, the
+sheet shows “Counts unavailable” and still allows the correction. The comparison reflects
+the preview at the time it was read. Import still uses the collection's current rows.
 
 **Text lists (#322).** The preview also reads a text list, source `text`: asked for with
 `?source=text`, or chosen when no source is named and the first card-bearing line starts with a count
@@ -1215,8 +1228,8 @@ printing. The export adds the quantities for identical lines across finishes, la
 and boards. Four nonfoil and two foil copies of Lightning Bolt from M11 give one line,
 `6 Lightning Bolt [M11] 149`. The text importer treats all six as nonfoil. Reimporting
 that line into the same English main-board row sets its nonfoil count to six and leaves
-the two foil copies in place, for a total of eight. Showing the current and resulting
-counts by finish in the preview remains part of #371.
+the two foil copies in place, for a total of eight. The proposed Copy counts section
+shows six copies now and eight after import. Repeating that import leaves eight copies.
 
 Language spellings are sourced for 11 of Scryfall's 20 languages only (en, es, fr, de, it, pt, ja, ko, ru, zhs, zht, from MtgCsvHelper's per-site maps). The other nine — `he`, `la`, `grc`, `ar`, `sa`, `ph`, `qya`, `dw`, `tlh` — have **no documented spelling in any of the four apps**. They are written in the spelling this app's import reads (Scryfall's language name for Moxfield and TCGplayer, the code in capitals for Archidekt, the code as it is for ManaBox), so they round-trip here, but the other app may reject them. They are never written as English. The import accepts all 20 codes and Scryfall's names for them (`Quenya`, `Dwarvish`, `Klingon` included). The TCGplayer preset puts the card name in `Name`; TCGplayer's own export also has `Simple Name`, and which one its import needs is unverified. Tests: `CollectionExportPresetTests` (round trip through the import per preset, the exact header and the 11 sourced language spellings, asserted per app, with no assertion on the nine undocumented ones; those are checked only through our own import and the word layouts, the etched-to-Foil case).
 
