@@ -26,10 +26,13 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         return condition is "NM" or "LP" or "MP" or "HP" or "DMG" ? condition : throw new InvalidRequestException("Choose NM, LP, MP, HP or DMG.");
     }
     internal static string[] Tags(string json) => JsonSerializer.Deserialize<string[]>(json) ?? [];
-    internal static string[] NormalizeTags(IEnumerable<string>? tags)
+    internal static string[] NormalizeTags(IEnumerable<string>? tags, string[]? stored = null)
     {
+        // Cap the raw request before sorting, even if it contains duplicate or blank entries.
+        if (tags is string[] submitted && submitted.Length > Math.Max(20, stored?.Length ?? 0))
+            throw new InvalidRequestException("Use at most 20 tags, each up to 64 characters.");
         var values = (tags ?? []).Select(t => t.Trim()).Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
-        if (values.Length > 20 || values.Any(t => t.Length > 64))
+        if (values.Any(t => t.Length > 64) || (values.Length > 20 && values.Except(stored ?? [], StringComparer.OrdinalIgnoreCase).Any()))
             throw new InvalidRequestException("Use at most 20 tags, each up to 64 characters.");
         return values;
     }
@@ -53,6 +56,8 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
 
     public async Task UpdateAsync(Guid collectionId, Guid rowId, string owner, CollectionMetadataRequest request, CancellationToken ct)
     {
+        // Read the allowance and save under the same transaction so a stale edit cannot restore removed tags.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         var collection = await OwnAsync(collectionId, owner, ct).ConfigureAwait(false);
         var card = await db.CollectionCards.FirstOrDefaultAsync(c => c.CollectionId == collectionId && c.Id == rowId, ct).ConfigureAwait(false)
             ?? throw new ResourceNotFoundException("Card not found in this collection.");
@@ -67,6 +72,7 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         if (request.Finish is not null)
         {
             await UpdateFinishAsync(collection, card, request, language, condition, currency, ct).ConfigureAwait(false);
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
             return;
         }
         if (await db.CollectionCards.AnyAsync(c => c.Id != rowId && c.CollectionId == collectionId && c.OracleId == card.OracleId && c.ScryfallId == card.ScryfallId && c.Board == card.Board && c.Language == language, ct).ConfigureAwait(false))
@@ -79,6 +85,7 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         CollectionFinishData.ApplyLegacy(card);
         collection.UpdatedAt = Now;
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
     }
 
     public async Task<CollectionBulkResponse> BulkAsync(Guid collectionId, string owner, CollectionBulkRequest request, CancellationToken ct)

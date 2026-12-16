@@ -1085,6 +1085,13 @@ Owner-only GET/PUT /api/collections/{id}/cards/{rowId}/metadata serves purchase 
 
 The collection card sheet exposes owned details alongside personal notes. Select mode exposes Edit selected, with all four bulk actions and Undo.
 
+**Tags preserved by a language merge (#377).** A metadata PUT naming an owned finish can keep
+its existing tags or remove some even when more than 20 remain. Above 20, each tag must already
+belong to that finish after trimming and case-insensitive comparison. A replacement, an increase
+or reuse of another finish's allowance returns 400. The saved count becomes the next limit
+until it reaches 20. The 64-character per-tag limit and the 20-tag limit for ordinary edits,
+legacy whole-row saves and imports still apply.
+
 ## Collection export and local value visibility
 
 ### Pending collection client changes
