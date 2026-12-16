@@ -12,8 +12,7 @@ public sealed partial class CollectionMetadataService
         if (quantity < 1)
             throw new InvalidRequestException("Add a copy in this finish before editing its details.");
         var previous = CollectionFinishData.Read(card, finish);
-        var updated = previous with { Condition = condition, PurchasePrice = request.PurchasePrice, Currency = currency, Tags = NormalizeTags(request.Tags) };
-        await using var transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        var updated = previous with { Condition = condition, PurchasePrice = request.PurchasePrice, Currency = currency, Tags = NormalizeTags(request.Tags, previous.Tags) };
         if (language == card.Language)
             CollectionFinishData.Write(card, finish, updated);
         else
@@ -39,7 +38,6 @@ public sealed partial class CollectionMetadataService
         }
         collection.UpdatedAt = Now;
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        await transaction.CommitAsync(ct).ConfigureAwait(false);
     }
 
     // Until the client drops its "Notes for this finish" box (#121 PR 3), text sent there joins the

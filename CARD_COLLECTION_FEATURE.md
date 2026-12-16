@@ -1085,6 +1085,13 @@ Owner-only GET/PUT /api/collections/{id}/cards/{rowId}/metadata serves purchase 
 
 The collection card sheet exposes owned details alongside personal notes. Select mode exposes Edit selected, with all four bulk actions and Undo.
 
+**Tags preserved by a language merge (#377).** A metadata PUT naming an owned finish can keep
+its existing tags or remove some even when more than 20 remain. Above 20, each tag must already
+belong to that finish after trimming and case-insensitive comparison. A replacement, an increase
+or reuse of another finish's allowance returns 400. The saved count becomes the next limit
+until it reaches 20. The 64-character per-tag limit and the 20-tag limit for ordinary edits,
+legacy whole-row saves and imports still apply.
+
 ## Storage locations (#122)
 
 A user keeps a list of places their physical cards live (a box, a binder, a shelf): `StorageLocation` (`Id`, `UserId`, `Name` up to 64 characters, `CreatedAt`), unique on `(UserId, Name)` with SQLite `NOCASE`, so "Box A" and "box a" are one location. `NOCASE` folds the letters A to Z only: "Ä box" and "ä box" are two locations, and every in-memory match (import, preview) uses the same rule (`StorageLocationNames.Comparer`). A user keeps at most **200** locations (`StorageLocation.MaxPerUser`). A card row names at most one through the nullable `CollectionCard.StorageLocationId` (foreign key `ON DELETE SET NULL`, indexed). Migration `StorageLocations`.

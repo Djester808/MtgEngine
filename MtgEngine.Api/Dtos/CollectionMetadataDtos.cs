@@ -7,7 +7,9 @@ public sealed record CollectionMetadataRequest(
     [StringLength(8)] string? Condition,
     [Range(typeof(decimal), "0", "21474836.47")] decimal? PurchasePrice,
     [StringLength(3, MinimumLength = 3)] string? Currency,
-    [MaxLength(20), EachStringLength(64)] string[] Tags,
+    // Each nonempty JSON tag needs at least four bytes including its separator. Bound the
+    // array to the default 2 MiB body budget. The service enforces 20 or the stored subset.
+    [Required, MaxLength(2 * 1024 * 1024 / 4), EachStringLength(64)] string[] Tags,
     [StringLength(8)] string? Finish = null,
     // Accepted until the client drops its finish note box (#121 PR 3); folded into the card's note.
     [StringLength(CardRowLimits.Notes)] string? Notes = null);
