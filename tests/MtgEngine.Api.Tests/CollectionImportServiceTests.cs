@@ -60,6 +60,93 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
         $"{row.Line} {row.Status} {row.Match?.SetCode}#{row.Match?.CollectorNumber} {row.Finish} x{row.Quantity} {row.Language} {row.Condition}";
 
     [Fact]
+    public async Task Preview_reports_existing_finish_counts_without_applying_rows_and_replaying_keeps_other_finishes()
+    {
+        var id = ImportCatalog.Id(52);
+        await CommitAsync(new(id, "en", "nonfoil", 4), new(id, "en", "foil", 2));
+        var text = "4 Lightning Bolt [M11] 149\n2 Lightning Bolt [M11] 149\n";
+        var preview = await PreviewAsync(text);
+        Assert.Equal(2, preview.Matched);
+        Assert.All(preview.Rows, row =>
+        {
+            Assert.Equal(CollectionTextList.NoFinish, row.Reason);
+            Assert.True(row.FinishAssumed);
+            Assert.Equal(new CollectionImportCounts(4, 2, 0), row.Match!.Owned);
+        });
+        Assert.Equal(4, Assert.Single(await RowsAsync()).Quantity);
+        var lines = preview.Rows.Select(r => new CollectionImportLine(r.Match!.ScryfallId, r.Language, r.Finish, r.Quantity)).ToArray();
+        await CommitAsync(lines);
+        Assert.Equal(1, (await CommitAsync(lines)).Unchanged);
+        var saved = Assert.Single(await RowsAsync());
+        Assert.Equal((6, 2), (saved.Quantity, saved.QuantityFoil));
+        var again = await PreviewAsync(text);
+        Assert.Equal(new CollectionImportCounts(6, 2, 0), again.Rows[0].Match!.Owned);
+    }
+
+    [Fact]
+    public async Task Suggestions_use_only_the_requested_binder_printing_language_and_board()
+    {
+        var id = ImportCatalog.Bolt;
+        await CommitAsync(new(id, "en", "nonfoil", 2), new(id, "ja", "foil", 3),
+            new(id, "ja", "etched", 5, Board: "side"), new(ImportCatalog.Id(51), "ja", "nonfoil", 7, Board: "side"));
+        var other = new Collection("someone", "Other");
+        _db.Collections.Add(other);
+        _db.CollectionCards.Add(new CollectionCard(other.Id, ImportCatalog.Oracle(5), ImportCatalog.Id(52), 99));
+        _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(5), null, 88));
+        await _db.SaveChangesAsync();
+
+        var preview = await PreviewAsync("1 Lightning Bolt | language=ja | board=side\n1 Lightning Bolt *F*\n1 Lightning Bolt | language=ja | finish=nonfoil\n");
+        Assert.Equal(3, preview.Ambiguous);
+        var rows = preview.Rows;
+        Assert.False(rows[1].FinishAssumed);
+        Assert.False(rows[2].FinishAssumed);
+        Assert.Equal(new CollectionImportCounts(0, 0, 5), rows[0].Candidates[0].Owned);
+        Assert.Equal(new CollectionImportCounts(7, 0, 0), rows[0].Candidates[1].Owned);
+        Assert.Equal(new CollectionImportCounts(2, 0, 0), rows[1].Candidates[0].Owned);
+        Assert.Equal(new CollectionImportCounts(0, 3, 0), rows[2].Candidates[0].Owned);
+        Assert.Equal(new CollectionImportCounts(0, 0, 0), rows[1].Candidates[2].Owned);
+    }
+
+    [Fact]
+    public async Task Rejected_wishlist_location_keeps_the_finish_hint_but_omits_counts()
+    {
+        var wish = new Collection(Owner, "Wanted") { Kind = CollectionKinds.Wishlist };
+        _db.Collections.Add(wish);
+        await _db.SaveChangesAsync();
+        var preview = await PreviewAsync("1 Sol Ring | location=Box\n1 No Such Card\n", collection: wish.Id);
+        Assert.Equal("invalid", preview.Rows[0].Status);
+        Assert.Equal(StorageLocationService.WishlistDetail, preview.Rows[0].Reason);
+        Assert.Equal("unmatched", preview.Rows[1].Status);
+        Assert.All(preview.Rows, row => Assert.True(row.FinishAssumed));
+        Assert.Null(preview.Rows[0].Match!.Owned);
+    }
+
+    [Fact]
+    public async Task Csv_suggestions_can_span_more_printings_than_one_commit()
+    {
+        var catalog = new ImportCatalog();
+        var csv = new StringBuilder("Count,Name\n");
+        const int choices = CollectionImportLimits.MaxCandidates;
+        const int cards = CollectionImportLimits.MaxRows / choices + 1;
+        for (var i = 0; i < cards; i++)
+        {
+            catalog.Add($"Card {i}", ImportCatalog.Oracle(i),
+                [.. Enumerable.Range(1, choices).Select(n => ImportCatalog.P(ImportCatalog.Id(i * choices + n), "set", "Set", $"{n}"))]);
+            csv.AppendLine($"1,Card {i}");
+        }
+        _importer = new CollectionImportService(_db, catalog, new CardHistoryService(_db), TimeProvider.System, NullLogger<CollectionImportService>.Instance);
+        _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(cards - 1), ImportCatalog.Id(cards * choices), 4));
+        await _db.SaveChangesAsync();
+
+        var preview = await PreviewAsync(csv.ToString());
+
+        Assert.Equal(cards, preview.Ambiguous);
+        Assert.False(preview.Rows[0].FinishAssumed);
+        Assert.Equal(new CollectionImportCounts(0, 0, 0), preview.Rows[0].Candidates[0].Owned);
+        Assert.Equal(new CollectionImportCounts(4, 0, 0), preview.Rows[^1].Candidates[^1].Owned);
+    }
+
+    [Fact]
     public async Task A_ManaBox_export_matches_every_row_by_scryfall_id_or_set_and_number()
     {
         var preview = await PreviewAsync(ImportCatalog.Fixture("manabox.csv"));
