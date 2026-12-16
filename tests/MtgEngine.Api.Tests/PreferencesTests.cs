@@ -30,10 +30,10 @@ public sealed class PreferencesTests : IDisposable
 
     private sealed record TokenBody(string Token);
 
-    private async Task<(Guid UserId, string Token)> SignInAsync()
+    private async Task<(Guid UserId, string Token)> SignInAsync(string name = "Prefs")
     {
-        var user = await _api.AddUserAsync("Prefs");
-        var response = await _http.SendAsync(ApiFactory.Post("/api/auth/login", new { username = "Prefs", password = ApiFactory.Password }));
+        var user = await _api.AddUserAsync(name);
+        var response = await _http.SendAsync(ApiFactory.Post("/api/auth/login", new { username = name, password = ApiFactory.Password }));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return (user.Id, (await response.Content.ReadFromJsonAsync<TokenBody>())!.Token);
     }
@@ -43,6 +43,58 @@ public sealed class PreferencesTests : IDisposable
         var response = await _http.SendAsync(ApiFactory.Get("/api/preferences", token));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    [Fact]
+    public async Task Card_size_and_build_follow_one_account_including_false_and_both_size_limits()
+    {
+        var (_, owner) = await SignInAsync();
+        var (_, other) = await SignInAsync("OtherPrefs");
+        foreach (var (zoom, build) in new[] { (0.5, true), (1.25, true), (2.0, false) })
+        {
+            using var response = await SaveDisplayAsync(owner, zoom, build);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var read = await GetAsync(owner);
+            Assert.Equal(zoom, read.GetProperty("collectionZoom").GetDouble());
+            Assert.Equal(build, read.GetProperty("collectionSwapMode").GetBoolean());
+            Assert.Equal("list", read.GetProperty("collectionLayout").GetString());
+            Assert.Equal("type", read.GetProperty("collectionGroup").GetString());
+        }
+
+        var untouched = await GetAsync(other);
+        Assert.Equal(JsonValueKind.Null, untouched.GetProperty("collectionZoom").ValueKind);
+        Assert.Equal(JsonValueKind.Null, untouched.GetProperty("collectionSwapMode").ValueKind);
+    }
+
+    [Theory]
+    [InlineData(0.4999)]
+    [InlineData(2.0001)]
+    public async Task Out_of_range_card_sizes_reject_the_whole_update(double invalid)
+    {
+        var (_, owner) = await SignInAsync();
+        using var first = await SaveDisplayAsync(owner, 1.5, false);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        using var rejected = await SaveDisplayAsync(owner, invalid, true);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        var previous = await GetAsync(owner);
+        Assert.Equal(1.5, previous.GetProperty("collectionZoom").GetDouble());
+        Assert.False(previous.GetProperty("collectionSwapMode").GetBoolean());
+    }
+
+    private async Task<HttpResponseMessage> SaveDisplayAsync(string token, double zoom, bool build)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, "/api/preferences")
+        {
+            Content = JsonContent.Create(new
+            {
+                collectionLayout = "list",
+                collectionGroup = "type",
+                collectionZoom = zoom,
+                collectionSwapMode = build
+            })
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await _http.SendAsync(request);
     }
 
     [Fact]
