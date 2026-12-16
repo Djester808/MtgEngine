@@ -817,6 +817,8 @@ public sealed record UserPreferencesDto
     [StringLength(200)] public string? ForumSort { get; init; }
     [StringLength(200)] public string? CollectionLayout { get; init; }
     [StringLength(200)] public string? CollectionGroup { get; init; }
+    [Range(0.5, 2.0)] public double? CollectionZoom { get; init; }
+    public bool? CollectionSwapMode { get; init; }
 }
 
 public sealed record PublishDeckRequest(Guid DeckId, [StringLength(2000)] string? Description = null);
