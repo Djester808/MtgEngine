@@ -1277,6 +1277,30 @@ Collection mutations return X-Compleat-Undo, X-Compleat-Undo-Expires, X-Compleat
 
 CSV and text export include every owned finish and owner metadata. An unspecified printing exports empty set/collector fields. CSV formula-leading values are escaped. Global printing ownership excludes decks and other owners. The collection UI pages 100 matching rows and releases offscreen tile/text content; global filtering and Insights still use the complete collection in memory.
 
+## Binder controls (#365)
+
+Use **Search this collection by name** to narrow the binder. The menu suggests up to
+eight distinct names from the loaded page. Its thumbnail, mana symbols and set symbol
+come from the same printing. A missing image leaves the name usable. Enter chooses
+the first suggestion for the typed name. The arrow keys change the selection and
+Escape closes the list. The binder query still searches the whole collection.
+
+On desktop the field contains **Match case**, **Whole word** and **Regular expression**.
+On phones these switches are in **Filters** to leave room for the search prompt.
+A query error appears beside the field. Filters apply immediately. The badge counts
+active filters, including search and its options. Remove one with its chip or use
+**Clear all**. The Set picker uses the binder's set codes across pages and shows
+Scryfall set symbols and catalog names when available. **Duplicates only** means
+“Printings you own more than one copy of.”
+
+**View** summarizes the current layout and sort or grouping. Choose List, Grid or
+Build, then choose the card display for that layout. Grouping disables the sort
+controls and keeps the last sort for when you return to **No grouping**.
+Zoom runs from 50% to 200% in 25-point steps. **Reset** restores an ungrouped
+Grid with Half cards, ascending name order, 100% zoom and separate printings.
+Reset leaves search and filters intact. **Select** sits outside View. Entering Build
+ends selection. On phones the View sheet has Reset in the header and Done at the bottom.
+
 ## Binder filter choices (#365)
 
 The collection command bar can request `POST /api/collections/{id}/filter-choices` with
