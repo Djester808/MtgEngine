@@ -186,7 +186,7 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
         var row = Assert.Single((await PreviewAsync(file.Content)).Rows);
 
         Assert.Equal("6 Lightning Bolt [M11] 149\r\n", file.Content);
-        Assert.Equal(["2 foil and etched cards will be written without their finish. Imported back here, they count as nonfoil."], limits.Warnings);
+        Assert.Equal(["2 foil cards will be written without their finish. Imported back here, they count as nonfoil."], limits.Warnings);
         Assert.Equal(("matched", "nonfoil", 6, CollectionTextList.NoFinish), (row.Status, row.Finish, row.Quantity, row.Reason));
 
         // Committed into the same collection, nonfoil is set to 6 and foil is left alone: 8 copies.
