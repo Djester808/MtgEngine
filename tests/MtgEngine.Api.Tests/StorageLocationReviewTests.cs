@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -194,6 +195,29 @@ public sealed class StorageLocationReviewTests : IDisposable
     }
 
     [Fact]
+    public async Task MixedPreviewReservesOnlyMatchedNonblankLocations()
+    {
+        var csv = Csv(["Unknown", "", "Shelf"]);
+        var id = csv.IndexOf(ImportCatalog.Bolt, StringComparison.Ordinal);
+        var bytes = Encoding.UTF8.GetBytes(csv.Remove(id, ImportCatalog.Bolt.Length));
+
+        var preview = await _importer.PreviewAsync(_collection.Id, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+
+        Assert.Equal(["unmatched", "matched", "matched"], preview.Rows.Select(r => r.Status));
+        Assert.Equal(["Shelf"], preview.NewLocations!);
+    }
+
+    [Fact]
+    public void UnassignedLocationsSortTogetherAfterNamedLocations()
+    {
+        var names = StorageLocationNames.Comparer;
+        Assert.Equal(0, names.Compare(null, null));
+        Assert.True(names.Compare(null, "Box") > 0);
+        Assert.True(names.Compare("Box", null) < 0);
+        Assert.Equal(names.GetHashCode("Az"), names.GetHashCode("aZ"));
+    }
+
+    [Fact]
     public async Task ThePreviewMarksRowsWhoseNewNameWouldPassTheCap()
     {
         Seed(Owner, StorageLocation.MaxPerUser - 1, "L");
@@ -272,11 +296,14 @@ public sealed class StorageLocationReviewTests : IDisposable
     {
         await using var winner = NewDb();
         await using var loserDb = NewDb(new RaceOnce(winner, "Shelf"));
+        // An unchanged location may be tracked alongside the competing insert.
+        Seed(Owner, 1, "Other");
+        await loserDb.StorageLocations.LoadAsync();
 
         var result = await ApplyAsync(Importer(loserDb), _collection.Id, Line("en", "shelf"));
 
         Assert.Equal(1, result.Created);
-        var location = await _db.StorageLocations.SingleAsync();
+        var location = await _db.StorageLocations.SingleAsync(l => l.Name == "Shelf");
         Assert.Equal("Shelf", location.Name);
         Assert.Equal(location.Id, (await _db.CollectionCards.SingleAsync()).StorageLocationId);
     }
@@ -317,6 +344,62 @@ public sealed class StorageLocationReviewTests : IDisposable
         await metadata.UndoAsync(moved.UndoToken, Owner, default);
 
         Assert.Equal(deleteOriginal ? (Guid?)null : binder.Location.Id, (await _db.CollectionCards.AsNoTracking().SingleAsync()).StorageLocationId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MutationUndoRestoresARemovedRowWithoutRevivingADeletedLocation(bool deleteOriginal)
+    {
+        var binder = await _locations.CreateAsync(Owner, new("Binder"), default);
+        var row = new CollectionCard(_collection.Id, "o1", "p1", 1) { StorageLocationId = binder.Location.Id };
+        _db.CollectionCards.Add(row);
+        await _db.SaveChangesAsync();
+        var mutations = new CollectionMutationUndoService(_db, TimeProvider.System, new CardHistoryService(_db));
+        var removed = await mutations.RunAsync(Owner, [_collection.Id], [row.OracleId], async () =>
+        {
+            _db.CollectionCards.Remove(row);
+            return await _db.SaveChangesAsync();
+        }, false, default);
+        if (deleteOriginal)
+            await _locations.DeleteAsync(Owner, binder.Location.Id, default);
+        _db.ChangeTracker.Clear();
+
+        Assert.True(await mutations.TryUndoAsync(removed.Token, Owner, default));
+
+        var restored = await _db.CollectionCards.AsNoTracking().SingleAsync();
+        Assert.Equal(row.Id, restored.Id);
+        Assert.Equal(deleteOriginal ? (Guid?)null : binder.Location.Id, restored.StorageLocationId);
+    }
+
+    private sealed class LastSlotCommands : DbCommandInterceptor
+    {
+        public DbTransaction? CountTransaction { get; private set; }
+        public DbTransaction? InsertTransaction { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("COUNT(", StringComparison.OrdinalIgnoreCase))
+                CountTransaction = command.Transaction;
+            if (command.CommandText.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase))
+                InsertTransaction = command.Transaction;
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [Fact]
+    public async Task CreateHoldsTheSameWriteTransactionFromCountingThroughTakingTheLastSlot()
+    {
+        Seed(Owner, StorageLocation.MaxPerUser - 1, "Slot");
+        var commands = new LastSlotCommands();
+        await using var db = NewDb(commands);
+
+        await new StorageLocationService(db, TimeProvider.System).CreateAsync(Owner, new("Last"), default);
+
+        Assert.NotNull(commands.CountTransaction);
+        Assert.Same(commands.CountTransaction, commands.InsertTransaction);
+        Assert.Equal(StorageLocation.MaxPerUser, await _db.StorageLocations.CountAsync());
     }
 
     [Fact]
@@ -372,6 +455,15 @@ public sealed class StorageLocationReviewTests : IDisposable
         Assert.Equal(StorageLocationService.WishlistDetail, preview.Rows[0].Reason);
         Assert.Empty(preview.NewLocations!);
         Assert.Equal(StorageLocationService.WishlistDetail, refused.Message);
+        Assert.Empty(_db.StorageLocations);
+    }
+
+    [Fact]
+    public async Task AWishlistAcceptsAnImportWithoutLocations()
+    {
+        var (wishlist, _) = await WishlistAsync();
+        var imported = await ApplyAsync(_importer, wishlist.Id, Line("ja", null));
+        Assert.Equal(1, imported.Created);
         Assert.Empty(_db.StorageLocations);
     }
 
