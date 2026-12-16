@@ -109,6 +109,59 @@ public sealed class CollectionLanguageEndpointTests : IDisposable
         Assert.Equal("ko", await _api.WithDbAsync(db => Task.FromResult(db.CollectionCards.Single().Language)));
     }
 
+    [Theory]
+    [InlineData(22)]
+    [InlineData(21)]
+    public async Task A_language_move_can_keep_or_reduce_the_tags_merged_on_that_finish(int retained)
+    {
+        var collection = await CreateAsync();
+        var add = await SendAsync("POST", $"/api/collections/{collection}/cards", new { oracleId = Bolt, quantity = 1, quantityFoil = 1 });
+        var id = (await add.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var tags = Enumerable.Range(10, 22).Select(i => $"Tag {i}").ToArray();
+        await _api.WithDbAsync(db =>
+        {
+            var card = db.CollectionCards.Single(c => c.Id == id);
+            var foil = CollectionFinishData.Read(card, "foil");
+            CollectionFinishData.Write(card, "foil", foil with { Tags = tags });
+            CollectionFinishData.Write(card, "nonfoil", foil with { Tags = tags[..20] });
+            return db.SaveChangesAsync();
+        });
+        var path = $"/api/collections/{collection}/cards/{id}/metadata";
+        var kept = tags[..retained];
+        kept[0] = " tag 10 ";
+        var move = await SendAsync("PUT", path, new { language = "ja", finish = "foil", tags = kept });
+        Assert.Equal(HttpStatusCode.NoContent, move.StatusCode);
+        var moved = await _api.WithDbAsync(db => Task.FromResult(db.CollectionCards.Single(c => c.Language == "ja").Id));
+        var movedPath = $"/api/collections/{collection}/cards/{moved}/metadata";
+        var read = await SendAsync("GET", movedPath + "?finish=foil");
+        var saved = await read.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("ja", saved.GetProperty("language").GetString());
+        Assert.Equal(kept.Select(t => t.Trim()).Order(StringComparer.Ordinal), saved.GetProperty("tags").EnumerateArray().Select(t => t.GetString()));
+
+        // The exception belongs to this finish and shrinks with it. Substitution isn't removal.
+        var grow = await SendAsync("PUT", movedPath, new { language = "ja", finish = "foil", tags = kept.Append("new") });
+        var replace = await SendAsync("PUT", movedPath, new { language = "ja", finish = "foil", tags = kept.Skip(1).Append("new") });
+        var other = await SendAsync("PUT", path, new { language = "en", finish = "nonfoil", tags = tags[..21] });
+        var padded = await SendAsync("PUT", movedPath, new { language = "ja", finish = "foil", tags = kept.Append(kept[0]) });
+        var legacy = await SendAsync("PUT", movedPath, new { language = "ja", tags = kept });
+        Assert.Equal(HttpStatusCode.BadRequest, grow.StatusCode);
+        var problem = await grow.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Use at most 20 tags, each up to 64 characters.", problem.GetProperty("detail").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, replace.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, other.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, padded.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, legacy.StatusCode);
+        var unchanged = await SendAsync("GET", movedPath + "?finish=foil");
+        Assert.Equal(saved.GetRawText(), await unchanged.Content.ReadAsStringAsync());
+
+        // At the ordinary cap the owner can swap in a new tag, including a full-length label.
+        var ordinary = tags.Take(19).Append(new string('x', 64)).ToArray();
+        var trim = await SendAsync("PUT", movedPath, new { language = "ja", finish = "foil", tags = ordinary });
+        Assert.Equal(HttpStatusCode.NoContent, trim.StatusCode);
+        var stale = await SendAsync("PUT", movedPath, new { language = "ja", finish = "foil", tags = kept });
+        Assert.Equal(HttpStatusCode.BadRequest, stale.StatusCode);
+    }
+
     private async Task<Guid> CreateAsync()
     {
         var response = await SendAsync("POST", "/api/collections", new { name = "Binder" });

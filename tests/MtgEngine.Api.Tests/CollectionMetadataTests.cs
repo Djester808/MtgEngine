@@ -146,6 +146,19 @@ public sealed class CollectionMetadataTests : IDisposable
         await Assert.ThrowsAsync<InvalidRequestException>(() => _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", request with { Condition = "invalid" }, default));
     }
     [Fact]
+    public async Task Bulk_tag_cannot_grow_the_legacy_tag_list_even_when_each_finish_has_room()
+    {
+        CollectionFinishData.PreserveOwned(_row);
+        _row.TagsJson = JsonSerializer.Serialize(Enumerable.Range(1, 20).Select(i => $"Tag {i}"));
+        await _db.SaveChangesAsync();
+
+        var rejected = await Assert.ThrowsAsync<InvalidRequestException>(() =>
+            _metadata.BulkAsync(_collection.Id, "owner", new([_row.Id], "tag", "New tag"), default));
+
+        Assert.Equal("Use at most 20 tags, each up to 64 characters.", rejected.Message);
+        Assert.Empty((await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, "foil")).Tags);
+    }
+    [Fact]
     public async Task Language_is_part_of_the_printing_key_and_cannot_overwrite_another_language()
     {
         var french = new CollectionCard(_collection.Id, "oracle", "printing") { Language = "fr" };
