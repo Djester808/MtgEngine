@@ -1185,17 +1185,57 @@ public sharing and exported files unchanged.
 Insights opens a row of charts. Swipe horizontally or focus the row and press the arrow keys.
 Import, Scan and Add cards retain their existing flows. Export covers the whole binder even
 when filters are active. Choose Full CSV or Plain text directly, or choose More formats to
-open the same export dialog used by the deck page (`app-export-dialog`, mtg-client#117). It lists
-Full CSV first, then Plain text, ManaBox, Moxfield, Archidekt and TCGplayer. Each format
-has a short description and a Download button. The file name comes from Content-Disposition.
+open the same export dialog used by the deck page (`app-export-dialog`). The collection
+dialog lists Full CSV first, then Plain text, ManaBox, Moxfield, Archidekt, TCGplayer and
+TCGplayer Mass Entry (#371). Each format has a description and a Download button. The
+browser uses the file name from Content-Disposition when available and the format's
+default file name otherwise.
 
 GET /api/collections/{collectionId}/export?format=csv|text is authenticated and owner-only; deck ids and foreign ids return 404. It exports the full collection, independent of client filters. CSV splits regular, foil and etched quantities into separate rows, preserving printing/oracle IDs, name, set, language, condition, purchase price/currency, original market prices, tags, multiline notes and added time. Prices appear twice: invariant decimal units (purchasePrice, priceUsdAtAdd, ...) and whole cents (purchasePriceCents, priceUsdAtAddCents, ...). Fields are quoted; formula-leading text is neutralized for spreadsheets. Plain text is one line per card and finish: the count, the name (*F* foil, *E* etched), then its details. Each line ends with ` | scryfallId=… | unpinned=… | finish=… | language=… | board=… | condition=… | purchasePriceCents=… | currency=… | notes=… | tags=…`, so the lines do not paste into another app's list import, but this app's import reads them back (#322, "Text lists" above), with the note on one line. Empty collections export a CSV header or empty text file. Responses use no-store. A read transaction keeps row metadata consistent with quantities.
 
-**Presets for other apps (#117).** `format=manabox|moxfield|archidekt|tcgplayer` writes `collection-<preset>.csv` in that app's collection CSV layout (`CollectionExportPresets`), one row per row and finish, with name, set code, collector number, finish, quantity, condition and language (and the Scryfall ID where the layout has one: ManaBox, Archidekt). Each layout is the one the CSV import (#116) reads, so every preset imports back to the same printing, finish, quantity, language and condition. What a layout cannot carry is left out: TCGplayer's `Printing` has no etched value, so an etched copy is written as `Foil`; board, purchase price, tags and notes stay in the full CSV. Sources are cited in `CollectionExportPresets`. `format=tcgplayer-mass-entry` (#322) writes `collection-tcgplayer-mass-entry.txt`, a TCGplayer Mass Entry list of `N Name [SET] number` lines (an unpinned row by name alone); Mass Entry picks finish in its own menu, so the list carries no finish, language or condition, and it reads back through the text import to the same printing and quantity. The export-limits warnings (#329) cover the four CSV presets only.
+**CSV presets for other apps (#117).** `format=manabox|moxfield|archidekt|tcgplayer`
+writes `collection-<preset>.csv` with one row per owned finish. The columns include name,
+set code, collector number, finish, quantity, condition and language. ManaBox and
+Archidekt also include the Scryfall ID. The CSV importer (#116) reads these layouts.
+TCGplayer's Printing column records etched copies as Foil. Choose Full CSV to keep
+the original finish, board, purchase price, tags, notes and storage location.
+
+**TCGplayer Mass Entry (#322, #371).** Export → More formats… → TCGplayer Mass Entry
+requests `format=tcgplayer-mass-entry` and downloads `collection-tcgplayer-mass-entry.txt`.
+Each line contains `N Name [SET] number`, or just the quantity and name for an unspecified
+printing. The export adds the quantities for identical lines across finishes, languages
+and boards. Four nonfoil and two foil copies of Lightning Bolt from M11 give one line,
+`6 Lightning Bolt [M11] 149`. The text importer treats all six as nonfoil. Reimporting
+that line into the same English main-board row sets its nonfoil count to six and leaves
+the two foil copies in place, for a total of eight. The client import preview work
+remains part of #371.
 
 Language spellings are sourced for 11 of Scryfall's 20 languages only (en, es, fr, de, it, pt, ja, ko, ru, zhs, zht, from MtgCsvHelper's per-site maps). The other nine — `he`, `la`, `grc`, `ar`, `sa`, `ph`, `qya`, `dw`, `tlh` — have **no documented spelling in any of the four apps**. They are written in the spelling this app's import reads (Scryfall's language name for Moxfield and TCGplayer, the code in capitals for Archidekt, the code as it is for ManaBox), so they round-trip here, but the other app may reject them. They are never written as English. The import accepts all 20 codes and Scryfall's names for them (`Quenya`, `Dwarvish`, `Klingon` included). The TCGplayer preset puts the card name in `Name`; TCGplayer's own export also has `Simple Name`, and which one its import needs is unverified. Tests: `CollectionExportPresetTests` (round trip through the import per preset, the exact header and the 11 sourced language spellings, asserted per app, with no assertion on the nine undocumented ones; those are checked only through our own import and the word layouts, the etched-to-Foil case).
 
-**What each preset loses (#329).** `GET /api/collections/{collectionId}/export/limits` is owner-only (404 for decks and foreign ids), `no-store`, in the `collection-query` rate limit, and a read of the collection's rows in one transaction with the owner check. It counts straight from those rows (one `AsNoTracking` query) and resolves no card definition, so it makes no catalogue or Scryfall call: opening the dialog costs milliseconds, not a full export. It returns `{ presets: [{ format, warnings, fixed }] }` for the four presets and then `tcgplayer-mass-entry` (#322), as sentences ready to show. Each layout in `CollectionExportPresets` declares what it cannot carry beside its column map, and `CollectionExportPresets.Limits` turns that into the sentences, so the client keeps no copy. `warnings` are counted in copies, across every board and finish, and are empty when nothing in the collection is affected: etched copies written as Foil (TCGplayer); copies in the nine undocumented languages ("N cards are in languages Moxfield may not accept", every preset); copies with no chosen printing, matched by name only; copies with notes, tags or a purchase price; copies not on the main board. `fixed` hold for every collection: added dates and prices at add are never written (every preset); no Scryfall ID, so the printing is matched by set code and collector number (Moxfield, TCGplayer); the card name is in `Name` and whether TCGplayer's import reads it there is unverified (TCGplayer). Mass Entry (`CollectionExportPresets.MassEntryLimits`) warns for foil and etched copies (`N foil and etched cards will be written without their finish. Imported back here, they count as nonfoil.`), copies with no printing, and notes, tags and prices; its fixed lines are the added-date line, no Scryfall ID, and `Language, condition and board are not included.` Tests: `CollectionExportLimitsTests` (each warning and its count, singular and plural, finish-level notes, no warnings for a collection nothing is lost from, the fixed lines per preset, owner and deck guards, and the counts from the rows with a card lookup that throws if called) and `CollectionExportLimitsEndpointTests` (the real pipeline: `no-store`, the four presets in order, 404s).
+**What each preset loses (#329).** `GET /api/collections/{collectionId}/export/limits`
+returns `{ presets: [{ format, warnings, fixed }] }` for the four CSV presets followed by
+`tcgplayer-mass-entry`. This owner-only request returns 404 for decks and foreign IDs.
+It uses `no-store` and the `collection-query` rate limit. The owner check and the single
+`AsNoTracking` row query run in one transaction without looking up card definitions.
+
+The dialog displays the server's sentences beside the matching Download button and
+links them to it for screen readers. The check runs each time the dialog opens.
+Downloads stay available while the request is pending. On failure, the dialog announces
+that it could not check for losses and suggests Full CSV.
+
+- `warnings` count affected copies across every board and finish. All five presets warn
+  about unspecified printings, notes, tags, purchase prices and storage locations when
+  present. The CSV presets also warn about unsupported languages and lost board details.
+  TCGplayer CSV warns when etched copies become foil. Mass Entry warns when foil or
+  etched copies lose their finish and would count as nonfoil on import.
+- `fixed` lists limits that apply even when there are no warnings. All five omit added
+  dates and prices at add. Moxfield and both TCGplayer formats omit the Scryfall ID.
+  TCGplayer CSV uses the Name column, whose acceptance by that app is unverified.
+  Mass Entry also leaves out language, condition and board.
+
+See `CollectionExportPresets.Limits` and `MassEntryLimits` for the wording,
+`CollectionExportLimitsTests` for the counts and `CollectionExportLimitsEndpointTests`
+for all five formats, response headers and owner checks.
 
 
 ## Compleat parity extension (2026-10-21)
