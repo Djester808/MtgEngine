@@ -104,6 +104,7 @@ public static class DomainMapper
         FinishData = MtgEngine.Api.Services.CollectionFinishData.Summaries(card),
         Notes = card.Notes,
         Board = NormalizeBoard(card.Board),
+        StorageLocationId = card.StorageLocationId,
         AddedAt = card.AddedAt,
         PriceUsdAtAdd = card.PriceUsdAtAdd,
         PriceUsdFoilAtAdd = card.PriceUsdFoilAtAdd,

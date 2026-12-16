@@ -13,8 +13,16 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
     /// <summary>Oracle ids one row lookup may name; the client asks in pages of this size.</summary>
     public const int MaxLookupIds = 100;
 
-    public async Task<CollectionDetailDto?> PageAsync(Guid id, string owner, CollectionPageQuery query, CancellationToken ct) =>
-        await SnapshotAsync(id, owner, ct) is { } collection ? Project(collection, query, ct) : null;
+    public async Task<CollectionDetailDto?> PageAsync(Guid id, string owner, CollectionPageQuery query, CancellationToken ct)
+    {
+        if (await SnapshotAsync(id, owner, ct) is not { } collection)
+            return null;
+        // Location names are read fresh, not cached with the rows: a rename does not touch the rows (#122).
+        var locations = query.Group == "location"
+            ? await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).ToDictionaryAsync(l => l.Id, l => l.Name, ct)
+            : null;
+        return Project(collection, query, locations, ct);
+    }
 
     /// <summary>The whole-collection half of a page (#115), so a card change can answer with
     /// the totals the page shows instead of the client refetching the page. Null for a deck,
@@ -64,7 +72,9 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         return result.ToArray();
     }
 
-    public static CollectionDetailDto Project(CollectionDetailDto collection, CollectionPageQuery query, CancellationToken ct = default)
+    /// <summary>A page; <paramref name="locationNames"/> orders the "location" grouping (#122).</summary>
+    public static CollectionDetailDto Project(CollectionDetailDto collection, CollectionPageQuery query,
+        IReadOnlyDictionary<Guid, string>? locationNames = null, CancellationToken ct = default)
     {
         var matcher = new OwnedNameMatcher(query.Query, query.MatchCase, query.MatchWord, query.Regex);
         // A failed expression (invalid, or one row timed out) stops the scan: one hostile pattern
@@ -73,7 +83,7 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
             .Where(row => { ct.ThrowIfCancellationRequested(); return Matches(row, query, matcher); }).ToArray();
         if (matcher.Error is not null)
             matching = [];
-        var ordered = CollectionReadOrdering.Group(Order(matching, query), query.Group).ToArray();
+        var ordered = CollectionReadOrdering.Group(Order(matching, query), query.Group, locationNames).ToArray();
         var size = Math.Clamp(query.PageSize, 20, 200);
         var units = query.GroupSameCard ? ordered.GroupBy(c => c.OracleId).Select(g => g.ToArray()).ToArray() : ordered.Select(c => new[] { c }).ToArray();
         var page = Math.Clamp(query.Page, 1, Math.Max(1, (int)Math.Ceiling(units.Length / (double)size)));
@@ -101,6 +111,10 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         if (q.DuplicatesOnly && Copies(row) < 2)
             return false;
         if (!string.IsNullOrEmpty(q.Set) && !Equal(q.Set, card?.SetCode))
+            return false;
+        if (q.Location is { } location && (location == CollectionPageQuery.NoLocation
+                ? row.StorageLocationId is not null
+                : !(Guid.TryParse(location, out var wanted) && row.StorageLocationId == wanted)))
             return false;
         if (q.Types.Length > 0 && !(card?.CardTypes ?? []).Any(t => q.Types.Contains(t.ToString(), StringComparer.OrdinalIgnoreCase)))
             return false;

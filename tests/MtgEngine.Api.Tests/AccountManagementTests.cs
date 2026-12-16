@@ -289,6 +289,20 @@ public sealed class AccountManagementTests : IDisposable
     }
 
     [Fact]
+    public async Task Deletion_removes_only_the_owners_storage_locations()
+    {
+        await Register();
+        var user = await _db.Users.SingleAsync();
+        var locations = new StorageLocationService(_db, TimeProvider.System);
+        await locations.CreateAsync(user.Id.ToString(), new("Private shelf"), default);
+        var other = await locations.CreateAsync("another-owner", new("Private shelf"), default);
+
+        await _accounts.DeleteAsync(user.Id, "ValidPassword!123", default);
+
+        Assert.Equal(other.Location.Id, (await _db.StorageLocations.AsNoTracking().SingleAsync()).Id);
+    }
+
+    [Fact]
     public async Task Deletion_is_password_confirmed_and_hides_the_account()
     {
         await Register();

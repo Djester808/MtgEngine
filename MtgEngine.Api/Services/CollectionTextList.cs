@@ -28,13 +28,13 @@ public static class CollectionTextList
 
     // The full CSV's columns a text line can fill. The export's purchasePriceCents is read into purchasePrice.
     private static readonly string[] s_header =
-        ["name", "setCode", "collectorNumber", "quantity", "finish", "language", "board", "condition", "purchasePrice", "currency", "notes", "tags", "scryfallId"];
+        ["name", "setCode", "collectorNumber", "quantity", "finish", "language", "board", "condition", "purchasePrice", "currency", "notes", "tags", "scryfallId", "location"];
 
     private static readonly CollectionImportFormat s_format = CollectionImportFormat.For(s_header, CollectionImportFormat.FullCsv);
 
     // The text export's fields that are full-CSV columns of the same name. Two more are read: unpinned,
     // which follows from an empty scryfallId and is skipped, and purchasePriceCents, read into purchasePrice.
-    // Notes and tags are read apart (SplitOwnText), since their text can hold " | ".
+    // Notes and tags are read apart (SplitOwnText), since their text can hold " | "; the location is read apart too (SplitLocation).
     private static readonly HashSet<string> s_exportFields = new(StringComparer.Ordinal)
         { "scryfallId", "finish", "language", "board", "condition", "currency" };
 
@@ -92,7 +92,8 @@ public static class CollectionTextList
         // The export writes notes and then tags last, and either can hold " | key=" text of its own. So
         // the note runs from the first " | notes=" to the last " | tags=", and only the part before the
         // note is split into fields.
-        var (head, notes, tags) = SplitOwnText(line);
+        var (body, location) = SplitLocation(line);
+        var (head, notes, tags) = SplitOwnText(body);
         var parts = head.Split(" | ");
         if (DeckListLine.Parse(parts[0].Trim()) is not { } card)
             return new Row(number, null, "The line names no card.", parts[0]);
@@ -121,9 +122,21 @@ public static class CollectionTextList
             Set("notes", notes);
         if (tags is not null)
             Set("tags", tags);
+        if (location is not null)
+            Set("location", location);
 
         var cells = s_format.Read(fields, out var error);
         return new Row(number, cells, error, card.Name, finishGiven);
+    }
+
+    private const string LocationField = " | location=";
+
+    // The export writes the location last. It runs from the last " | location=", so a note or tag that
+    // holds the marker stays with its own field; a location name that holds it is read short.
+    private static (string Body, string? Location) SplitLocation(string line)
+    {
+        var at = line.LastIndexOf(LocationField, StringComparison.Ordinal);
+        return at < 0 ? (line, null) : (line[..at], line[(at + LocationField.Length)..]);
     }
 
     private const string NotesField = " | notes=";

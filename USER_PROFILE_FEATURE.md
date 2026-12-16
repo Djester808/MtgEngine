@@ -263,7 +263,7 @@ security" card, and `app-email-verification`, the verify/resend form that leads
 `/account/security`. The form counts the server's `retryAfterSeconds` down on the resend
 button and shows its feedback inside the form, next to the control that caused it.
 
-Deletion removes collections, decks, forum contributions and avatar bytes, and anonymizes the account. Shared game-history records can remain. Private money fields never enter public account/profile responses. The browser exposes Account & security from the profile and account menus, plus recovery from sign-in.
+Deletion removes collections, storage locations (including empty ones), decks, forum contributions and avatar bytes, and anonymizes the account. Shared game-history records can remain. Private money fields never enter public account/profile responses. The browser exposes Account & security from the profile and account menus, plus recovery from sign-in.
 
 ## Username changes and profile deck privacy
 

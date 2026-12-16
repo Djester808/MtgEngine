@@ -5,7 +5,8 @@ namespace MtgEngine.Api.Services;
 /// name-sorted collection in each page's CMC/type columns.</summary>
 public static class CollectionReadOrdering
 {
-    public static IEnumerable<CollectionCardDto> Group(IEnumerable<CollectionCardDto> rows, string group)
+    public static IEnumerable<CollectionCardDto> Group(IEnumerable<CollectionCardDto> rows, string group,
+        IReadOnlyDictionary<Guid, string>? locationNames = null)
     {
         if (group == "none")
             return rows;
@@ -37,9 +38,15 @@ public static class CollectionReadOrdering
             "subtype" => rows.OrderBy(c => c.CardDetails?.Subtypes.FirstOrDefault() ?? "Other", StringComparer.OrdinalIgnoreCase).ThenBy(Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id),
             "month" => rows.OrderBy(c => c.AddedAt.ToString("yyyy-MM")).ThenBy(Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id),
             "price" => rows.OrderBy(PriceBucket).ThenBy(Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id),
+            // Locations by name, then rows with no location last (#122).
+            "location" => rows.OrderBy(c => Location(c, locationNames), StorageLocationNames.Comparer)
+                .ThenBy(Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.Id),
             _ => byName
         };
     }
+    private static string? Location(CollectionCardDto c, IReadOnlyDictionary<Guid, string>? names) =>
+        c.StorageLocationId is { } id && names is not null ? names.GetValueOrDefault(id) : null;
+
     private static string PriceBucket(CollectionCardDto c)
     {
         var price = c.Quantity > 0 ? c.CardDetails?.Prices?.Usd : c.CardDetails?.Prices?.UsdFoil;

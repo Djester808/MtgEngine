@@ -1,4 +1,5 @@
 using MtgEngine.Api.Dtos;
+using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
 
@@ -9,7 +10,7 @@ namespace MtgEngine.Api.Services;
 public sealed record CollectionImportCells(
     string Name, string? SetCode, string? SetName, string? CollectorNumber, string? ScryfallId,
     string Finish, int Quantity, string Language, string? Condition,
-    string Board = "main", decimal? PurchasePrice = null, string? Currency = null, string[]? Tags = null, string? Notes = null);
+    string Board = "main", decimal? PurchasePrice = null, string? Currency = null, string[]? Tags = null, string? Notes = null, string? Location = null);
 
 /// <summary>
 /// The CSV collection exports this app reads, and how each one's columns map to a card row. Only
@@ -307,7 +308,10 @@ public sealed class CollectionImportFormat
         var notes = Unquote(rawNotes);
         if (notes is { Length: > CardRowLimits.Notes })
             error ??= "The note is longer than 4,000 characters.";
-        return error is null ? cells with { Board = board, PurchasePrice = price, Currency = currency, Tags = tags is { Length: > 0 } ? tags : null, Notes = notes } : null;
+        var location = Unquote(cell("location"));
+        if (location is { Length: > StorageLocation.NameMaxLength })
+            error ??= $"The location is longer than {StorageLocation.NameMaxLength} characters.";
+        return error is null ? cells with { Board = board, PurchasePrice = price, Currency = currency, Tags = tags is { Length: > 0 } ? tags : null, Notes = notes, Location = location } : null;
     }
 
     private const decimal MaxPurchasePrice = 21474836.47m;

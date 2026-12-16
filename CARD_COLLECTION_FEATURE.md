@@ -551,7 +551,7 @@ The server reads the uploaded file only. It never calls those services. There ar
    up to 12 `candidates`), `unmatched` (no card by that name) or `invalid` (`reason` says why:
    a quantity outside 1–9,999, an unknown finish or language, a column count that is not the
    header's, a quote that never closes). One bad row never fails the file.
-2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes? }] }` is the
+2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes?, location? }] }` is the
    rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
    and unmatched rows). Lines for one printing and language are summed per finish.
 
@@ -1084,6 +1084,39 @@ The current model stores regular Quantity and QuantityFoil separately; the older
 Owner-only GET/PUT /api/collections/{id}/cards/{rowId}/metadata serves purchase details. Purchase fields are deliberately absent from `CollectionCardDto`; public deck/forum readers do not receive that DTO at all (see "Public deck rows (anonymous readers)" above). POST /api/collections/{id}/cards/bulk accepts 1–500 row ids and tag/untag/condition/remove. It validates ownership and every selected row before committing the whole edit. The result includes a persisted owner-scoped UndoToken and a five-second expiry; POST /api/collections/undo/{token} restores only the selected rows after comparing the exact post-edit fingerprint. Newer edits cause 409 instead of being overwritten, unrelated rows remain unchanged, and undo is single-use. Removed/restored copies append history entries. A background worker deletes expired undo records.
 
 The collection card sheet exposes owned details alongside personal notes. Select mode exposes Edit selected, with all four bulk actions and Undo.
+
+## Storage locations (#122)
+
+A user keeps a list of places their physical cards live (a box, a binder, a shelf): `StorageLocation` (`Id`, `UserId`, `Name` up to 64 characters, `CreatedAt`), unique on `(UserId, Name)` with SQLite `NOCASE`, so "Box A" and "box a" are one location. `NOCASE` folds the letters A to Z only: "Ä box" and "ä box" are two locations, and every in-memory match (import, preview) uses the same rule (`StorageLocationNames.Comparer`). A user keeps at most **200** locations (`StorageLocation.MaxPerUser`). A card row names at most one through the nullable `CollectionCard.StorageLocationId` (foreign key `ON DELETE SET NULL`, indexed). Migration `StorageLocations`.
+
+| Endpoint | Behaviour |
+|---|---|
+| `GET /api/storage-locations` | The caller's locations, by name: `StorageLocationDto[]` (`id`, `name`) |
+| `POST /api/storage-locations` `{ name }` | Trims the name. 201 with the new location; **200 with the existing one** when the caller already has that name in any case, so a retried create makes nothing new. A create past the 200th is **409** `You can keep up to 200 storage locations.` (a name the caller already has still answers 200). A concurrent create of the same name answers with the winner's row |
+| `PUT /api/storage-locations/{id}` `{ name }` | Renames. Renaming to its own name is a no-op; another of the caller's locations with that name is 409 |
+| `DELETE /api/storage-locations/{id}` | 204. In one transaction: bumps `UpdatedAt` on every collection with a row in that location (the page cache is keyed on it), clears the location on those rows (`ExecuteUpdate`, hidden collections included), deletes the location (`ExecuteDelete`). Unknown or another user's id is 404 |
+
+`name` is `[Required, StringLength(64, MinimumLength = 1)]`; a name that is blank once trimmed is 400.
+
+Creation checks for an existing name and enforces the 200-location limit inside one SQLite write transaction. Two simultaneous requests cannot both claim the last slot. Deleting an account also deletes all its storage locations, including empty boxes. Grouping keeps distinct names such as “Ä” and “ä” in separate, contiguous groups.
+
+**On card rows.** `CollectionCardDto.storageLocationId` carries the id only; the client maps ids to names from the list, so renaming a location never makes a cached page stale. Every path that points a row at a location first checks the location is the caller's (`StorageLocationService.EnsureOwnedAsync`), else 404 and nothing is written.
+- Add (`POST .../cards`, also the scanner's path): `storageLocationId` files the row there, **also when the copies fold into an existing row**, so a scanner session files every scan into its box. Absent keeps the row's location.
+- Edit (`PUT .../cards/{id}`): `storageLocationId` sets it; `updateLocation: true` with no id clears it; neither keeps it.
+- Bulk (`POST .../cards/bulk`): action `location` with `locationId` (absent clears), one `ExecuteUpdate` over the selected rows inside the bulk transaction. The Undo snapshot records `StorageLocationId`, so Undo after any bulk edit, edit, move or remove puts the earlier location back. If that location was deleted in the meantime, the row comes back with **no location**; Undo still succeeds (the other cards-changed check still answers 409).
+- Move and the language split keep the row's location: they are the same physical cards.
+- **A wishlist (#119) has no locations**: its cards are wanted, not owned. Adding, editing or bulk-setting a location on a wishlist row, and importing a `location` into a wishlist, are 400 `A wishlist holds cards you want, so they have no storage location.` (clearing is allowed; the import preview marks such rows `invalid`). A row moved or copied into a wishlist arrives with no location. So no location filter, group or total ever counts a wishlist card.
+
+**Collection page.** `CollectionPageQuery.location` is a location id or `none` (rows with no location); anything else is 400. `group: "location"` orders by location name (A to Z letters folded, as above), with rows that have no location last; the names are read fresh per request, not from the snapshot cache.
+
+**Export and import (#122).** The full CSV ends with a `location` column (the location name, empty for none; the formula guard of every text cell applies). The plain-text export adds `| location=<name>` to a row that has one. The four app presets have no location column; the export dialog warns `Storage locations on N cards will not be included.` (singular for one card). Import reads the `location` column of the app's own full CSV, the `| location=` field of its plain-text export (the last field of a line, after notes and tags; a location name that itself contains " | location=" is read short), and the `location` field of a commit line (`CollectionImportLine.location`, at most 64 characters; a longer cell is an invalid row, and an earlier bad cell is the reason shown). Rules, in `CollectionImportService`:
+- The location is matched by name among the importer's own locations (letters A to Z folded); another user's location is never used.
+- **An unknown name creates the location** for the importer, in the same transaction and save as the rows, so a failed import leaves none. The preview lists the names the commit would create in `CollectionImportPreviewDto.newLocations`, in the order the file first names them, so the client can show "Creates 3 new locations".
+- Preview and commit use the first nonblank location for each printing, language and board. Later finishes of that row consume no extra slots. If every location cell is blank, the row keeps its current location.
+- The 200-location cap applies here too: the preview marks every row whose new name would pass it as `invalid` (`You can keep up to 200 storage locations.`), and a commit that would pass it is 409 with the same text and writes nothing.
+- Two imports that create the same name at once: the one that loses the unique index rereads and uses the winner's location (no 500).
+
+Tests: `StorageLocationServiceTests`, `StorageLocationReviewTests`, `StorageLocationOwnerScopeTests`, `StorageLocationCardRowTests`, `StorageLocationBulkTests`, `StorageLocationReadTests`, and the `location` group row of `CollectionQueryLimitsTests`.
 
 ## Collection export and local value visibility
 

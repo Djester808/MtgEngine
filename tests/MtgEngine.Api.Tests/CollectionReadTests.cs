@@ -97,7 +97,7 @@ public sealed class CollectionReadTests
         Assert.All(last.Cards, row => Assert.Equal(7, row.CardDetails!.ManaValue));
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
-        Assert.Throws<OperationCanceledException>(() => CollectionReadService.Project(col, new(), cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() => CollectionReadService.Project(col, new(), ct: cancellation.Token));
     }
     [Theory]
     [InlineData(@"(?<=Card )204$", "Card 204")]

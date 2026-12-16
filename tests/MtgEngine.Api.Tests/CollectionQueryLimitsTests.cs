@@ -96,7 +96,7 @@ public sealed class CollectionQueryLimitsTests : IDisposable
     [Theory]
     [InlineData("sort", "name,cmc,quantity,set,rarity,price,added", "Name")]
     [InlineData("sortDir", "asc,desc", "descending")]
-    [InlineData("group", "none,name,cmc,type,creature-split,color,color-identity,rarity,artist,set,subtype,month,price", "colour")]
+    [InlineData("group", "none,name,cmc,type,creature-split,color,color-identity,rarity,artist,set,subtype,month,price,location", "colour")]
     public async Task Ordering_fields_accept_every_value_the_server_handles_and_nothing_else(string field, string allowed, string unknown)
     {
         var owner = await OwnerAsync("owner");
