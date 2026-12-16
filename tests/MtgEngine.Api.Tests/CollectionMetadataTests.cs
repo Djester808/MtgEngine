@@ -28,6 +28,115 @@ public sealed class CollectionMetadataTests : IDisposable
         _db.SaveChanges();
         _metadata = new(_db, _clock, new CardHistoryService(_db));
     }
+    private Task SaveLocationAsync(string? finish, Guid? location, bool clear = false, string language = "en") =>
+        _metadata.UpdateAsync(_collection.Id, _row.Id, "owner",
+            new(language, "LP", null, null, ["Keep"], finish, StorageLocationId: location, UpdateLocation: clear), default);
+
+    private async Task<StorageLocation> BoxAsync(string owner = "owner")
+    {
+        var box = new StorageLocation { UserId = owner, Name = "Box A" };
+        _db.StorageLocations.Add(box);
+        await _db.SaveChangesAsync();
+        return box;
+    }
+
+    [Theory]
+    [InlineData("foil")]
+    [InlineData(null)]
+    public async Task Metadata_can_set_keep_and_clear_the_row_location_without_resending_counts(string? finish)
+    {
+        var box = await BoxAsync();
+        var rows = _db.CollectionCards.AsNoTracking();
+        await SaveLocationAsync(finish, box.Id);
+        var assigned = await rows.SingleAsync();
+        Assert.Equal(box.Id, assigned.StorageLocationId);
+        Assert.Equal((2, 1, "Notes"), (assigned.Quantity, assigned.QuantityFoil, assigned.Notes));
+        var details = await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, finish);
+        Assert.Equal(box.Id, details.StorageLocationId);
+        Assert.Equal("LP", details.Condition);
+
+        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", "NM", null, null, [], finish), default);
+        Assert.Equal(box.Id, (await rows.SingleAsync()).StorageLocationId);
+        await SaveLocationAsync(finish, null, clear: true);
+        Assert.Null((await rows.SingleAsync()).StorageLocationId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Changing_language_files_the_destination_without_moving_remaining_copies(bool existing)
+    {
+        var box = await BoxAsync();
+        if (existing)
+            _db.CollectionCards.Add(new CollectionCard(_collection.Id, _row.OracleId, _row.ScryfallId, 3) { Language = "ja" });
+        await _db.SaveChangesAsync();
+
+        await SaveLocationAsync("foil", box.Id, language: "ja");
+
+        var rows = await _db.CollectionCards.AsNoTracking().ToDictionaryAsync(c => c.Language);
+        Assert.Null(rows["en"].StorageLocationId);
+        Assert.Equal((2, 0), (rows["en"].Quantity, rows["en"].QuantityFoil));
+        Assert.Equal(box.Id, rows["ja"].StorageLocationId);
+        Assert.Equal((existing ? 3 : 0, 1), (rows["ja"].Quantity, rows["ja"].QuantityFoil));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task A_language_change_preserves_the_destination_unless_explicitly_cleared(bool existing, bool clear)
+    {
+        var box = await BoxAsync();
+        var binder = new StorageLocation { UserId = "owner", Name = "Binder" };
+        _db.StorageLocations.Add(binder);
+        _row.StorageLocationId = box.Id;
+        if (existing)
+            _db.CollectionCards.Add(new CollectionCard(_collection.Id, _row.OracleId, _row.ScryfallId, 1) { Language = "ja", StorageLocationId = binder.Id });
+        await _db.SaveChangesAsync();
+
+        await SaveLocationAsync("foil", null, clear, "ja");
+
+        var rows = await _db.CollectionCards.AsNoTracking().ToDictionaryAsync(c => c.Language);
+        Assert.Equal(box.Id, rows["en"].StorageLocationId);
+        Guid? expected = clear ? null : existing ? binder.Id : box.Id;
+        Assert.Equal(expected, rows["ja"].StorageLocationId);
+    }
+
+    [Theory]
+    [InlineData("foil")]
+    [InlineData(null)]
+    public async Task Foreign_location_cannot_partially_save_metadata(string? finish)
+    {
+        var box = await BoxAsync("stranger");
+        await Assert.ThrowsAsync<ResourceNotFoundException>(() => SaveLocationAsync(finish, box.Id, language: "ja"));
+        _db.ChangeTracker.Clear();
+        var row = await _db.CollectionCards.SingleAsync();
+        Assert.Equal(("en", 2, 1), (row.Language, row.Quantity, row.QuantityFoil));
+        Assert.Null(row.StorageLocationId);
+        Assert.Null((await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, finish)).Condition);
+    }
+
+    [Fact]
+    public async Task A_finish_conflict_does_not_refile_either_row()
+    {
+        var box = await BoxAsync();
+        _db.CollectionCards.Add(new CollectionCard(_collection.Id, _row.OracleId, _row.ScryfallId, 0, 1) { Language = "ja" });
+        await _db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidResourceStateException>(() => SaveLocationAsync("foil", box.Id, language: "ja"));
+        Assert.All(await _db.CollectionCards.AsNoTracking().ToArrayAsync(), row => Assert.Null(row.StorageLocationId));
+    }
+
+    [Fact]
+    public async Task Wishlist_rejects_a_location_but_permits_clearing()
+    {
+        _collection.Kind = CollectionKinds.Wishlist;
+        var box = await BoxAsync();
+        await Assert.ThrowsAsync<InvalidRequestException>(() => SaveLocationAsync("foil", box.Id));
+        await SaveLocationAsync("foil", null, clear: true);
+        Assert.Null((await _db.CollectionCards.AsNoTracking().SingleAsync()).StorageLocationId);
+    }
+
     [Fact]
     public async Task FinishMetadataIsIndependentAndMovingOneFinishToAnotherLanguageKeepsOtherCopies()
     {
