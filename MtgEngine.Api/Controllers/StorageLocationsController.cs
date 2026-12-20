@@ -10,7 +10,7 @@ namespace MtgEngine.Api.Controllers;
 [ApiController, Authorize, Route("api/storage-locations")]
 public sealed class StorageLocationsController(StorageLocationService locations) : ControllerBase
 {
-    private string Me => User.FindFirstValue(ClaimTypes.NameIdentifier)!;
+    private string Me => User.RequiredClaim(ClaimTypes.NameIdentifier);
 
     [HttpGet]
     public Task<StorageLocationDto[]> List(CancellationToken ct) => locations.ListAsync(Me, ct);
