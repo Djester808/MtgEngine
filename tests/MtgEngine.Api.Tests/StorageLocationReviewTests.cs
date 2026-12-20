@@ -309,6 +309,20 @@ public sealed class StorageLocationReviewTests : IDisposable
     }
 
     [Fact]
+    public async Task AnImportRaceWithNoOtherTrackedLocationStillEndsOnTheWinnersLocation()
+    {
+        await using var winner = NewDb();
+        await using var loserDb = NewDb(new RaceOnce(winner, "Shelf"));
+
+        var result = await ApplyAsync(Importer(loserDb), _collection.Id, Line("en", "shelf"));
+
+        Assert.Equal(1, result.Created);
+        var location = await _db.StorageLocations.SingleAsync();
+        Assert.Equal("Shelf", location.Name);
+        Assert.Equal(location.Id, (await _db.CollectionCards.SingleAsync()).StorageLocationId);
+    }
+
+    [Fact]
     public async Task NamesThatDifferOnlyByANonAsciiCaseAreTwoLocationsInTheImportAsTheyAreInTheList()
     {
         var first = await _locations.CreateAsync(Owner, new("Ä box"), default);
@@ -456,6 +470,23 @@ public sealed class StorageLocationReviewTests : IDisposable
         Assert.Empty(preview.NewLocations!);
         Assert.Equal(StorageLocationService.WishlistDetail, refused.Message);
         Assert.Empty(_db.StorageLocations);
+    }
+
+    [Fact]
+    public async Task AWishlistFileWhoseEveryRowNamesALocationIsInvalidInThePreviewLikeTheCommit()
+    {
+        var (wishlist, _) = await WishlistAsync();
+        var bytes = Encoding.UTF8.GetBytes(Csv(["Shelf", "Box"], twoFinishes: true));
+
+        var preview = await _importer.PreviewAsync(wishlist.Id, Owner, new MemoryStream(bytes), bytes.Length, null, default);
+
+        Assert.Equal(2, preview.Rows.Length);
+        Assert.All(preview.Rows, r =>
+        {
+            Assert.Equal("invalid", r.Status);
+            Assert.Equal(StorageLocationService.WishlistDetail, r.Reason);
+        });
+        Assert.Empty(preview.NewLocations!);
     }
 
     [Fact]
