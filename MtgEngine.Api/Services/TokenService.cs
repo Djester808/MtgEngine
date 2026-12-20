@@ -11,8 +11,8 @@ namespace MtgEngine.Api.Services;
 /// </summary>
 /// <remarks>
 /// <para>
-/// An <b>access token</b> (<see cref="AccessAudience"/>) is the app session: fifteen minutes,
-/// tied to a refresh family, accepted by every <c>[Authorize]</c> endpoint.
+/// An <b>access token</b> (<see cref="AccessAudience"/>) is the app session: fifteen minutes
+/// (longer only in Development, see <see cref="AccessMinutesSetting"/>), tied to a refresh family, accepted by every <c>[Authorize]</c> endpoint.
 /// </para>
 /// <para>
 /// A <b>seat token</b> (<see cref="SeatAudience"/>) is a life-counter seat's proof that its
