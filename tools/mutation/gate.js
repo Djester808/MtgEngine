@@ -4,9 +4,20 @@
 //
 //   node tools/mutation/gate.js [--base origin/master] [--out .mutation-gate]
 //
-// CI runs it on every pull request (.github/workflows/mutation.yml); run the same command
-// before you push (after `dotnet tool restore`). It writes <out>/summary.md (the PR comment)
-// and exits 1 when the gate fails.
+// CI runs it on every pull request (.github/workflows/mutation.yml); you may run the same
+// command before you push (after `dotnet tool restore`). It writes <out>/summary.md (the PR
+// comment) and exits 1 when the gate fails. For a quicker local run, use the plan:
+//
+//   node tools/mutation/gate.js --plan [--base origin/master] [--filter "<test-case filter>"]
+//
+// --plan runs nothing. It prints the spans CI will mutate, writes CI's config for each project
+// to <out>/<project>.config.json with a `test-case-filter` (by default the test classes that
+// name a changed type), and prints the command that runs it. Then
+//
+//   node tools/mutation/gate.js --score [--out .mutation-gate]
+//
+// scores the plan's reports with CI's arithmetic. A test outside the filter can kill a mutant
+// in CI, so a local score is never above CI's.
 //
 // Stryker.NET mutates one project per run, so the gate runs once per source project the
 // change touches, each run scoped with `mutate` spans. A span is in characters, not lines:
@@ -75,26 +86,76 @@ function byProject(files) {
   return projects;
 }
 
-/** One Stryker.NET run over one project. Returns 'ok', 'timeout' or 'failed', and the report. */
-function runStryker(project, files) {
-  const base = JSON.parse(fs.readFileSync(path.join(TEST_PROJECT, 'stryker-config.json'), 'utf8'))[
-    'stryker-config'
-  ];
-  const mutate = Object.entries(files).flatMap(([file, ranges]) => {
-    const text = fs.readFileSync(path.join(ROOT, project, file), 'utf8');
+/** Stryker.NET `mutate` entries for one project's changed files, read from `projectDir`. */
+function mutateSpans(projectDir, files) {
+  return Object.entries(files).flatMap(([file, ranges]) => {
+    const text = fs.readFileSync(path.join(projectDir, file), 'utf8');
     return characterSpans(text, ranges).map(([a, b]) => `**/${file}{${a}..${b}}`);
   });
-  const output = path.join(out, project);
-  const configFile = path.join(out, `${project}.config.json`);
-  const config = {
+}
+
+/**
+ * A VSTest filter for the test classes that concern the changed files: every class declared in
+ * a test file that names a changed type (the file's name without `.cs`) as a whole word.
+ * Returns null when no test file does, so the run falls back to every test.
+ */
+function testCaseFilter(changedFiles, testFiles) {
+  const types = [...new Set(Object.keys(changedFiles).map((f) => path.posix.basename(f, '.cs')))];
+  const mentions = types.map((t) => new RegExp(`\\b${t}\\b`));
+  const classes = new Set();
+  for (const text of testFiles) {
+    if (!mentions.some((m) => m.test(text))) continue;
+    for (const match of text.matchAll(/\bclass\s+(\w+)/g)) classes.add(match[1]);
+  }
+  if (classes.size === 0) return null;
+  return [...classes]
+    .sort()
+    .map((c) => `FullyQualifiedName~.${c}.`)
+    .join('|');
+}
+
+/** Every .cs file of the test project, outside bin and obj. */
+function readTestFiles(dir = TEST_PROJECT) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory())
+      return entry.name === 'bin' || entry.name === 'obj' ? [] : readTestFiles(full);
+    return entry.name.endsWith('.cs') ? [fs.readFileSync(full, 'utf8')] : [];
+  });
+}
+
+/**
+ * The Stryker.NET config of one project's run. The gate and the plan both build it here, so a
+ * local run is CI's run. `filter` limits the tests; CI leaves it out and runs them all.
+ */
+function strykerConfig({ base, project, mutate, filter }) {
+  return {
     ...base,
     project: `${project}.csproj`,
     mutate,
     concurrency,
     reporters: ['progress', 'json'],
+    ...(filter ? { 'test-case-filter': filter } : {}),
   };
-  fs.writeFileSync(configFile, JSON.stringify({ 'stryker-config': config }, null, 2));
+}
 
+/** Writes the config of one project's run into `out`. Returns its path and output folder. */
+function writeConfig(project, files, filter) {
+  const base = JSON.parse(fs.readFileSync(path.join(TEST_PROJECT, 'stryker-config.json'), 'utf8'))[
+    'stryker-config'
+  ];
+  const mutate = mutateSpans(path.join(ROOT, project), files);
+  const configFile = path.join(out, `${project}.config.json`);
+  const config = strykerConfig({ base, project, mutate, filter });
+  fs.writeFileSync(configFile, JSON.stringify({ 'stryker-config': config }, null, 2));
+  return { configFile, output: path.join(out, project) };
+}
+
+const reportOf = (output) => path.join(output, 'reports', 'mutation-report.json');
+
+/** One Stryker.NET run over one project. Returns 'ok', 'timeout' or 'failed', and the report. */
+function runStryker(project, files) {
+  const { configFile, output } = writeConfig(project, files);
   const remaining = deadline - Date.now();
   if (remaining <= 0) return { runner: 'timeout' };
   const run = spawnSync('dotnet', ['stryker', '--config-file', configFile, '--output', output], {
@@ -104,20 +165,115 @@ function runStryker(project, files) {
     killSignal: 'SIGKILL',
   });
   if (run.error?.code === 'ETIMEDOUT') return { runner: 'timeout' };
-  const reportFile = path.join(output, 'reports', 'mutation-report.json');
+  const reportFile = reportOf(output);
   if (run.status !== 0 || !fs.existsSync(reportFile)) return { runner: 'failed' };
   return { runner: 'ok', report: JSON.parse(fs.readFileSync(reportFile, 'utf8')) };
 }
 
-function main() {
+/** `file` relative to `from` when it sits inside the repository, else absolute; `/` separators. */
+function shown(file, from) {
+  const inside = !path.relative(ROOT, file).startsWith('..');
+  return (inside ? path.relative(from, file) : file).split(path.sep).join('/');
+}
+
+/** The command that runs one project's config, from the repository root. */
+function strykerCommand(configFile, output) {
+  return (
+    `cd ${shown(TEST_PROJECT, ROOT)} && dotnet stryker ` +
+    `--config-file ${shown(configFile, TEST_PROJECT)} --output ${shown(output, TEST_PROJECT)}`
+  );
+}
+
+const readSource = (file) => {
+  const full = path.join(ROOT, file);
+  return fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null;
+};
+
+function freshOut() {
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
-  const changed = changedLines({
+}
+
+function changedSource() {
+  return changedLines({
     base: opt('base', 'origin/master'),
     include: SOURCE,
     exclude: NOT_SOURCE,
     cwd: ROOT,
   });
+}
+
+/** --plan: the spans CI mutates, CI's config per project with a test filter, and the commands. */
+function plan() {
+  freshOut();
+  const changed = changedSource();
+  fs.writeFileSync(path.join(out, 'changed-lines.json'), JSON.stringify(changed, null, 2));
+  console.log(
+    `mutation plan: ${changed.lineCount} changed source line(s) against ${changed.base.slice(0, 7)}`,
+  );
+  if (changed.lineCount === 0) {
+    console.log('Nothing to mutate. CI reports "No changed source lines to mutate."');
+    return 0;
+  }
+  if (changed.lineCount > maxLines)
+    console.log(
+      `\nCI refuses this change: ${changed.lineCount} lines is over MUTATION_MAX_LINES (${maxLines}). ` +
+        'Split the pull request, or raise the cap in the workflow and say why.',
+    );
+  const filter = opt('filter') ?? testCaseFilter(changed.files, readTestFiles());
+  console.log(
+    `\nTest filter: ${filter ?? '(none: no test file names a changed type; every test runs)'}`,
+  );
+  const commands = [];
+  for (const [project, files] of Object.entries(byProject(changed.files))) {
+    const { configFile, output } = writeConfig(project, files, filter);
+    const { mutate } = JSON.parse(fs.readFileSync(configFile, 'utf8'))['stryker-config'];
+    console.log(`\nSpans CI mutates in ${project}:`);
+    for (const span of mutate) console.log(`  ${span}`);
+    console.log(`Config: ${configFile}`);
+    commands.push(strykerCommand(configFile, output));
+  }
+  console.log(`\nRun from ${ROOT}, one at a time:`);
+  for (const command of commands) console.log(`  ${command}`);
+  console.log(`Then:\n  node tools/mutation/gate.js --score${outArg()}`);
+  return 0;
+}
+
+/** --score: the gate's verdict over the plan's reports, one per project. */
+function score() {
+  const changedFile = path.join(out, 'changed-lines.json');
+  if (!fs.existsSync(changedFile)) {
+    console.log(`No plan in ${out}. Run --plan, then the commands it prints.`);
+    return 1;
+  }
+  const changed = JSON.parse(fs.readFileSync(changedFile, 'utf8'));
+  const reports = [];
+  for (const project of Object.keys(byProject(changed.files))) {
+    const reportFile = reportOf(path.join(out, project));
+    if (!fs.existsSync(reportFile)) {
+      console.log(`No report for ${project} yet (${reportFile}). Run its command from --plan.`);
+      return 1;
+    }
+    reports.push(JSON.parse(fs.readFileSync(reportFile, 'utf8')));
+  }
+  const result = evaluate({
+    changed,
+    reports,
+    threshold,
+    maxLines,
+    timeoutMinutes,
+    runner: 'ok',
+    readSource,
+  });
+  console.log(result.markdown);
+  return result.pass ? 0 : 1;
+}
+
+const outArg = () => (opt('out') ? ` --out ${opt('out')}` : '');
+
+function gate() {
+  freshOut();
+  const changed = changedSource();
   fs.writeFileSync(path.join(out, 'changed-lines.json'), JSON.stringify(changed, null, 2));
 
   const reports = [];
@@ -133,10 +289,6 @@ function main() {
     }
   }
 
-  const readSource = (file) => {
-    const full = path.join(ROOT, file);
-    return fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null;
-  };
   const result = evaluate({
     changed,
     reports,
@@ -151,8 +303,11 @@ function main() {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, result.markdown);
   if (process.env.GITHUB_ACTIONS) annotations(result).forEach((a) => console.log(a));
   console.log('\n' + result.markdown);
-  process.exit(result.pass ? 0 : 1);
+  return result.pass ? 0 : 1;
 }
 
-if (require.main === module) main();
-module.exports = { characterSpans, byProject };
+if (require.main === module) {
+  const mode = args.includes('--plan') ? plan : args.includes('--score') ? score : gate;
+  process.exit(mode());
+}
+module.exports = { characterSpans, byProject, testCaseFilter, strykerConfig };

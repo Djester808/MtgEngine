@@ -241,6 +241,12 @@ the base because deny-by-default returned the same 401).
 - **Mutation-resistant.** Changing the code under test must break a test: a flipped condition, a moved boundary,
   a dropped statement, a swapped return value. Run Stryker.NET: install once with
   `dotnet tool install -g dotnet-stryker`, then run `dotnet stryker` from `tests/MtgEngine.Api.Tests`.
+  - **Let the gate write the config.** `node tools/mutation/gate.js --plan --base origin/master` prints the
+    character-offset spans CI will mutate, writes CI's config per project with a `test-case-filter` (every
+    test class in a file that names a changed type; `--filter "<expr>"` to change it), and prints the
+    command. Run it, then `node tools/mutation/gate.js --score` for the score with CI's arithmetic. A test
+    outside the filter can kill a mutant in CI, so the local score can be below CI's but not above it.
+    The points below are what the plan does for you.
   - Scope it to the changed lines with a span: `dotnet stryker -m "**/File.cs{start..end}"`. A plain
     `-m "**/File.cs"` mutates the whole file. `start` and `end` are character offsets into the file, not line
     numbers (drop the BOM, count each CRLF as two characters). Before a full run, check that the mutants in
@@ -254,8 +260,9 @@ the base because deny-by-default returned the same 401).
     Stryker.NET over the lines the PR adds or edits in `MtgEngine.Api` and `MtgEngine.Domain` (migrations
     excluded), spans computed for you. It fails when that code scores below `MUTATION_THRESHOLD` (80%), when
     the change edits more than `MUTATION_MAX_LINES` source lines, or when Stryker does not finish in
-    `MUTATION_TIMEOUT_MIN`, and it posts the score and every surviving mutant on the PR. Run the same command
-    before you push (`dotnet tool restore` once, then `node tools/mutation/gate.js --base origin/master`).
+    `MUTATION_TIMEOUT_MIN`, and it posts the score and every surviving mutant on the PR. You may run the same
+    command before you push (`dotnet tool restore` once, then `node tools/mutation/gate.js --base origin/master`);
+    it runs every test, so the plan above is quicker.
   - **Explain a mutant no test can kill in the code, not in a lower threshold.** For an equivalent mutant
     (it behaves exactly like the original, such as `value < min` → `value <= min` in a clamp), put
     ``// mutation-gate equivalent `value <= min`: <reason>`` on its line or up to three lines above it. Each
