@@ -622,13 +622,18 @@ its own `language`.
 **Digital printings (#529).** The Scryfall id is the stable key of a round trip, so every English
 printing resolves by it, digital ones included: an Alchemy card such as Mine Security (`yeoe`), an
 MTGO-only printing of a paper card such as Palinchron in Vintage Masters (`vma`) or a Magic Online promo
-(`prm`). A collection can hold one (the add route resolves an id the catalogue lacks through the live
-API), so its own export imports back to the same printing, set name included. A digital printing is
-found by id alone: names, printing lists and the set list stay paper, so a row that names one only by
+(`prm`). A collection can hold one (the add route accepts any printing's id, and goes to the live API
+only for an id the catalogue lacks), so its own export imports back to the same printing, set name
+included. A digital printing is
+found by id alone: names, card search, the suggestion candidate pools, printing lists and the set
+list stay paper, so a row that names one only by
 name, set and number is ambiguous, and a digital-only card's name finds nothing. The bulk catalogue
 used to drop every entry Scryfall marks `digital`, which also dropped about a thousand paper cards
 whose `oracle_cards` entry is a digital printing (Palinchron, Wyluli Wolf): those now join the
-catalogue on their newest paper printing and are found by name like any other card. Scryfall's data
+catalogue on their newest paper printing and are found by name like any other card. That is the first
+entry of the card's printing list: newest set release first, then set code, then collector number
+(99 before 100), so the choice never depends on the order of Scryfall's file. A card whose only paper
+printing is a promo (Windseeker Centaur's HarperPrism promo) joins on that promo. Scryfall's data
 has no Alchemy rebalanced (`A-`) cards any more, so none needs a rule of its own. Tests:
 `DigitalPrintingCatalogTests`. TCGplayer's
 `Simple Name` is preferred over `Name`, which can carry a variant tag such as `(Borderless)`, and its

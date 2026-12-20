@@ -29,6 +29,8 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
     private const string BoltOracle = "4457ed35-7c10-48c8-9776-456485fdf070";
     private const string BoltM11 = "1a5f5f8a-3d7b-4a1f-9a55-0b4e0c4bd7c1";
     private const string BoltPrm = "07883c5d-1732-4322-8c67-b6dcc74bb629";
+    private const string TundraOracle = "02418479-9455-417f-a6a1-004356faff37";
+    private const string WindseekerOracle = "b3d40cf7-a529-4bd0-8df7-231630a49bb8";
     private const string Owner = "owner";
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "mtg-digital-printings", Guid.NewGuid().ToString("N"));
@@ -69,6 +71,10 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
             Oracle(MineSecurityOracle, "Mine Security", "yeoe", digital: true),
             Oracle(PalinchronOracle, "Palinchron", "vma", digital: true),
             Oracle(BoltOracle, "Lightning Bolt", "m11", digital: false),
+            // Tundra's newest paper printings share one release date; Windseeker Centaur's only paper
+            // printing is a promo.
+            Oracle(TundraOracle, "Tundra", "vma", digital: true),
+            Oracle(WindseekerOracle, "Windseeker Centaur", "prm", digital: true),
         ]);
         await File.WriteAllLinesAsync(Path.Combine(_dir, "default_cards.json"),
         [
@@ -77,6 +83,16 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
             Printing(PalinchronUlg, PalinchronOracle, "Palinchron", "ulg", "Urza's Legacy", "38", digital: false, "1999-02-15", "\"38.49\""),
             Printing(BoltPrm, BoltOracle, "Lightning Bolt", "prm", "Magic Online Promos", "72886", digital: true, "2019-01-01", "null"),
             Printing(BoltM11, BoltOracle, "Lightning Bolt", "m11", "Magic 2011", "149", digital: false, "2010-07-16", "\"1.25\""),
+            // Listed out of order on purpose: the file's order must not pick the default printing.
+            // Tundra's 30a numbers 280 and 577 are real; 99, 100 and the p30a printing are made up.
+            Printing("11111111-0000-4000-8000-000000000001", TundraOracle, "Tundra", "p30a", "30th Anniversary Promos", "1", digital: false, "2022-11-28", "null"),
+            Printing("11111111-0000-4000-8000-000000000002", TundraOracle, "Tundra", "30a", "30th Anniversary Edition", "577", digital: false, "2022-11-28", "null"),
+            Printing("11111111-0000-4000-8000-000000000003", TundraOracle, "Tundra", "30a", "30th Anniversary Edition", "100", digital: false, "2022-11-28", "null"),
+            Printing("11111111-0000-4000-8000-000000000004", TundraOracle, "Tundra", "lea", "Limited Edition Alpha", "285", digital: false, "1993-08-05", "null"),
+            Printing("11111111-0000-4000-8000-000000000005", TundraOracle, "Tundra", "30a", "30th Anniversary Edition", "280", digital: false, "2022-11-28", "null"),
+            Printing("11111111-0000-4000-8000-000000000006", TundraOracle, "Tundra", "30a", "30th Anniversary Edition", "99", digital: false, "2022-11-28", "null"),
+            Printing("11111111-0000-4000-8000-000000000007", WindseekerOracle, "Windseeker Centaur", "prm", "Magic Online Promos", "35966", digital: true, "2012-04-29", "null"),
+            Printing("11111111-0000-4000-8000-000000000008", WindseekerOracle, "Windseeker Centaur", "phpr", "HarperPrism Book Promos", "3", digital: false, "1995-01-01", "null"),
         ]);
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -156,8 +172,42 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
         Assert.Null(await _catalog.GetLocalByNameAsync("Mine Security"));
         Assert.Equal(["ulg"], (await _catalog.GetPrintingsAsync(PalinchronOracle)).Select(p => p.SetCode));
         Assert.Equal(["m11"], (await _catalog.GetPrintingsAsync(BoltOracle)).Select(p => p.SetCode));
-        Assert.Equal(["M11", "ULG"], (await _catalog.GetSetsAsync()).Select(s => s.Code).Order());
+        Assert.Equal(["30A", "LEA", "M11", "P30A", "PHPR", "ULG"], (await _catalog.GetSetsAsync()).Select(s => s.Code).Order());
         Assert.Equal(0, _network.Calls);
+    }
+
+    // Card search reads the catalogue's paper index with no other guard, so it is the reader that
+    // would surface a digital-only card if that card ever joined the paper index.
+    [Fact]
+    public async Task Card_search_finds_a_promoted_paper_card_and_never_a_digital_only_one()
+    {
+        Assert.Empty(await _catalog.SearchAsync("Mine Security"));
+        Assert.Empty(await _catalog.SearchAsync("Mine Security", sortBy: "cmc"));
+        Assert.Equal([("Palinchron", "ulg")], (await _catalog.SearchAsync("Palinchron")).Select(c => (c.Name, c.SetCode)));
+        Assert.Equal(0, _network.Calls);
+    }
+
+    // Tundra's oracle entry is a digital printing and its newest paper printings share a date. The
+    // default printing is then the lowest set code and collector number, whatever order the file
+    // lists them in, so a card does not change printing from one daily download to the next.
+    [Fact]
+    public async Task Printings_of_one_date_order_by_set_then_collector_number_and_the_first_is_the_card_default()
+    {
+        Assert.Equal(
+            ["30a 99", "30a 100", "30a 280", "30a 577", "p30a 1", "lea 285"],
+            (await _catalog.GetPrintingsAsync(TundraOracle)).Select(p => $"{p.SetCode} {p.CollectorNumber}"));
+        var card = await _catalog.GetLocalByNameAsync("Tundra");
+        Assert.Equal(("30a", "99"), (card?.SetCode, card?.CollectorNumber));
+    }
+
+    // Windseeker Centaur's only paper printing is a HarperPrism book promo, so the card joins the
+    // catalogue on that promo rather than staying digital-only.
+    [Fact]
+    public async Task A_card_whose_only_paper_printing_is_a_promo_joins_the_catalogue_on_that_promo()
+    {
+        var card = await _catalog.GetLocalByNameAsync("Windseeker Centaur");
+
+        Assert.Equal((WindseekerOracle, "phpr", "3"), (card?.OracleId, card?.SetCode, card?.CollectorNumber));
     }
 
     // The issue's round trip: a binder holding digital printings exports the full CSV, and the

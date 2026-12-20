@@ -1455,7 +1455,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         }
 
         // Newest set first: printing pickers across the client default to the first entry,
-        // and "the latest printing" is the sensible default everywhere one is chosen.
+        // and "the latest printing" is the sensible default everywhere one is chosen. Printings of
+        // one date order by set code, then collector number (99 before 100), never by the file's
+        // order, so the default printing does not move when Scryfall reorders its file (#529).
         catalog._printingsByOracleId = printings.ToDictionary(
             kv => kv.Key,
             kv => kv.Value
@@ -1463,6 +1465,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                     p.SetCode is not null && setReleaseDates.TryGetValue(p.SetCode, out var d)
                         ? d
                         : DateOnly.MinValue)
+                .ThenBy(p => p.SetCode, StringComparer.Ordinal)
+                .ThenBy(p => p.CollectorNumber?.Length)
+                .ThenBy(p => p.CollectorNumber, StringComparer.Ordinal)
                 .ToArray());
         // What the card actually costs to acquire: the cheapest printing, not the newest.
         // A staple reprinted at bulk rates is a budget card however much its first printing
