@@ -67,6 +67,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public HashSet<string>? Subtypes;
 
         /// <summary>The card with this oracle id, a digital-only one included.</summary>
+        // mutation-gate equivalent `_digitalOnlyByOracleId.GetValueOrDefault(oracleId)?? _byOracleId.GetValueOrDefault(oracleId)`: SettleDigitalCards puts an oracle id in exactly one of the two, so the order of the lookups changes nothing.
         public CardDefinition? Card(string oracleId) =>
             _byOracleId.GetValueOrDefault(oracleId) ?? _digitalOnlyByOracleId.GetValueOrDefault(oracleId);
     }
@@ -1364,17 +1365,22 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// Settles each card the oracle file names by a digital printing (#529). One with an English paper
     /// printing is a paper card (Palinchron, Wyluli Wolf: about a thousand of them), so it joins the
     /// catalogue on its newest paper printing. The rest stay digital-only, found by id alone. Then the
-    /// front-face index is built over every paper name.
+    /// front-face index is built over every paper name. LoadOracleCards leaves every such card in
+    /// <c>_digitalOnlyByOracleId</c>; this keeps there only the ones with no paper printing.
     /// </summary>
     private void SettleDigitalCards(CatalogSnapshot catalog)
     {
-        foreach (var (oracleId, card) in catalog._digitalOnlyByOracleId.ToArray())
+        var named = catalog._digitalOnlyByOracleId;
+        catalog._digitalOnlyByOracleId = [];
+        foreach (var (oracleId, card) in named)
         {
-            if (!catalog._printingsByOracleId.TryGetValue(oracleId, out var printings))
-                continue;
-            catalog._byOracleId[oracleId] = OnPrinting(card, catalog._byScryfallId[printings[0].ScryfallId]);
-            catalog._byName[card.Name] = oracleId;
-            catalog._digitalOnlyByOracleId.Remove(oracleId);
+            if (catalog._printingsByOracleId.TryGetValue(oracleId, out var printings))
+            {
+                catalog._byOracleId[oracleId] = OnPrinting(card, catalog._byScryfallId[printings[0].ScryfallId]);
+                catalog._byName[card.Name] = oracleId;
+            }
+            else
+                catalog._digitalOnlyByOracleId[oracleId] = card;
         }
         catalog._byFrontFace = BuildFrontFaceIndex(catalog._byName);
         _logger.LogInformation("Digital-only cards, found by id alone: {Cards}", catalog._digitalOnlyByOracleId.Count);

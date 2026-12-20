@@ -121,6 +121,16 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
         Assert.Equal(0, _network.Calls);
     }
 
+    // An import's cancelled request stops at the printing lookup too, as at the card lookup.
+    [Fact]
+    public async Task A_cancelled_printing_lookup_throws_rather_than_answering()
+    {
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ((ICardLookup)_catalog).GetLocalPrintingAsync(MineSecurity, cancelled.Token));
+    }
+
     [Fact]
     public async Task A_paper_card_whose_oracle_entry_is_a_digital_printing_is_found_by_name_on_its_newest_paper_printing()
     {
