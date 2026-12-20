@@ -113,7 +113,8 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
         string scryfallId, string oracleId, string setCode, string setName, string number)
     {
         var card = await _catalog.GetLocalByScryfallIdAsync(scryfallId);
-        var printing = await _catalog.GetLocalPrintingAsync(scryfallId);
+        // Through the interface, as the import asks for it.
+        var printing = await ((ICardLookup)_catalog).GetLocalPrintingAsync(scryfallId);
 
         Assert.Equal((oracleId, setCode, number), (card?.OracleId, card?.SetCode, card?.CollectorNumber));
         Assert.Equal((scryfallId, setCode, setName, number), (printing?.ScryfallId, printing?.SetCode, printing?.SetName, printing?.CollectorNumber));
