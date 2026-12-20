@@ -614,9 +614,23 @@ a note past 4,000 characters is a 400 and writes nothing. Tests: `CollectionExpo
 import round trip of notes and tags that start with `'`).
 
 **Matching** uses the local catalogue only, never the live API, so an import cannot stall other
-users' lookups (#28). First the `Scryfall ID` column (ManaBox, Archidekt), then the name with the set
-code (or set name) and collector number. The catalogue holds English printings, so a row in another
-language falls through to the name, set and number and keeps its own `language`. TCGplayer's
+users' lookups (#28). First the `Scryfall ID` column (ManaBox, Archidekt, and this app's full CSV and
+text exports), then the name with the set code (or set name) and collector number. The catalogue holds
+English printings, so a row in another language falls through to the name, set and number and keeps
+its own `language`.
+
+**Digital printings (#529).** The Scryfall id is the stable key of a round trip, so every English
+printing resolves by it, digital ones included: an Alchemy card such as Mine Security (`yeoe`), an
+MTGO-only printing of a paper card such as Palinchron in Vintage Masters (`vma`) or a Magic Online promo
+(`prm`). A collection can hold one (the add route resolves an id the catalogue lacks through the live
+API), so its own export imports back to the same printing, set name included. A digital printing is
+found by id alone: names, printing lists and the set list stay paper, so a row that names one only by
+name, set and number is ambiguous, and a digital-only card's name finds nothing. The bulk catalogue
+used to drop every entry Scryfall marks `digital`, which also dropped about a thousand paper cards
+whose `oracle_cards` entry is a digital printing (Palinchron, Wyluli Wolf): those now join the
+catalogue on their newest paper printing and are found by name like any other card. Scryfall's data
+has no Alchemy rebalanced (`A-`) cards any more, so none needs a rule of its own. Tests:
+`DigitalPrintingCatalogTests`. TCGplayer's
 `Simple Name` is preferred over `Name`, which can carry a variant tag such as `(Borderless)`, and its
 `LIST` set code is Scryfall's `plst`. ManaBox grades condition on the European scale (excellent →
 LP, good and light_played → MP, played → HP, poor → DMG). Moxfield writes `Good (Lightly Played)` for
