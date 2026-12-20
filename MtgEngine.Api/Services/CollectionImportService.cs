@@ -241,11 +241,11 @@ public sealed class CollectionImportService(
 
         // The Scryfall id names one English printing. Other languages have ids of their own that
         // the catalogue does not hold, so those rows fall through to the name, set and number.
+        // A digital printing is found here too, though no printing list offers it (#529).
         if (CardId.TryParse(cells.ScryfallId, out var id)
             && await cards.GetLocalByScryfallIdAsync(CardId.Canonical(id), ct).ConfigureAwait(false) is { } pinned)
         {
-            var printing = (await cards.GetPrintingsAsync(pinned.OracleId, ct).ConfigureAwait(false))
-                .FirstOrDefault(p => p.ScryfallId == CardId.Canonical(id));
+            var printing = await cards.GetLocalPrintingAsync(CardId.Canonical(id), ct).ConfigureAwait(false);
             return Row("matched", null, pinned.OracleId, Printing(pinned, printing, CardId.Canonical(id)), []);
         }
 

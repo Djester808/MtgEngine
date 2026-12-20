@@ -81,6 +81,9 @@ internal sealed class ImportCatalog : ICardLookup
 
     public Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct) => Answer(_printings.GetValueOrDefault(oracleId, []), ct);
 
+    public Task<PrintingDto?> GetLocalPrintingAsync(string scryfallId, CancellationToken ct) =>
+        Answer(_byPrinting.TryGetValue(scryfallId, out var hit) ? _printings[hit.Oracle].Single(p => p.ScryfallId == scryfallId) : null, ct);
+
     public Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct) => throw new NotSupportedException("The importer must not reach the live API.");
 
     public Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct) => throw new NotSupportedException("The importer must not reach the live API.");

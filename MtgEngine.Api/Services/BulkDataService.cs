@@ -45,8 +45,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public Dictionary<string, PrintingDto[]> _printingsByOracleId = new(32_000);
         // oracle_id → cheapest USD price across every printing, where any printing has one
         public Dictionary<string, decimal> _minUsdByOracleId = new(32_000);
-        // scryfall_id → (oracleId, imgNormal, imgSmall, imgArtCrop, setCode) – lightweight
+        // scryfall_id → (oracleId, printing, art crop, prices) for every English printing, digital ones
+        // included: a collection can hold a digital printing, so it has to resolve by id (#529)
         public Dictionary<string, PrintingEntry> _byScryfallId = new(250_000);
+        // oracle_id → a card with no English paper printing (Alchemy and other digital-only cards).
+        // Found by id only: names, printing lists and sets stay paper (#529)
+        public Dictionary<string, CardDefinition> _digitalOnlyByOracleId = [];
         // set code → oracle IDs that have a printing in that set
         public Dictionary<string, List<string>> _bySetCode = new(StringComparer.OrdinalIgnoreCase);
         // set code → human-readable set name
@@ -61,6 +65,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         public CardDefinition[]? Commanders;
         public HashSet<string>? Subtypes;
+
+        /// <summary>The card with this oracle id, a digital-only one included.</summary>
+        public CardDefinition? Card(string oracleId) =>
+            _byOracleId.GetValueOrDefault(oracleId) ?? _digitalOnlyByOracleId.GetValueOrDefault(oracleId);
     }
 
     private readonly SemaphoreSlim _loadLock = new(1, 1);
@@ -70,7 +78,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     private readonly TaskCompletionSource _readySignal =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private record PrintingEntry(string OracleId, string? ImgNormal, string? ImgLarge, string? ImgSmall, string? ImgArtCrop, string? SetCode, string? ImgNormalBack, CardPrices Prices, string? CollectorNumber);
+    private record PrintingEntry(string OracleId, PrintingDto Printing, string? ImgArtCrop, CardPrices Prices);
 
     public BulkDataService(
         ScryfallService api,
@@ -99,7 +107,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     public Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId, CancellationToken ct = default) =>
         ct.IsCancellationRequested
             ? Task.FromCanceled<CardDefinition?>(ct)
-            : Task.FromResult(Volatile.Read(ref _catalog)._byOracleId.GetValueOrDefault(CardId.Normalize(oracleId)));
+            : Task.FromResult(Volatile.Read(ref _catalog).Card(CardId.Normalize(oracleId)));
 
     public async Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default)
     {
@@ -107,7 +115,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         oracleId = CardId.Normalize(oracleId);
         await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
-        if (catalog._byOracleId.TryGetValue(oracleId, out var def))
+        if (catalog.Card(oracleId) is { } def)
             return def;
         _logger.LogDebug("Oracle miss, falling back to API: {Id}", oracleId);
         return await _api.GetByOracleIdAsync(oracleId, ct);
@@ -166,13 +174,19 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             return Task.FromCanceled<CardDefinition?>(ct);
         scryfallId = CardId.Normalize(scryfallId);
         var catalog = Volatile.Read(ref _catalog);
-        if (catalog._byScryfallId.TryGetValue(scryfallId, out var entry)
-            && catalog._byOracleId.TryGetValue(entry.OracleId, out var oracle))
-        {
-            return Task.FromResult<CardDefinition?>(CardParser.WithPrinting(oracle, entry.ImgNormal, entry.ImgLarge, entry.ImgSmall, entry.ImgArtCrop, entry.SetCode, entry.ImgNormalBack, entry.Prices, entry.CollectorNumber));
-        }
+        if (catalog._byScryfallId.TryGetValue(scryfallId, out var entry) && catalog.Card(entry.OracleId) is { } oracle)
+            return Task.FromResult<CardDefinition?>(OnPrinting(oracle, entry));
         return Task.FromResult<CardDefinition?>(null);
     }
+
+    private static CardDefinition OnPrinting(CardDefinition oracle, PrintingEntry entry) =>
+        CardParser.WithPrinting(oracle, entry.Printing.ImageUriNormal, entry.Printing.ImageUriLarge, entry.Printing.ImageUriSmall, entry.ImgArtCrop,
+            entry.Printing.SetCode, entry.Printing.ImageUriNormalBack, entry.Prices, entry.Printing.CollectorNumber);
+
+    public Task<PrintingDto?> GetLocalPrintingAsync(string scryfallId, CancellationToken ct = default) =>
+        ct.IsCancellationRequested
+            ? Task.FromCanceled<PrintingDto?>(ct)
+            : Task.FromResult(Volatile.Read(ref _catalog)._byScryfallId.GetValueOrDefault(CardId.Normalize(scryfallId))?.Printing);
 
     public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default)
     {
@@ -1114,6 +1128,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 await Task.Run(() => LoadDefaultCards(defaultPath, catalog));
             else
                 _logger.LogWarning("default_cards.json not found — printings will use live API");
+            SettleDigitalCards(catalog);
 
             sw.Stop();
             _logger.LogInformation(
@@ -1301,13 +1316,11 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         _logger.LogInformation("Parsing oracle_cards.json…");
 
         var rarityMap = new Dictionary<string, string>(32_000, StringComparer.OrdinalIgnoreCase);
+        var digital = new Dictionary<string, CardDefinition>();
         int skippedByLayout = 0;
 
         foreach (var card in EnumerateCards(path))
         {
-            // Skip digital-only and non-English
-            if (card.TryGetProperty("digital", out var dig) && dig.GetBoolean())
-                continue;
             if (card.TryGetProperty("lang", out var lang) && lang.GetString() != "en")
                 continue;
 
@@ -1321,8 +1334,15 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             if (def is null)
                 continue;
 
-            byOracleId[def.OracleId] = def;
-            byName[def.Name] = def.OracleId;
+            // The file names each card by one printing. A digital one there does not make the card
+            // digital-only: SettleDigitalCards decides once the printings are known (#529).
+            if (card.TryGetProperty("digital", out var dig) && dig.GetBoolean())
+                digital[def.OracleId] = def;
+            else
+            {
+                byOracleId[def.OracleId] = def;
+                byName[def.Name] = def.OracleId;
+            }
 
             var rarity = card.TryGetProperty("rarity", out var rEl) ? rEl.GetString() ?? "" : "";
             if (rarity.Length > 0)
@@ -1336,8 +1356,28 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         catalog._byOracleId = byOracleId;
         catalog._byName = byName;
-        catalog._byFrontFace = BuildFrontFaceIndex(byName);
+        catalog._digitalOnlyByOracleId = digital;
         catalog._rarityByOracleId = rarityMap;
+    }
+
+    /// <summary>
+    /// Settles each card the oracle file names by a digital printing (#529). One with an English paper
+    /// printing is a paper card (Palinchron, Wyluli Wolf: about a thousand of them), so it joins the
+    /// catalogue on its newest paper printing. The rest stay digital-only, found by id alone. Then the
+    /// front-face index is built over every paper name.
+    /// </summary>
+    private void SettleDigitalCards(CatalogSnapshot catalog)
+    {
+        foreach (var (oracleId, card) in catalog._digitalOnlyByOracleId.ToArray())
+        {
+            if (!catalog._printingsByOracleId.TryGetValue(oracleId, out var printings))
+                continue;
+            catalog._byOracleId[oracleId] = OnPrinting(card, catalog._byScryfallId[printings[0].ScryfallId]);
+            catalog._byName[card.Name] = oracleId;
+            catalog._digitalOnlyByOracleId.Remove(oracleId);
+        }
+        catalog._byFrontFace = BuildFrontFaceIndex(catalog._byName);
+        _logger.LogInformation("Digital-only cards, found by id alone: {Cards}", catalog._digitalOnlyByOracleId.Count);
     }
 
     private void LoadDefaultCards(string path, CatalogSnapshot catalog)
@@ -1353,8 +1393,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         foreach (var card in EnumerateCards(path))
         {
-            if (card.TryGetProperty("digital", out var dig) && dig.GetBoolean())
-                continue;
             if (card.TryGetProperty("lang", out var lang) && lang.GetString() != "en")
                 continue;
 
@@ -1373,16 +1411,18 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var setCode = dto.SetCode;
             var setName = dto.SetName;
 
+            scryfallIdx[dto.ScryfallId] = new PrintingEntry(oid, dto, parsed.Value.ImageUriArtCrop, parsed.Value.Prices);
+            // A digital printing resolves by its id and nothing else (#529): printing lists, sets and
+            // prices stay paper, so a picker never offers a printing no one can own on paper.
+            if (card.TryGetProperty("digital", out var dig) && dig.GetBoolean())
+                continue;
+
             if (!printings.TryGetValue(oid, out var list))
             {
                 list = new List<PrintingDto>(4);
                 printings[oid] = list;
             }
             list.Add(dto);
-
-            scryfallIdx[dto.ScryfallId] = new PrintingEntry(
-                oid, dto.ImageUriNormal!, dto.ImageUriLarge, dto.ImageUriSmall,
-                parsed.Value.ImageUriArtCrop, setCode, dto.ImageUriNormalBack, parsed.Value.Prices, dto.CollectorNumber);
 
             // Build set-code → oracle-id index and set name lookup
             if (setCode.Length > 0)

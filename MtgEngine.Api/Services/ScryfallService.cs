@@ -25,6 +25,12 @@ public interface ICardLookup
     Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
     Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
 
+    /// <summary>
+    /// One printing by its Scryfall id, from the local catalogue only: never a network lookup.
+    /// Digital printings are found here too, though no printing list offers them (#529).
+    /// </summary>
+    Task<PrintingDto?> GetLocalPrintingAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<PrintingDto?>(null);
+
     Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
     Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default);
     Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default);
