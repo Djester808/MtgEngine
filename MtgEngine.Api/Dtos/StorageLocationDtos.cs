@@ -9,6 +9,9 @@ public sealed record StorageLocationRequest(
 
 public sealed record StorageLocationDto(Guid Id, string Name);
 
+/// <summary>How many cards (every finish) a location holds, so a delete can say how many lose it (#440).</summary>
+public sealed record StorageLocationUsageDto(int Cards);
+
 /// <summary>The location a create asked for, and whether this call made it (false when the
 /// name already existed, so a retried create returns the same location).</summary>
 public sealed record StorageLocationCreated(StorageLocationDto Location, bool Created);

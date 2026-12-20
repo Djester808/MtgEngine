@@ -71,6 +71,21 @@ public sealed class StorageLocationEndpointTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, (await _http.SendAsync(Send(HttpMethod.Delete, $"/api/storage-locations/{id}", token))).StatusCode);
     }
 
+    [Fact]
+    public async Task Usage_answers_the_card_count_for_the_owner_and_404_for_another_user()
+    {
+        var token = await TokenAsync("Collector");
+        var stranger = await TokenAsync("Stranger");
+        var id = (await (await _http.SendAsync(ApiFactory.Post("/api/storage-locations", new { name = "Shelf A" }, token))).Content.ReadFromJsonAsync<Location>())!.Id;
+
+        var mine = await _http.SendAsync(ApiFactory.Get($"/api/storage-locations/{id}/usage", token));
+        var theirs = await _http.SendAsync(ApiFactory.Get($"/api/storage-locations/{id}/usage", stranger));
+
+        Assert.Equal(HttpStatusCode.OK, mine.StatusCode);
+        Assert.Equal(0, (await mine.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("cards").GetInt32());
+        Assert.Equal(HttpStatusCode.NotFound, theirs.StatusCode);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

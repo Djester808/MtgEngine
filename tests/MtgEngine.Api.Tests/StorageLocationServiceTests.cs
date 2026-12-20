@@ -127,6 +127,42 @@ public sealed class StorageLocationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task UsageCountsEveryFinishOfTheRowsInThatLocationOnly()
+    {
+        var a = await _locations.CreateAsync("owner", new("Box A"), default);
+        var b = await _locations.CreateAsync("owner", new("Box B"), default);
+        _db.CollectionCards.AddRange(
+            new CollectionCard(_collection.Id, "o1", "p1") { StorageLocationId = a.Location.Id, Quantity = 2, QuantityFoil = 3, QuantityEtched = 4 },
+            new CollectionCard(_collection.Id, "o2", "p2") { StorageLocationId = a.Location.Id, Quantity = 1 },
+            new CollectionCard(_collection.Id, "o3", "p3") { StorageLocationId = b.Location.Id, Quantity = 7 },
+            new CollectionCard(_collection.Id, "o4", "p4") { Quantity = 5 });
+        await _db.SaveChangesAsync();
+
+        Assert.Equal(10, (await _locations.UsageAsync("owner", a.Location.Id, default)).Cards);
+        Assert.Equal(7, (await _locations.UsageAsync("owner", b.Location.Id, default)).Cards);
+    }
+
+    [Fact]
+    public async Task UsageLeavesOutADeletedCollectionAndAnEmptyLocationIsZero()
+    {
+        var a = await _locations.CreateAsync("owner", new("Box A"), default);
+        var hidden = new Collection("owner", "Deleted") { DeletedAt = DateTime.UtcNow };
+        _db.Collections.Add(hidden);
+        _db.CollectionCards.Add(new CollectionCard(hidden.Id, "o1", "p1") { StorageLocationId = a.Location.Id, Quantity = 3 });
+        await _db.SaveChangesAsync();
+
+        Assert.Equal(0, (await _locations.UsageAsync("owner", a.Location.Id, default)).Cards);
+    }
+
+    [Fact]
+    public async Task UsageOfAnotherUsersLocationIsNotFound()
+    {
+        var a = await _locations.CreateAsync("owner", new("Box A"), default);
+
+        await Assert.ThrowsAsync<ResourceNotFoundException>(() => _locations.UsageAsync("stranger", a.Location.Id, default));
+    }
+
+    [Fact]
     public async Task DeletingAnAlreadyDeletedLocationIsNotFound()
     {
         var a = await _locations.CreateAsync("owner", new("Box A"), default);

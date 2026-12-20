@@ -27,6 +27,10 @@ public sealed class StorageLocationsController(StorageLocationService locations)
     public Task<StorageLocationDto> Rename(Guid locationId, StorageLocationRequest request, CancellationToken ct) =>
         locations.RenameAsync(Me, locationId, request, ct);
 
+    [HttpGet("{locationId:guid}/usage")]
+    public Task<StorageLocationUsageDto> Usage(Guid locationId, CancellationToken ct) =>
+        locations.UsageAsync(Me, locationId, ct);
+
     [HttpDelete("{locationId:guid}")]
     public async Task<IActionResult> Delete(Guid locationId, CancellationToken ct)
     {

@@ -1150,6 +1150,7 @@ A user keeps a list of places their physical cards live (a box, a binder, a shel
 | `GET /api/storage-locations` | The caller's locations, by name: `StorageLocationDto[]` (`id`, `name`) |
 | `POST /api/storage-locations` `{ name }` | Trims the name. 201 with the new location; **200 with the existing one** when the caller already has that name in any case, so a retried create makes nothing new. A create past the 200th is **409** `You can keep up to 200 storage locations.` (a name the caller already has still answers 200). A concurrent create of the same name answers with the winner's row |
 | `PUT /api/storage-locations/{id}` `{ name }` | Renames. Renaming to its own name is a no-op; another of the caller's locations with that name is 409 |
+| `GET /api/storage-locations/{id}/usage` | `StorageLocationUsageDto` (`cards`): copies of every finish (`Quantity + QuantityFoil + QuantityEtched`) on the caller's rows in that location, in collections that are not deleted. The client reads it when the user asks to delete, so the confirm can say how many cards lose the location (#440). Unknown or another user's id is 404 |
 | `DELETE /api/storage-locations/{id}` | 204. In one transaction: bumps `UpdatedAt` on every collection with a row in that location (the page cache is keyed on it), clears the location on those rows (`ExecuteUpdate`, hidden collections included), deletes the location (`ExecuteDelete`). Unknown or another user's id is 404 |
 
 `name` is `[Required, StringLength(64, MinimumLength = 1)]`; a name that is blank once trimmed is 400.
@@ -1173,7 +1174,7 @@ Creation checks for an existing name and enforces the 200-location limit inside 
 - The 200-location cap applies here too: the preview marks every row whose new name would pass it as `invalid` (`You can keep up to 200 storage locations.`), and a commit that would pass it is 409 with the same text and writes nothing.
 - Two imports that create the same name at once: the one that loses the unique index rereads and uses the winner's location (no 500).
 
-Tests: `StorageLocationServiceTests`, `StorageLocationReviewTests`, `StorageLocationOwnerScopeTests`, `StorageLocationCardRowTests`, `StorageLocationBulkTests`, `StorageLocationReadTests`, and the `location` group row of `CollectionQueryLimitsTests`.
+Tests: `StorageLocationServiceTests`, `StorageLocationEndpointTests`, `StorageLocationReviewTests`, `StorageLocationOwnerScopeTests`, `StorageLocationCardRowTests`, `StorageLocationBulkTests`, `StorageLocationReadTests`, and the `location` group row of `CollectionQueryLimitsTests`.
 
 ## Reading saved collections and decks offline (#152)
 

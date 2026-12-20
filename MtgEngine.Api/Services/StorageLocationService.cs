@@ -48,6 +48,17 @@ public sealed class StorageLocationService(MtgEngineDbContext db, TimeProvider c
         return new(location.Id, location.Name);
     }
 
+    /// <summary>The cards a delete would take this location from: every finish of every row that names it, in
+    /// the user's collections that are not deleted. Read on demand so the count is never a stale list's.</summary>
+    public async Task<StorageLocationUsageDto> UsageAsync(string userId, Guid locationId, CancellationToken ct)
+    {
+        await EnsureOwnedAsync(db, userId, locationId, ct).ConfigureAwait(false);
+        var cards = await db.CollectionCards.AsNoTracking()
+            .Where(c => c.StorageLocationId == locationId && c.Collection.UserId == userId)
+            .SumAsync(c => c.Quantity + c.QuantityFoil + c.QuantityEtched, ct).ConfigureAwait(false);
+        return new(cards);
+    }
+
     /// <summary>Deletes the location and clears it from every card row that named it, in one transaction.</summary>
     public async Task DeleteAsync(string userId, Guid locationId, CancellationToken ct)
     {
