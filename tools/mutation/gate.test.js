@@ -6,7 +6,14 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// Requiring the gate must not run a mode. If it did, the mode's process.exit would end this file
+// with 0 before any test ran, and node --test would report the file green.
+const realExit = process.exit;
+process.exit = (code) => {
+  throw new Error(`gate.js ran a mode when it was required (exit ${code})`);
+};
 const { characterSpans, byProject, testCaseFilter, strykerConfig } = require('./gate');
+process.exit = realExit;
 
 /** The text a span selects, the way Stryker.NET reads the file: BOM dropped. */
 const BOM = String.fromCharCode(0xfeff);
@@ -154,6 +161,16 @@ test('--plan prints the character spans CI mutates and the command, and writes t
     /^ {2}cd tests\/MtgEngine\.Api\.Tests && dotnet stryker --config-file \.\.\/\.\.\/\.mutation-gate\/MtgEngine\.Api\.config\.json --output \.\.\/\.\.\/\.mutation-gate\/MtgEngine\.Api$/m,
   );
   assert.match(run.stdout, /^Then:\n {2}node tools\/mutation\/gate\.js --score$/m);
+  const configFile = path.join(root, '.mutation-gate', 'MtgEngine.Api.config.json');
+  assert.ok(run.stdout.includes(`\nConfig: ${configFile}\n`), run.stdout);
+  // Exactly one command, under its heading, and nothing else before "Then:".
+  assert.ok(
+    run.stdout.includes(
+      `\nRun from ${root}, one at a time:\n  cd tests/MtgEngine.Api.Tests && dotnet stryker ` +
+        '--config-file ../../.mutation-gate/MtgEngine.Api.config.json --output ../../.mutation-gate/MtgEngine.Api\nThen:\n',
+    ),
+    run.stdout,
+  );
   assert.doesNotMatch(run.stdout, /CI refuses/);
   // The test project's subfolders count; bin, obj and non-C# files do not.
   const filter = 'FullyQualifiedName~.DeepTests.|FullyQualifiedName~.FooTests.';
@@ -167,7 +184,10 @@ test('--plan prints the character spans CI mutates and the command, and writes t
 test('--plan says when CI will refuse a change over MUTATION_MAX_LINES', (t) => {
   const { gate } = fixtureRepo(t);
   const run = gate(['--plan', '--base', 'HEAD'], { MUTATION_MAX_LINES: '0' });
-  assert.match(run.stdout, /CI refuses this change: 1 lines is over MUTATION_MAX_LINES \(0\)/);
+  assert.match(
+    run.stdout,
+    /CI refuses this change: 1 lines is over MUTATION_MAX_LINES \(0\)\. Split the pull request, or raise the cap in the workflow and say why\./,
+  );
   assert.match(run.stdout, /dotnet stryker/);
   const atCap = gate(['--plan', '--base', 'HEAD'], { MUTATION_MAX_LINES: '1' });
   assert.doesNotMatch(atCap.stdout, /CI refuses/);
@@ -188,7 +208,9 @@ test('--plan with no changed source writes no config and says so', (t) => {
 test('--plan runs every test when no test file names a changed type', (t) => {
   const { root, gate } = fixtureRepo(t);
   fs.rmSync(path.join(root, 'tests', 'MtgEngine.Api.Tests', 'FooTests.cs'));
-  fs.rmSync(path.join(root, 'tests', 'MtgEngine.Api.Tests', 'Deep'), { recursive: true });
+  fs.rmSync(path.join(root, 'tests', 'MtgEngine.Api.Tests', 'Deep'), {
+    recursive: true,
+  });
   const run = gate(['--plan', '--base', 'HEAD']);
   assert.match(
     run.stdout,
@@ -263,4 +285,58 @@ test('--score scores the plan report with the gate arithmetic, and asks for a mi
   const run = gate(['--score']);
   assert.equal(run.status, 1);
   assert.match(run.stdout, /Mutation score: 75%/);
+});
+
+test('--score reads the source, so a Stryker disable with no reason on a changed line fails', (t) => {
+  const { root, gate } = fixtureRepo(t);
+  fs.writeFileSync(
+    path.join(root, 'MtgEngine.Api', 'Foo.cs'),
+    'class Foo\r\n{\r\n    int A() => 2; // Stryker disable once all\r\n}\r\n',
+  );
+  gate(['--plan', '--base', 'HEAD']);
+  const reports = path.join(root, '.mutation-gate', 'MtgEngine.Api', 'reports');
+  fs.mkdirSync(reports, { recursive: true });
+  const killed = {
+    id: '1',
+    mutatorName: 'Arithmetic',
+    replacement: '3',
+    location: { start: { line: 3, column: 5 }, end: { line: 3, column: 18 } },
+    status: 'Killed',
+  };
+  fs.writeFileSync(
+    path.join(reports, 'mutation-report.json'),
+    JSON.stringify({
+      schemaVersion: '1',
+      thresholds: { high: 80, low: 60 },
+      files: {
+        'C:/x/MtgEngine.Api/Foo.cs': {
+          language: 'cs',
+          source: '',
+          mutants: [killed],
+        },
+      },
+    }),
+  );
+  const run = gate(['--score']);
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stdout, /Mutation score: 100%/);
+  assert.match(
+    run.stdout,
+    /Foo\.cs:3.* has a `Stryker disable` comment with no reason after a colon/,
+  );
+});
+
+test('the gate clears its output folder before it runs', (t) => {
+  const { root, gate, git } = fixtureRepo(t);
+  git('checkout', '--', 'MtgEngine.Api/Foo.cs');
+  const out = path.join(root, '.mutation-gate');
+  fs.mkdirSync(path.join(out, 'MtgEngine.Api'), { recursive: true });
+  fs.writeFileSync(path.join(out, 'MtgEngine.Api', 'stale.json'), '{}');
+  const run = gate(['--base', 'HEAD'], {
+    GITHUB_ACTIONS: '',
+    GITHUB_STEP_SUMMARY: '',
+  });
+  assert.equal(run.status, 0, run.stdout);
+  assert.match(fs.readFileSync(path.join(out, 'summary.md'), 'utf8'), /No changed source lines/);
+  assert.equal(fs.existsSync(path.join(out, 'MtgEngine.Api')), false);
 });
