@@ -95,8 +95,9 @@ function mutateSpans(projectDir, files) {
 }
 
 /**
- * A VSTest filter for the test classes that concern the changed files: every class declared in
- * a test file that names a changed type (the file's name without `.cs`) as a whole word.
+ * A VSTest filter for the test classes that concern the changed files: every `...Tests` class
+ * declared in a test file that names a changed type (the file's name without `.cs`) as a whole
+ * word. Helper classes (fakes, handlers) hold no tests and stay out of the filter.
  * Returns null when no test file does, so the run falls back to every test.
  */
 function testCaseFilter(changedFiles, testFiles) {
@@ -105,7 +106,7 @@ function testCaseFilter(changedFiles, testFiles) {
   const classes = new Set();
   for (const text of testFiles) {
     if (!mentions.some((m) => m.test(text))) continue;
-    for (const match of text.matchAll(/\bclass\s+(\w+)/g)) classes.add(match[1]);
+    for (const match of text.matchAll(/\bclass\s+(\w+Tests)\b/g)) classes.add(match[1]);
   }
   if (classes.size === 0) return null;
   return [...classes]

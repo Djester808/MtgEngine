@@ -47,7 +47,7 @@ test('groups changed files by project folder, keeping the path inside the projec
   );
 });
 
-test('filters the tests to every class in a test file that names a changed type as a whole word', () => {
+test('filters the tests to each Tests class in a test file that names a changed type as a whole word', () => {
   const files = {
     'MtgEngine.Api/Services/DeckService.cs': [[1, 1]],
     'MtgEngine.Domain/Models/Card.cs': [[1, 1]],
@@ -60,7 +60,7 @@ test('filters the tests to every class in a test file that names a changed type 
   ];
   assert.equal(
     testCaseFilter(files, tests),
-    'FullyQualifiedName~.CardTests.|FullyQualifiedName~.DeckHelpers.|FullyQualifiedName~.DeckServiceTests.',
+    'FullyQualifiedName~.CardTests.|FullyQualifiedName~.DeckServiceTests.',
   );
 });
 
