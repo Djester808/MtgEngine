@@ -933,7 +933,7 @@ public sealed class ContentSafetyTests : IDisposable
         await ActAsync(ModerationActionKind.Dismiss, ContentKind.Profile, Id(_alice));
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Jwt:Secret"] = new('k', 64) }).Build();
 
-        await new AccountManagementService(_db, new TokenService(config), new NoMail(), _clock).DeleteAsync(_alice.Id, "ValidPassword!123", default);
+        await new AccountManagementService(_db, new TokenService(config, new TestHostEnvironment()), new NoMail(), _clock).DeleteAsync(_alice.Id, "ValidPassword!123", default);
 
         Assert.Equal(
             new[] { (Id(_bob), carolComment.ToString()), (Id(_carol), Id(_bob)), (Id(_mod), carolPost.ToString()) }.Order(),

@@ -187,7 +187,7 @@ public sealed class CollectionSoftDeleteTests : IDisposable
         await _db.SaveChangesAsync();
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Jwt:Secret"] = new('k', 64) }).Build();
 
-        await new AccountManagementService(_db, new TokenService(config), new NoMail(), _clock).DeleteAsync(user.Id, "ValidPassword!123", default);
+        await new AccountManagementService(_db, new TokenService(config, new TestHostEnvironment()), new NoMail(), _clock).DeleteAsync(user.Id, "ValidPassword!123", default);
 
         Assert.Empty(await _db.Collections.IgnoreQueryFilters().ToArrayAsync());
         Assert.Empty(await _db.CollectionCards.IgnoreQueryFilters().ToArrayAsync());

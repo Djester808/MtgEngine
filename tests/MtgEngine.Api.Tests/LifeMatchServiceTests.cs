@@ -54,7 +54,7 @@ public sealed class LifeMatchServiceTests : IDisposable
             })
             .Build();
 
-        _tokens = new TokenService(config);
+        _tokens = new TokenService(config, new TestHostEnvironment());
         _seats = new SeatTokenService(_db, _tokens, _clock, config);
         _accounts = new AccountManagementService(_db, _tokens, new NoMail(), _clock);
         _sut = new LifeMatchService(_db, _seats, _accounts, _clock);
@@ -146,7 +146,7 @@ public sealed class LifeMatchServiceTests : IDisposable
                 {
                     ["Jwt:Secret"] = "a-different-key-entirely-but-also-long-enough-to-sign",
                 })
-                .Build())
+                .Build(), new TestHostEnvironment())
             .GenerateSeat(_jace, new LifeSeatToken { UserId = _jace.Id, CreatedAt = DateTime.UtcNow, ExpiresAt = DateTime.UtcNow.AddHours(1) });
 
         var nissa = await SignIn(_nissa);

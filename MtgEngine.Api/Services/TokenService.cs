@@ -27,16 +27,40 @@ public sealed class TokenService
     public const string AccessAudience = "compleat-api";
     public const string SeatAudience = "life-match";
 
-    private readonly SymmetricSecurityKey _key;
+    /// <summary>The config key a Development run may set to lengthen the access token.</summary>
+    public const string AccessMinutesSetting = "Jwt:AccessTokenMinutes";
 
-    public TokenService(IConfiguration config)
+    public const int DefaultAccessMinutes = 15;
+    public const int MinAccessMinutes = 1;
+    public const int MaxAccessMinutes = 480;
+
+    private readonly SymmetricSecurityKey _key;
+    private readonly TimeSpan _accessLifetime;
+
+    public TokenService(IConfiguration config, IHostEnvironment env)
     {
         _key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SecretConfig.JwtSecret(config)));
+        _accessLifetime = TimeSpan.FromMinutes(ReadAccessMinutes(config, env));
+    }
+
+    /// <summary>
+    /// The access-token lifetime in minutes. Fifteen everywhere except Development, where
+    /// <see cref="AccessMinutesSetting"/> may set it (clamped to 1..480) so a long capture
+    /// run is not cut off by expiry. A missing or non-numeric value keeps the default, and
+    /// every other environment ignores the setting, so it cannot widen a deployed session.
+    /// </summary>
+    private static int ReadAccessMinutes(IConfiguration config, IHostEnvironment env)
+    {
+        if (!env.IsDevelopment()
+            || !int.TryParse(config[AccessMinutesSetting], System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out var minutes))
+            return DefaultAccessMinutes;
+        return Math.Clamp(minutes, MinAccessMinutes, MaxAccessMinutes);
     }
 
     internal SymmetricSecurityKey SigningKey => _key;
 
-    /// <summary>An access token for one refresh family. Fifteen minutes; the cookie renews it.</summary>
+    /// <summary>An access token for one refresh family. Fifteen minutes (see <see cref="ReadAccessMinutes"/>); the cookie renews it.</summary>
     public string Generate(User user, Guid sessionFamily)
     {
         var handler = new JwtSecurityTokenHandler();
@@ -49,7 +73,7 @@ public sealed class TokenService
                 new Claim("session", sessionFamily.ToString()),
             ]),
             Audience = AccessAudience,
-            Expires = DateTime.UtcNow.AddMinutes(15),
+            Expires = DateTime.UtcNow + _accessLifetime,
             SigningCredentials = new SigningCredentials(_key, SecurityAlgorithms.HmacSha256),
         };
         return handler.WriteToken(handler.CreateToken(descriptor));
