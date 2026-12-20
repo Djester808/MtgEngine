@@ -112,39 +112,96 @@ function fixtureRepo(t) {
   );
   write('tests/MtgEngine.Api.Tests/FooTests.cs', 'public class FooTests { Foo f; }\r\n');
   write('tests/MtgEngine.Api.Tests/BarTests.cs', 'public class BarTests { }\r\n');
+  // A test in a subfolder counts; build output and non-C# files do not.
+  write('tests/MtgEngine.Api.Tests/Deep/DeepTests.cs', 'public class  DeepTests { Foo f; }\r\n');
+  write('tests/MtgEngine.Api.Tests/bin/BinTests.cs', 'public class BinTests { Foo f; }\r\n');
+  write('tests/MtgEngine.Api.Tests/obj/ObjTests.cs', 'public class ObjTests { Foo f; }\r\n');
+  write('tests/MtgEngine.Api.Tests/notes.txt', 'class TxtTests { Foo f; }\r\n');
   write('MtgEngine.Api/Foo.cs', 'class Foo\r\n{\r\n    int A() => 1;\r\n}\r\n');
   git('init', '-q');
   git('add', '.');
   git('commit', '-qm', 'base');
-  write('MtgEngine.Api/Foo.cs', 'class Foo\r\n{\r\n    int A() => 2;\r\n}\r\n');
-  const gate = (...a) =>
-    spawnSync(process.execPath, ['tools/mutation/gate.js', ...a], { cwd: root, encoding: 'utf8' });
-  return { root, gate };
+  const edit = () => write('MtgEngine.Api/Foo.cs', 'class Foo\r\n{\r\n    int A() => 2;\r\n}\r\n');
+  edit();
+  const gate = (args, env = {}) =>
+    spawnSync(process.execPath, ['tools/mutation/gate.js', ...args], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, ...env },
+    });
+  return { root, gate, git };
 }
 
+const planConfig = (root) =>
+  JSON.parse(
+    fs.readFileSync(path.join(root, '.mutation-gate', 'MtgEngine.Api.config.json'), 'utf8'),
+  )['stryker-config'];
+
 test('--plan prints the character spans CI mutates and the command, and writes the config', (t) => {
-  const { root, gate } = fixtureRepo(t);
-  const run = gate('--plan', '--base', 'HEAD');
+  const { root, gate, git } = fixtureRepo(t);
+  const run = gate(['--plan', '--base', 'HEAD']);
   assert.equal(run.status, 0, run.stderr);
+  const head = git('rev-parse', '--short=7', 'HEAD').toString().trim();
+  assert.match(
+    run.stdout,
+    new RegExp(`^mutation plan: 1 changed source line\\(s\\) against ${head}$`, 'm'),
+  );
+  assert.match(run.stdout, /^Spans CI mutates in MtgEngine\.Api:$/m);
   // Line 3 starts after "class Foo\r\n{\r\n" (14 characters) and runs to its own CRLF.
   assert.match(run.stdout, /^ {2}\*\*\/Foo\.cs\{14\.\.32\}$/m);
   assert.match(
     run.stdout,
     /^ {2}cd tests\/MtgEngine\.Api\.Tests && dotnet stryker --config-file \.\.\/\.\.\/\.mutation-gate\/MtgEngine\.Api\.config\.json --output \.\.\/\.\.\/\.mutation-gate\/MtgEngine\.Api$/m,
   );
-  const config = JSON.parse(
-    fs.readFileSync(path.join(root, '.mutation-gate', 'MtgEngine.Api.config.json'), 'utf8'),
-  )['stryker-config'];
+  assert.match(run.stdout, /^Then:\n {2}node tools\/mutation\/gate\.js --score$/m);
+  assert.doesNotMatch(run.stdout, /CI refuses/);
+  // The test project's subfolders count; bin, obj and non-C# files do not.
+  const filter = 'FullyQualifiedName~.DeepTests.|FullyQualifiedName~.FooTests.';
+  assert.match(run.stdout, new RegExp(`^Test filter: ${filter.replace(/[.|]/g, '\\$&')}$`, 'm'));
+  const config = planConfig(root);
   assert.deepEqual(config.mutate, ['**/Foo.cs{14..32}']);
-  assert.equal(config['test-case-filter'], 'FullyQualifiedName~.FooTests.');
+  assert.equal(config['test-case-filter'], filter);
   assert.deepEqual(config['ignore-methods'], ['Log*']);
+});
+
+test('--plan says when CI will refuse a change over MUTATION_MAX_LINES', (t) => {
+  const { gate } = fixtureRepo(t);
+  const run = gate(['--plan', '--base', 'HEAD'], { MUTATION_MAX_LINES: '0' });
+  assert.match(run.stdout, /CI refuses this change: 1 lines is over MUTATION_MAX_LINES \(0\)/);
+  assert.match(run.stdout, /dotnet stryker/);
+  const atCap = gate(['--plan', '--base', 'HEAD'], { MUTATION_MAX_LINES: '1' });
+  assert.doesNotMatch(atCap.stdout, /CI refuses/);
+});
+
+test('--plan with no changed source writes no config and says so', (t) => {
+  const { root, gate, git } = fixtureRepo(t);
+  git('checkout', '--', 'MtgEngine.Api/Foo.cs');
+  const run = gate(['--plan', '--base', 'HEAD']);
+  assert.equal(run.status, 0);
+  assert.match(run.stdout, /Nothing to mutate/);
+  assert.equal(
+    fs.existsSync(path.join(root, '.mutation-gate', 'MtgEngine.Api.config.json')),
+    false,
+  );
+});
+
+test('--plan runs every test when no test file names a changed type', (t) => {
+  const { root, gate } = fixtureRepo(t);
+  fs.rmSync(path.join(root, 'tests', 'MtgEngine.Api.Tests', 'FooTests.cs'));
+  fs.rmSync(path.join(root, 'tests', 'MtgEngine.Api.Tests', 'Deep'), { recursive: true });
+  const run = gate(['--plan', '--base', 'HEAD']);
+  assert.match(
+    run.stdout,
+    /^Test filter: \(none: no test file names a changed type; every test runs\)$/m,
+  );
+  assert.equal('test-case-filter' in planConfig(root), false);
 });
 
 test('--plan names an --out folder outside the repository by its absolute path', (t) => {
   const { gate } = fixtureRepo(t);
   const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-out-'));
   t.after(() => fs.rmSync(elsewhere, { recursive: true, force: true }));
-  const run = gate('--plan', '--base', 'HEAD', '--out', elsewhere);
+  const run = gate(['--plan', '--base', 'HEAD', '--out', elsewhere]);
   const slashed = elsewhere.split(path.sep).join('/');
   assert.ok(
     run.stdout.includes(
@@ -152,21 +209,28 @@ test('--plan names an --out folder outside the repository by its absolute path',
     ),
     run.stdout,
   );
+  assert.ok(run.stdout.includes(`gate.js --score --out ${elsewhere}\n`), run.stdout);
 });
 
 test('--plan takes a test filter from --filter', (t) => {
   const { root, gate } = fixtureRepo(t);
-  gate('--plan', '--base', 'HEAD', '--filter', 'FullyQualifiedName~Bar');
-  const config = JSON.parse(
-    fs.readFileSync(path.join(root, '.mutation-gate', 'MtgEngine.Api.config.json'), 'utf8'),
-  )['stryker-config'];
-  assert.equal(config['test-case-filter'], 'FullyQualifiedName~Bar');
+  gate(['--plan', '--base', 'HEAD', '--filter', 'FullyQualifiedName~Bar']);
+  assert.equal(planConfig(root)['test-case-filter'], 'FullyQualifiedName~Bar');
+});
+
+test('--score without a plan says to run the plan', (t) => {
+  const { gate } = fixtureRepo(t);
+  const run = gate(['--score']);
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /No plan in .*\. Run --plan, then the commands it prints\./);
 });
 
 test('--score scores the plan report with the gate arithmetic, and asks for a missing report', (t) => {
   const { root, gate } = fixtureRepo(t);
-  gate('--plan', '--base', 'HEAD');
-  assert.match(gate('--score').stdout, /No report for MtgEngine\.Api/);
+  gate(['--plan', '--base', 'HEAD']);
+  const missing = gate(['--score']);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /No report for MtgEngine\.Api/);
 
   const mutant = (status, replacement) => ({
     id: replacement,
@@ -196,7 +260,7 @@ test('--score scores the plan report with the gate arithmetic, and asks for a mi
       },
     }),
   );
-  const run = gate('--score');
+  const run = gate(['--score']);
   assert.equal(run.status, 1);
   assert.match(run.stdout, /Mutation score: 75%/);
 });
