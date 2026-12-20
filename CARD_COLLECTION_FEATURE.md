@@ -1250,7 +1250,9 @@ that it could not check for losses and suggests Full CSV.
   about unspecified printings, notes, tags, purchase prices and storage locations when
   present. The CSV presets also warn about unsupported languages and lost board details.
   TCGplayer CSV warns when etched copies become foil. Mass Entry warns when foil or
-  etched copies lose their finish and would count as nonfoil on import.
+  etched copies lose their finish and would count as nonfoil on import. It names only
+  the finishes the collection holds, each with its count: `2 foil cards…`,
+  `1 etched card…` or `2 foil and 1 etched cards…` (#412).
 - `fixed` lists limits that apply even when there are no warnings. All five omit added
   dates and prices at add. Moxfield and both TCGplayer formats omit the Scryfall ID.
   TCGplayer CSV uses the Name column, whose acceptance by that app is unverified.

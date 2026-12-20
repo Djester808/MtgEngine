@@ -199,18 +199,26 @@ public static class CollectionExportPresets
 
     /// <summary>
     /// What the Mass Entry export (#322) changes or leaves out: a line holds a count and a printing only,
-    /// so foil and etched copies lose their finish, which the warning counts, and language, condition and
-    /// board are never written.
+    /// so foil and etched copies lose their finish, which the warning counts per finish, and language,
+    /// condition and board are never written.
     /// </summary>
     public static CollectionExportPresetLimitsDto MassEntryLimits(IReadOnlyCollection<CollectionExportLimitLine> lines)
     {
         var warnings = new List<string>();
+        var lost = LostFinishes(lines);
         Warn(warnings, lines, l => l.Line.Finish != "nonfoil",
-            n => $"{n} foil and etched cards will be written without their finish. Imported back here, they count as nonfoil.",
-            "1 foil or etched card will be written without its finish. Imported back here, it counts as nonfoil.");
+            _ => $"{lost} cards will be written without their finish. Imported back here, they count as nonfoil.",
+            $"{lost} card will be written without its finish. Imported back here, it counts as nonfoil.");
         WarnOwned(warnings, lines);
         return new(MassEntry, warnings, [AddedLimit, NoScryfallIdLimit, "Language, condition and board are not included."]);
     }
+
+    // "2 foil", "1 etched" or "2 foil and 1 etched": only the finishes the collection holds (#412).
+    private static string LostFinishes(IReadOnlyCollection<CollectionExportLimitLine> lines) =>
+        string.Join(" and ", new[] { "foil", "etched" }
+            .Select(finish => (finish, copies: lines.Where(l => l.Line.Finish == finish).Sum(l => l.Line.Quantity)))
+            .Where(f => f.copies > 0)
+            .Select(f => f.copies.ToString(CultureInfo.InvariantCulture) + " " + f.finish));
 
     private const string AddedLimit = "Added dates and prices at the time of adding are not included.";
     private const string NoScryfallIdLimit = "No Scryfall ID: each printing is matched by set code and collector number.";
