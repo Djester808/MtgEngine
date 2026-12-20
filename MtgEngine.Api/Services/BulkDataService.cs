@@ -182,7 +182,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     private static CardDefinition OnPrinting(CardDefinition oracle, PrintingEntry entry) =>
         CardParser.WithPrinting(oracle, entry.Printing.ImageUriNormal, entry.Printing.ImageUriLarge, entry.Printing.ImageUriSmall, entry.ImgArtCrop,
-            entry.Printing.SetCode, entry.Printing.ImageUriNormalBack, entry.Prices, entry.Printing.CollectorNumber);
+            entry.Printing.SetCode, entry.Printing.ImageUriNormalBack, entry.Prices, entry.Printing.CollectorNumber, entry.Printing.Finishes);
 
     public Task<PrintingDto?> GetLocalPrintingAsync(string scryfallId, CancellationToken ct = default) =>
         ct.IsCancellationRequested
@@ -1046,7 +1046,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                         pr.SetCode?.Equals(setFilter, StringComparison.OrdinalIgnoreCase) == true);
                     if (p is not null)
                         return CardParser.WithPrinting(d, p.ImageUriNormal, p.ImageUriLarge, p.ImageUriSmall, null,
-                                                       p.SetCode, p.ImageUriNormalBack, collectorNumber: p.CollectorNumber);
+                                                       p.SetCode, p.ImageUriNormalBack, collectorNumber: p.CollectorNumber, finishes: p.Finishes);
                 }
                 return d.ImageUriSmall is null ? EnrichWithNewestPrinting(catalog, d) : d;
             })
@@ -1396,6 +1396,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var setTypes = new Dictionary<string, string>(500, StringComparer.OrdinalIgnoreCase);
 
         _logger.LogInformation("Parsing default_cards.json…");
+        // Every printing passes here, the oracle file's included, so this reader alone reports finishes (#633).
+        var finishes = new PrintingFinishReader(_logger);
 
         foreach (var card in EnumerateCards(path))
         {
@@ -1410,7 +1412,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 continue;
 
             // Shared mapping with the live-API path; skips art-less printings.
-            var parsed = ScryfallPrintingMapper.Parse(card);
+            var parsed = ScryfallPrintingMapper.Parse(card, finishes);
             if (parsed is null)
                 continue;
             var dto = parsed.Value.Dto;
@@ -1494,7 +1496,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         if (!catalog._printingsByOracleId.TryGetValue(oracle.OracleId, out var printings) || printings.Length == 0)
             return oracle;
         var newest = printings[0];
-        return CardParser.WithPrinting(oracle, newest.ImageUriNormal, newest.ImageUriLarge, newest.ImageUriSmall, null, newest.SetCode, collectorNumber: newest.CollectorNumber);
+        return CardParser.WithPrinting(oracle, newest.ImageUriNormal, newest.ImageUriLarge, newest.ImageUriSmall, null, newest.SetCode, collectorNumber: newest.CollectorNumber, finishes: newest.Finishes);
     }
 
     // ---- Bulk-data metadata & download -----------------------------------

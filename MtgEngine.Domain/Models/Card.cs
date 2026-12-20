@@ -70,6 +70,12 @@ public sealed class CardDefinition
     public bool GameChanger { get; init; }
     /// <summary>Prices of the printing this definition currently reflects (per-printing, not per-oracle).</summary>
     public CardPrices Prices { get; init; } = CardPrices.None;
+    /// <summary>
+    /// The finishes the printing this definition reflects comes in (nonfoil, foil, etched, in
+    /// that order). Null when the definition was not read from a Scryfall printing, so nothing
+    /// is known about them and a collection write is not checked against them.
+    /// </summary>
+    public IReadOnlyList<string>? Finishes { get; init; }
 
     public bool IsCreature => CardTypes.HasFlag(CardType.Creature);
     public bool IsInstant => CardTypes.HasFlag(CardType.Instant);

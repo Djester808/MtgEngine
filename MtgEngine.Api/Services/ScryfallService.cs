@@ -140,6 +140,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 {
     private readonly HttpClient _http;
     private readonly ILogger<ScryfallService> _logger;
+    // Reports an unknown or missing finish on the printings this service fetches live (#633).
+    private readonly PrintingFinishReader _finishes;
 
     private readonly ConcurrentDictionary<string, CachedDef> _byOracleId = new();
     private readonly ConcurrentDictionary<string, CachedDef> _byName = new(StringComparer.OrdinalIgnoreCase);
@@ -179,6 +181,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     {
         _http = httpClientFactory.CreateClient("ScryfallApi");
         _logger = logger;
+        _finishes = new PrintingFinishReader(logger);
         _cacheDir = config["ScryfallCache:Directory"]
                      ?? Path.Combine(AppContext.BaseDirectory, "card-cache");
         _maxNameEntries = config.GetValue("ScryfallCache:MaxNameEntries", 5_000);
@@ -205,7 +208,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
         var (json, transient) = await LoadOrFetchAsync(OraclePath(id), $"cards/{key}", ct);
 
-        var def = json is null ? null : CardParser.Parse(json.Value);
+        var def = json is null ? null : CardParser.Parse(json.Value, _finishes);
         if (!transient)
             _byOracleId[key] = new CachedDef(def, DateTime.UtcNow); // a real card, or a definite 404
         return def; // on transient this may be a stale disk copy — served, but retried next call
@@ -225,7 +228,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         if (!hadFile && File.Exists(path))
             Interlocked.Increment(ref _nameFiles);
 
-        var def = json is null ? null : CardParser.Parse(json.Value);
+        var def = json is null ? null : CardParser.Parse(json.Value, _finishes);
         if (!transient)
         {
             if (_byName.Count >= _maxNameEntries)
@@ -247,7 +250,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
             return null;
         var (json, transient) = await LoadOrFetchAsync(ScryfallPath(id), $"cards/{CardId.Canonical(id)}", ct);
 
-        var def = json is null ? null : CardParser.Parse(json.Value);
+        var def = json is null ? null : CardParser.Parse(json.Value, _finishes);
         if (def is not null && !transient)
         {
             _byOracleId.TryAdd(def.OracleId, new CachedDef(def, DateTime.UtcNow));
@@ -302,7 +305,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         var printings = new List<PrintingDto>();
         foreach (var card in data.EnumerateArray())
         {
-            var parsed = ScryfallPrintingMapper.Parse(card);
+            var parsed = ScryfallPrintingMapper.Parse(card, _finishes);
             if (parsed is not null)
                 printings.Add(parsed.Value.Dto);
         }

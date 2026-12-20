@@ -12,7 +12,8 @@ namespace MtgEngine.Api.Services;
 /// </summary>
 internal static class CardParser
 {
-    public static CardDefinition? Parse(JsonElement json)
+    /// <param name="finishes">Reads the printing's finishes; the default reports nothing, for a printing another reader reports.</param>
+    public static CardDefinition? Parse(JsonElement json, PrintingFinishReader? finishes = null)
     {
         try
         {
@@ -158,6 +159,7 @@ internal static class CardParser
                 Legalities = legalities,
                 GameChanger = gameChanger,
                 Prices = ParsePrices(json),
+                Finishes = (finishes ?? PrintingFinishReader.Silent).Read(json),
             };
         }
         catch
@@ -169,9 +171,10 @@ internal static class CardParser
     /// <summary>
     /// Copies a CardDefinition but overrides the image URIs and set code for a specific
     /// printing. Prices replace wholesale when given — falling back per-field would show
-    /// another printing's price for a finish this printing does not have.
+    /// another printing's price for a finish this printing does not have. Finishes replace
+    /// wholesale the same way.
     /// </summary>
-    public static CardDefinition WithPrinting(CardDefinition oracle, string? imgNormal, string? imgLarge, string? imgSmall, string? imgArtCrop, string? setCode, string? imgNormalBack = null, CardPrices? prices = null, string? collectorNumber = null) =>
+    public static CardDefinition WithPrinting(CardDefinition oracle, string? imgNormal, string? imgLarge, string? imgSmall, string? imgArtCrop, string? setCode, string? imgNormalBack = null, CardPrices? prices = null, string? collectorNumber = null, IReadOnlyList<string>? finishes = null) =>
         new()
         {
             OracleId = oracle.OracleId,
@@ -204,6 +207,7 @@ internal static class CardParser
             Legalities = oracle.Legalities,
             GameChanger = oracle.GameChanger,
             Prices = prices ?? oracle.Prices,
+            Finishes = finishes ?? oracle.Finishes,
         };
 
     /// <summary>

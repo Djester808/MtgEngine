@@ -46,6 +46,11 @@ public sealed record CardDto
     // Null when Scryfall has no price data for this printing, so the client can
     // distinguish "unknown" from "listed at zero".
     public CardPricesDto? Prices { get; init; }
+    /// <summary>
+    /// The finishes the printing this card describes comes in: "nonfoil", "foil", "etched", in
+    /// that order. Never empty: <see cref="Mapping.DomainMapper"/> says nonfoil for a printing without data.
+    /// </summary>
+    public string[] Finishes { get; init; } = [];
 }
 
 /// <summary>
@@ -453,6 +458,12 @@ public sealed record PrintingDto
     public string? ManaCost { get; init; }
     // Per-printing prices; null when Scryfall lists none for this printing.
     public CardPricesDto? Prices { get; init; }
+    /// <summary>
+    /// The finishes this printing comes in, from Scryfall's <c>finishes</c>: "nonfoil", "foil",
+    /// "etched", in that order. Never empty: <see cref="Services.PrintingFinishReader"/> says nonfoil
+    /// for a printing without data.
+    /// </summary>
+    public string[] Finishes { get; init; } = [];
 };
 
 // ---- Deck suggestions ---------------------------------------
