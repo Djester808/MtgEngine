@@ -23,7 +23,7 @@ public sealed class AccountManagementTests : IDisposable
         _db = new(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_connection).Options);
         _db.Database.EnsureCreated();
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Jwt:Secret"] = new('k', 64) }).Build();
-        _accounts = new(_db, new TokenService(config), _mail, _clock);
+        _accounts = new(_db, new TokenService(config, new TestHostEnvironment()), _mail, _clock);
     }
 
     [Theory]

@@ -35,7 +35,7 @@ app in as the seat's player). It calls `POST /api/auth/seat-token` and gets a **
 |---|---|---|
 | Minted by | login / register / refresh | `POST /api/auth/seat-token` |
 | Audience (`aud`) | `compleat-api` | `life-match` |
-| Lifetime | 15 minutes, renewed by the refresh cookie | until its game is filed, at most **12 hours** |
+| Lifetime | 15 minutes, renewed by the refresh cookie (a Development run may set `Jwt__AccessTokenMinutes`, 1 to 480; every other environment ignores it) | until its game is filed, at most **12 hours** |
 | Cookie / `AccountSession` row | yes | **none** |
 | Server state | the session family | a `LifeSeatToken` row (`jti`), spent or revoked |
 | Accepted by | every `[Authorize]` endpoint | **only** as a seat proof inside `POST /api/matches` |
