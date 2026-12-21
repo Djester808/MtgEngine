@@ -1426,6 +1426,62 @@ POST /api/collections/{id}/rows accepts at most 100 oracle IDs and resolves only
 
 Collection regex now executes in .NET with the original Compleat semantics: full lookarounds, backreferences and repeated groups, culture-invariant matching and a 50 ms per-match timeout. The query is capped at 200 characters by request validation (issue #29), the same limit the client applies to its own local regex. Regex overrides the whole-word flag. Whole-word plain searches match punctuation-delimited name tokens. Invalid regex matches nothing. The first match that times out ends the scan: the page is empty (total 0) and the query notice says the expression took too long, so one hostile pattern costs one 50 ms timeout rather than 50 ms per row. `RegexOptions.NonBacktracking` is deliberately not used: it would drop lookarounds and backreferences. A readable query notice replaces browser exceptions, and subsequent valid searches recover normally. The browser does not execute the collection regex.
 
+### Insights payload (#753)
+
+`POST /api/collections/{id}/query` (in `pageData`) and every card change (in `summary`) carry the
+same ten sections: Mana curve, Colors, Types, Rarity, Sets, Finish, Color identity, Most valuable,
+Movers since added, Acquisitions. Titles, order and `{ title, money, points, max }` are the contract
+older clients and saved offline copies use. The fields below were added beside them; a section that
+has none leaves the field out of the JSON.
+
+| Field | On | Meaning |
+|---|---|---|
+| `tailLabels` | any cut section, and any `valueSeries` | The last point, labelled `Other`, is the sum of this many labels. Absent: nothing was cut, and an `Other` point is the card type. A section lists ten labels before it cuts |
+| `lands` | Mana curve | Land copies counted at mana value 0 |
+| `buckets` | Color identity | `W U B R G Colorless Multicolor`, always all seven in that order, zeros included. `points` keeps the exact combinations |
+| `valueSeries` | Mana curve, Types, Rarity, Sets, Finish, Color identity | `{ points, tailLabels?, priced, unpriced }` in dollars, unrounded, with its own order, cut and tail. Color identity uses the seven buckets. A label worth nothing is left out, except a bucket. `priced` and `unpriced` count each copy once |
+| `gains`, `losses` | Movers since added | The five largest changes each way, largest first; losses are negative. `points` stays the ten largest changes in either direction |
+| `oracleId`, `scryfallId`, `artUri`, `copies` | each point of Most valuable and Movers | See below |
+
+- **Every value series except Types adds up to `valuation.value`.** A card with two types is in both.
+- **One card, one point.** Most valuable and Movers are keyed by oracle id. The ids, name and art come
+  from the printing whose copies are worth the most, in both sections; on a tie a row that names its
+  printing wins, then the lowest Scryfall id. `scryfallId` is absent when that row names none.
+  `copies` is how many copies the amount covers over all printings: the priced ones in Most valuable,
+  the ones that also have a price at add in Movers. A card whose changes cancel out is not a mover.
+- **Stable.** Ties end in the label or the oracle id, so the row order never changes the answer.
+- **The charts and the filters agree.** For any clickable mark, the filter for that mark alone gives a
+  `matchingCopies` equal to the mark. A card with no details is `Colorless` in the buckets, as the `C`
+  filter finds it, and `Unknown` elsewhere; no mana value filter matches it (`0` used to).
+- **`pageData.matchingCopies`** counts the copies behind `total`, over every page: only copies of a
+  finish that passes the finish, condition and tag filters together. 3 nonfoil and 1 foil under
+  `finish: "foil"` count 1. It is 0 with a `queryError`.
+- **Built once per snapshot.** `CollectionReadService.Summarize` keeps the summary beside the cached
+  snapshot (one owner, collection, revision and catalog) in a weak table, so page turns reuse it,
+  concurrent first readers share one build, a card change builds a new one, and it goes when the
+  snapshot goes.
+- **Owner-only.** `PublicDtoPrivacyTests` lists `CollectionInsightDto`, `CollectionValueSeries` and
+  `CollectionInsightPoint` as private, so no anonymous response can carry them.
+
+**Saved views.** `GET`/`PUT /api/preferences` has an optional `insightViews` map, one choice for every
+collection, stored in the preferences JSON (no migration). `InsightViewsAttribute` holds the list; an
+unknown section or view, or another spelling, is a 400 and nothing is saved. The PUT replaces every
+other preference, but one without `insightViews` keeps the saved map: a client from before the field
+drops it when it saves anything else. Send `{}` to go back to the defaults.
+
+| Section | Views, default first |
+|---|---|
+| `colors` | `donut`, `bars`, `table` |
+| `manaCurve` | `columns`, `table` |
+| `types` | `bars`, `table` |
+| `sets` | `tiles`, `bars`, `table` |
+| `rarityAndFinish` | `splitBar`, `bars`, `table` |
+| `mostValuable` | `art`, `bars`, `table` |
+| `movers` | `gainsAndLosses`, `table` |
+| `cardsAdded` | `columns`, `table` |
+
+Tests: `CollectionInsightsTests`, `PreferencesTests`.
+
 ### Query bounds (issue #29)
 
 `CollectionPageQuery` is validated before the service runs; a violation is a 400 ValidationProblemDetails naming the field:
@@ -1436,7 +1492,7 @@ Collection regex now executes in .NET with the original Compleat semantics: full
 | `finish`, `condition` | at most 8 characters |
 | `language`, `set` | at most 32 characters |
 | `tag` | at most 64 characters |
-| `cmc` | at most 4 characters (`0`–`5`, `6+`) |
+| `cmc` | at most 4 characters: one exact value (`0`, `6`, `14`), `6+` or `7+` |
 | `colorMode` | optional, `includes`, `only` or `exactly` |
 | `colors`, `types`, `rarities` | at most 20 entries, each 1–32 characters |
 | `sort` | `name`, `cmc`, `quantity`, `set`, `rarity`, `price`, `added` |

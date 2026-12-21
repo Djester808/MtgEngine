@@ -81,6 +81,90 @@ public sealed class PreferencesTests : IDisposable
         Assert.False(previous.GetProperty("collectionSwapMode").GetBoolean());
     }
 
+    private async Task<HttpResponseMessage> SaveViewsAsync(string token, object? views)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, "/api/preferences") { Content = JsonContent.Create(new { deckLayout = "list", insightViews = views }) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await _http.SendAsync(request);
+    }
+
+    [Theory]
+    [InlineData("colors", "donut,bars,table")]
+    [InlineData("manaCurve", "columns,table")]
+    [InlineData("types", "bars,table")]
+    [InlineData("sets", "tiles,bars,table")]
+    [InlineData("rarityAndFinish", "splitBar,bars,table")]
+    [InlineData("mostValuable", "art,bars,table")]
+    [InlineData("movers", "gainsAndLosses,table")]
+    [InlineData("cardsAdded", "columns,table")]
+    public async Task Every_insight_view_a_section_offers_is_kept(string section, string views)
+    {
+        var (_, owner) = await SignInAsync();
+        foreach (var view in views.Split(','))
+        {
+            using var response = await SaveViewsAsync(owner, new Dictionary<string, string> { [section] = view });
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var saved = Assert.Single((await GetAsync(owner)).GetProperty("insightViews").EnumerateObject());
+            Assert.Equal((section, view), (saved.Name, saved.Value.GetString()));
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"prices":"bars"}""")]
+    [InlineData("""{"Colors":"bars"}""")]
+    [InlineData("""{"types":"donut"}""")]
+    [InlineData("""{"types":"Bars"}""")]
+    [InlineData("""{"types":null}""")]
+    [InlineData("""{"colors":"bars","sets":"pie"}""")]
+    public async Task An_unknown_insight_section_or_view_rejects_the_whole_update(string views)
+    {
+        var (_, owner) = await SignInAsync();
+        using var first = await SaveViewsAsync(owner, new { colors = "table" });
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+
+        using var rejected = await SaveViewsAsync(owner, JsonSerializer.Deserialize<JsonElement>(views));
+
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        var errors = (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("errors");
+        Assert.Contains("InsightViews must name a known view for each known section.",
+            errors.GetProperty("InsightViews").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal("table", (await GetAsync(owner)).GetProperty("insightViews").GetProperty("colors").GetString());
+    }
+
+    [Fact]
+    public async Task An_older_client_that_sends_no_insight_views_is_accepted_and_keeps_the_saved_ones()
+    {
+        var (_, owner) = await SignInAsync();
+        using var response = await SaveDisplayAsync(owner, 1, true);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await GetAsync(owner)).GetProperty("insightViews").ValueKind);
+        using var all = await SaveViewsAsync(owner, new Dictionary<string, string>
+        {
+            ["colors"] = "bars",
+            ["manaCurve"] = "table",
+            ["types"] = "table",
+            ["sets"] = "bars",
+            ["rarityAndFinish"] = "bars",
+            ["mostValuable"] = "bars",
+            ["movers"] = "table",
+            ["cardsAdded"] = "table",
+        });
+        Assert.Equal(HttpStatusCode.OK, all.StatusCode);
+
+        // The older client replaces the profile without the map: its own fields change, the views stay.
+        using var older = await SaveDisplayAsync(owner, 1.5, false);
+        Assert.Equal(HttpStatusCode.OK, older.StatusCode);
+        Assert.Equal("bars", (await older.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("insightViews").GetProperty("colors").GetString());
+        var read = await GetAsync(owner);
+        Assert.Equal(8, read.GetProperty("insightViews").EnumerateObject().Count());
+        Assert.Equal(1.5, read.GetProperty("collectionZoom").GetDouble());
+        Assert.Equal(JsonValueKind.Null, read.GetProperty("deckLayout").ValueKind);
+
+        using var cleared = await SaveViewsAsync(owner, new { });
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        Assert.Empty((await GetAsync(owner)).GetProperty("insightViews").EnumerateObject());
+    }
+
     private async Task<HttpResponseMessage> SaveDisplayAsync(string token, double zoom, bool build)
     {
         using var request = new HttpRequestMessage(HttpMethod.Put, "/api/preferences")

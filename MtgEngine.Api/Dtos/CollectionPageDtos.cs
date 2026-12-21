@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace MtgEngine.Api.Dtos;
 
@@ -48,7 +49,12 @@ public sealed record CollectionPageQuery
 }
 public sealed record CollectionPageData(int Page, int PageSize, int Total, int TotalRows,
     CollectionValuation Valuation, CollectionInsightDto[] Insights, CollectionSetOption[] SetOptions,
-    string? QueryError);
+    string? QueryError)
+{
+    /// <summary>Copies the filters match, beside the row total in <see cref="Total"/>: only copies of
+    /// a finish that passes the finish, condition and tag filters together (#753).</summary>
+    public int MatchingCopies { get; init; }
+}
 public sealed record CollectionValuation(decimal Value, int Priced, int Copies);
 /// <summary>The whole-collection half of <see cref="CollectionPageData"/>: what a card change
 /// returns so the client updates the header, value line, Insights and set filter in place (#115).</summary>
@@ -65,8 +71,38 @@ public sealed record CollectionCardChangedDto : CollectionCardDto
     public CollectionSummaryDto? Summary { get; init; }
 }
 public sealed record CollectionSetOption(string Value, string Label);
-public sealed record CollectionInsightPoint(string Label, decimal Value);
-public sealed record CollectionInsightDto(string Title, bool Money, CollectionInsightPoint[] Points, decimal Max);
+/// <summary>One mark of a chart. The card fields are set only on Most valuable and Movers points
+/// (#753): the ids and art of the card's printing worth the most, and the copies the amount covers.</summary>
+public sealed record CollectionInsightPoint(string Label, decimal Value)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? OracleId { get; init; }
+    /// <summary>Null when the rows worth the most do not name a printing.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ScryfallId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ArtUri { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Copies { get; init; }
+}
+/// <summary>One chart in dollars (#753): the same labels as the section's counts, but with its own
+/// order, cut and tail. <see cref="Priced"/> and <see cref="Unpriced"/> count each copy once.</summary>
+public sealed record CollectionValueSeries(CollectionInsightPoint[] Points,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TailLabels, int Priced, int Unpriced);
+/// <summary>One Insights section. Owner-only: it carries what the cards are worth. The optional
+/// fields (#753) are left out of the JSON where a section has none; titles, order and
+/// <see cref="Points"/> serve older clients and saved offline copies.</summary>
+public sealed record CollectionInsightDto(string Title, bool Money, CollectionInsightPoint[] Points, decimal Max)
+{
+    /// <summary>When set, the last point is a tail that sums this many labels.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? TailLabels { get; init; }
+    /// <summary>Mana curve: the land copies counted at mana value 0.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Lands { get; init; }
+    /// <summary>Color identity: always W, U, B, R, G, Colorless and Multicolor, in that order.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public CollectionInsightPoint[]? Buckets { get; init; }
+    /// <summary>Mana curve, Types, Rarity, Sets, Finish and Color identity (by bucket) in dollars.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public CollectionValueSeries? ValueSeries { get; init; }
+    /// <summary>Movers: the largest gains, best first.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public CollectionInsightPoint[]? Gains { get; init; }
+    /// <summary>Movers: the largest losses, worst first, as negative amounts.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public CollectionInsightPoint[]? Losses { get; init; }
+}
 
 /// <summary>
 /// What a collection was worth on one day (UTC date), for the owner's value chart (#118).
