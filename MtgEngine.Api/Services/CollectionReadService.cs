@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
@@ -96,11 +97,19 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         var page = Math.Clamp(query.Page, 1, Math.Max(1, (int)Math.Ceiling(units.Length / (double)size)));
         var cards = units.Skip((page - 1) * size).Take(size).SelectMany(g => g).ToArray();
         var summary = Summarize(collection);
-        return collection with { Cards = cards, PageData = new(page, size, units.Length, summary.TotalRows, summary.Valuation, summary.Insights, summary.SetOptions, matcher.Error) };
+        return collection with { Cards = cards, PageData = new(page, size, units.Length, summary.TotalRows, summary.Valuation, summary.Insights, summary.SetOptions, matcher.Error) { MatchingCopies = matching.Sum(row => MatchingCopies(row, query)) } };
     }
 
+    /// <summary>One summary per snapshot (#753). A snapshot belongs to one owner, collection, revision
+    /// and catalog, so a card change reads a new snapshot and builds a new summary. The table holds the
+    /// snapshot weakly, and Lazy makes concurrent first readers share a single build.</summary>
+    private static readonly ConditionalWeakTable<CollectionDetailDto, Lazy<CollectionSummaryDto>> Summaries = new();
+
     /// <summary>Totals over every row of the collection, whatever the page or filter.</summary>
-    public static CollectionSummaryDto Summarize(CollectionDetailDto collection)
+    public static CollectionSummaryDto Summarize(CollectionDetailDto collection) =>
+        Summaries.GetValue(collection, snapshot => new(() => BuildSummary(snapshot))).Value;
+
+    private static CollectionSummaryDto BuildSummary(CollectionDetailDto collection)
     {
         var (valuation, insights) = CollectionReadSummary.Build(collection.Cards);
         var sets = collection.Cards.Select(c => c.CardDetails?.SetCode).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase)
@@ -129,18 +138,29 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
             return false;
         if (!ColorsMatch(card?.ColorIdentity ?? [], q.Colors))
             return false;
-        var cmc = card?.ManaValue ?? 0;
-        if (!string.IsNullOrEmpty(q.Cmc) && !(q.Cmc == "6+" ? cmc >= 6 : int.TryParse(q.Cmc, out var n) && cmc == n))
+        if (!string.IsNullOrEmpty(q.Cmc) && !ManaValueMatches(card, q.Cmc))
             return false;
-        return CollectionFinishData.Finishes.Where(f => string.IsNullOrEmpty(q.Finish) || Equal(f, q.Finish)).Any(f =>
+        return MatchingCopies(row, q) > 0;
+    }
+
+    /// <summary>A card with no details has no known mana value: the curve counts it as Unknown, so no value matches it.</summary>
+    private static bool ManaValueMatches(CardDto? card, string wanted) => card is not null && wanted switch
+    {
+        "6+" => card.ManaValue >= 6,
+        "7+" => card.ManaValue >= 7,
+        _ => int.TryParse(wanted, out var exact) && card.ManaValue == exact,
+    };
+
+    /// <summary>The row's copies in the finishes that pass the finish, condition and tag filters together.</summary>
+    private static int MatchingCopies(CollectionCardDto row, CollectionPageQuery q) =>
+        CollectionFinishData.Finishes.Where(f => string.IsNullOrEmpty(q.Finish) || Equal(f, q.Finish)).Sum(f =>
         {
-            if (Quantity(row, f) <= 0)
-                return false;
             row.FinishData.TryGetValue(f, out var data);
             return (string.IsNullOrEmpty(q.Condition) || Equal(q.Condition, data is null ? row.Condition : data.Condition))
-                && (string.IsNullOrEmpty(q.Tag) || (data?.Tags ?? row.Tags).Contains(q.Tag, StringComparer.OrdinalIgnoreCase));
+                && (string.IsNullOrEmpty(q.Tag) || (data?.Tags ?? row.Tags).Contains(q.Tag, StringComparer.OrdinalIgnoreCase))
+                ? Quantity(row, f) : 0;
         });
-    }
+
     private static bool ColorsMatch(ManaColorDto[] identity, string[] wanted)
     {
         if (wanted.Length == 0)

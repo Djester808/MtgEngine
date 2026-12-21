@@ -830,6 +830,8 @@ public sealed record UserPreferencesDto
     [StringLength(200)] public string? CollectionGroup { get; init; }
     [Range(0.5, 2.0)] public double? CollectionZoom { get; init; }
     public bool? CollectionSwapMode { get; init; }
+    /// <summary>The chosen view of each Insights section, for every collection (#753).</summary>
+    [MaxLength(InsightViewsAttribute.Sections), InsightViews] public Dictionary<string, string>? InsightViews { get; init; }
 }
 
 public sealed record PublishDeckRequest(Guid DeckId, [StringLength(2000)] string? Description = null);
