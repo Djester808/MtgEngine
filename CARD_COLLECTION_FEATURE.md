@@ -1393,8 +1393,8 @@ card's color identity with the picked W/U/B/R/G colors.
 
 C adds colorless cards independently. M restricts colored results to two or more
 colors. M alone finds all multicolor cards. With no pips there is no color filter.
-The binder shows matching printings (card names when grouped), while the header
-counts all copies, including foils and etched copies.
+The Filters panel says "Showing 5 of 5 cards" from `pageData.matchingCopies` and
+`valuation.copies`, the same copies the header counts, foils and etched included.
 
 Send `colorMode` beside `colors` in the collection query body or alongside the existing
 `q=c:bg` on GET /api/cards/search and GET /api/cards/sets. An omitted mode preserves
