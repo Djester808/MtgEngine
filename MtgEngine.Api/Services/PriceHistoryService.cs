@@ -11,9 +11,9 @@ public interface IPriceHistoryService
 }
 
 /// <summary>
-/// Reads the daily snapshots recorded by <see cref="PriceSnapshotWorker"/>. History only
-/// exists for printings that have been in a collection since tracking began — everything
-/// else legitimately returns an empty series.
+/// Reads the daily prices that <see cref="PriceSnapshotWorker"/> records and
+/// <see cref="PriceHistory.PriceBackfillWorker"/> fills in. Both cover owned printings only —
+/// everything else legitimately returns an empty series.
 /// </summary>
 public sealed class PriceHistoryService : IPriceHistoryService
 {
