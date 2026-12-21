@@ -42,7 +42,7 @@ public sealed class PriceBackfillTests : IDisposable
         Assert.Equal(Days(First, Yesterday), prices.Select(p => p.CapturedAt));
         Assert.All(prices, p => Assert.Equal((1.25m, PriceSource.Mtgjson), (p.Usd, p.Source)));
         Assert.Empty(_bench.Prices(Other)); // nobody owns it
-        Assert.Equal("Compleat/0.1", _bench.Site.UserAgent);
+        Assert.Equal("PriceHistoryClient/1.0", _bench.Site.UserAgent);
     }
 
     /// <summary>Four entries cut from the file of 2026-12-21, as MTGJSON wrote them, with the id table's own header.</summary>

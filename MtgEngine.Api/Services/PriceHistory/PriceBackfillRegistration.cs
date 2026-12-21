@@ -14,7 +14,7 @@ public static class PriceBackfillRegistration
         services.AddHttpClient<MtgjsonFiles>((provider, client) =>
         {
             client.BaseAddress = new Uri(provider.GetRequiredService<IOptions<PriceBackfillOptions>>().Value.BaseUrl);
-            client.DefaultRequestHeaders.Add("User-Agent", "Compleat/0.1");
+            client.DefaultRequestHeaders.Add("User-Agent", "PriceHistoryClient/1.0");
         });
         services.AddScoped<PriceGaps>();
         services.AddScoped<PriceHistoryImport>();
