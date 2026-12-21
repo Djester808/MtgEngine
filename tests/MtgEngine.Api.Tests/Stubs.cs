@@ -89,11 +89,11 @@ public abstract class StubScryfallService : IScryfallService
     Task<RulingDto[]> ICardLookup.GetRulingsAsync(string oracleId, CancellationToken ct) =>
         Honour(() => GetRulingsAsync(oracleId), ct);
 
-    Task<SetSummaryDto[]> IScryfallService.GetSetsAsync(string? filterQuery, CancellationToken ct) =>
+    Task<SetSummaryDto[]> IScryfallService.GetSetsAsync(string? filterQuery, string? colorMode, CancellationToken ct) =>
         Honour(() => GetSetsAsync(filterQuery), ct);
 
     Task<CardDefinition[]> IScryfallService.SearchAsync(string query, int limit, int offset, string sortBy,
-        string sortDir, bool matchCase, bool matchWord, bool useRegex, CancellationToken ct) =>
+        string sortDir, bool matchCase, bool matchWord, bool useRegex, string? colorMode, CancellationToken ct) =>
         Honour(() => SearchAsync(query, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex), ct);
 
     Task<IReadOnlySet<string>> IScryfallService.GetRecentSetCodesAsync(int monthsBack, int? maxSets, CancellationToken ct) =>

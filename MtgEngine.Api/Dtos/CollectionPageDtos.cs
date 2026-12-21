@@ -35,6 +35,7 @@ public sealed record CollectionPageQuery
     [StringLength(36), RegularExpression("^(none|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")]
     public string? Location { get; init; }
     public const string NoLocation = "none";
+    [AllowedValues(null, "includes", "only", "exactly")] public string? ColorMode { get; init; }
     [MaxLength(MaxFacetEntries), EachStringLength(MaxFacetEntryLength, MinimumLength = 1)] public string[] Colors { get; init; } = [];
     [MaxLength(MaxFacetEntries), EachStringLength(MaxFacetEntryLength, MinimumLength = 1)] public string[] Types { get; init; } = [];
     [MaxLength(MaxFacetEntries), EachStringLength(MaxFacetEntryLength, MinimumLength = 1)] public string[] Rarities { get; init; } = [];

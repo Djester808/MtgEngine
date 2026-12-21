@@ -49,6 +49,15 @@ public sealed class CollectionQueryLimitsTests : IDisposable
         Assert.Contains(keys, k => string.Equals(k, field, StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task Color_mode_is_optional_and_limited_to_three_choices()
+    {
+        var owner = await OwnerAsync("colors");
+        foreach (var colorMode in new[] { "includes", "only", "exactly" })
+            Assert.Equal(HttpStatusCode.OK, (await QueryAsync(owner, new { colorMode })).StatusCode);
+        await AssertRejectedAsync(await QueryAsync(owner, new { colorMode = "any" }), "colorMode");
+    }
+
     // ---- 400: each bound, with the value at the limit accepted ----
 
     [Fact]

@@ -136,7 +136,7 @@ public sealed class CancellationTests : IDisposable
         }
 
         public Task<CardDefinition[]> SearchAsync(string query, int limit, int offset, string sortBy, string sortDir,
-            bool matchCase, bool matchWord, bool useRegex, CancellationToken ct)
+            bool matchCase, bool matchWord, bool useRegex, string? colorMode, CancellationToken ct)
         {
             Searched = nameof(SearchAsync);
             return Hold.OpenAsync<CardDefinition[]>([], ct);

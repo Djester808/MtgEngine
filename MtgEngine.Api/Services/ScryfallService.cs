@@ -75,8 +75,8 @@ public static class CardLookupExtensions
 /// </summary>
 public interface IScryfallService : ICardLookup
 {
-    Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, CancellationToken ct = default);
-    Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, CancellationToken ct = default);
+    Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, string? colorMode = null, CancellationToken ct = default);
+    Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, CancellationToken ct = default);
     Task<IReadOnlySet<string>> GetRecentSetCodesAsync(int monthsBack = 6, int? maxSets = null, CancellationToken ct = default);
 
     /// <summary>
