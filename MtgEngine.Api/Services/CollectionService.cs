@@ -274,6 +274,26 @@ public sealed class CollectionService : ICollectionService
         return b is "side" or "maybe" ? b : "main";
     }
 
+    /// <summary>
+    /// Refuses a write that puts copies in a finish the printing was never made in (#633). A write
+    /// with no printing, or one the catalogue cannot read finishes for, is not checked. Nor is a
+    /// deck: it lists cards to play, and every way a deck gets cards (search, suggestions, AI build,
+    /// deck import, copies of shared decks) pins a default printing chosen without the finish in mind.
+    /// </summary>
+    private async Task EnsurePrintingHasFinishesAsync(Collection collection, string? scryfallId, int nonfoil, int foil, int etched, CancellationToken ct)
+    {
+        if (collection.IsDeck || scryfallId is null)
+            return;
+        var finishes = (await _scryfallService.GetByScryfallIdAsync(scryfallId, ct))?.Finishes;
+        if (finishes is null)
+            return;
+        foreach (var (finish, added) in new[] { ("nonfoil", nonfoil), ("foil", foil), ("etched", etched) })
+        {
+            if (added > 0 && !finishes.Contains(finish))
+                throw new InvalidRequestException($"This printing doesn't come in {finish}.");
+        }
+    }
+
     public async Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(
         Guid collectionId,
         string userId,
@@ -287,6 +307,7 @@ public sealed class CollectionService : ICollectionService
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection not found");
         await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
+        await EnsurePrintingHasFinishesAsync(collection, request.ScryfallId, request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0, ct);
 
         var board = NormalizeBoard(request.Board);
         var language = CollectionMetadataService.NormalizeLanguage(request.Language);
@@ -439,6 +460,10 @@ public sealed class CollectionService : ICollectionService
         var qtyDelta = request.Quantity - card.Quantity;
         var foilDelta = request.QuantityFoil - card.QuantityFoil;
         var rePinned = request.ScryfallId is not null && request.ScryfallId != card.ScryfallId;
+        // A new printing must come in every finish the row holds; on the same printing only the
+        // finishes this edit raises are checked, so a count saved before the rule is left alone.
+        await EnsurePrintingHasFinishesAsync(collection, request.ScryfallId ?? card.ScryfallId,
+            rePinned ? request.Quantity : qtyDelta, rePinned ? request.QuantityFoil : foilDelta, rePinned ? etched : etchedDelta, ct);
 
         card.Quantity = request.Quantity;
         card.QuantityFoil = request.QuantityFoil;

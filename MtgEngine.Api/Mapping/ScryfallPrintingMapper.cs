@@ -29,7 +29,8 @@ public static class ScryfallPrintingMapper
     /// Parses one Scryfall card object. Returns null for entries without a usable id or
     /// front image — an art-less printing is not worth offering in a printing picker.
     /// </summary>
-    public static ParsedPrinting? Parse(JsonElement card)
+    /// <param name="finishes">Reads the printing's finishes; the default reports nothing.</param>
+    public static ParsedPrinting? Parse(JsonElement card, PrintingFinishReader? finishes = null)
     {
         var id = GetStr(card, "id");
         if (string.IsNullOrEmpty(id))
@@ -106,6 +107,7 @@ public static class ScryfallPrintingMapper
             FlavorText = flavorText,
             ManaCost = manaCost,
             Prices = DomainMapper.ToDto(prices),
+            Finishes = (finishes ?? PrintingFinishReader.Silent).Read(card),
         };
 
         return new ParsedPrinting(dto, imgArtCrop, prices);

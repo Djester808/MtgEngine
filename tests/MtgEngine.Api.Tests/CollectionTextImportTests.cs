@@ -187,7 +187,8 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
 
         Assert.Equal("6 Lightning Bolt [M11] 149\r\n", file.Content);
         Assert.Equal(["2 foil cards will be written without their finish. Imported back here, they count as nonfoil."], limits.Warnings);
-        Assert.Equal(("matched", "nonfoil", 6, CollectionTextList.NoFinish), (row.Status, row.Finish, row.Quantity, row.Reason));
+        // The reason is spelled out: it says "regular", the client's word for nonfoil (#633).
+        Assert.Equal(("matched", "nonfoil", 6, "Finish not given; counted as regular."), (row.Status, row.Finish, row.Quantity, row.Reason));
 
         // Committed into the same collection, nonfoil is set to 6 and foil is left alone: 8 copies.
         // That is the warned behaviour; the file cannot say which 2 were foil.

@@ -23,8 +23,11 @@ public static class CollectionTextList
     /// </summary>
     public sealed record Row(int Line, CollectionImportCells? Cells, string? Error, string Name, bool FinishGiven = true);
 
-    /// <summary>The preview's note on a line that names no finish, as a Mass Entry line never does.</summary>
-    public const string NoFinish = "Finish not given; counted as nonfoil.";
+    /// <summary>
+    /// The preview's note on a line that names no finish, as a Mass Entry line never does. It says
+    /// "regular", the client's word for the nonfoil finish since #634 (#633).
+    /// </summary>
+    public const string NoFinish = "Finish not given; counted as regular.";
 
     // The full CSV's columns a text line can fill. The export's purchasePriceCents is read into purchasePrice.
     private static readonly string[] s_header =

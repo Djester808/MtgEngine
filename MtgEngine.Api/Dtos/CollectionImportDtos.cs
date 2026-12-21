@@ -39,7 +39,7 @@ public sealed record CollectionImportPrintingDto(
 /// <c>ambiguous</c> (the card is known but the row names no single printing; pick one of
 /// <c>Candidates</c>), <c>unmatched</c> (no card by that name) or <c>invalid</c> (the row cannot be
 /// read; <c>Reason</c> says why). A text-list row that names no finish also carries
-/// <c>Finish not given; counted as nonfoil.</c> in <c>Reason</c>, whatever its status (#322).
+/// <c>Finish not given; counted as regular.</c> in <c>Reason</c>, whatever its status (#322, #633).
 /// The cell values are the row's own, trimmed and capped.
 /// </summary>
 public sealed record CollectionImportRowDto(

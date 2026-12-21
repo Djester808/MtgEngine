@@ -31,8 +31,9 @@ Represents a specific card instance owned in a collection:
 - **CollectionId**: Parent collection
 - **OracleId**: Card's Oracle ID (from Scryfall)
 - **ScryfallId**: Specific card printing ID
-- **Quantity**: How many copies you own
-- **IsFoil**: Whether this copy is foil
+- **Quantity**, **QuantityFoil**, **QuantityEtched**: How many copies you own in each finish.
+  A write may not raise a finish the pinned printing does not come in (#633, see
+  "Finishes per printing")
 - **Notes**: Custom notes about the card
 - **AddedAt**: When added to collection
 
@@ -256,6 +257,17 @@ Content-Type: application/json
 into an existing one): every `CollectionCardDto` field plus `summary` (see "Card changes
 answer with the page's totals" below).
 
+**A printing's finishes bound the add** (#633). When `scryfallId` names a printing, a positive
+`quantity`, `quantityFoil` or `quantityEtched` for a finish that printing does not come in (see
+"Finishes per printing" below) is a 400 ProblemDetails with the fixed `Detail`
+`This printing doesn't come in etched.` (or `nonfoil.` / `foil.`), checked before anything is
+written. An add without a printing, or for a printing the catalogue cannot read, is not checked.
+Nor is an add to a deck: a deck lists cards to play, and its adds (search, suggestions, AI build,
+deck import, copies of shared decks) pin the card's default printing without regard to finish.
+About 290 cards have a foil-only default printing in the oracle file (Zaffai C21 4, Master of
+Waves DDT 1), and about 860 have a foil-only newest printing, so checking decks would refuse those
+cards outright.
+
 **Card ids are Guids** (#30). `oracleId` and `scryfallId` here and on PUT carry `[CardId]`,
 as do the deck commander ids and every AI/synergy request id (apply-plan, ai-build,
 suggestions, synergy, synergy batch) and the candidates query, so anything that is not a
@@ -292,6 +304,14 @@ Content-Type: application/json
 }
 ```
 **Response**: `CollectionCardChangedDto` (200 OK): the row plus `summary`.
+
+The same finish check as the add applies (#633), with the same 400 and nothing written. On the
+row's own printing only a finish whose count the edit raises is checked, so a count saved before
+the rule (an etched copy of a printing with no etched finish) stays as it is while other counts
+change. A `scryfallId` that moves the row to another printing is checked against every finish
+the row will hold. Deck rows are not checked (see the add). The CSV/text import (#651) and the
+move/merge routes are not checked: a move or a language split keeps the row's printing and only
+carries copies that already exist.
 
 #### DELETE /api/collections/{collectionId}/cards/{cardId}
 Remove a card from a collection.
@@ -689,7 +709,8 @@ language through the one language table (#121), board, price, tags and note. A l
 an unknown ` | key=` field, a bad count, finish or language — is an `invalid` row in the preview with
 the reason, beside the rows it can use, so nothing fails only at commit. A line that names no finish (no
 `*F*`/`*E*` marker and no `finish=` field, as every Mass Entry line) is counted as nonfoil, and its preview
-row says so in `reason`, whatever its status: `Finish not given; counted as nonfoil.` (after the
+row says so in `reason`, whatever its status: `Finish not given; counted as regular.` ("regular" is
+the client's word for nonfoil since #634; #633) (after the
 ambiguous row's own reason). The file is decoded as UTF-8 unless a byte order mark names another
 encoding, so a UTF-16 list (Notepad's "Unicode") reads too; the read buffer is sized to the file. A line with no printing is
 matched by name: one printing matches, more than one is `ambiguous`. The 2 MB and 5,000-row caps are
@@ -758,6 +779,39 @@ Collections and collection cards track:
 - Creation time
 - Last update time
 - When cards were added to collection
+
+### Finishes per printing (#633)
+
+`PrintingDto.Finishes` (`GET /api/cards/{oracleId}/printings`) and `CardDto.Finishes` (every card in every response; the finishes of the printing the card
+describes) list the finishes a printing comes in: `nonfoil`, `foil`, `etched`, always in that
+order (`CollectionFinishData.Finishes`), never empty.
+
+- **Source.** Scryfall's `finishes` print field: "An array of computer-readable flags that
+  indicate if this card can come in foil, nonfoil, or etched finishes" (Array, not nullable;
+  scryfall.com/docs/api/cards, Print Fields, read 2026-12-20). The 117,646 English entries of
+  the 2026-12-16 `default_cards.json` all carry it, with only those three values.
+- **Reading it.** `PrintingFinishReader` keeps the known values in the app's order. A value the
+  app does not know is dropped and logged once per index build (and once per process for the
+  live Scryfall fallback) at Information, with the first printing that had it. A printing with
+  no known finish says `["nonfoil"]` and logs one warning. The bulk index reads every printing
+  through one reader in the `default_cards.json` pass; the oracle pass reads silently, since
+  each of its printings is also in that file.
+- **Domain.** `CardDefinition.Finishes` carries them, and `CardParser.WithPrinting` replaces them
+  wholesale with the pinned printing's, as it does prices. It is null for a definition that was
+  not read from a Scryfall printing; such a card maps to `["nonfoil"]` and no write is checked
+  against it.
+- **Writes.** The add and update routes refuse a finish the printing does not have (see
+  `POST /api/collections/{collectionId}/cards` and `PUT .../cards/{cardId}` above), except in a
+  deck.
+- **Caches.** The deck suggestions cache stores `CardDto`s, so its version moved to
+  `judge-suggestions-v26`.
+
+Tests: `PrintingFinishesTests` (three real printings: Wastes CMM 1056 nonfoil, Sol Ring PFDN 1
+foil, Omo M3C 149 etched; the order, an unknown value, missing and null data, the live fallback,
+the 400 on add and update, legacy counts left alone, re-pins, adds with no known printing, a deck
+add left unchecked). The import preview's no-finish reason is asserted word for word in
+`CollectionTextImportTests`.
+The CSV/text import is not checked yet: #651.
 
 ### 6. Price Tracking
 Scryfall publishes prices daily (USD from TCGplayer, EUR from Cardmarket, tix from

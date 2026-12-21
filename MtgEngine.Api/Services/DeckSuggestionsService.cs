@@ -116,9 +116,11 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     //      effort and ceilings sized for thinking. The version now carries every model that
     //      shapes the cached answer: the reason writer and the judge, and the synergy scores
     //      the ranking puts on each card -- which in turn read the commander analysis.
+    // v26: each cached card carries its printing's finishes (#633); older rows have none.
     private static string CacheVersionFor(AnthropicModels models) =>
         ModelCacheVersion.For(
-            "judge-suggestions-v25",
+            // mutation-gate equivalent `""`: any text other than v25's turns the cache over, which is all the bump does.
+            "judge-suggestions-v26",
             models.DeckSuggestions, models.SuggestionsJudge, models.Synergy, models.CommanderAnalysis);
 
     public DeckSuggestionsService(

@@ -56,6 +56,8 @@ public static class DomainMapper
         Legalities = def.Legalities.ToDictionary(kv => kv.Key, kv => kv.Value),
         GameChanger = def.GameChanger,
         Prices = ToDto(def.Prices),
+        // A definition not read from a Scryfall printing knows no finishes; the DTO is never empty.
+        Finishes = def.Finishes?.ToArray() ?? ["nonfoil"],
     };
 
     /// <summary>

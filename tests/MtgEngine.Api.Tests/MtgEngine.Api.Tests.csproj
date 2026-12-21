@@ -24,6 +24,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\MtgEngine.Api\MtgEngine.Api.csproj" />
+    <!-- Direct, not only through the Api: Stryker.NET finds the project it mutates among the test
+         project's own references, so without this the mutation gate fails every Domain span (#652). -->
+    <ProjectReference Include="..\..\MtgEngine.Domain\MtgEngine.Domain.csproj" />
   </ItemGroup>
 
   <ItemGroup><None Update="Fixtures/edhrec/**" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
