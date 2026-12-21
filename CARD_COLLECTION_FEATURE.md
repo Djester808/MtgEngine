@@ -262,6 +262,11 @@ answer with the page's totals" below).
 "Finishes per printing" below) is a 400 ProblemDetails with the fixed `Detail`
 `This printing doesn't come in etched.` (or `nonfoil.` / `foil.`), checked before anything is
 written. An add without a printing, or for a printing the catalogue cannot read, is not checked.
+Nor is an add to a deck: a deck lists cards to play, and its adds (search, suggestions, AI build,
+deck import, copies of shared decks) pin the card's default printing without regard to finish.
+About 290 cards have a foil-only default printing in the oracle file (Zaffai C21 4, Master of
+Waves DDT 1), and about 860 have a foil-only newest printing, so checking decks would refuse those
+cards outright.
 
 **Card ids are Guids** (#30). `oracleId` and `scryfallId` here and on PUT carry `[CardId]`,
 as do the deck commander ids and every AI/synergy request id (apply-plan, ai-build,
@@ -304,7 +309,9 @@ The same finish check as the add applies (#633), with the same 400 and nothing w
 row's own printing only a finish whose count the edit raises is checked, so a count saved before
 the rule (an etched copy of a printing with no etched finish) stays as it is while other counts
 change. A `scryfallId` that moves the row to another printing is checked against every finish
-the row will hold. The CSV/text import and the move/merge routes are not checked.
+the row will hold. Deck rows are not checked (see the add). The CSV/text import (#651) and the
+move/merge routes are not checked: a move or a language split keeps the row's printing and only
+carries copies that already exist.
 
 #### DELETE /api/collections/{collectionId}/cards/{cardId}
 Remove a card from a collection.
@@ -702,7 +709,8 @@ language through the one language table (#121), board, price, tags and note. A l
 an unknown ` | key=` field, a bad count, finish or language — is an `invalid` row in the preview with
 the reason, beside the rows it can use, so nothing fails only at commit. A line that names no finish (no
 `*F*`/`*E*` marker and no `finish=` field, as every Mass Entry line) is counted as nonfoil, and its preview
-row says so in `reason`, whatever its status: `Finish not given; counted as nonfoil.` (after the
+row says so in `reason`, whatever its status: `Finish not given; counted as regular.` ("regular" is
+the client's word for nonfoil since #634; #633) (after the
 ambiguous row's own reason). The file is decoded as UTF-8 unless a byte order mark names another
 encoding, so a UTF-16 list (Notepad's "Unicode") reads too; the read buffer is sized to the file. A line with no printing is
 matched by name: one printing matches, more than one is `ambiguous`. The 2 MB and 5,000-row caps are
@@ -793,13 +801,16 @@ order (`CollectionFinishData.Finishes`), never empty.
   not read from a Scryfall printing; such a card maps to `["nonfoil"]` and no write is checked
   against it.
 - **Writes.** The add and update routes refuse a finish the printing does not have (see
-  `POST /api/collections/{collectionId}/cards` and `PUT .../cards/{cardId}` above).
+  `POST /api/collections/{collectionId}/cards` and `PUT .../cards/{cardId}` above), except in a
+  deck.
 - **Caches.** The deck suggestions cache stores `CardDto`s, so its version moved to
   `judge-suggestions-v26`.
 
 Tests: `PrintingFinishesTests` (three real printings: Wastes CMM 1056 nonfoil, Sol Ring PFDN 1
 foil, Omo M3C 149 etched; the order, an unknown value, missing and null data, the live fallback,
-the 400 on add and update, legacy counts left alone, re-pins, adds with no known printing).
+the 400 on add and update, legacy counts left alone, re-pins, adds with no known printing, a deck
+add left unchecked). The import preview's no-finish reason is asserted word for word in
+`CollectionTextImportTests`.
 The CSV/text import is not checked yet: #651.
 
 ### 6. Price Tracking

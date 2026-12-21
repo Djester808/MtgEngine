@@ -247,6 +247,20 @@ public sealed class PrintingFinishesTests : IAsyncLifetime, IDisposable
         Assert.Empty(await Rows());
     }
 
+    // A deck pins the card's default printing, chosen without the finish in mind: Zaffai's and
+    // Master of Waves's are foil-only, and a deck import or a search add sends one regular copy.
+    [Fact]
+    public async Task A_deck_takes_a_regular_copy_of_a_foil_only_printing()
+    {
+        var deck = new Collection(Owner, "Deck", isDeck: true);
+        _db.Collections.Add(deck);
+        await _db.SaveChangesAsync();
+
+        await Service().AddCardToCollectionAsync(deck.Id, Owner, new AddCardToCollectionRequest(SolRingOracle, SolRingPfdn));
+
+        Assert.Equal((deck.Id, 1, 0), (await Rows()).Select(r => (r.CollectionId, r.Quantity, r.QuantityFoil)).Single());
+    }
+
     private async Task<CollectionCard> Stored(string oracleId, string? scryfallId, int nonfoil, int foil, int etched)
     {
         var row = new CollectionCard(_collection.Id, oracleId, scryfallId, nonfoil, foil, null, "main") { QuantityEtched = etched };
