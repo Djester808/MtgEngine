@@ -214,18 +214,19 @@ public sealed class CollectionInsightsTests
     }
 
     [Fact]
-    public void Two_cards_with_one_name_stay_two_points_in_oracle_id_order()
+    public void Cards_worth_the_same_go_by_name_and_two_cards_with_one_name_stay_apart_by_oracle_id()
     {
         var binder = new CollectionDetailDto
         {
             Cards =
             [
+                Row("m", 1, card: Card("Zebra", "", 1, "common", "one", [], usd: 3)),
                 Row("z", 1, card: Card("Twin", "", 1, "common", "one", [], usd: 3)),
                 Row("a", 1, card: Card("twin", "", 1, "common", "two", [], usd: 3)),
             ],
         };
 
-        Assert.Equal(["a", "z"], Section(binder, "Most valuable").Points.Select(p => p.OracleId));
+        Assert.Equal(["a", "z", "m"], Section(binder, "Most valuable").Points.Select(p => p.OracleId));
     }
 
     [Theory]

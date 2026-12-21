@@ -13,22 +13,18 @@ public sealed class InsightViewsAttribute() : ValidationAttribute("{0} must name
     /// <summary>How many sections have a view to choose, so the map can never hold more.</summary>
     public const int Sections = 8;
 
-    private static readonly Dictionary<string, string[]> Views = new(StringComparer.Ordinal)
+    private static bool Offers(string section, string view) => section switch
     {
-        ["colors"] = ["donut", "bars", "table"],
-        ["manaCurve"] = ["columns", "table"],
-        ["types"] = ["bars", "table"],
-        ["sets"] = ["tiles", "bars", "table"],
-        ["rarityAndFinish"] = ["splitBar", "bars", "table"],
-        ["mostValuable"] = ["art", "bars", "table"],
-        ["movers"] = ["gainsAndLosses", "table"],
-        ["cardsAdded"] = ["columns", "table"],
-    };
-
-    public override bool IsValid(object? value) => value switch
-    {
-        null => true,
-        IReadOnlyDictionary<string, string> choices => choices.All(c => Views.TryGetValue(c.Key, out var views) && views.Contains(c.Value)),
+        "colors" => view is "donut" or "bars" or "table",
+        "manaCurve" or "cardsAdded" => view is "columns" or "table",
+        "types" => view is "bars" or "table",
+        "sets" => view is "tiles" or "bars" or "table",
+        "rarityAndFinish" => view is "splitBar" or "bars" or "table",
+        "mostValuable" => view is "art" or "bars" or "table",
+        "movers" => view is "gainsAndLosses" or "table",
         _ => false,
     };
+
+    public override bool IsValid(object? value) =>
+        value is null || (value is IReadOnlyDictionary<string, string> choices && choices.All(c => Offers(c.Key, c.Value)));
 }

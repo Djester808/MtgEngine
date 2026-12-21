@@ -15,7 +15,6 @@ public static class CollectionReadSummary
     private const string Colorless = "Colorless";
     private const string Multicolor = "Multicolor";
     private const string Tail = "Other";
-    private static readonly string[] IdentityBuckets = ["W", "U", "B", "R", "G", Colorless, Multicolor];
 
     public static (CollectionValuation, CollectionInsightDto[]) Build(CollectionCardDto[] rows)
     {
@@ -81,6 +80,7 @@ public static class CollectionReadSummary
             return Ranked(title, tally) with { ValueSeries = Series(points, tail) };
         }
 
+        string[] identityBuckets = ["W", "U", "B", "R", "G", Colorless, Multicolor];
         var cards = printings.Values.GroupBy(p => p.OracleId).Select(CardTotals.From).ToArray();
         var valuable = Largest(cards.Where(c => c.Value > 0), c => c.Value).Take(MaxLabels).Select(c => c.Point(c.Value, c.Priced)).ToArray();
         var movers = Largest(cards.Where(c => c.Change != 0), c => c.Change).Select(c => c.Point(c.Change, c.Tracked)).ToArray();
@@ -94,8 +94,8 @@ public static class CollectionReadSummary
             RankedWithValue("Finish", finishes),
             Ranked("Color identity", identities) with
             {
-                Buckets = [.. IdentityBuckets.Select(b => new CollectionInsightPoint(b, buckets.Copies(b)))],
-                ValueSeries = Series([.. IdentityBuckets.Select(b => new CollectionInsightPoint(b, buckets.Value(b)))]),
+                Buckets = [.. identityBuckets.Select(b => new CollectionInsightPoint(b, buckets.Copies(b)))],
+                ValueSeries = Series([.. identityBuckets.Select(b => new CollectionInsightPoint(b, buckets.Value(b)))]),
             },
             Section("Most valuable", valuable, money: true),
             Section("Movers since added", movers.Take(MaxLabels).ToArray(), money: true) with
@@ -175,6 +175,7 @@ public static class CollectionReadSummary
     private sealed record CardTotals(PrintingTotals Shown, decimal Value, int Priced, decimal Change, int Tracked)
     {
         public static CardTotals From(IEnumerable<PrintingTotals> printings) => new(
+            // mutation-gate equivalent `printings.OrderByDescending(p => p.Value).ThenBy(p => p.ScryfallId is null).ThenBy(p => p.ScryfallId, StringComparer.Ordinal).FirstOrDefault`: a GroupBy group is never empty.
             printings.OrderByDescending(p => p.Value).ThenBy(p => p.ScryfallId is null).ThenBy(p => p.ScryfallId, StringComparer.Ordinal).First(),
             printings.Sum(p => p.Value), printings.Sum(p => p.Priced), printings.Sum(p => p.Change), printings.Sum(p => p.Tracked));
 
