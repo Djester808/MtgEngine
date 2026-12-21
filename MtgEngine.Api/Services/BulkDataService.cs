@@ -211,7 +211,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return await _api.GetRulingsAsync(oracleId, ct); // fallback: let ScryfallService resolve it
     }
 
-    public async Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, CancellationToken ct = default)
+    public async Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
@@ -234,7 +234,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 .Where(d => supertypeFilter.Count == 0 || supertypeFilter.All(s => d.Supertypes.Contains(s, StringComparer.OrdinalIgnoreCase)))
                 .Where(d => raritySet.Count == 0 || (catalog._rarityByOracleId.TryGetValue(d.OracleId, out var r) && raritySet.Contains(r)))
                 .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
-                .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet))
+                .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode))
                 .Select(d => d.OracleId)
                 .ToHashSet();
 
@@ -948,7 +948,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return [.. names];
     }
 
-    public async Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, CancellationToken ct = default)
+    public async Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, string? colorMode = null, CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
@@ -1025,7 +1025,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             .Where(d => raritySet.Count == 0 ||
                         (catalog._rarityByOracleId.TryGetValue(d.OracleId, out var r) && raritySet.Contains(r)))
             .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
-            .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet));
+            .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
 
         var sorted = sortBy.Equals("cmc", StringComparison.OrdinalIgnoreCase)
             ? (descending

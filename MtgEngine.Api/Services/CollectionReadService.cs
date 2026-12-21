@@ -83,11 +83,12 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
     public static CollectionDetailDto Project(CollectionDetailDto collection, CollectionPageQuery query,
         IReadOnlyDictionary<Guid, string>? locationNames = null, CancellationToken ct = default)
     {
+        var matchesColor = ColorFilter.ForPage(query);
         var matcher = new OwnedNameMatcher(query.Query, query.MatchCase, query.MatchWord, query.Regex);
         // A failed expression (invalid, or one row timed out) stops the scan: one hostile pattern
         // costs a single 50 ms timeout, not 50 ms per row, and the result is the error alone.
         var matching = collection.Cards.TakeWhile(_ => matcher.Error is null)
-            .Where(row => { ct.ThrowIfCancellationRequested(); return Matches(row, query, matcher); }).ToArray();
+            .Where(row => { ct.ThrowIfCancellationRequested(); return Matches(row, query, matcher, matchesColor); }).ToArray();
         if (matcher.Error is not null)
             matching = [];
         var ordered = CollectionReadOrdering.Group(Order(matching, query), query.Group, locationNames).ToArray();
@@ -108,7 +109,7 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         return new(collection.Cards.Length, valuation, insights, [new("__all", "All Sets"), .. sets]);
     }
 
-    private static bool Matches(CollectionCardDto row, CollectionPageQuery q, OwnedNameMatcher matcher)
+    private static bool Matches(CollectionCardDto row, CollectionPageQuery q, OwnedNameMatcher matcher, Func<ManaColorDto[], bool> matchesColor)
     {
         var card = row.CardDetails;
         if (!matcher.Matches(card?.Name ?? "", row.OracleId))
@@ -127,7 +128,7 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
             return false;
         if (q.Rarities.Length > 0 && !q.Rarities.Contains(card?.Rarity ?? "", StringComparer.OrdinalIgnoreCase))
             return false;
-        if (!ColorsMatch(card?.ColorIdentity ?? [], q.Colors))
+        if (!matchesColor(card?.ColorIdentity ?? []))
             return false;
         var cmc = card?.ManaValue ?? 0;
         if (!string.IsNullOrEmpty(q.Cmc) && !(q.Cmc == "6+" ? cmc >= 6 : int.TryParse(q.Cmc, out var n) && cmc == n))
@@ -140,17 +141,6 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
             return (string.IsNullOrEmpty(q.Condition) || Equal(q.Condition, data is null ? row.Condition : data.Condition))
                 && (string.IsNullOrEmpty(q.Tag) || (data?.Tags ?? row.Tags).Contains(q.Tag, StringComparer.OrdinalIgnoreCase));
         });
-    }
-    private static bool ColorsMatch(ManaColorDto[] identity, string[] wanted)
-    {
-        if (wanted.Length == 0)
-            return true;
-        var selected = wanted.Select(s => s.ToUpperInvariant()).ToHashSet();
-        var colors = selected.Where(s => s.Length == 1 && "WUBRG".Contains(s)).ToHashSet();
-        if (selected.Contains("C") && identity.Length == 0)
-            return true;
-        return colors.Count > 0 ? identity.Length > 0 && identity.All(c => colors.Contains(c.ToString())) && (!selected.Contains("M") || identity.Length >= 2)
-            : selected.Contains("M") && identity.Length >= 2;
     }
     private static IEnumerable<CollectionCardDto> Order(CollectionCardDto[] rows, CollectionPageQuery q)
     {

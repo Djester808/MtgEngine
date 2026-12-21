@@ -42,6 +42,7 @@ public sealed class CardsController : ControllerBase
         [FromQuery] bool matchCase = false,
         [FromQuery] bool matchWord = false,
         [FromQuery] bool useRegex = false,
+        [FromQuery, AllowedValues(null, "includes", "only", "exactly")] string? colorMode = null,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(q))
@@ -52,7 +53,7 @@ public sealed class CardsController : ControllerBase
         limit = Math.Clamp(limit, 1, 200);
         offset = Math.Max(0, offset);
 
-        var results = await _scryfall.SearchAsync(q, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex, ct);
+        var results = await _scryfall.SearchAsync(q, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex, colorMode, ct);
         return Ok(results.Select(MapToDto).ToArray());
     }
 
@@ -119,9 +120,10 @@ public sealed class CardsController : ControllerBase
     }
 
     [HttpGet("sets")]
-    public async Task<ActionResult<SetSummaryDto[]>> GetSets([FromQuery] string? q = null, CancellationToken ct = default)
+    public async Task<ActionResult<SetSummaryDto[]>> GetSets([FromQuery] string? q = null,
+        [FromQuery, AllowedValues(null, "includes", "only", "exactly")] string? colorMode = null, CancellationToken ct = default)
     {
-        var sets = await _scryfall.GetSetsAsync(q, ct);
+        var sets = await _scryfall.GetSetsAsync(q, colorMode, ct);
         return Ok(sets);
     }
 
