@@ -132,7 +132,7 @@ public sealed class PreferencesTests : IDisposable
     }
 
     [Fact]
-    public async Task An_older_client_that_sends_no_insight_views_is_still_accepted()
+    public async Task An_older_client_that_sends_no_insight_views_is_accepted_and_keeps_the_saved_ones()
     {
         var (_, owner) = await SignInAsync();
         using var response = await SaveDisplayAsync(owner, 1, true);
@@ -150,6 +150,19 @@ public sealed class PreferencesTests : IDisposable
             ["cardsAdded"] = "table",
         });
         Assert.Equal(HttpStatusCode.OK, all.StatusCode);
+
+        // The older client replaces the profile without the map: its own fields change, the views stay.
+        using var older = await SaveDisplayAsync(owner, 1.5, false);
+        Assert.Equal(HttpStatusCode.OK, older.StatusCode);
+        Assert.Equal("bars", (await older.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("insightViews").GetProperty("colors").GetString());
+        var read = await GetAsync(owner);
+        Assert.Equal(8, read.GetProperty("insightViews").EnumerateObject().Count());
+        Assert.Equal(1.5, read.GetProperty("collectionZoom").GetDouble());
+        Assert.Equal(JsonValueKind.Null, read.GetProperty("deckLayout").ValueKind);
+
+        using var cleared = await SaveViewsAsync(owner, new { });
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        Assert.Empty((await GetAsync(owner)).GetProperty("insightViews").EnumerateObject());
     }
 
     private async Task<HttpResponseMessage> SaveDisplayAsync(string token, double zoom, bool build)

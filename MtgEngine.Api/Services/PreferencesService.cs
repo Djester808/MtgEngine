@@ -10,7 +10,8 @@ public interface IPreferencesService
     /// <summary>The stored preferences, defaults when none are stored, or null for an unknown user.</summary>
     Task<UserPreferencesDto?> GetAsync(Guid userId, CancellationToken ct);
 
-    /// <summary>Replaces the stored preferences; null for an unknown user.</summary>
+    /// <summary>Replaces the stored preferences, but keeps the stored insight views when none are
+    /// sent; an empty map clears them. Null for an unknown user.</summary>
     Task<UserPreferencesDto?> ReplaceAsync(Guid userId, UserPreferencesDto preferences, CancellationToken ct);
 }
 
@@ -39,6 +40,9 @@ public sealed class PreferencesService(MtgEngineDbContext db) : IPreferencesServ
         var user = await db.Users.FindAsync([userId], ct);
         if (user is null)
             return null;
+        // A client from before #753 replaces the profile without the map: keep the views chosen elsewhere.
+        if (preferences.InsightViews is null)
+            preferences = preferences with { InsightViews = (await GetAsync(userId, ct))?.InsightViews };
         user.PreferencesJson = JsonSerializer.Serialize(preferences);
         await db.SaveChangesAsync(ct);
         return preferences;

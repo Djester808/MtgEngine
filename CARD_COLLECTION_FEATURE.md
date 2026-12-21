@@ -1438,12 +1438,14 @@ has none leaves the field out of the JSON.
   snapshot (one owner, collection, revision and catalog) in a weak table, so page turns reuse it,
   concurrent first readers share one build, a card change builds a new one, and it goes when the
   snapshot goes.
-- **Owner-only.** `PublicDtoPrivacyTests` lists `CollectionInsightDto` and `CollectionValueSeries` as
-  private, so no anonymous response can carry them.
+- **Owner-only.** `PublicDtoPrivacyTests` lists `CollectionInsightDto`, `CollectionValueSeries` and
+  `CollectionInsightPoint` as private, so no anonymous response can carry them.
 
 **Saved views.** `GET`/`PUT /api/preferences` has an optional `insightViews` map, one choice for every
 collection, stored in the preferences JSON (no migration). `InsightViewsAttribute` holds the list; an
-unknown section or view, or another spelling, is a 400 and nothing is saved.
+unknown section or view, or another spelling, is a 400 and nothing is saved. The PUT replaces every
+other preference, but one without `insightViews` keeps the saved map: a client from before the field
+drops it when it saves anything else. Send `{}` to go back to the defaults.
 
 | Section | Views, default first |
 |---|---|
