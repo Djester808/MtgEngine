@@ -798,8 +798,9 @@ order (`CollectionFinishData.Finishes`), never empty.
   `judge-suggestions-v26`.
 
 Tests: `PrintingFinishesTests` (three real printings: Wastes CMM 1056 nonfoil, Sol Ring PFDN 1
-foil, Omo M3C 149 etched; the order, an unknown value, the empty fallback, the 400 on add and
-update, a legacy count left alone, a re-pin).
+foil, Omo M3C 149 etched; the order, an unknown value, missing and null data, the live fallback,
+the 400 on add and update, legacy counts left alone, re-pins, adds with no known printing).
+The CSV/text import is not checked yet: #651.
 
 ### 6. Price Tracking
 Scryfall publishes prices daily (USD from TCGplayer, EUR from Cardmarket, tix from

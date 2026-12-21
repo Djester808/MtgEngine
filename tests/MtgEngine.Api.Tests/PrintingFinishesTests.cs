@@ -189,8 +189,24 @@ public sealed class PrintingFinishesTests : IAsyncLifetime, IDisposable
         }).Build();
         using var live = new ScryfallService(new Factory(new ServesOmo()), NullLogger<ScryfallService>.Instance, config);
 
+        // By oracle id first: a by-id fetch also files the card under its oracle id in memory.
+        Assert.Equal(["etched"], (await live.GetByOracleIdAsync(OmoOracle))?.Finishes);
         Assert.Equal(["etched"], (await live.GetByScryfallIdAsync(OmoM3c))?.Finishes);
         Assert.Equal(["etched"], (await live.GetByNameAsync("Omo, Queen of Vesuva"))?.Finishes);
+    }
+
+    [Fact]
+    public async Task A_card_scryfall_does_not_have_is_not_found_live()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ScryfallCache:Directory"] = Path.Combine(_dir, "missing-cache"),
+        }).Build();
+        using var live = new ScryfallService(new Factory(new Offline()), NullLogger<ScryfallService>.Instance, config);
+
+        Assert.Null(await live.GetByScryfallIdAsync(NotInCatalogue));
+        Assert.Null(await live.GetByNameAsync("No Such Card"));
+        Assert.Null(await live.GetByOracleIdAsync(NotInCatalogue));
     }
 
     // A pinned printing replaces the card's finishes wholesale, as it does the prices.
