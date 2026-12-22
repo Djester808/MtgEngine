@@ -81,12 +81,12 @@ internal sealed class PriceBackfillBench : IDisposable
     /// (unless <paramref name="record"/> is false) and the collection's own time stamp.
     /// </summary>
     public void Change(Collection collection, DateTime at, string? printing, int regular = 0, int foil = 0, int etched = 0,
-        bool record = true, string oracleId = "oracle", string board = "main") => With(db =>
+        bool record = true, string oracleId = "oracle", string board = "main", string language = "en") => With(db =>
         {
-            var row = db.CollectionCards.SingleOrDefault(c =>
-                c.CollectionId == collection.Id && c.OracleId == oracleId && c.ScryfallId == printing && c.Board == board);
+            var row = db.CollectionCards.SingleOrDefault(c => c.CollectionId == collection.Id && c.OracleId == oracleId
+                && c.ScryfallId == printing && c.Board == board && c.Language == language);
             if (row is null)
-                db.Add(row = new CollectionCard(collection.Id, oracleId, printing, 0, board: board) { AddedAt = at });
+                db.Add(row = new CollectionCard(collection.Id, oracleId, printing, 0, board: board) { AddedAt = at, Language = language });
             row.Quantity += regular;
             row.QuantityFoil += foil;
             row.QuantityEtched += etched;
@@ -113,15 +113,16 @@ internal sealed class PriceBackfillBench : IDisposable
         });
 
     /// <summary>Points a row at another printing, which the app records with no counts and no old printing.</summary>
-    public void Repin(Collection collection, DateTime at, string from, string to) => With(db =>
+    public void Repin(Collection collection, DateTime at, string from, string to, string board = "main") => With(db =>
     {
-        db.CollectionCards.Single(c => c.CollectionId == collection.Id && c.ScryfallId == from).ScryfallId = to;
+        db.CollectionCards.Single(c => c.CollectionId == collection.Id && c.ScryfallId == from && c.Board == board).ScryfallId = to;
         db.Add(new CollectionCardEvent
         {
             UserId = Owner,
             CollectionId = collection.Id,
             OracleId = "oracle",
             ScryfallId = to,
+            Board = board,
             EventType = CollectionCardEventType.PrintingChanged,
             CreatedAt = at,
         });
@@ -138,11 +139,18 @@ internal sealed class PriceBackfillBench : IDisposable
     }
 
     /// <summary>A price row as the daily recorder leaves it.</summary>
-    public void Record(string printing, DateTime day, decimal usd) => With(db =>
+    public void Record(string printing, DateTime day, decimal usd, PriceSource source = PriceSource.Scryfall) => With(db =>
     {
-        db.Add(new CardPriceSnapshot { ScryfallId = printing, CapturedAt = day, Usd = usd });
+        db.Add(new CardPriceSnapshot { ScryfallId = printing, CapturedAt = day, Usd = usd, Source = source });
         return db.SaveChanges();
     });
+
+    /// <summary>The printings <see cref="PriceGaps.FindAsync"/> wants filled, as the app resolves it.</summary>
+    public async Task<HashSet<string>> GapsAsync(HashSet<string> owned, BackfillProgress progress, DateTime from, DateTime yesterday)
+    {
+        using var scope = _provider.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<PriceGaps>().FindAsync(owned, progress, from, yesterday, default);
+    }
 
     public List<CardPriceSnapshot> Prices(string printing) =>
         With(db => db.CardPriceSnapshots.AsNoTracking().Where(s => s.ScryfallId == printing).OrderBy(s => s.CapturedAt).ToList());

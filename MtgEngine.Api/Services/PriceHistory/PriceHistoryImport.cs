@@ -27,9 +27,15 @@ public sealed class PriceHistoryImport(MtgEngineDbContext db, MtgjsonFiles files
             // Two faces of one card are two entries here, with the same printing and the same prices.
             // The store keeps the first row of a day, so they never double or mix.
             ready.AddRange(days.Where(d => d.Key >= from && d.Key <= through).Select(d => Row(printingOf[cardId], d.Key, d.Value)));
+            // Batches only bound memory: every row is written by the end and the store skips one it has.
+            // mutation-gate equivalent `ready.Count > WriteAfterRows`: when a batch goes out changes nothing stored
+            // mutation-gate equivalent `ready.Count <= WriteAfterRows`: when a batch goes out changes nothing stored
+            // mutation-gate equivalent `!(ready.Count < WriteAfterRows)`: when a batch goes out changes nothing stored
             if (ready.Count < WriteAfterRows)
+                // mutation-gate equivalent `;`: writing every card at once stores the same rows
                 return;
             added += await PriceSnapshotStore.InsertMissingAsync(db, ready, ct).ConfigureAwait(false);
+            // mutation-gate equivalent `;`: rows written again are skipped by the store and counted as nothing
             ready.Clear();
         }, ct).ConfigureAwait(false);
         return (built, added + await PriceSnapshotStore.InsertMissingAsync(db, ready, ct).ConfigureAwait(false));
@@ -53,6 +59,7 @@ public sealed class PriceHistoryImport(MtgEngineDbContext db, MtgjsonFiles files
     {
         using var reader = new StreamReader(files.Open(MtgjsonFiles.Identifiers), Encoding.UTF8);
         // Ids only, so no field is ever quoted.
+        // mutation-gate equivalent `"Stryker was here!"`: an empty file has neither column either way
         var header = (await reader.ReadLineAsync(ct).ConfigureAwait(false) ?? "").Split(',');
         var (card, scryfall) = (Array.IndexOf(header, "uuid"), Array.IndexOf(header, "scryfallId"));
         if (card < 0 || scryfall < 0)

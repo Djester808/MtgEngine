@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Models;
 using static MtgEngine.Api.Tests.PriceBackfillBench;
 
@@ -71,6 +72,7 @@ public sealed class CollectionValueBackfillTests : IDisposable
         });
 
         Assert.Equal([(18, 0.18m, 1), (19, 99m, 7), (20, 0.20m, 1)], await ValuesAsync(binder));
+        Assert.Contains(_bench.Log.Entries, e => e.Message == "Price backfill: 2 days of collection values added");
 
         var ids = _bench.Values(binder).Select(v => v.Id).ToList();
         File.Delete(Path.Combine(_bench.Folder, "progress.json")); // everything is looked at again
@@ -155,6 +157,37 @@ public sealed class CollectionValueBackfillTests : IDisposable
         Assert.All(values.Where(v => v.Day == 19), v => Assert.Equal((50m, 1), (v.Value, v.Priced)));
     }
 
+    /// <summary>A day without a price is measured at the latest price before it, not the oldest.</summary>
+    [Fact]
+    public async Task AMissingPriceIsWeighedAtItsLatestPrice()
+    {
+        var holed = Flat(0.50m);
+        holed["2026-12-18"] = 2.00m; // past 2% of $50 once it is missing the next day
+        holed.Remove("2026-12-19");
+        _bench.Site.ServePrices(Today, ("a", Card(usd: holed)), ("b", Card(usd: Flat(50m))));
+        var binder = _bench.AddCollection(December(18));
+        _bench.Change(binder, December(18), A, regular: 1);
+        _bench.Change(binder, December(18), B, regular: 1, oracleId: "b");
+
+        Assert.Equal([18, 20], (await ValuesAsync(binder)).Select(v => v.Day));
+    }
+
+    /// <summary>A row without a chosen printing is valued as the printing the app shows for it.</summary>
+    [Fact]
+    public async Task AnUnpinnedRowCountsAsTheShownPrintingBesideThePinnedOnes()
+    {
+        _bench.Cards.Printings["oracle"] = [
+            new PrintingDto { ScryfallId = A, SetCode = "S", CollectorNumber = "1" },
+            new PrintingDto { ScryfallId = B, SetCode = "S", CollectorNumber = "2" }];
+        _bench.Cards.Shown["oracle"] = ("S", "1");
+        var binder = _bench.AddCollection(December(20));
+        _bench.Change(binder, December(20), null, regular: 1);
+        _bench.Change(binder, December(20), A, regular: 2);
+        _bench.Change(binder, December(20), B, regular: 1);
+
+        Assert.Equal([(20, 50.60m, 4)], await ValuesAsync(binder));
+    }
+
     /// <summary>The price of a week before says the first day lacks one; without looking back the day would be worth nothing.</summary>
     [Theory]
     [InlineData(7, false)]
@@ -193,15 +226,102 @@ public sealed class CollectionValueBackfillTests : IDisposable
         Assert.Equal([(19, 50m, 1), (20, 50m, 1)], await ValuesAsync(binder));
     }
 
-    /// <summary>A change without an event: the counts no longer add up, so only the days after it are known.</summary>
+    [Fact]
+    public async Task AnAmbiguousRePinLeavesOutTheDaysUntilTheLastRePin()
+    {
+        const string C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        const string D = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        _bench.Site.ServeIds(("a", A), ("b", B), ("c", C), ("d", D));
+        _bench.Site.ServePrices(Today, ("a", Card(Flat(1m))), ("b", Card(Flat(2m))), ("c", Card(Flat(3m))), ("d", Card(Flat(4m))));
+        var binder = _bench.AddCollection(December(15));
+        _bench.Change(binder, December(15), A, regular: 1);
+        _bench.Change(binder, December(15), B, regular: 1);
+        _bench.Repin(binder, December(16), from: A, to: C);
+        _bench.Change(binder, December(17), B, regular: -1);
+        _bench.Repin(binder, December(19), from: C, to: D);
+
+        Assert.Equal([(19, 4m, 1), (20, 4m, 1)], await ValuesAsync(binder));
+    }
+
+    [Fact]
+    public async Task ARePinMovesOnlyTheCopiesOnItsOwnBoard()
+    {
+        var binder = _bench.AddCollection(December(17));
+        _bench.Change(binder, December(17), A, regular: 1);
+        _bench.Change(binder, December(17), A, regular: 1, board: "side");
+        _bench.Repin(binder, December(19), from: A, to: B);
+
+        Assert.Equal([(17, 0.34m, 2), (18, 0.36m, 2), (19, 50.19m, 2), (20, 50.20m, 2)], await ValuesAsync(binder));
+    }
+
+    /// <summary>One edit that re-pins a row and lowers its count saves both events at one instant.</summary>
+    [Fact]
+    public async Task ARePinAndANewCountSavedTogetherApplyTheRePinFirst()
+    {
+        var binder = _bench.AddCollection(December(17));
+        _bench.Change(binder, December(17), A, regular: 2);
+        _bench.Repin(binder, December(19), from: A, to: B);
+        _bench.Change(binder, December(19), B, regular: -1);
+
+        Assert.Equal([(17, 0.34m, 2), (18, 0.36m, 2), (19, 50m, 1), (20, 50m, 1)], await ValuesAsync(binder));
+    }
+
+    /// <summary>After a re-pin the events must account for every copy, on every board.</summary>
+    [Fact]
+    public async Task ACopyNoEventExplainsBesideARePinLeavesTheDaysBeforeItOut()
+    {
+        var binder = _bench.AddCollection(December(17));
+        _bench.Change(binder, December(17), A, regular: 1);
+        _bench.Repin(binder, December(19), from: A, to: B);
+        _bench.Change(binder, December(20), B, regular: 1, board: "side", record: false);
+
+        Assert.Equal([(20, 100m, 2)], await ValuesAsync(binder));
+    }
+
+    /// <summary>
+    /// A change without an event: the counts no longer add up, so only the days after it are known, with
+    /// what the collection holds now on every board.
+    /// </summary>
     [Fact]
     public async Task ChangesNobodyRecordedLeaveTheDaysBeforeThemOut()
     {
         var binder = _bench.AddCollection(December(15));
         _bench.Change(binder, December(15), A, regular: 1);
-        _bench.Change(binder, December(18), A, regular: 1, record: false);
+        _bench.Change(binder, December(15), A, regular: 2, board: "side");
+        _bench.Change(binder, December(18, hour: 0), A, regular: 1, record: false); // the 17th ended untouched
 
-        Assert.Equal([(18, 0.36m, 2), (19, 0.38m, 2), (20, 0.40m, 2)], await ValuesAsync(binder));
+        Assert.Equal([(18, 0.72m, 4), (19, 0.76m, 4), (20, 0.80m, 4)], await ValuesAsync(binder));
+    }
+
+    [Fact]
+    public async Task FoilAndEtchedCopiesCountFromTheDayTheyCame()
+    {
+        var binder = _bench.AddCollection(December(17, hour: 0)); // the 16th ended before it was made
+        _bench.Change(binder, December(18), A, foil: 1, etched: 1);
+
+        Assert.Equal([(17, 0m, 0), (18, 19.80m, 2), (19, 20.90m, 2), (20, 22.00m, 2)], await ValuesAsync(binder));
+    }
+
+    /// <summary>Two rows of one printing on one board, in two languages, are one place in the history.</summary>
+    [Fact]
+    public async Task CopiesInTwoLanguagesAddUp()
+    {
+        var binder = _bench.AddCollection(December(17));
+        _bench.Change(binder, December(17), A, regular: 1);
+        _bench.Change(binder, December(18), A, regular: 2, language: "ja");
+
+        Assert.Equal([(17, 0.17m, 1), (18, 0.54m, 3), (19, 0.57m, 3), (20, 0.60m, 3)], await ValuesAsync(binder));
+    }
+
+    /// <summary>The events of today are not a value yet, but they still have to add up to the rows.</summary>
+    [Fact]
+    public async Task AChangeMadeTodayKeepsThePastDays()
+    {
+        var binder = _bench.AddCollection(December(18));
+        _bench.Change(binder, December(18), A, regular: 1);
+        _bench.Change(binder, Today.AddHours(6), A, regular: 1);
+
+        Assert.Equal([(18, 0.18m, 1), (19, 0.19m, 1), (20, 0.20m, 1)], await ValuesAsync(binder));
     }
 
     [Fact]
@@ -229,6 +349,35 @@ public sealed class CollectionValueBackfillTests : IDisposable
         _bench.Change(old, December(19), A, regular: -1);
 
         Assert.Equal([(16, 0.32m, 2), (17, 0.34m, 2), (18, 0.36m, 2), (19, 0.19m, 1), (20, 0.20m, 1)], await ValuesAsync(old));
+    }
+
+    /// <summary>In the same older collection, a copy added without an event once history ran is a gap.</summary>
+    [Theory]
+    [InlineData(16)] // the very moment recording began
+    [InlineData(18)]
+    public async Task ACopyAddedWithoutAnEventAfterTheHistoryBeganIsAGap(int addedOn)
+    {
+        var old = _bench.AddCollection(December(1));
+        _bench.Change(old, December(2), A, regular: 1, record: false);
+        var other = _bench.AddCollection(December(16));
+        _bench.Change(other, December(16), B, regular: 1); // the first event of all
+        _bench.Change(old, December(addedOn), A, regular: 1, board: "side", record: false);
+        _bench.Change(old, December(19), A, regular: 1);
+
+        Assert.Equal([(19, 0.57m, 3), (20, 0.60m, 3)], await ValuesAsync(old));
+    }
+
+    [Fact]
+    public async Task AFoilTakenOutWithoutAnEventIsAGapInOlderCardsToo()
+    {
+        var old = _bench.AddCollection(December(1));
+        _bench.Change(old, December(2), A, regular: 2, record: false);
+        var other = _bench.AddCollection(December(16));
+        _bench.Change(other, December(16), B, regular: 1);
+        _bench.Change(old, December(17), A, foil: 1);
+        _bench.Change(old, December(18), A, foil: -1, record: false);
+
+        Assert.Equal([(18, 0.36m, 2), (19, 0.38m, 2), (20, 0.40m, 2)], await ValuesAsync(old));
     }
 
     /// <summary>One bad collection does not cost the others, and is tried again without reading the price file again.</summary>

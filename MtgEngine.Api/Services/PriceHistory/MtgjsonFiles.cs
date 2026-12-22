@@ -16,6 +16,8 @@ public sealed class MtgjsonFiles
     internal const string Prices = "AllPrices.json.gz";
     internal const string Identifiers = "csv/cardIdentifiers.csv.gz";
 
+    private const int BufferBytes = 1 << 16;
+
     private readonly HttpClient _http;
     private readonly long _maxBytes;
 
@@ -48,7 +50,7 @@ public sealed class MtgjsonFiles
 
     /// <summary>The file's contents, decompressed as they are read.</summary>
     internal Stream Open(string name) =>
-        new GZipStream(new FileStream(LocalPath(name), FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true), CompressionMode.Decompress);
+        new GZipStream(OnDisk(LocalPath(name), FileMode.Open, FileAccess.Read, FileShare.Read), CompressionMode.Decompress);
 
     private async Task RefreshAsync(string name, CancellationToken ct)
     {
@@ -66,7 +68,7 @@ public sealed class MtgjsonFiles
         var partial = path + ".part";
         try
         {
-            var target = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true);
+            var target = OnDisk(partial, FileMode.Create, FileAccess.Write, FileShare.None);
             await using (target.ConfigureAwait(false))
             {
                 var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -87,7 +89,7 @@ public sealed class MtgjsonFiles
 
     private async Task CopyAsync(Stream source, Stream target, string name, CancellationToken ct)
     {
-        var buffer = new byte[1 << 16];
+        var buffer = new byte[BufferBytes];
         long total = 0;
         int read;
         while ((read = await source.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
@@ -98,6 +100,10 @@ public sealed class MtgjsonFiles
             await target.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
         }
     }
+
+    private static FileStream OnDisk(string path, FileMode mode, FileAccess access, FileShare share) =>
+        // mutation-gate equivalent `false`: asynchronous file access changes how a thread waits, not what is read or written
+        new(path, mode, access, share, BufferBytes, useAsync: true);
 
     private string? Tag(string name) =>
         File.Exists(LocalPath(name)) && File.Exists(TagPath(name)) ? File.ReadAllText(TagPath(name)) : null;

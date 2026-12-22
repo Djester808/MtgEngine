@@ -92,6 +92,7 @@ public sealed class CollectionValueBackfill(MtgEngineDbContext db, ICardLookup c
             });
         }
         var added = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        // mutation-gate equivalent `;`: saved rows stay tracked as unchanged and are never read back; clearing only frees memory
         db.ChangeTracker.Clear();
         return added;
     }

@@ -96,6 +96,7 @@ internal static class MtgjsonPrices
             }
             var name = reader.GetString()!;
             if (reader.CurrentDepth == 1 && name == "meta")
+                // mutation-gate equivalent `"Stryker was here!"`: a missing date is not a day either way, and both throw
                 built = Day(JsonSerializer.Deserialize<Meta>(ref reader, Json)?.Date ?? "");
             else if (reader.CurrentDepth == 2 && cardIds.Contains(name) && JsonSerializer.Deserialize<Card>(ref reader, Json) is { } card)
                 found.Add((name, card));

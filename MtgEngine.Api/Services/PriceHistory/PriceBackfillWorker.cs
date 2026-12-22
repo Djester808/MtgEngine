@@ -83,6 +83,7 @@ public sealed class PriceBackfillWorker(
             progress.CheckedAt = now;
         }
         // The copy on disk was already read for a printing covered through the day it was built.
+        // Reading it again adds nothing, since a stored day is never written twice; this saves the read.
         if (files.PricesTag == progress.ReadTag)
             due.RemoveWhere(id => progress.CoveredThrough.TryGetValue(id, out var covered) && covered >= Earlier(progress.ReadBuilt, yesterday));
 
@@ -111,5 +112,6 @@ public sealed class PriceBackfillWorker(
         return added;
     }
 
+    // mutation-gate equivalent `a <= b`: equal days give the same day either way
     private static DateTime Earlier(DateTime a, DateTime b) => a < b ? a : b;
 }

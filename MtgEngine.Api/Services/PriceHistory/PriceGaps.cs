@@ -47,12 +47,14 @@ public sealed class PriceGaps(MtgEngineDbContext db, ICardLookup cards)
     internal async Task<HashSet<string>> FindAsync(HashSet<string> owned, BackfillProgress progress, DateTime from, DateTime yesterday, CancellationToken ct)
     {
         var due = owned.Where(id => !progress.CoveredThrough.ContainsKey(id)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // mutation-gate equivalent `progress.CoveredThrough[id] <= yesterday`: one covered through yesterday has no day left to miss and keeps its cover
         var open = owned.Where(id => !due.Contains(id) && progress.CoveredThrough[id] < yesterday).ToList();
         if (open.Count == 0)
             return due;
 
         DateTime FirstOpen(string id) => progress.CoveredThrough[id] < from ? from : progress.CoveredThrough[id].AddDays(1);
         var floor = open.Min(FirstOpen);
+        // mutation-gate equivalent `s.CapturedAt >= floor || s.CapturedAt <= yesterday`: only days from floor to yesterday are ever looked up in it
         var recorderRan = (await db.CardPriceSnapshots
             .Where(s => s.CapturedAt >= floor && s.CapturedAt <= yesterday && s.Source == PriceSource.Scryfall)
             .Select(s => s.CapturedAt).Distinct().ToListAsync(ct).ConfigureAwait(false)).ToHashSet();
@@ -68,6 +70,7 @@ public sealed class PriceGaps(MtgEngineDbContext db, ICardLookup cards)
                 var stored = rows[id].Select(r => r.CapturedAt).ToHashSet();
                 var recorded = rows[id].Where(r => r.Source == PriceSource.Scryfall).Select(r => (DateTime?)r.CapturedAt).Min();
                 var missing = Days(FirstOpen(id), yesterday).Where(d => !stored.Contains(d)).ToList();
+                // mutation-gate equivalent `d <= recorded`: the recorder's first day for the printing is stored, so it is never missing
                 if (missing.Exists(d => !recorderRan.Contains(d) || d < recorded))
                     due.Add(id);
                 else if (missing.Count == 0 || recorded is not null)

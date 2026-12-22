@@ -248,6 +248,39 @@ public sealed class PriceBackfillTests : IDisposable
     }
 
     [Fact]
+    public async Task AnUnchangedPriceFileIsNotReadAgainForTheSamePrinting()
+    {
+        ServeFlat(1.25m, built: Today.AddDays(-2));
+        _bench.Own(Printing);
+        Assert.Equal(89, await _bench.RunAsync());
+
+        // Yesterday is still missing. Keep the ETag but make a second read fail.
+        File.WriteAllText(Path.Combine(_bench.Folder, "AllPrices.json.gz"), "invalid gzip");
+        _bench.Clock.Advance(TimeSpan.FromMinutes(15));
+        _bench.Site.Requests.Clear();
+
+        Assert.Equal(0, await _bench.RunAsync());
+        Assert.Empty(_bench.Site.Requests);
+    }
+
+    [Fact]
+    public async Task ANewerFileFillsTheDaysAfterThePreviousBuildDate()
+    {
+        var built = Today.AddDays(-3);
+        ServeFlat(1.25m, built);
+        _bench.Own(Printing);
+        Assert.Equal(88, await _bench.RunAsync());
+
+        _bench.Record(Printing, Today, 5m); // Only the two days after the old build are missing.
+        _bench.Clock.Advance(TimeSpan.FromHours(16));
+        ServeFlat(2.50m, built: Today);
+
+        Assert.Equal(2, await _bench.RunAsync());
+        Assert.Equal([(built, 1.25m), (Today.AddDays(-2), 2.50m), (Yesterday, 2.50m), (Today, 5m)],
+            _bench.Prices(Printing).TakeLast(4).Select(p => (p.CapturedAt, p.Usd!.Value)));
+    }
+
+    [Fact]
     public async Task ADayTheFileDoesNotHaveYetIsFilledWhenANewFileComes()
     {
         ServeFlat(1.25m);
@@ -439,6 +472,38 @@ public sealed class PriceBackfillTests : IDisposable
         Assert.Contains("id table", (await Assert.ThrowsAsync<InvalidDataException>(_bench.RunAsync)).Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task TheIdColumnsAreFoundWhereverTheyStand()
+    {
+        ServeFlat(1.25m);
+        _bench.Site.Serve(Mtgjson.IdsPath, $"scryfallId,uuid\n{Printing},card\n");
+        _bench.Own(Printing);
+
+        Assert.Equal(90, await _bench.RunAsync());
+    }
+
+    /// <summary>With nothing owned there is nothing to fetch, but the pass still keeps its progress.</summary>
+    [Fact]
+    public async Task WithNothingOwnedNothingIsFetchedAndTheProgressIsKept()
+    {
+        Assert.Equal(0, await _bench.RunAsync());
+
+        Assert.Empty(_bench.Site.Requests);
+        Assert.True(File.Exists(Path.Combine(_bench.Folder, "progress.json")));
+    }
+
+    [Fact]
+    public async Task AnUnsafeAddressStopsTheBackfillAndSaysWhy()
+    {
+        var failure = await Assert.ThrowsAsync<Microsoft.Extensions.Options.OptionsValidationException>(async () =>
+        {
+            using var bench = new PriceBackfillBench(("BaseUrl", "http://mtgjson.com/api/v5/"));
+            await bench.RunAsync();
+        });
+
+        Assert.StartsWith("PriceBackfill:BaseUrl must be an absolute https URL", failure.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("https://mtgjson.com/api/v5/", 400, true)]
     [InlineData("https://mtgjson.com/api/v5/", 1, true)]
@@ -566,5 +631,157 @@ public sealed class PriceBackfillTests : IDisposable
 
         await bench.Worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal((0, 0), (bench.Clock.Timers, bench.Site.Requests.Count));
+    }
+
+    /// <summary>
+    /// A newer file that cannot take the old one's place leaves the old copy without a tag, so the next
+    /// run asks for the whole file again instead of naming a copy it never finished replacing.
+    /// </summary>
+    [Fact]
+    public async Task AFileThatCouldNotBeReplacedIsAskedForInFullNextTime()
+    {
+        ServeFlat(1.25m);
+        _bench.Own(Printing);
+        await _bench.RunAsync();
+        _bench.Clock.Advance(TimeSpan.FromHours(16)); // today is missing and the source may be asked again
+        ServeFlat(2.5m);
+        var path = Path.Combine(_bench.Folder, "AllPrices.json.gz");
+
+        await using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) // held open, so it cannot be replaced
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(_bench.RunAsync); // what Windows says to the move
+
+        Assert.False(File.Exists(path + ".etag"));
+        _bench.Site.Requests.Clear();
+        await _bench.RunAsync();
+        Assert.Contains((Mtgjson.PricesPath, (string?)null, HttpStatusCode.OK), _bench.Site.Requests);
+    }
+
+    [Fact]
+    public void WithoutAFolderSetTheFilesAreKeptBesideTheApp()
+    {
+        using var http = new HttpClient();
+
+        var files = new MtgjsonFiles(http, Microsoft.Extensions.Options.Options.Create(new PriceBackfillOptions()));
+
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "price-history"), files.Folder);
+    }
+
+    // ---- Which printings looked up before are wanted again ------------------------------------
+    // The window starts on 1 December; yesterday is the 20th.
+
+    private const string Third = "33333333-cccc-4ccc-8ccc-333333333333";
+
+    private static DateTime December(int day) => new(2026, 12, day, 0, 0, 0, DateTimeKind.Utc);
+
+    private void RecordDays(string printing, int first, int last, PriceSource source = PriceSource.Scryfall, params int[] except)
+    {
+        foreach (var day in Days(December(first), December(last)).Where(d => !except.Contains(d.Day)))
+            _bench.Record(printing, day, 1m, source);
+    }
+
+    private async Task<(HashSet<string> Due, Dictionary<string, DateTime> Covered)> GapsAsync(params (string Printing, DateTime Covered)[] owned)
+    {
+        var progress = new BackfillProgress();
+        foreach (var (printing, covered) in owned)
+            progress.CoveredThrough[printing] = covered;
+        var due = await _bench.GapsAsync([.. owned.Select(o => o.Printing)], progress, December(1), Yesterday);
+        return (due, progress.CoveredThrough);
+    }
+
+    /// <summary>Covered before the window, on its first day, and inside it: each is checked from the day after, or the window.</summary>
+    [Theory]
+    [InlineData(-11, 1)] // 20 November
+    [InlineData(0, 2)]
+    [InlineData(9, 11)]
+    public async Task ACoveredPrintingIsCheckedFromTheDayAfterItsCoverOrTheWindow(int coveredAfterFirstDay, int pricedFrom)
+    {
+        var covered = December(1).AddDays(coveredAfterFirstDay);
+        RecordDays(Printing, pricedFrom, 20); // and nothing on the days before, which nobody recorded
+
+        var (due, through) = await GapsAsync((Printing, covered));
+
+        Assert.Equal((0, Yesterday), (due.Count, through[Printing]));
+    }
+
+    /// <summary>The recorder ran on the 6th and 8th but missed this printing; it began pricing it on the 3rd.</summary>
+    [Fact]
+    public async Task DaysTheRecorderRanWithoutAPrintingAreNoGap()
+    {
+        _bench.Record(Printing, December(3), 1m);
+        RecordDays(Printing, 7, 20, except: 8);
+        foreach (var day in new[] { 6, 8 })
+            _bench.Record(Other, December(day), 1m);
+        RecordDays(Other, 16, 20);
+
+        var (due, through) = await GapsAsync((Printing, December(5)), (Other, December(15)));
+
+        Assert.Empty(due);
+        Assert.Equal((Yesterday, Yesterday), (through[Printing], through[Other]));
+    }
+
+    [Fact]
+    public async Task ADayOnlyTheHistoryFilledIsADayTheRecorderDidNotRun()
+    {
+        _bench.Record(Printing, December(5), 1m);
+        RecordDays(Printing, 11, 20, except: 15);
+        _bench.Record(Other, December(15), 1m, PriceSource.Mtgjson);
+
+        var (due, _) = await GapsAsync((Printing, December(10)));
+
+        Assert.Equal(Printing, Assert.Single(due));
+    }
+
+    /// <summary>The recorder began on this printing on the 5th; a price from before the window does not move that.</summary>
+    [Fact]
+    public async Task DaysBeforeTheRecordersFirstPriceInTheWindowAreWanted()
+    {
+        _bench.Record(Printing, December(1).AddDays(-6), 1m);
+        RecordDays(Printing, 5, 20);
+        RecordDays(Other, 1, 4);
+
+        var (due, _) = await GapsAsync((Printing, December(1).AddDays(-11)));
+
+        Assert.Equal(Printing, Assert.Single(due));
+    }
+
+    /// <summary>
+    /// The recorder ran every day and never priced one printing: nobody sells it, so it is not wanted, and
+    /// it stays open. One that only the history file prices is complete and is covered.
+    /// </summary>
+    [Fact]
+    public async Task APrintingNobodySellsStaysOpenAndOneTheHistoryPricesIsCovered()
+    {
+        RecordDays(Third, 11, 20);
+        RecordDays(Other, 11, 20, PriceSource.Mtgjson);
+
+        var (due, through) = await GapsAsync((Printing, December(10)), (Other, December(10)));
+
+        Assert.Empty(due);
+        Assert.Equal((December(10), Yesterday), (through[Printing], through[Other]));
+    }
+
+    /// <summary>
+    /// Read straight from the file: each wanted card comes out once, and the build day is the top-level
+    /// "meta" alone, as a UTC midnight.
+    /// </summary>
+    [Fact]
+    public async Task TheReaderHandsOverEachWantedCardOnceAndTakesTheDayFromMetaOnly()
+    {
+        const string Contents = """
+            {"meta":{"date":"2026-12-20"},"other":{"date":"not a day"},
+             "data":{"a":{"paper":{"tcgplayer":{"currency":"USD","retail":{"normal":{"2026-12-19":1.5}}}}},"z":{}}}
+            """;
+        var handed = new List<(string Id, Dictionary<DateTime, DayPrices> Days)>();
+        using var file = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Contents));
+
+        var built = await MtgjsonPrices.ReadAsync(file, new HashSet<string> { "a" }, (id, days) =>
+        {
+            handed.Add((id, days));
+            return Task.CompletedTask;
+        }, default);
+
+        Assert.Equal((Today.AddDays(-1), DateTimeKind.Utc), (built, built.Kind));
+        var (id, days) = Assert.Single(handed);
+        Assert.Equal(("a", 1.5m), (id, days[Today.AddDays(-2)].Usd));
     }
 }
