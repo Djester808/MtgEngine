@@ -1433,6 +1433,28 @@ Grid with Half cards, ascending name order, 100% zoom and separate printings.
 Reset leaves search and filters intact. **Select** sits outside View. Entering Build
 ends selection. On phones the View sheet has Reset in the header and Done at the bottom.
 
+## Color identity filters (#749)
+
+The binder, deck grid and Add Cards start on **Includes**. Green finds The Chief Warg
+(black-green), as do Black and Black + Green. Red does not. The mode compares the
+card's color identity with the picked W/U/B/R/G colors.
+
+| `colorMode` | Black + Green matches |
+|---|---|
+| `includes` | Both colors, with any additional colors |
+| `only` | Mono-black, mono-green or black-green |
+| `exactly` | Black-green and no other colors |
+
+C adds colorless cards independently. M restricts colored results to two or more
+colors. M alone finds all multicolor cards. With no pips there is no color filter.
+The Filters panel says "Showing 5 of 5 cards" from `pageData.matchingCopies` and
+`valuation.copies`, the same copies the header counts, foils and etched included.
+
+Send `colorMode` beside `colors` in the collection query body or alongside the existing
+`q=c:bg` on GET /api/cards/search and GET /api/cards/sets. An omitted mode preserves
+`only` for older requests, Home, commanders and the forum. Unknown modes return 400.
+Offline pages are cached by request, so a new combination may need an online visit.
+
 ## Binder filter choices (#365)
 
 The collection command bar can request `POST /api/collections/{id}/filter-choices` with
@@ -1525,6 +1547,7 @@ Tests: `CollectionInsightsTests`, `PreferencesTests`.
 | `language`, `set` | at most 32 characters |
 | `tag` | at most 64 characters |
 | `cmc` | at most 4 characters: one exact value (`0`, `6`, `14`), `6+` or `7+` |
+| `colorMode` | optional, `includes`, `only` or `exactly` |
 | `colors`, `types`, `rarities` | at most 20 entries, each 1–32 characters |
 | `sort` | `name`, `cmc`, `quantity`, `set`, `rarity`, `price`, `added` |
 | `sortDir` | `asc`, `desc` |
