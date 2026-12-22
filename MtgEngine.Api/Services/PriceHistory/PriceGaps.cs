@@ -17,7 +17,16 @@ public sealed class PriceGaps(MtgEngineDbContext db, ICardLookup cards)
         var progress = BackfillProgress.Load(folder);
         if (progress.ImportedSnapshotId is { } id && !await db.CardPriceSnapshots.AnyAsync(s => s.Id == id, ct).ConfigureAwait(false))
             return new();
+        if (progress.LatestSnapshotId is { } latest && !await db.CardPriceSnapshots.AnyAsync(s => s.Id == latest, ct).ConfigureAwait(false))
+            return new();
         return progress;
+    }
+
+    internal async Task SaveProgressAsync(BackfillProgress progress, string folder, CancellationToken ct)
+    {
+        progress.LatestSnapshotId = await db.CardPriceSnapshots.OrderByDescending(s => s.CapturedAt)
+            .Select(s => (Guid?)s.Id).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        progress.Save(folder);
     }
 
     /// <summary>
@@ -96,10 +105,9 @@ public sealed class PriceGaps(MtgEngineDbContext db, ICardLookup cards)
         return days.Where(d => d <= built || recorded.Contains(d)).ToArray();
     }
 
-    private async Task<HashSet<DateTime>> RecordedDaysAsync(DateTime floor, DateTime yesterday, CancellationToken ct) =>
-        // mutation-gate equivalent `s.CapturedAt >= floor || s.CapturedAt <= yesterday`: only days from floor to yesterday are ever looked up in it
+    internal async Task<HashSet<DateTime>> RecordedDaysAsync(DateTime floor, DateTime through, CancellationToken ct) =>
         (await db.CardPriceSnapshots
-            .Where(s => s.CapturedAt >= floor && s.CapturedAt <= yesterday && s.Source == PriceSource.Scryfall)
+            .Where(s => s.CapturedAt >= floor && s.CapturedAt <= through && s.Source == PriceSource.Scryfall)
             .Select(s => s.CapturedAt).Distinct().ToListAsync(ct).ConfigureAwait(false)).ToHashSet();
 
     internal static IEnumerable<DateTime> Days(DateTime from, DateTime through)

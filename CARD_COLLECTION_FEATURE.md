@@ -889,8 +889,10 @@ retention, windows, owner guard, purge cascade), `CollectionValueHistoryEndpoint
     `CardPriceSnapshots.Source` says where a row came from (`Scryfall` 0, `Mtgjson` 1).
   - **Gaps stay gaps.** A day without a price in the file gets no row. The whole of 2026-10-14
     is missing there.
-  - **Collection values.** After each import and at least once per UTC day, the worker checks for
-    missing days since the collection was made (90 at most). After the file's build date, it checks
+  - **Collection values.** A value pass is due after each import and each new UTC day. It waits for
+    at least one Scryfall recorder row dated today. A card missing from the file may get its first
+    price today, revealing that yesterday's value would be too low. The worker checks for missing
+    days since the collection was made (90 at most). After the file's build date, it checks
     only days with at least one Scryfall price row. It replays `CollectionCardEvent`s (`CopyHistory`)
     to value the copies held at the end of each UTC day at that day's prices. It skips a day when
     - the events do not add up to the cards held now (only days since the last change are known),
@@ -902,8 +904,10 @@ retention, windows, owner guard, purge cascade), `CollectionValueHistoryEndpoint
       If none is known, use its first later price, including today's. A finish with no known price
       adds nothing to the gap. Only prices from the day itself count towards the value and copy count.
   - **On disk.** The two files (about 170 MB) and `progress.json` sit in `price-history` beside
-    the app. Progress keeps one snapshot ID from the last import that added prices. If a database
-    restore removes that row, the worker checks all owned printings again using the cached files.
+    the app. Progress keeps one snapshot ID from the last import that added prices and, at every
+    save, one from the newest day across all sources. If a database restore removes either row,
+    the worker checks all owned printings again. Older progress files keep their coverage and
+    gain the second ID on the next save.
     Deleting progress costs another pass. Missing downloads are fetched again when needed.
   - **Settings** (`PriceBackfill`, checked at boot): `Enabled` (`PriceBackfill__Enabled=false`
     turns it off), `BaseUrl`, `Directory`, `MaxDownloadMegabytes`.

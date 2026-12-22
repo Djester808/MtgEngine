@@ -100,17 +100,19 @@ public sealed class PriceBackfillWorker(
             logger.LogInformation("Price backfill: {Days} days of prices added for {Printings} printings", added, due.Count);
         }
         progress.CoveredThrough = progress.CoveredThrough.Where(c => owned.Contains(c.Key)).ToDictionary();
-        progress.Save(files.Folder);
+        await gaps.SaveProgressAsync(progress, files.Folder, ct).ConfigureAwait(false);
 
         // Saved in between, so a collection that fails is tried again without reading the file again.
-        if (progress.ValuesDue || progress.LastValueRun != now.Date)
+        // Today's first price for a card missing from the file can rule out an understated value.
+        if ((progress.ValuesDue || progress.LastValueRun != now.Date)
+            && (await gaps.RecordedDaysAsync(now.Date, now.Date, ct).ConfigureAwait(false)).Count > 0)
         {
             var days = await gaps.ValueDaysAsync(from, yesterday, progress.ReadBuilt, ct).ConfigureAwait(false);
             var values = await scope.ServiceProvider.GetRequiredService<CollectionValueBackfill>()
                 .FillAsync(days, ct).ConfigureAwait(false);
             progress.ValuesDue = false;
             progress.LastValueRun = now.Date;
-            progress.Save(files.Folder);
+            await gaps.SaveProgressAsync(progress, files.Folder, ct).ConfigureAwait(false);
             logger.LogInformation("Price backfill: {Values} days of collection values added", values);
         }
         return added;

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Services.PriceHistory;
 using MtgEngine.Domain.Models;
 using static MtgEngine.Api.Tests.PriceBackfillBench;
 
@@ -21,6 +22,7 @@ public sealed class CollectionValueBackfillTests : IDisposable
     {
         static Dictionary<string, decimal> ByDay(decimal times) => Days(Today.AddDays(-90), Today).ToDictionary(Iso, d => d.Day * times / 100);
         _bench.Site.ServeIds(("a", A), ("b", B));
+        _bench.Record("other", Today, 1m);
         _bench.Site.ServePrices(Today, ("a", Card(ByDay(1), ByDay(10), ByDay(100))), ("b", Card(usd: Flat(50m))));
     }
 
@@ -32,6 +34,31 @@ public sealed class CollectionValueBackfillTests : IDisposable
     {
         await _bench.RunAsync();
         return [.. _bench.Values(collection).Select(v => (v.CapturedAt.Day, v.ValueUsd, v.PricedCopies))];
+    }
+
+    [Fact]
+    public async Task TheFirstDayWaitsForTodaysRecorderAndStaysOutWhenACostlyCardWasMissing()
+    {
+        _bench.Site.ServePrices(Today, ("a", Card(Flat(1m))));
+        var binder = _bench.AddCollection(December(20));
+        _bench.Change(binder, binder.CreatedAt, A, regular: 1);
+        _bench.Change(binder, binder.CreatedAt, B, regular: 1, oracleId: "b");
+        _bench.With(db => db.CardPriceSnapshots.ExecuteDelete());
+        _bench.Record("other", Today.AddDays(-1), 1m);
+
+        Assert.Equal(90, await _bench.RunAsync());
+        Assert.Empty(_bench.Values(binder));
+        var waiting = BackfillProgress.Load(_bench.Folder);
+        Assert.True(waiting.ValuesDue);
+        Assert.Equal(default, waiting.LastValueRun);
+
+        _bench.Record(B, Today, 50m);
+        await _bench.RunAsync();
+
+        Assert.Empty(_bench.Values(binder));
+        var finished = BackfillProgress.Load(_bench.Folder);
+        Assert.False(finished.ValuesDue);
+        Assert.Equal(Today, finished.LastValueRun);
     }
 
     [Fact]
@@ -90,6 +117,7 @@ public sealed class CollectionValueBackfillTests : IDisposable
         _bench.Clock.Advance(TimeSpan.FromHours(8));
         var late = _bench.Own(A);
         _bench.Clock.Advance(TimeSpan.FromHours(4));
+        _bench.Record(A, Today.AddDays(1), 5m);
 
         Assert.Equal(0, await _bench.RunAsync());
         var value = Assert.Single(_bench.Values(late));
@@ -113,6 +141,7 @@ public sealed class CollectionValueBackfillTests : IDisposable
 
         Assert.Equal([(18, 1m, 1), (20, 3m, 1)], await ValuesAsync(binder));
         _bench.Clock.Advance(TimeSpan.FromDays(1));
+        _bench.Record(A, Today.AddDays(1), 5m);
         Assert.Equal([(18, 1m, 1), (20, 3m, 1), (21, 4m, 1)], await ValuesAsync(binder));
     }
 

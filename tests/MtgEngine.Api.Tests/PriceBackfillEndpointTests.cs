@@ -69,7 +69,9 @@ public sealed class PriceBackfillEndpointTests : IDisposable
         {
             db.AddRange(binder,
                 new CollectionCard(binder.Id, "oracle", Printing, 3) { AddedAt = Now.AddDays(-4) },
-                Added(1, Now.AddDays(-4)), Added(2, Now.AddDays(-2)));
+                Added(1, Now.AddDays(-4)), Added(2, Now.AddDays(-2)),
+                // Values wait for the daily recorder to have run today.
+                new CardPriceSnapshot { ScryfallId = "other", CapturedAt = Now, Usd = 1m });
             return db.SaveChangesAsync();
             CollectionCardEvent Added(int copies, DateTime at) => new()
             {

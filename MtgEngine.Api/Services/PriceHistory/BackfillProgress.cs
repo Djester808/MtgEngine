@@ -5,7 +5,7 @@ namespace MtgEngine.Api.Services.PriceHistory;
 /// <summary>
 /// What the backfill has already done (#765), kept beside the downloaded files so a restart neither
 /// downloads nor reads them again for nothing. Missing progress costs another pass. If the database
-/// no longer contains the saved snapshot, discard the coverage and check the owned printings again.
+/// loses either saved snapshot, discard the coverage and check the owned printings again.
 /// </summary>
 internal sealed class BackfillProgress
 {
@@ -20,6 +20,9 @@ internal sealed class BackfillProgress
 
     /// <summary>One row from the most recent import that added prices, to detect a database restore.</summary>
     public Guid? ImportedSnapshotId { get; set; }
+
+    /// <summary>A row from the newest day at save time, to detect restores that kept the import.</summary>
+    public Guid? LatestSnapshotId { get; set; }
 
     /// <summary>An import finished and its value pass has yet to succeed.</summary>
     public bool ValuesDue { get; set; }

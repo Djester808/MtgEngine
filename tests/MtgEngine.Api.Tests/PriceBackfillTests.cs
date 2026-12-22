@@ -209,6 +209,47 @@ public sealed class PriceBackfillTests : IDisposable
     }
 
     [Fact]
+    public async Task RestoringAfterTheImportRefillsAllLostRecorderDays()
+    {
+        ServeFlat(1m);
+        _bench.Own(Printing);
+        await _bench.RunAsync();
+        for (var day = 0; day < 6; day++)
+        {
+            _bench.Record(Printing, Today.AddDays(day), 2m);
+            _bench.Clock.Advance(TimeSpan.FromDays(1));
+            await _bench.RunAsync();
+        }
+
+        Assert.Equal(5, _bench.With(db => db.CardPriceSnapshots.Where(s => s.CapturedAt > Today).ExecuteDelete()));
+        ServeFlat(3m, Today.AddDays(6));
+
+        Assert.Equal(5, await _bench.RunAsync());
+        Assert.Equal(Days(First, Today.AddDays(5)), _bench.Prices(Printing).Select(s => s.CapturedAt));
+    }
+
+    [Fact]
+    public async Task OldProgressKeepsItsCoverageAndGainsTheNewestSnapshotWithoutDownloading()
+    {
+        ServeFlat(1m);
+        _bench.Own(Printing);
+        await _bench.RunAsync();
+        var path = Path.Combine(_bench.Folder, "progress.json");
+        var old = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(path))!.AsObject();
+        old.Remove("LatestSnapshotId");
+        await File.WriteAllTextAsync(path, old.ToJsonString());
+        _bench.Record(Printing, Today, 2m);
+        _bench.Clock.Advance(TimeSpan.FromDays(1));
+        _bench.Site.Requests.Clear();
+
+        await _bench.RunAsync();
+
+        Assert.Empty(_bench.Site.Requests);
+        using var saved = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+        Assert.Equal(_bench.Prices(Printing)[^1].Id, saved.RootElement.GetProperty("LatestSnapshotId").GetGuid());
+    }
+
+    [Fact]
     public async Task OrdinaryDaysNeedNoDownload()
     {
         ServeFlat(1.25m);
@@ -344,6 +385,7 @@ public sealed class PriceBackfillTests : IDisposable
         _bench.Cards.Shown["unpinned"] = ("OLD", "1");
         var binder = _bench.AddCollection(Yesterday);
         _bench.Change(binder, Yesterday, null, regular: 1, oracleId: "unpinned");
+        _bench.Record("other", Today, 1m);
 
         await _bench.RunAsync();
 
@@ -360,6 +402,7 @@ public sealed class PriceBackfillTests : IDisposable
         _bench.Own("not-in-the-id-table");
         var binder = _bench.AddCollection(Yesterday);
         _bench.Change(binder, Yesterday, null, regular: 1, oracleId: "unknown");
+        _bench.Record("other", Today, 1m);
 
         Assert.Equal(0, await _bench.RunAsync());
         Assert.Equal(0, await _bench.RunAsync());
