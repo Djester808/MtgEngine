@@ -1,9 +1,18 @@
 namespace MtgEngine.Domain.Models;
 
+/// <summary>Where a day's prices came from.</summary>
+public enum PriceSource
+{
+    /// <summary>Recorded on the day itself from Scryfall's current prices.</summary>
+    Scryfall = 0,
+    /// <summary>Filled in later from MTGJSON's 90-day history (#765).</summary>
+    Mtgjson = 1,
+}
+
 /// <summary>
-/// One day's market prices for one printing, captured by the daily snapshot worker.
-/// Scryfall only publishes current prices, so history exists only from the day a
-/// printing first entered someone's collection — rows accumulate going forward.
+/// One day's market prices for one printing. Scryfall only publishes current prices, so the
+/// daily snapshot worker records them going forward; the price backfill adds the days before
+/// a printing was first owned and the days the server was off.
 /// One row per (ScryfallId, CapturedAt) — the unique index enforces it.
 /// </summary>
 public sealed class CardPriceSnapshot
@@ -22,4 +31,6 @@ public sealed class CardPriceSnapshot
     public decimal? Eur { get; set; }
     public decimal? EurFoil { get; set; }
     public decimal? Tix { get; set; }
+
+    public PriceSource Source { get; set; }
 }

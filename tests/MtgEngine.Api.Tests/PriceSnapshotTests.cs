@@ -70,6 +70,37 @@ public sealed class PriceSnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task Snapshot_SecondBatchFailureLeavesNoPartialDayAndRetryRecordsEveryPrinting()
+    {
+        var collection = new Collection("user-1", "Binder");
+        _db.Collections.Add(collection);
+        var lookup = new Lookup();
+        var ids = Enumerable.Range(1, 501).Select(i => $"p{i:D3}").ToArray();
+        foreach (var id in ids)
+        {
+            _db.CollectionCards.Add(new CollectionCard(collection.Id, $"oracle-{id}", id));
+            lookup.PricesByScryfallId[id] = new CardPrices { Usd = 1m };
+        }
+        await _db.SaveChangesAsync();
+        var worker = Worker(lookup);
+
+        await _db.Database.ExecuteSqlRawAsync("""
+            CREATE TRIGGER refuse BEFORE INSERT ON CardPriceSnapshots
+            WHEN (SELECT COUNT(*) FROM CardPriceSnapshots) = 500
+            BEGIN SELECT RAISE(ABORT, 'second batch failed'); END;
+            """);
+        var error = await Assert.ThrowsAsync<SqliteException>(() => worker.SnapshotAsync(CancellationToken.None));
+        Assert.Contains("second batch failed", error.Message);
+        Assert.Equal(0, await _db.CardPriceSnapshots.CountAsync());
+
+        await _db.Database.ExecuteSqlRawAsync("DROP TRIGGER refuse");
+        Assert.Equal(ids.Length, await worker.SnapshotAsync(CancellationToken.None));
+        var today = DateTime.UtcNow.Date;
+        Assert.Equal(ids, await _db.CardPriceSnapshots.Where(s => s.CapturedAt == today)
+            .OrderBy(s => s.ScryfallId).Select(s => s.ScryfallId).ToArrayAsync());
+    }
+
+    [Fact]
     public async Task Snapshot_RecordsPinnedPrintingOncePerDay()
     {
         await SeedCardAsync("scry-1");

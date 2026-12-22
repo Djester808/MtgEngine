@@ -826,8 +826,9 @@ Cardhoarder), which the app surfaces three ways:
   what a copy cost then against what it costs now.
 - **Daily history** — `CardPriceSnapshots` (one row per printing per day, unique on
   `(ScryfallId, CapturedAt)`), written by `PriceSnapshotWorker` for every printing that
-  appears in a collection. Scryfall exposes no historical endpoint, so history exists
-  only from the day a printing is first owned. Read it via:
+  appears in a collection. Scryfall exposes no historical endpoint, so the days before a
+  printing was first owned, and days the server was off, come from the price backfill
+  below. Read it via:
 
 ```http
 GET /api/cards/printings/{scryfallId}/price-history?days=90
@@ -846,15 +847,15 @@ serves.
   `CollectionValueSnapshotWorker` (every six hours, idempotent, so a day is recorded once).
   The value is the one the collection header shows: `CollectionReadSummary` over the whole
   collection, each copy at its own finish's USD price, unpriced copies left out. Decks are not
-  valued. History starts the day the worker first sees a collection; nothing is backfilled.
-  Read it via:
+  valued. Days before the worker first saw a collection, and days it missed, are worked out by
+  the price backfill below. Read it via:
 
 ```http
 GET /api/collections/{collectionId}/value-history?days=90
 ```
 **Response**: `CollectionValuePointDto[]` — `{ date, valueUsd, pricedCopies }`, oldest first,
 covering the last `days` days including today. `days` is 1–365 (`[Range]`, 400 outside it;
-the service clamps again). A day the worker missed has no point. `no-store`.
+the service clamps again). A day that was neither recorded nor filled later has no point. `no-store`.
 
 Owner-only, because money is never public: another user's collection, a deck, a deleted
 collection or an unknown id is 404 (`ResourceNotFoundException`). A query filter hides a
@@ -870,6 +871,68 @@ still stops the pass.
 `ValueUsd`, `PricedCopies`, `Valuation` as private, so no anonymous response can carry them.
 Tests: `CollectionValueHistoryTests` (valuation, once a day, decks and deleted collections,
 retention, windows, owner guard, purge cascade), `CollectionValueHistoryEndpointTests`.
+
+- **Price backfill (#765)** — `PriceBackfillWorker` (`Services/PriceHistory`) fills past days of
+  both tables from [MTGJSON](https://mtgjson.com), which publishes 90 days of prices for every
+  printing in one file. It is the source of past prices only: current prices stay Scryfall's.
+  - **When.** Every 15 minutes it looks for owned printings with a day to fill, in the database
+    only. It downloads when there is one, asks for a newer file at most every 16 hours, and with
+    the file's ETag, so an unchanged file is not sent again. Cards added in between are read from
+    the copy on disk: there is never a download per card. After a failure it logs an Error and
+    waits an hour. Startup never waits for it.
+  - **Which prices.** TCGplayer retail → `usd`, `usdFoil`, `usdEtched`; Cardmarket retail → `eur`,
+    `eurFoil`; Cardhoarder → `tix` (the file labels it USD). These are Scryfall's own sellers. The
+    others in the file would put a step in the line. On 2026-12-21, 93% of USD and 99% of EUR
+    prices equalled Scryfall's to the cent, and the rest leaned neither way.
+  - **Never overwrites.** Both writers insert with `ON CONFLICT DO NOTHING` through
+    `PriceSnapshotStore`, so the first row of a day stays. Today is left to the recorder.
+    `CardPriceSnapshots.Source` says where a row came from (`Scryfall` 0, `Mtgjson` 1).
+  - **Gaps stay gaps.** A day without a price in the file gets no row. The whole of 2026-10-14
+    is missing there.
+  - **Collection values.** A value pass is due after each import and each new UTC day. It waits for
+    at least one Scryfall recorder row dated today. A card missing from the file may get its first
+    price today, revealing that yesterday's value would be too low. The worker checks for missing
+    days since the collection was made (90 at most). After the file's build date, it checks
+    only days with at least one Scryfall price row. It replays `CollectionCardEvent`s (`CopyHistory`)
+    to value the copies held at the end of each UTC day at that day's prices. It skips a day when
+    - the events do not add up to the cards held now (only days since the last change are known),
+    - a card's printing changed while the board held several others (the event names only the new
+      one),
+    - a card is older than the card history itself (the days before the first event), or
+    - copies without a price that day were worth over 2% of the rest. Estimate that gap for each
+      finish at its latest earlier price, looking back a week before the first day being filled.
+      If none is known, use its first later price, including today's. A finish with no known price
+      adds nothing to the gap. Only prices from the day itself count towards the value and copy count.
+  - **On disk.** The two files (about 170 MB) and `progress.json` sit in `price-history` beside
+    the app. Progress keeps one snapshot ID from the last import that added prices and, at every
+    save, one from the newest day across all sources. If a database restore removes either row,
+    the worker checks all owned printings again. Older progress files keep their coverage and
+    gain the second ID on the next save.
+    Deleting progress costs another pass. Missing downloads are fetched again when needed.
+  - **Settings** (`PriceBackfill`, checked at boot): `Enabled` (`PriceBackfill__Enabled=false`
+    turns it off), `BaseUrl`, `Directory`, `MaxDownloadMegabytes`.
+
+  Tests: `PriceBackfillTests`, `CollectionValueBackfillTests`, `PriceBackfillEndpointTests`, over
+  entries cut from the real file in `Fixtures/mtgjson`.
+
+  MTGJSON is under the MIT licence, whose notice covers the stored prices and those fixtures:
+
+  > Copyright © 2018 – Present, Zach Halpern
+  >
+  > Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+  > and associated documentation files (the "Software"), to deal in the Software without
+  > restriction, including without limitation the rights to use, copy, modify, merge, publish,
+  > distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+  > Software is furnished to do so, subject to the following conditions:
+  >
+  > The above copyright notice and this permission notice shall be included in all copies or
+  > substantial portions of the Software.
+  >
+  > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+  > BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  > NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  > DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### 7. Card History
 

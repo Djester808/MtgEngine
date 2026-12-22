@@ -155,6 +155,9 @@ namespace MtgEngine.Api.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("Source")
+                        .HasColumnType("INTEGER");
+
                     b.Property<decimal?>("Tix")
                         .HasColumnType("TEXT");
 

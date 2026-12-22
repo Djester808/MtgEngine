@@ -11,6 +11,7 @@ using MtgEngine.Api.Errors;
 using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Security;
 using MtgEngine.Api.Services;
+using MtgEngine.Api.Services.PriceHistory;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -80,6 +81,9 @@ builder.Services.AddHostedService<PriceSnapshotWorker>();
 
 // Background worker: records each collection's daily value for the owner's value chart (#118)
 builder.Services.AddHostedService<CollectionValueSnapshotWorker>();
+
+// Background worker: fills past days of both from MTGJSON's 90-day price history (#765)
+builder.Services.AddPriceBackfill(builder.Configuration);
 
 // ---- Database --------------------------------------------
 builder.Services.AddDbContext<MtgEngineDbContext>(options =>

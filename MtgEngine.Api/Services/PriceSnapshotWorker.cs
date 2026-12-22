@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.Services.PriceHistory;
 using MtgEngine.Domain.Models;
 using MtgEngine.Domain.ValueObjects;
 
@@ -8,7 +9,7 @@ namespace MtgEngine.Api.Services;
 /// <summary>
 /// Records one price snapshot per day for every printing that appears in a collection,
 /// building the history behind the modal's price chart. Scryfall publishes only current
-/// prices, so history exists from the day a printing is first seen here — never before.
+/// prices, so this records today; <see cref="PriceBackfillWorker"/> fills the days before.
 /// Scope is deliberately collection-only: snapshotting the whole 250k-printing corpus
 /// would add ~90M rows a year; owned printings keep the table bounded by what users
 /// actually track.
@@ -103,7 +104,7 @@ public sealed class PriceSnapshotWorker : BackgroundService
                 .ToListAsync(ct))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var added = 0;
+        var rows = new List<CardPriceSnapshot>();
         foreach (var scryfallId in ids)
         {
             if (alreadyCaptured.Contains(scryfallId))
@@ -115,7 +116,7 @@ public sealed class PriceSnapshotWorker : BackgroundService
             if (prices is null || prices == CardPrices.None)
                 continue;
 
-            db.CardPriceSnapshots.Add(new CardPriceSnapshot
+            rows.Add(new CardPriceSnapshot
             {
                 ScryfallId = scryfallId,
                 CapturedAt = today,
@@ -126,11 +127,16 @@ public sealed class PriceSnapshotWorker : BackgroundService
                 EurFoil = prices.EurFoil,
                 Tix = prices.Tix,
             });
-            added++;
         }
 
-        if (added > 0)
-            await db.SaveChangesAsync(ct);
+        if (rows.Count == 0)
+            return 0;
+
+        // A pass that runs past midnight can meet the backfill on what is by then yesterday;
+        // the day keeps the row that got there first.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var added = await PriceSnapshotStore.InsertMissingAsync(db, rows, ct);
+        await transaction.CommitAsync(ct);
         return added;
     }
 }
