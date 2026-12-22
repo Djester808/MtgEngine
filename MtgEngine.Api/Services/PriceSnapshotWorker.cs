@@ -129,8 +129,14 @@ public sealed class PriceSnapshotWorker : BackgroundService
             });
         }
 
+        if (rows.Count == 0)
+            return 0;
+
         // A pass that runs past midnight can meet the backfill on what is by then yesterday;
         // the day keeps the row that got there first.
-        return await PriceSnapshotStore.InsertMissingAsync(db, rows, ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var added = await PriceSnapshotStore.InsertMissingAsync(db, rows, ct);
+        await transaction.CommitAsync(ct);
+        return added;
     }
 }

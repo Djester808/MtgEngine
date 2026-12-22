@@ -13,7 +13,9 @@ namespace MtgEngine.Api.Services.PriceHistory;
 /// </summary>
 internal static class PriceSnapshotStore
 {
-    // Release the write lock between batches unless the caller owns the transaction.
+    // The store releases the write lock between batches unless the caller owns the transaction.
+    // The daily recorder holds it across all batches because the backfill starts valuing
+    // collections as soon as it sees any Scryfall row for today.
     private const int BatchSize = 500;
 
     /// <returns>How many rows were new.</returns>
