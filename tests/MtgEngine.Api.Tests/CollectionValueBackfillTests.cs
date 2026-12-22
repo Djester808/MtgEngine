@@ -81,6 +81,42 @@ public sealed class CollectionValueBackfillTests : IDisposable
     }
 
     [Fact]
+    public async Task ACollectionMadeAfterTheLastValuePassGetsItsFirstDayOnceAtUtcMidnight()
+    {
+        _bench.Site.ServePrices(December(20), ("a", Card(Flat(1m, December(20)))));
+        _bench.Own(A);
+        _bench.Record(A, Today, 4m);
+        Assert.Equal(90, await _bench.RunAsync());
+        _bench.Clock.Advance(TimeSpan.FromHours(8));
+        var late = _bench.Own(A);
+        _bench.Clock.Advance(TimeSpan.FromHours(4));
+
+        Assert.Equal(0, await _bench.RunAsync());
+        var value = Assert.Single(_bench.Values(late));
+        Assert.Equal((Today, 4m, 1), (value.CapturedAt, value.ValueUsd, value.PricedCopies));
+        _bench.Clock.Advance(TimeSpan.FromMinutes(15));
+        Assert.Equal(0, await _bench.RunAsync());
+
+        Assert.Equal(["Price backfill: 0 days of collection values added", "Price backfill: 2 days of collection values added"],
+            _bench.Log.Entries.Select(e => e.Message).Where(m => m.EndsWith("days of collection values added", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task BeyondTheFileDateOnlyDaysTheRecorderRanGetValues()
+    {
+        _bench.Site.ServePrices(December(18), ("a", Card(Flat(1m, December(18)))));
+        var binder = _bench.AddCollection(December(18));
+        _bench.Change(binder, December(18), A, regular: 1);
+        _bench.Record(A, December(19, 0), 2m, PriceSource.Mtgjson);
+        _bench.Record(A, December(20, 0), 3m);
+        _bench.Record(A, Today, 4m);
+
+        Assert.Equal([(18, 1m, 1), (20, 3m, 1)], await ValuesAsync(binder));
+        _bench.Clock.Advance(TimeSpan.FromDays(1));
+        Assert.Equal([(18, 1m, 1), (20, 3m, 1), (21, 4m, 1)], await ValuesAsync(binder));
+    }
+
+    [Fact]
     public async Task TheSamePrintingOnTwoBoardsCountsTwice()
     {
         var binder = _bench.AddCollection(December(20));
@@ -128,6 +164,58 @@ public sealed class CollectionValueBackfillTests : IDisposable
     }
 
     // ---- Days the source has no price for ----------------------------------------------------
+
+    [Fact]
+    public async Task APrintingFirstPricedByTheRecorderLeavesEarlierUnderstatedDaysOut()
+    {
+        _bench.Site.ServePrices(Today, ("a", Card(Flat(1m))));
+        var binder = _bench.AddCollection(December(16));
+        _bench.Change(binder, December(16), A, regular: 1);
+        _bench.Change(binder, December(16), B, regular: 1, oracleId: "b");
+        _bench.Record(B, December(20, 0), 50m);
+
+        Assert.Equal([(20, 51m, 2)], await ValuesAsync(binder));
+    }
+
+    [Fact]
+    public async Task TodaysFirstPriceCanRuleOutYesterdayWithoutAddingToday()
+    {
+        _bench.Site.ServePrices(Today, ("a", Card(Flat(1m))));
+        var binder = _bench.AddCollection(December(20));
+        _bench.Change(binder, December(20), A, regular: 1);
+        _bench.Change(binder, December(20), B, regular: 1, oracleId: "b");
+        _bench.Record(B, Today, 50m);
+
+        Assert.Empty(await ValuesAsync(binder));
+    }
+
+    [Fact]
+    public async Task MissingFoilsAtExactlyTwoPercentAreKeptButJustOverAreLeftOut()
+    {
+        var regular = Flat(100m);
+        regular["2026-12-19"] = 99.99m;
+        _bench.Site.ServePrices(Today, ("a", Card(regular, usdFoil: new() { ["2026-12-20"] = 1m })));
+        var binder = _bench.AddCollection(December(18));
+        _bench.Change(binder, December(18), A, regular: 1, foil: 2);
+
+        Assert.Equal([(18, 100m, 1), (20, 102m, 3)], await ValuesAsync(binder));
+    }
+
+    [Fact]
+    public async Task TheFirstLaterPriceWeighsTheGapOnlyUntilAnEarlierPriceIsKnown()
+    {
+        _bench.Site.ServePrices(Today, ("a", Card(Flat(50m), usdEtched: new()
+        {
+            ["2026-12-20"] = 0.50m,
+            ["2026-12-17"] = 2m,
+            ["2026-12-19"] = 1m,
+        })));
+        var binder = _bench.AddCollection(December(16));
+        _bench.Change(binder, December(16), A, regular: 1, etched: 1);
+
+        // The 16th and 18th both use the 17th's $2, even though the 19th's $1 would keep them.
+        Assert.Equal([(17, 52m, 2), (19, 51m, 2), (20, 50.50m, 2)], await ValuesAsync(binder));
+    }
 
     [Fact]
     public async Task ACardThatNeverHadAPriceIsLeftOutOfTheValueAndTheCount()
@@ -368,6 +456,18 @@ public sealed class CollectionValueBackfillTests : IDisposable
     }
 
     [Fact]
+    public async Task ACollectionMadeWhenRecordingBeganCannotAssumeRemovedCopiesWereThereFromTheStart()
+    {
+        _bench.Site.ServePrices(Today, ("a", Card(Flat(1m))), ("b", Card(Flat(50m))));
+        var binder = _bench.AddCollection(December(16));
+        _bench.Change(binder, binder.CreatedAt, A, regular: 1);
+        _bench.Change(binder, December(17), B, regular: 2, record: false, oracleId: "b");
+        _bench.Change(binder, December(19), B, regular: -2, oracleId: "b");
+
+        Assert.Equal([(19, 1m, 1), (20, 1m, 1)], await ValuesAsync(binder));
+    }
+
+    [Fact]
     public async Task AFoilTakenOutWithoutAnEventIsAGapInOlderCardsToo()
     {
         var old = _bench.AddCollection(December(1));
@@ -378,6 +478,42 @@ public sealed class CollectionValueBackfillTests : IDisposable
         _bench.Change(old, December(18), A, foil: -1, record: false);
 
         Assert.Equal([(18, 0.36m, 2), (19, 0.38m, 2), (20, 0.40m, 2)], await ValuesAsync(old));
+    }
+
+    [Fact]
+    public async Task ImportingANewPrintingAfterTodaysValueRunAlsoFillsItsCollectionsPastValues()
+    {
+        var first = _bench.AddCollection(December(19));
+        _bench.Change(first, December(19), A, regular: 1);
+        Assert.Equal([(19, 0.19m, 1), (20, 0.20m, 1)], await ValuesAsync(first));
+
+        _bench.Clock.Advance(TimeSpan.FromMinutes(15));
+        var second = _bench.AddCollection(December(19));
+        _bench.Change(second, December(19), B, regular: 2);
+
+        Assert.Equal([(19, 100m, 2), (20, 100m, 2)], await ValuesAsync(second));
+    }
+
+    [Fact]
+    public async Task AFailedValueRunRetriesWithoutRereadingPricesEvenWhenYesterdayIsMissing()
+    {
+        var built = Today.AddDays(-2);
+        _bench.Site.ServePrices(built, ("a", Card(Flat(1m, built))));
+        var binder = _bench.AddCollection(December(18));
+        _bench.Change(binder, December(18), A, regular: 2);
+        _bench.With(db => db.Database.ExecuteSqlRaw(
+            "CREATE TRIGGER refuse BEFORE INSERT ON CollectionValueSnapshots BEGIN SELECT RAISE(ABORT, 'refused'); END"));
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(_bench.RunAsync);
+        Assert.Equal("The value of 1 collections could not be filled.", failure.Message);
+        Assert.Equal(89, _bench.Prices(A).Count);
+        Assert.Empty(_bench.Values(binder));
+
+        _bench.With(db => db.Database.ExecuteSqlRaw("DROP TRIGGER refuse"));
+        File.WriteAllText(Path.Combine(_bench.Folder, "AllPrices.json.gz"), "invalid gzip");
+        _bench.Clock.Advance(TimeSpan.FromMinutes(15));
+
+        Assert.Equal([(18, 2m, 2), (19, 2m, 2)], await ValuesAsync(binder));
     }
 
     /// <summary>One bad collection does not cost the others, and is tried again without reading the price file again.</summary>

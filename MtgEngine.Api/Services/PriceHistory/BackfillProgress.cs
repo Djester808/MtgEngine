@@ -4,7 +4,8 @@ namespace MtgEngine.Api.Services.PriceHistory;
 
 /// <summary>
 /// What the backfill has already done (#765), kept beside the downloaded files so a restart neither
-/// downloads nor reads them again for nothing. Losing it costs one extra pass, never a wrong row.
+/// downloads nor reads them again for nothing. Missing progress costs another pass. If the database
+/// no longer contains the saved snapshot, discard the coverage and check the owned printings again.
 /// </summary>
 internal sealed class BackfillProgress
 {
@@ -17,8 +18,14 @@ internal sealed class BackfillProgress
     public string? ReadTag { get; set; }
     public DateTime ReadBuilt { get; set; }
 
-    /// <summary>Prices were added that the collection values have not been worked out from yet.</summary>
+    /// <summary>One row from the most recent import that added prices, to detect a database restore.</summary>
+    public Guid? ImportedSnapshotId { get; set; }
+
+    /// <summary>An import finished and its value pass has yet to succeed.</summary>
     public bool ValuesDue { get; set; }
+
+    /// <summary>UTC day of the last successful value pass, including one that found nothing to add.</summary>
+    public DateTime LastValueRun { get; set; }
 
     /// <summary>Per printing (Scryfall id), the last day that needs no more filling.</summary>
     public Dictionary<string, DateTime> CoveredThrough { get; set; } = [];

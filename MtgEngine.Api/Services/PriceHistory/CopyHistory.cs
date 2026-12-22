@@ -52,7 +52,6 @@ internal static class CopyHistory
                 continue;
             // Copies without an event can only be older than the recording itself. They were there when
             // it began, but nobody knows since when. Anything else is a gap in the history.
-            // mutation-gate equivalent `collection.CreatedAt <= recordingSince`: it differs only for a collection made at the instant recording began whose rows are all older than it, and a row is never added before its collection
             if (!(collection.CreatedAt < recordingSince) || !rowsByCard[card].Where(r => unrecorded.Contains(Place(r))).All(r => r.AddedAt < recordingSince))
                 return SinceLastChange(collection, rows, events, known);
             since = recordingSince.Value;

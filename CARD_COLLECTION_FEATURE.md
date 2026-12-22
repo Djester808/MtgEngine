@@ -889,17 +889,22 @@ retention, windows, owner guard, purge cascade), `CollectionValueHistoryEndpoint
     `CardPriceSnapshots.Source` says where a row came from (`Scryfall` 0, `Mtgjson` 1).
   - **Gaps stay gaps.** A day without a price in the file gets no row. The whole of 2026-10-14
     is missing there.
-  - **Collection values.** For each missing day since the collection was made (90 at most): the
-    copies held when the UTC day ended, worked out by replaying its `CollectionCardEvent`s
-    (`CopyHistory`), at that day's prices. A day is left out, not guessed, when
+  - **Collection values.** After each import and at least once per UTC day, the worker checks for
+    missing days since the collection was made (90 at most). After the file's build date, it checks
+    only days with at least one Scryfall price row. It replays `CollectionCardEvent`s (`CopyHistory`)
+    to value the copies held at the end of each UTC day at that day's prices. It skips a day when
     - the events do not add up to the cards held now (only days since the last change are known),
     - a card's printing changed while the board held several others (the event names only the new
       one),
     - a card is older than the card history itself (the days before the first event), or
-    - copies without a price that day were worth over 2% of the rest at their latest price, which
-      would show as a drop that never happened.
+    - copies without a price that day were worth over 2% of the rest. Estimate that gap for each
+      finish at its latest earlier price, looking back a week before the first day being filled.
+      If none is known, use its first later price, including today's. A finish with no known price
+      adds nothing to the gap. Only prices from the day itself count towards the value and copy count.
   - **On disk.** The two files (about 170 MB) and `progress.json` sit in `price-history` beside
-    the app. All three can be deleted; the next pass that needs them fetches them again.
+    the app. Progress keeps one snapshot ID from the last import that added prices. If a database
+    restore removes that row, the worker checks all owned printings again using the cached files.
+    Deleting progress costs another pass. Missing downloads are fetched again when needed.
   - **Settings** (`PriceBackfill`, checked at boot): `Enabled` (`PriceBackfill__Enabled=false`
     turns it off), `BaseUrl`, `Directory`, `MaxDownloadMegabytes`.
 

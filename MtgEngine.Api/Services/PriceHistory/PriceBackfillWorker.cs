@@ -74,7 +74,7 @@ public sealed class PriceBackfillWorker(
         var files = scope.ServiceProvider.GetRequiredService<MtgjsonFiles>();
         var gaps = scope.ServiceProvider.GetRequiredService<PriceGaps>();
 
-        var progress = BackfillProgress.Load(files.Folder);
+        var progress = await gaps.LoadProgressAsync(files.Folder, ct).ConfigureAwait(false);
         var owned = await gaps.OwnedPrintingsAsync(from, ct).ConfigureAwait(false);
         var due = await gaps.FindAsync(owned, progress, from, yesterday, ct).ConfigureAwait(false);
         if (due.Count > 0 && (now - progress.CheckedAt >= RecheckAfter || files.PricesTag is null))
@@ -91,7 +91,9 @@ public sealed class PriceBackfillWorker(
         if (due.Count > 0)
         {
             var tag = files.PricesTag;
-            (var built, added) = await scope.ServiceProvider.GetRequiredService<PriceHistoryImport>().FillAsync(due, from, yesterday, ct).ConfigureAwait(false);
+            (var built, added, var addedId) = await scope.ServiceProvider.GetRequiredService<PriceHistoryImport>()
+                .FillAsync(due, from, yesterday, ct).ConfigureAwait(false);
+            progress.ImportedSnapshotId = addedId ?? progress.ImportedSnapshotId;
             foreach (var id in due)
                 progress.CoveredThrough[id] = Earlier(built, yesterday);
             (progress.ReadTag, progress.ReadBuilt, progress.ValuesDue) = (tag, built, true);
@@ -101,11 +103,13 @@ public sealed class PriceBackfillWorker(
         progress.Save(files.Folder);
 
         // Saved in between, so a collection that fails is tried again without reading the file again.
-        if (progress.ValuesDue)
+        if (progress.ValuesDue || progress.LastValueRun != now.Date)
         {
+            var days = await gaps.ValueDaysAsync(from, yesterday, progress.ReadBuilt, ct).ConfigureAwait(false);
             var values = await scope.ServiceProvider.GetRequiredService<CollectionValueBackfill>()
-                .FillAsync(from, Earlier(progress.ReadBuilt, yesterday), ct).ConfigureAwait(false);
+                .FillAsync(days, ct).ConfigureAwait(false);
             progress.ValuesDue = false;
+            progress.LastValueRun = now.Date;
             progress.Save(files.Folder);
             logger.LogInformation("Price backfill: {Values} days of collection values added", values);
         }

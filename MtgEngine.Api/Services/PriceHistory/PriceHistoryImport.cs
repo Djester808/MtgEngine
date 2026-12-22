@@ -14,12 +14,13 @@ public sealed class PriceHistoryImport(MtgEngineDbContext db, MtgjsonFiles files
     /// Stores every price the file has for <paramref name="printings"/> (Scryfall ids) between two UTC
     /// dates, both included; days already stored are left alone.
     /// </summary>
-    /// <returns>The day the file was built, and how many rows were added.</returns>
-    internal async Task<(DateTime Built, int Added)> FillAsync(HashSet<string> printings, DateTime from, DateTime through, CancellationToken ct)
+    /// <returns>The day the file was built, how many rows were added and the id of one new row, if any.</returns>
+    internal async Task<(DateTime Built, int Added, Guid? AddedId)> FillAsync(HashSet<string> printings, DateTime from, DateTime through, CancellationToken ct)
     {
         var printingOf = await CardIdsAsync(printings, ct).ConfigureAwait(false);
         var ready = new List<CardPriceSnapshot>();
         var added = 0;
+        Guid? addedId = null;
         var file = files.Open(MtgjsonFiles.Prices);
         await using var _ = file.ConfigureAwait(false);
         var built = await MtgjsonPrices.ReadAsync(file, printingOf.Keys.ToHashSet(), async (cardId, days) =>
@@ -34,11 +35,19 @@ public sealed class PriceHistoryImport(MtgEngineDbContext db, MtgjsonFiles files
             if (ready.Count < WriteAfterRows)
                 // mutation-gate equivalent `;`: writing every card at once stores the same rows
                 return;
-            added += await PriceSnapshotStore.InsertMissingAsync(db, ready, ct).ConfigureAwait(false);
+            await WriteAsync().ConfigureAwait(false);
             // mutation-gate equivalent `;`: rows written again are skipped by the store and counted as nothing
             ready.Clear();
         }, ct).ConfigureAwait(false);
-        return (built, added + await PriceSnapshotStore.InsertMissingAsync(db, ready, ct).ConfigureAwait(false));
+        await WriteAsync().ConfigureAwait(false);
+        return (built, added, addedId);
+
+        async Task WriteAsync()
+        {
+            var result = await PriceSnapshotStore.InsertMissingWithIdAsync(db, ready, ct).ConfigureAwait(false);
+            added += result.Added;
+            addedId = result.AddedId ?? addedId;
+        }
     }
 
     private static CardPriceSnapshot Row(string printing, DateTime day, DayPrices prices) => new()

@@ -11,6 +11,15 @@ public sealed class PriceGaps(MtgEngineDbContext db, ICardLookup cards)
     // Printings per query: well inside SQLite's limit on parameters.
     internal const int QueryChunk = 500;
 
+    /// <summary>Coverage from before a database restore must not hide gaps in the restored history.</summary>
+    internal async Task<BackfillProgress> LoadProgressAsync(string folder, CancellationToken ct)
+    {
+        var progress = BackfillProgress.Load(folder);
+        if (progress.ImportedSnapshotId is { } id && !await db.CardPriceSnapshots.AnyAsync(s => s.Id == id, ct).ConfigureAwait(false))
+            return new();
+        return progress;
+    }
+
     /// <summary>
     /// Every printing owned now or on any day since <paramref name="since"/>. One that was sold is still
     /// in the value of the days before. An unpinned row counts as the newest printing, which the daily
@@ -54,10 +63,7 @@ public sealed class PriceGaps(MtgEngineDbContext db, ICardLookup cards)
 
         DateTime FirstOpen(string id) => progress.CoveredThrough[id] < from ? from : progress.CoveredThrough[id].AddDays(1);
         var floor = open.Min(FirstOpen);
-        // mutation-gate equivalent `s.CapturedAt >= floor || s.CapturedAt <= yesterday`: only days from floor to yesterday are ever looked up in it
-        var recorderRan = (await db.CardPriceSnapshots
-            .Where(s => s.CapturedAt >= floor && s.CapturedAt <= yesterday && s.Source == PriceSource.Scryfall)
-            .Select(s => s.CapturedAt).Distinct().ToListAsync(ct).ConfigureAwait(false)).ToHashSet();
+        var recorderRan = await RecordedDaysAsync(floor, yesterday, ct).ConfigureAwait(false);
 
         foreach (var ids in open.Chunk(QueryChunk))
         {
@@ -79,6 +85,22 @@ public sealed class PriceGaps(MtgEngineDbContext db, ICardLookup cards)
         }
         return due;
     }
+
+    /// <summary>After the file's build date only a day the recorder ran is ready to value.</summary>
+    internal async Task<DateTime[]> ValueDaysAsync(DateTime from, DateTime yesterday, DateTime built, CancellationToken ct)
+    {
+        var days = Days(from, yesterday);
+        if (built >= yesterday)
+            return days.ToArray();
+        var recorded = await RecordedDaysAsync(built < from ? from : built.AddDays(1), yesterday, ct).ConfigureAwait(false);
+        return days.Where(d => d <= built || recorded.Contains(d)).ToArray();
+    }
+
+    private async Task<HashSet<DateTime>> RecordedDaysAsync(DateTime floor, DateTime yesterday, CancellationToken ct) =>
+        // mutation-gate equivalent `s.CapturedAt >= floor || s.CapturedAt <= yesterday`: only days from floor to yesterday are ever looked up in it
+        (await db.CardPriceSnapshots
+            .Where(s => s.CapturedAt >= floor && s.CapturedAt <= yesterday && s.Source == PriceSource.Scryfall)
+            .Select(s => s.CapturedAt).Distinct().ToListAsync(ct).ConfigureAwait(false)).ToHashSet();
 
     internal static IEnumerable<DateTime> Days(DateTime from, DateTime through)
     {

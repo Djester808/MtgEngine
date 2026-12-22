@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services.PriceHistory;
 using MtgEngine.Domain.Models;
@@ -140,6 +142,39 @@ public sealed class PriceBackfillTests : IDisposable
 
         Assert.Equal(before.Select(p => (p.Id, p.Usd)), _bench.Prices(Printing).Select(p => (p.Id, p.Usd)));
         Assert.Equal(2, _bench.Site.Requests.Count); // the two files, once
+    }
+
+    [Fact]
+    public async Task RestoringTheDatabaseRefillsTheSamePrintingsFromTheUnchangedFiles()
+    {
+        ServeFlat(1.25m);
+        _bench.Own(Printing);
+        Assert.Equal(90, await _bench.RunAsync());
+        _bench.Own("unknown"); // An import with no new rows must keep the earlier snapshot id.
+        Assert.Equal(0, await _bench.RunAsync());
+
+        _bench.With(db => db.CardPriceSnapshots.ExecuteDelete());
+        _bench.Record(Printing, Today, 5m);
+        Assert.Equal(90, await _bench.RunAsync());
+
+        Assert.Equal(Days(First, Today), _bench.Prices(Printing).Select(p => p.CapturedAt));
+        Assert.Equal(2, _bench.Site.Requests.Count(r => r.Answer == HttpStatusCode.OK));
+    }
+
+    [Fact]
+    public async Task RestoringOnlyTheEarlierImportRefillsTheMostRecentOne()
+    {
+        ServeFlat(1.25m);
+        _bench.Own(Printing);
+        Assert.Equal(90, await _bench.RunAsync());
+        _bench.Own(Other);
+        _bench.Record(Other, Yesterday, 5m);
+        Assert.Equal(89, await _bench.RunAsync());
+
+        _bench.With(db => db.CardPriceSnapshots.Where(p => p.ScryfallId == Other && p.Source == PriceSource.Mtgjson).ExecuteDelete());
+
+        Assert.Equal(89, await _bench.RunAsync());
+        Assert.Equal(5m, _bench.Prices(Other)[^1].Usd);
     }
 
     [Fact]
@@ -361,6 +396,34 @@ public sealed class PriceBackfillTests : IDisposable
         Assert.Equal(60 * 90, await _bench.RunAsync());
 
         Assert.Equal(printings.Select((_, i) => (90, i + 1m)), printings.Select(p => (_bench.Prices(p).Count, _bench.Prices(p)[0].Usd!.Value)));
+    }
+
+    [Fact]
+    public void AFailedBatchLeavesOnlyCompleteBatchesAndCanBeRetried()
+    {
+        var rows = Enumerable.Range(1, 1000).Select(i => new CardPriceSnapshot { ScryfallId = $"p{i}", CapturedAt = Yesterday }).ToArray();
+        int Write() => _bench.With(db => PriceSnapshotStore.InsertMissingAsync(db, rows, default).GetAwaiter().GetResult());
+        _bench.With(db => db.Database.ExecuteSqlRaw("""
+            CREATE TRIGGER refuse BEFORE INSERT ON CardPriceSnapshots WHEN NEW.ScryfallId = 'p750'
+            BEGIN SELECT RAISE(FAIL, 'refused'); END
+            """));
+
+        Assert.Contains("refused", Assert.Throws<SqliteException>(() => Write()).Message, StringComparison.Ordinal);
+        Assert.Equal(500, _bench.With(db => db.CardPriceSnapshots.Count()));
+        Assert.Single(_bench.Prices("p500"));
+        Assert.Empty(_bench.Prices("p501"));
+
+        _bench.With(db => db.Database.ExecuteSqlRaw("DROP TRIGGER refuse"));
+        Assert.Equal(500, _bench.With(db =>
+        {
+            using var caller = db.Database.BeginTransaction();
+            Assert.Equal(500, PriceSnapshotStore.InsertMissingAsync(db, rows, default).GetAwaiter().GetResult());
+            Assert.Equal(1000, db.CardPriceSnapshots.Count());
+            caller.Rollback();
+            return db.CardPriceSnapshots.Count();
+        }));
+        Assert.Equal(500, Write());
+        Assert.Equal(1000, _bench.With(db => db.CardPriceSnapshots.Count()));
     }
 
     /// <summary>The recorder and the backfill can meet on a day at midnight; neither may fail or overwrite.</summary>

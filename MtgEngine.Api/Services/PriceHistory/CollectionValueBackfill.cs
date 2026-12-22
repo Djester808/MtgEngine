@@ -19,9 +19,9 @@ public sealed class CollectionValueBackfill(MtgEngineDbContext db, ICardLookup c
     // How far before the first day a price is looked for, to notice that the first day lacks one.
     private const int LookBackDays = 7;
 
-    /// <summary>Fills the missing days between two UTC dates, both included. Returns how many it added.</summary>
+    /// <summary>Fills missing values for the supplied UTC days in ascending order. Returns how many it added.</summary>
     /// <exception cref="InvalidOperationException">Some collections failed; the others were filled.</exception>
-    internal async Task<int> FillAsync(DateTime from, DateTime through, CancellationToken ct)
+    internal async Task<int> FillAsync(DateTime[] days, CancellationToken ct)
     {
         var recordingSince = await db.CollectionCardEvents.MinAsync(e => (DateTime?)e.CreatedAt, ct).ConfigureAwait(false);
         var collections = await db.Collections.AsNoTracking()
@@ -33,7 +33,7 @@ public sealed class CollectionValueBackfill(MtgEngineDbContext db, ICardLookup c
         {
             try
             {
-                added += await FillAsync(id, PriceGaps.Days(from, through), recordingSince, ct).ConfigureAwait(false);
+                added += await FillAsync(id, days, recordingSince, ct).ConfigureAwait(false);
             }
             catch (Exception exception) when (!ct.IsCancellationRequested)
             {
@@ -68,11 +68,11 @@ public sealed class CollectionValueBackfill(MtgEngineDbContext db, ICardLookup c
         }
 
         var totals = new DayTotal[held.Days.Length];
-        var (first, last) = (held.Days[0].AddDays(-LookBackDays), held.Days[^1]);
+        var first = held.Days[0].AddDays(-LookBackDays);
         foreach (var ids in copiesByPrinting.Keys.Chunk(PriceGaps.QueryChunk))
         {
             var prices = await db.CardPriceSnapshots.AsNoTracking()
-                .Where(s => ids.Contains(s.ScryfallId) && s.CapturedAt >= first && s.CapturedAt <= last)
+                .Where(s => ids.Contains(s.ScryfallId) && s.CapturedAt >= first)
                 .ToListAsync(ct).ConfigureAwait(false);
             foreach (var printing in prices.GroupBy(s => s.ScryfallId))
                 AddPrinting(totals, held.Days, copiesByPrinting[printing.Key], printing.ToDictionary(s => s.CapturedAt));
@@ -97,21 +97,23 @@ public sealed class CollectionValueBackfill(MtgEngineDbContext db, ICardLookup c
         return added;
     }
 
-    /// <summary>Adds one printing's copies to each day, and what they last cost to the gap of a day without their price.</summary>
+    /// <summary>Adds one printing's copies to each day and estimates the gap for finishes missing a price.</summary>
     private static void AddPrinting(DayTotal[] totals, DateTime[] days, List<Copies[]> held, Dictionary<DateTime, CardPriceSnapshot> prices)
     {
+        var ordered = prices.Values.OrderBy(p => p.CapturedAt).ToArray();
         AddFinish(c => c.Regular, p => p.Usd);
         AddFinish(c => c.Foil, p => p.UsdFoil);
         AddFinish(c => c.Etched, p => p.UsdEtched);
 
         void AddFinish(Func<Copies, int> count, Func<CardPriceSnapshot, decimal?> priceOf)
         {
-            decimal? latest = null;
+            // Until the first quote, use it only to weigh the gap. A later quote never adds priced copies.
+            var estimate = ordered.Select(priceOf).FirstOrDefault(p => p.HasValue);
             var i = 0;
             foreach (var day in PriceGaps.Days(days[0].AddDays(-LookBackDays), days[^1]))
             {
                 var price = prices.TryGetValue(day, out var row) ? priceOf(row) : null;
-                latest = price ?? latest;
+                estimate = price ?? estimate;
                 if (day != days[i])
                     continue;
                 var copies = held.Sum(h => count(h[i]));
@@ -122,27 +124,32 @@ public sealed class CollectionValueBackfill(MtgEngineDbContext db, ICardLookup c
                 }
                 else
                 {
-                    totals[i].Gap += copies * (latest ?? 0);
+                    totals[i].Gap += copies * (estimate ?? 0);
                 }
                 i++;
             }
         }
     }
 
-    /// <summary>One day's sum. Gap is what copies without a price that day were worth at their latest earlier price.</summary>
+    /// <summary>One day's sum. Gap weighs missing copies at the latest earlier price or, failing that, the first later one.</summary>
     private record struct DayTotal(decimal Value, int PricedCopies, decimal Gap);
 
     /// <summary>The copies held on each day; null when the collection was deleted meanwhile.</summary>
     private async Task<HeldCopies?> HeldAsync(Guid collectionId, DateTime[] days, DateTime? recordingSince, CancellationToken ct)
     {
         // One transaction, so a change made between the reads cannot look like a gap in the history.
-        await using var snapshot = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-        var collection = await db.Collections.AsNoTracking().FirstOrDefaultAsync(c => c.Id == collectionId, ct).ConfigureAwait(false);
-        if (collection is null)
-            return null;
-        var rows = await db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == collectionId).ToListAsync(ct).ConfigureAwait(false);
-        var events = await db.CollectionCardEvents.AsNoTracking()
-            .Where(e => e.UserId == collection.UserId && e.CollectionId == collectionId).ToListAsync(ct).ConfigureAwait(false);
+        Collection? collection;
+        List<CollectionCard> rows;
+        List<CollectionCardEvent> events;
+        await using (await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false))
+        {
+            collection = await db.Collections.AsNoTracking().FirstOrDefaultAsync(c => c.Id == collectionId, ct).ConfigureAwait(false);
+            if (collection is null)
+                return null;
+            rows = await db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == collectionId).ToListAsync(ct).ConfigureAwait(false);
+            events = await db.CollectionCardEvents.AsNoTracking()
+                .Where(e => e.UserId == collection.UserId && e.CollectionId == collectionId).ToListAsync(ct).ConfigureAwait(false);
+        }
         return CopyHistory.Replay(collection, rows, events, recordingSince, days);
     }
 }

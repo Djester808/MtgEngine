@@ -1,6 +1,6 @@
-using System.Text;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using MtgEngine.Api.Data;
 using MtgEngine.Domain.Models;
 
@@ -13,33 +13,62 @@ namespace MtgEngine.Api.Services.PriceHistory;
 /// </summary>
 internal static class PriceSnapshotStore
 {
-    // Each batch is one statement and so one short write lock; other writers get in between.
+    // Release the write lock between batches unless the caller owns the transaction.
     private const int BatchSize = 500;
 
     /// <returns>How many rows were new.</returns>
-    public static async Task<int> InsertMissingAsync(MtgEngineDbContext db, IEnumerable<CardPriceSnapshot> rows, CancellationToken ct)
+    public static async Task<int> InsertMissingAsync(MtgEngineDbContext db, IEnumerable<CardPriceSnapshot> rows, CancellationToken ct) =>
+        (await InsertMissingWithIdAsync(db, rows, ct).ConfigureAwait(false)).Added;
+
+    /// <returns>How many rows were new and the id of one of them, if any.</returns>
+    public static async Task<(int Added, Guid? AddedId)> InsertMissingWithIdAsync(
+        MtgEngineDbContext db, IEnumerable<CardPriceSnapshot> rows, CancellationToken ct)
     {
-        var added = 0;
-        foreach (var batch in rows.Chunk(BatchSize))
+        await db.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+        try
         {
-            var sql = new StringBuilder("""
-                INSERT INTO "CardPriceSnapshots" ("Id", "ScryfallId", "CapturedAt", "Usd", "UsdFoil", "UsdEtched", "Eur", "EurFoil", "Tix", "Source") VALUES
-                """);
-            var values = new List<object>();
-            foreach (var row in batch)
+            using var command = db.Database.GetDbConnection().CreateCommand();
+            command.CommandText = """
+                INSERT INTO "CardPriceSnapshots" ("Id", "ScryfallId", "CapturedAt", "Usd", "UsdFoil", "UsdEtched", "Eur", "EurFoil", "Tix", "Source")
+                VALUES (@id, @printing, @day, @usd, @foil, @etched, @eur, @eurFoil, @tix, @source)
+                ON CONFLICT ("ScryfallId", "CapturedAt") DO NOTHING
+                """;
+            foreach (var name in new[] { "@id", "@printing", "@day", "@usd", "@foil", "@etched", "@eur", "@eurFoil", "@tix", "@source" })
+                command.Parameters.Add(new SqliteParameter(name, DBNull.Value));
+
+            var added = 0;
+            Guid? addedId = null;
+            var caller = db.Database.CurrentTransaction;
+            foreach (var batch in rows.Chunk(BatchSize))
             {
-                sql.Append(values.Count == 0 ? "(" : ",(");
-                object?[] columns = [row.Id, row.ScryfallId, row.CapturedAt, row.Usd, row.UsdFoil, row.UsdEtched, row.Eur, row.EurFoil, row.Tix, (int)row.Source];
-                for (var i = 0; i < columns.Length; i++)
+                await using var transaction = caller is null ? await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false) : null;
+                command.Transaction = (caller ?? transaction)!.GetDbTransaction();
+                foreach (var row in batch)
                 {
-                    sql.Append(i == 0 ? "" : ",").Append("@p").Append(values.Count);
-                    values.Add(new SqliteParameter("@p" + values.Count, columns[i] ?? DBNull.Value));
+                    command.Parameters[0].Value = row.Id;
+                    command.Parameters[1].Value = row.ScryfallId;
+                    command.Parameters[2].Value = row.CapturedAt;
+                    command.Parameters[3].Value = (object?)row.Usd ?? DBNull.Value;
+                    command.Parameters[4].Value = (object?)row.UsdFoil ?? DBNull.Value;
+                    command.Parameters[5].Value = (object?)row.UsdEtched ?? DBNull.Value;
+                    command.Parameters[6].Value = (object?)row.Eur ?? DBNull.Value;
+                    command.Parameters[7].Value = (object?)row.EurFoil ?? DBNull.Value;
+                    command.Parameters[8].Value = (object?)row.Tix ?? DBNull.Value;
+                    command.Parameters[9].Value = (int)row.Source;
+                    if (await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1)
+                    {
+                        added++;
+                        addedId = row.Id;
+                    }
                 }
-                sql.Append(')');
+                if (transaction is not null)
+                    await transaction.CommitAsync(ct).ConfigureAwait(false);
             }
-            sql.Append(""" ON CONFLICT ("ScryfallId", "CapturedAt") DO NOTHING""");
-            added += await db.Database.ExecuteSqlRawAsync(sql.ToString(), values, ct).ConfigureAwait(false);
+            return (added, addedId);
         }
-        return added;
+        finally
+        {
+            await db.Database.CloseConnectionAsync().ConfigureAwait(false);
+        }
     }
 }
