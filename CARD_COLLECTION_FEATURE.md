@@ -467,35 +467,70 @@ told apart: System.Text.Json only runs a property's `init` accessor when the pro
 JSON, so each accessor sets a `Has*` flag (`[JsonIgnore]`, never bound or serialised) that
 `CollectionService.UpdateDeckAsync` checks before writing. Tests: `DeckUpdatePatchTests`.
 
-#### Commander legality — `DeckDetailDto.legality` and GET /api/decks/{deckId}/legality (#129)
-The server is the one rule source for Commander deck construction; the client renders its
-verdict and never re-derives a rule. `CommanderDeckLegality.Evaluate` is pure and reports
-every problem at once (a deck under construction is expected to be illegal). It runs on the
-main board only (CR 903.5e: no sideboard), counting nonfoil, foil and etched copies.
+#### Deck legality — `DeckDetailDto.legality` and GET /api/decks/{deckId}/legality (#129, #856)
 
-| Issue | Rule |
+The server reports all violations together. A verdict never blocks a save. GET, POST and PUT
+return the verdict on deck detail. The owner can also recheck after a card edit with
+`GET /api/decks/{deckId}/legality` (200 with the same verdict). A missing, empty or unknown
+format gives `legality: null` on detail and 204 on recheck. A missing or unowned deck gives
+404 `Deck not found` on recheck. Format names are exact lowercase strings.
+
+| Format | Card pool key | Deck and card rules |
+|---|---|---|
+| `commander` | `commander` | Exactly 100 in Main including commanders (CR 903.5a). Commander designation, singleton, colour identity and pairs (CR 903.3–5, 702.124). Side is ignored (CR 903.5e). |
+| `brawl` | `standardbrawl` | Standard pool (CR 903.12b). Commander rules with the exceptions in CR 903.12a–e, including exactly 60 in Main with commanders. Side is ignored. |
+| `standard`, `pioneer`, `modern`, `legacy`, `vintage`, `pauper`, `historic`, `timeless` | Format name | Constructed decks need at least 60 in Main with no maximum, at most 15 in Side, and up to four copies per English name across both (CR 100.2a, 100.4a, 100.5). No commander or colour checks. |
+| `oathbreaker` | `oathbreaker` | Only the card pool in Main and Side. The bundled Comprehensive Rules do not cover Oathbreaker construction, so `isComplete` is false. |
+
+`cardCount` counts Main. `sideboardCount` counts all `side` rows even when the format ignores
+Side. The `maybe` board is always excluded. All other board names belong to Main, including
+legacy `commander` rows. Counts include nonfoil, foil and etched copies. Unresolved cards
+contribute to board sizes only. Deck detail reuses its resolved cards. A standalone recheck
+skips loading Maybe and skips card resolution entirely for an unsupported format.
+
+| Issue | Meaning |
 |---|---|
-| `DeckSize` | CR 903.5a: exactly 100 cards, including the commander(s) |
-| `NoCommander` | CR 903.3 |
-| `CommanderNotInDeck` | CR 903.5a, 702.124b: the commander is one of the 100 |
-| `IneligibleCommander` | CR 903.3, 903.3a (`CommanderRules.IsCommanderEligible`) |
-| `IncompatiblePair` | CR 702.124 (`CommanderPairPolicy`) |
-| card `TooManyCopies` | CR 903.5b by English name; basic lands exempt; "A deck can have any number of / up to N cards named X" lifts the limit for X (CR 101.1, 113.6n) |
-| card `ColorIdentity` | CR 903.5c, 903.5d; two commanders combine identities (CR 702.124c); with no commander nothing is judged (CR 903.4f). `outsideColors` names the offending colours as `W`/`U`/`B`/`R`/`G` letters (identity colours and a land's basic land types, once each, WUBRG order); it is empty for every other card |
-| card `Banned` / `NotLegal` | Scryfall's `commander` legality: only `legal` is legal. Format lists are not game rules (CR 100.6) and card text cannot change them (CR 113.6n) |
+| `DeckSize`, `SideboardSize` | Main falls outside `minCards` or `maxCards`, or Side exceeds `sideboardLimit`. A null bound means no check for that bound. |
+| `NoCommander`, `CommanderNotInDeck` | No designation, or a designated commander is absent from Main (CR 903.3, 903.5a, 903.12d, 702.124b). |
+| `IneligibleCommander` | Commander uses `CommanderRules.IsCommanderEligible`. Brawl accepts a legendary creature, planeswalker, Vehicle or Spacecraft with power and toughness boxes, or a card that says it can be your commander (CR 903.12c, 903.3a). |
+| `IncompatiblePair` | Designated commanders lack compatible partner abilities (CR 702.124). A Commander pair must also be legal in Commander. In Brawl a banned or not-legal commander is reported on its card, not as a designation fault. |
+| `NotLegal`, `Banned` | Scryfall's `banned` gives `Banned`. Missing and other nonlegal values give `NotLegal`, except constructed restrictions. Format lists take precedence over card text (CR 100.6, 113.6n). |
+| `TooManyCopies` | Singleton in Commander and Brawl (CR 903.5b), four in constructed. Basic lands are exempt. “A deck can have any number of” and “up to N cards named X” modify the limit for that name (CR 101.1, 113.6n). |
+| `ColorIdentity` | Compare identity and land types with the combined commander identity (CR 903.5c–d, 702.124c). With no commander, identity is undefined (CR 903.4f). Colourless Brawl commanders allow basic lands of one basic land type (CR 903.12e). The most copies win, with ties broken in WUBRG order. `outsideColors` lists offending colours once each in WUBRG order and is otherwise empty. |
+| `Restricted` | A constructed card marked `restricted` has more than one copy across Main and Side. This replaces `TooManyCopies` even when text allows more. |
+
+`checked` lists every rule applied, including those passed, in enum order with deck codes
+first. `isLegal` means both violation lists are empty for those checks.
+
+`unreadCopies` counts the copies on the judged boards (Main, plus Side in constructed and
+Oathbreaker; never Maybe) that the catalog could not read. `isComplete` is false for Oathbreaker
+and whenever `unreadCopies` is above 0. An unread card never makes `isLegal` false, so show a
+verdict with `isComplete: false` as partly checked, not as legal. A card's `limit` is null unless it exceeds a copy limit. In constructed and
+Oathbreaker, `copies` includes both boards. For example, three copies in Main and two in
+Side give one constructed violation.
 
 ```json
-{ "isLegal": false, "cardCount": 99, "issues": ["DeckSize"],
-  "cards": [{ "oracleId": "...", "name": "...", "copies": 2, "issues": ["TooManyCopies"], "outsideColors": [] },
-            { "oracleId": "...", "name": "Rakdos Charm", "copies": 1, "issues": ["ColorIdentity"], "outsideColors": ["R"] }] }
+{
+  "isLegal": false,
+  "cardCount": 60,
+  "minCards": 60,
+  "maxCards": null,
+  "sideboardCount": 2,
+  "sideboardLimit": 15,
+  "checked": ["DeckSize", "SideboardSize", "NotLegal", "Banned", "TooManyCopies", "Restricted"],
+  "isComplete": true,
+  "unreadCopies": 0,
+  "issues": [],
+  "cards": [
+    { "oracleId": "...", "name": "Lightning Bolt", "copies": 5,
+      "issues": ["TooManyCopies"], "outsideColors": [], "limit": 4 }
+  ]
+}
 ```
 
-`legality` is on every `DeckDetailDto` (GET, PUT, POST) and is null when the format is not
-`commander`. `GET /api/decks/{deckId}/legality` returns the same verdict alone (204 outside
-Commander, 404 for a deck the caller does not own) so the client can recheck after each card
-edit without reloading every card. Cards the catalog cannot resolve still count toward the size
-but are not judged. Tests: `CommanderDeckLegalityTests` (rule by rule),
-`DeckLegalityServiceTests`, `DeckLegalityEndpointTests`, `DeckUpdatePatchTests`.
+`DeckRulesTests` covers the wire contract and read costs. Related tests include
+`CommanderDeckLegalityTests`, `DeckLegalityServiceTests`, `DeckLegalityEndpointTests` and
+`DeckUpdatePatchTests`.
 
 #### GET /api/decks/{deckId}/export — deck export (#131)
 Writes one of the caller's decks as a file other tools read. `format` is `text` (the default),
@@ -1176,7 +1211,7 @@ Potential features to build on this foundation:
 
 ### 3. Statistics & Analytics
 - ~~Collection value tracking~~ — shipped, see "Price Tracking" above (#118)
-- Format legality checking
+- ~~Format legality checking~~ — see "Deck legality" above (#129, #856)
 - Deck statistics (curve, coverage, etc.)
 - Collection insights (format representation, etc.)
 
@@ -1671,7 +1706,7 @@ Tests: `CardVisionCostTests` (real `AnthropicApi` client and pipeline, scripted 
 
 The game lobby reader (GameLobbyDecks), CommanderDeckAdmission and CommanderDeckValidator were
 removed with the rules engine. Their checks live on as `CommanderDeckLegality`, reported on the
-deck itself (see "Commander legality" above) instead of at a game's door.
+deck itself (see "Deck legality" above) instead of at a game's door.
 
 Collections carry nullable SecondaryCommanderOracleId (migration
 20261022224115_AddSecondaryCommander). Deck list/detail responses and create/update requests
