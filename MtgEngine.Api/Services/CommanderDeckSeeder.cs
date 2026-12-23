@@ -498,8 +498,6 @@ public sealed class CommanderDeckSeeder : ICommanderSeeder
         var desc = $"A {adjective.ToLower()} {colorStr} build of {cmd.Name}. " +
                    "Built from popular EDHREC picks.";
 
-        var colorJson = JsonSerializer.Serialize(cmd.ColorIdentity);
-
         // Build color tags
         var colorTags = cmd.ColorIdentity.Select(c => c switch
         {
@@ -595,7 +593,6 @@ public sealed class CommanderDeckSeeder : ICommanderSeeder
             AuthorId = userId,
             AuthorUsername = SeedUsername,
             Description = desc,
-            ColorIdentityJson = colorJson,
             PublishedAt = publishedAt,
             UpdatedAt = publishedAt,
         };

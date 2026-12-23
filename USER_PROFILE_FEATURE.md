@@ -118,12 +118,18 @@ Computed per request in `ProfileService.BuildProfileAsync`. Points worth knowing
   `Wanted_cards_are_not_distinct_cards_owned`, `Wanted_cards_are_never_priced_into_the_collection_value`.
 - **`CommentsReceived` excludes the author's own replies**, or anyone could inflate it by
   talking to themselves.
-- **Most-played cards drop basic lands.** Without that the answer is Forest, Island,
+- **Recently active and published decks** use the same board counts (#843). `cardCount`
+  covers the main board, including seeded commander rows. `sideboardCount` and
+  `maybeboardCount` report the other boards separately. Each count includes all finishes.
+- **Most-played cards** count a deck once per card with at least one main-board copy
+  across all finishes and printings. Only `side` and `maybe` rows are off the main board.
+  Basic lands are dropped. Without that the answer is Forest, Island,
   Mountain, Plains, Swamp for every player alive. "Is a basic land" is a property of the
   card definition, not the row, so the query over-fetches and filters after resolving.
-- **Colour spread is derived from commanders**, because a deck's colour identity is not
-  stored and deriving it from every card in every deck would cost far more than the stat
-  is worth. Decks without a resolvable commander are simply absent from it.
+- **Colour spread** counts a Commander or Brawl deck once per colour in the combined
+  identity of its resolved commanders. Partners sharing green contribute one green deck.
+  Decks without a resolved commander contribute nothing. `TopCommanders` and the deck
+  count on `FavoriteCommander` still use the primary commander only.
 - **`JoinedAt` is `User.CreatedAt`.** The previous implementation derived the entire
   profile from `ForumPosts`, so a member who had never published 404'd on their own page
   and a join date meant "first post".

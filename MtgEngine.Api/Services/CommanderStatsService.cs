@@ -312,7 +312,6 @@ public sealed class CommanderStatsService : ICommanderStatsService
                     fp.DeckId,
                     fp.AuthorUsername,
                     fp.PublishedAt,
-                    fp.ColorIdentityJson,
                     c.Name,
                     c.Description,
                     c.Tags,
@@ -321,21 +320,11 @@ public sealed class CommanderStatsService : ICommanderStatsService
             .Take(limit)
             .ToListAsync(ct);
 
-        var deckIds = rows.Select(r => r.DeckId).ToList();
-        // Count copies across all boards, matching the app-wide definition used by the deck
-        // list and the forum (ForumService). Counting main-board rows instead reported a
-        // different number than the forum for the very same deck.
-        var cardCounts = await _context.CollectionCards
-            .Where(cc => deckIds.Contains(cc.CollectionId))
-            .GroupBy(cc => cc.CollectionId)
-            .Select(g => new { DeckId = g.Key, Count = g.Sum(cc => cc.Quantity + cc.QuantityFoil + cc.QuantityEtched) })
-            .ToListAsync(ct);
-        var countMap = cardCounts.ToDictionary(x => x.DeckId, x => x.Count);
+        var tallies = await DeckTallies.LoadAsync(_context, _scryfall, [.. rows.Select(r => r.DeckId)], ct);
 
         return [.. rows.Select(r =>
         {
-            var colors = System.Text.Json.JsonSerializer.Deserialize<string[]>(
-                r.ColorIdentityJson, (System.Text.Json.JsonSerializerOptions?)null) ?? [];
+            var tally = tallies[r.DeckId];
             return new CommanderDeckDto
             {
                 ForumPostId    = r.Id,
@@ -344,10 +333,12 @@ public sealed class CommanderStatsService : ICommanderStatsService
                 Description    = r.Description,
                 AuthorUsername = r.AuthorUsername,
                 PublishedAt    = r.PublishedAt,
-                CardCount      = countMap.TryGetValue(r.DeckId, out var cnt) ? cnt : 0,
+                CardCount      = tally.Main,
+                SideboardCount = tally.Side,
+                MaybeboardCount = tally.Maybe,
                 Bracket        = EstimateBracket(r.Tags),
                 Tags           = [.. r.Tags],
-                ColorIdentity  = colors,
+                ColorIdentity  = tally.Colors,
             };
         })];
     }

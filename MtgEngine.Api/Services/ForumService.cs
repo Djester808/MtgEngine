@@ -1,9 +1,7 @@
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
-using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
@@ -36,8 +34,6 @@ public sealed class ForumService : IForumService
 {
     private readonly MtgEngineDbContext _context;
     private readonly ICardLookup _scryfall;
-
-    private static readonly string[] ColorOrder = ["W", "U", "B", "R", "G"];
 
     public ForumService(MtgEngineDbContext context, ICardLookup scryfall)
     {
@@ -85,18 +81,14 @@ public sealed class ForumService : IForumService
         if (posts.Count == 0)
             return [];
 
-        var deckIds = posts.Select(p => p.DeckId).Distinct().ToList();
+        var deckIds = posts.Select(p => p.DeckId).Distinct().ToArray();
         var decks = await _context.Collections
             .AsNoTracking()
             .Where(c => deckIds.Contains(c.Id) && c.IsDeck)
             .Select(c => new { c.Id, c.Name, c.CoverUri, c.Format })
             .ToListAsync(ct);
 
-        var deckCardCounts = await _context.Collections
-            .AsNoTracking()
-            .Where(c => deckIds.Contains(c.Id) && c.IsDeck)
-            .Select(c => new { c.Id, CardCount = c.Cards.Sum(cc => cc.Quantity + cc.QuantityFoil + cc.QuantityEtched) })
-            .ToDictionaryAsync(x => x.Id, x => x.CardCount, ct);
+        var tallies = await DeckTallies.LoadAsync(_context, _scryfall, deckIds, ct);
 
         var postIds = posts.Select(p => p.Id).ToList();
         var commentCounts = await _context.ForumComments
@@ -112,7 +104,7 @@ public sealed class ForumService : IForumService
         return posts.Select(p =>
         {
             deckMap.TryGetValue(p.DeckId, out var deck);
-            var colorIdentity = JsonSerializer.Deserialize<string[]>(p.ColorIdentityJson, (JsonSerializerOptions?)null) ?? [];
+            var tally = tallies[p.DeckId];
             return new ForumPostSummaryDto
             {
                 Id = p.Id,
@@ -122,8 +114,10 @@ public sealed class ForumService : IForumService
                 DeckCoverUri = deck?.CoverUri,
                 DeckFormat = deck?.Format,
                 Description = p.Description,
-                ColorIdentity = colorIdentity,
-                CardCount = deckCardCounts.GetValueOrDefault(p.DeckId),
+                ColorIdentity = tally.Colors,
+                CardCount = tally.Main,
+                SideboardCount = tally.Side,
+                MaybeboardCount = tally.Maybe,
                 CommentCount = commentCounts.GetValueOrDefault(p.Id),
                 PublishedAt = p.PublishedAt,
             };
@@ -157,28 +151,24 @@ public sealed class ForumService : IForumService
 
         // Anonymous endpoint: the public projection only. The owner's notes, tags, condition,
         // language, acquisition date and price at add stay on the owner's deck endpoints (#24).
+        var batch = new DeckTallies.Batch(_scryfall);
         PublicDeckCardDto[] cardDtos = [];
         if (deck != null)
         {
             var cardList = new List<PublicDeckCardDto>();
             foreach (var card in deck.Cards)
             {
-                var cardDef = await _scryfall.ResolveForEntryAsync(card, ct);
+                ct.ThrowIfCancellationRequested();
+                var cardDef = card.ScryfallId is null
+                    ? await batch.GetAsync(card.OracleId, ct)
+                    : await _scryfall.ResolveForEntryAsync(card, ct);
                 cardList.Add(DomainMapper.ToPublicDto(card, cardDef));
             }
             cardDtos = [.. cardList];
         }
 
-        var colorIdentity = JsonSerializer.Deserialize<string[]>(post.ColorIdentityJson, (JsonSerializerOptions?)null) ?? [];
-
-        string? commanderImageUri = null;
-        string? commanderName = null;
-        if (deck?.CommanderOracleId is not null)
-        {
-            var cmdDef = await _scryfall.GetByOracleIdAsync(deck.CommanderOracleId, ct);
-            commanderImageUri = cmdDef?.ImageUriNormal;
-            commanderName = cmdDef?.Name;
-        }
+        var tally = deck is null ? DeckTallies.Empty : await batch.CountAsync(deck, ct);
+        var commander = await batch.GetAsync(deck?.CommanderOracleId, ct);
 
         return new ForumPostDetailDto
         {
@@ -190,10 +180,13 @@ public sealed class ForumService : IForumService
             DeckFormat = deck?.Format,
             CommanderOracleId = deck?.CommanderOracleId,
             SecondaryCommanderOracleId = deck?.SecondaryCommanderOracleId,
-            CommanderImageUri = commanderImageUri,
-            CommanderName = commanderName,
+            CommanderImageUri = commander?.ImageUriNormal,
+            CommanderName = commander?.Name,
             Description = post.Description,
-            ColorIdentity = colorIdentity,
+            ColorIdentity = tally.Colors,
+            CardCount = tally.Main,
+            SideboardCount = tally.Side,
+            MaybeboardCount = tally.Maybe,
             PublishedAt = post.PublishedAt,
             UpdatedAt = post.UpdatedAt,
             Cards = cardDtos,
@@ -212,37 +205,8 @@ public sealed class ForumService : IForumService
 
     public async Task<ForumPostSummaryDto> PublishDeckAsync(string userId, string username, PublishDeckRequest request, CancellationToken ct = default)
     {
-        var deck = await _context.Collections
-            .AsNoTracking()
-            .Where(c => c.Id == request.DeckId && c.UserId == userId && c.IsDeck)
-            .Include(c => c.Cards)
-            .FirstOrDefaultAsync(ct)
-            ?? throw new ResourceNotFoundException("Deck not found");
-
-        // Compute color identity from all cards
-        var colorSet = new HashSet<string>();
-        foreach (var card in deck.Cards)
-        {
-            var cardDef = await _scryfall.GetByOracleIdAsync(card.OracleId, ct);
-            if (cardDef == null)
-                continue;
-            foreach (var color in cardDef.ColorIdentity)
-            {
-                var letter = color switch
-                {
-                    ManaColor.White => "W",
-                    ManaColor.Blue => "U",
-                    ManaColor.Black => "B",
-                    ManaColor.Red => "R",
-                    ManaColor.Green => "G",
-                    _ => null,
-                };
-                if (letter != null)
-                    colorSet.Add(letter);
-            }
-        }
-        var colorIdentity = ColorOrder.Where(colorSet.Contains).ToArray();
-        var colorJson = JsonSerializer.Serialize(colorIdentity);
+        if (!await _context.Collections.AnyAsync(c => c.Id == request.DeckId && c.UserId == userId && c.IsDeck, ct))
+            throw new ResourceNotFoundException("Deck not found");
 
         // Upsert: update description if post already exists for this deck. Unfiltered, so a post
         // a moderator hid is found, updated and stays hidden; filtered, republishing it inserted
@@ -256,7 +220,6 @@ public sealed class ForumService : IForumService
         if (existing != null)
         {
             existing.Description = request.Description;
-            existing.ColorIdentityJson = colorJson;
             existing.UpdatedAt = DateTime.UtcNow;
             post = existing;
         }
@@ -268,29 +231,14 @@ public sealed class ForumService : IForumService
                 AuthorId = userId,
                 AuthorUsername = username,
                 Description = request.Description,
-                ColorIdentityJson = colorJson,
             };
             _context.ForumPosts.Add(post);
         }
 
+        // Resolve the cards before committing so a lookup failure cannot publish a deck silently.
+        var summary = (await SummariseAsync([post], viewerId: null, ct)).Single();
         await _context.SaveChangesAsync(ct);
-
-        var cardCount = deck.Cards.Sum(c => c.Quantity + c.QuantityFoil + c.QuantityEtched);
-
-        return new ForumPostSummaryDto
-        {
-            Id = post.Id,
-            DeckId = post.DeckId,
-            AuthorUsername = post.AuthorUsername,
-            DeckName = deck.Name,
-            DeckCoverUri = deck.CoverUri,
-            DeckFormat = deck.Format,
-            Description = post.Description,
-            ColorIdentity = colorIdentity,
-            CardCount = cardCount,
-            CommentCount = await _context.ForumComments.CountAsync(c => c.ForumPostId == post.Id, ct),
-            PublishedAt = post.PublishedAt,
-        };
+        return summary;
     }
 
     public async Task<bool> DeletePostAsync(Guid postId, string userId, CancellationToken ct = default)
