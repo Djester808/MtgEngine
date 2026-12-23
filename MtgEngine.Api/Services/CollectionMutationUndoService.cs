@@ -10,8 +10,15 @@ namespace MtgEngine.Api.Services;
 public sealed record UndoableChange<T>(T Value, Guid Token, DateTime ExpiresAt);
 public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimeProvider clock, ICardHistoryService history)
 {
+    private sealed record Commanders(string? Primary, string? Secondary)
+    {
+        public static Commanders From(Collection deck) => new(deck.CommanderOracleId, deck.SecondaryCommanderOracleId);
+    }
+    private sealed record CommanderChange(Guid DeckId, Commanders Before, Commanders After);
     /// <param name="Restore">The collection the change hid (delete, or merge that deletes its source); Undo un-hides it first.</param>
-    private sealed record State(int Version, Guid[] Collections, string[] Oracles, Snapshot[] Before, Guid? Restore = null);
+    /// <param name="CommanderChanges">Only changed pairs. Older version 2 snapshots have none.</param>
+    private sealed record State(int Version, Guid[] Collections, string[] Oracles, Snapshot[] Before,
+        Guid? Restore = null, CommanderChange[]? CommanderChanges = null);
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
     private static string Serialize(IEnumerable<Snapshot> rows) => JsonSerializer.Serialize(rows.OrderBy(r => r.Id));
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -27,11 +34,16 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
         [.. (await db.CollectionCards.IgnoreQueryFilters().AsNoTracking().Where(c => ids.Contains(c.CollectionId) && oracles.Contains(c.OracleId)).ToArrayAsync(ct).ConfigureAwait(false)).Select(Snapshot.From)];
     public async Task<string[]> OraclesAsync(Guid collectionId, string owner, Guid[] rowIds, CancellationToken ct)
     {
-        await OwnAsync(owner, [collectionId], ct).ConfigureAwait(false);
-        var rows = await db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == collectionId && rowIds.Contains(c.Id)).ToArrayAsync(ct).ConfigureAwait(false);
+        // Preflight runs before the write lock. OwnAsync must load fresh commanders inside it.
+        var isDeck = await db.Collections.AsNoTracking().Where(c => c.Id == collectionId && c.UserId == owner)
+            .Select(c => (bool?)c.IsDeck).SingleOrDefaultAsync(ct).ConfigureAwait(false)
+            ?? throw new ResourceNotFoundException("Collection not found.");
+        var rows = await db.CollectionCards.Where(c => c.CollectionId == collectionId && rowIds.Contains(c.Id))
+            .Select(c => c.OracleId).ToArrayAsync(ct).ConfigureAwait(false);
         if (rows.Length != rowIds.Distinct().Count())
-            throw new ResourceNotFoundException("One or more cards no longer exist.");
-        return [.. rows.Select(c => c.OracleId).Distinct()];
+            throw new ResourceNotFoundException(isDeck && rowIds.Length == 1
+                ? "Collection card not found" : "One or more cards no longer exist.");
+        return [.. rows.Distinct()];
     }
     public async Task<UndoableChange<T>> RunAsync<T>(string owner, Guid[] collectionIds, string[] oracleIds, Func<Task<T>> mutate, bool addition, CancellationToken ct)
     {
@@ -64,13 +76,17 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
     private async Task<UndoableChange<T>> RecordAsync<T>(string owner, Guid[] ids, Func<Task<string[]>> oraclesOf, Func<Task<T>> mutate, Guid? hides, DateTime expires, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-        await OwnAsync(owner, ids, ct).ConfigureAwait(false);
+        var collections = await OwnAsync(owner, ids, ct).ConfigureAwait(false);
+        var decks = collections.Where(c => c.IsDeck).Select(c => (Deck: c, Before: Commanders.From(c))).ToArray();
         var oracles = await oraclesOf().ConfigureAwait(false);
         var before = await RowsAsync(ids, oracles, ct).ConfigureAwait(false);
         var result = await mutate().ConfigureAwait(false);
         var after = await RowsAsync(ids, oracles, ct).ConfigureAwait(false);
         var hidden = hides is { } id && await db.Collections.IgnoreQueryFilters().AnyAsync(c => c.Id == id && c.DeletedAt != null, ct).ConfigureAwait(false) ? hides : null;
-        var undo = new CollectionUndo { UserId = owner, CollectionId = ids[0], BeforeJson = JsonSerializer.Serialize(new State(2, ids, oracles, before, hidden)), AfterHash = Hash(Serialize(after)), ExpiresAt = expires };
+        var changes = decks.Select(d => new CommanderChange(d.Deck.Id, d.Before, Commanders.From(d.Deck)))
+            .Where(change => change.Before != change.After).ToArray();
+        var state = new State(2, ids, oracles, before, hidden, changes);
+        var undo = new CollectionUndo { UserId = owner, CollectionId = ids[0], BeforeJson = JsonSerializer.Serialize(state), AfterHash = Hash(Serialize(after)), ExpiresAt = expires };
         db.CollectionUndos.Add(undo);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -93,6 +109,14 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
                 .ExecuteUpdateAsync(setters => setters.SetProperty(c => c.DeletedAt, (DateTime?)null), ct).ConfigureAwait(false) != 1)
             throw new InvalidResourceStateException("This collection can no longer be restored.");
         var collections = (await OwnAsync(owner, state.Collections, ct).ConfigureAwait(false)).ToDictionary(c => c.Id);
+        foreach (var change in state.CommanderChanges ?? [])
+        {
+            var deck = collections[change.DeckId];
+            if (Commanders.From(deck) != change.After)
+                throw new InvalidResourceStateException("The deck's commanders changed after the action.");
+            deck.CommanderOracleId = change.Before.Primary;
+            deck.SecondaryCommanderOracleId = change.Before.Secondary;
+        }
         var current = await RowsAsync(state.Collections, state.Oracles, ct).ConfigureAwait(false);
         if (Hash(Serialize(current)) != undo.AfterHash)
             throw new InvalidResourceStateException("These cards changed after the action. Undo would overwrite newer work.");
