@@ -512,7 +512,7 @@ public sealed class CollectionService : ICollectionService
         }
 
         var whole = !moving || (qtyDelta == 0 && foilDelta == 0 && etchedDelta == 0);
-        string[] cleared = moving && whole && board != "main"
+        string[] cleared = moving && whole
             ? await ClearDepartingCommandersAsync(collection, [card], ct) : [];
         var target = card;
         if (moving || (collection.IsDeck && rePinned))
@@ -785,6 +785,7 @@ public sealed class CollectionService : ICollectionService
             source.ScryfallId = printing;
             source.Board = board;
             targets?.Add(key, source);
+            // mutation-gate equivalent `true`: a destination is given only by the deck transfer, which returns on target == source before reading this
             return (source, false);
         }
 
