@@ -509,7 +509,7 @@ public sealed class ProfileService : IProfileService
                 break;
 
             var card = await _cards.GetByOracleIdAsync(row.OracleId, ct);
-            if (card is null || IsBasicLand(card))
+            if (card is null || card.IsBasicLand)
                 continue;
 
             results.Add(new PlayedCardDto
@@ -524,9 +524,6 @@ public sealed class ProfileService : IProfileService
 
         return [.. results];
     }
-
-    private static bool IsBasicLand(CardDefinition card) =>
-        card.IsLand && card.Supertypes.Any(s => s.Equals("Basic", StringComparison.OrdinalIgnoreCase));
 
     private async Task<CommanderBriefDto[]> ResolveCommandersAsync(
         IEnumerable<(string OracleId, int Count)> counts, CancellationToken ct)

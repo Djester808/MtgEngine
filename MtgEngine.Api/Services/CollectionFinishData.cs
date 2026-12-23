@@ -6,6 +6,13 @@ namespace MtgEngine.Api.Services;
 public static class CollectionFinishData
 {
     public static readonly string[] Finishes = ["nonfoil", "foil", "etched"];
+    public static decimal? PriceUsd(CardPricesDto? prices, string finish) => finish switch
+    {
+        "foil" => prices?.UsdFoil,
+        "etched" => prices?.UsdEtched,
+        _ => prices?.Usd,
+    };
+
     public static string Normalize(string value)
     {
         var finish = value.Trim().ToLowerInvariant();
