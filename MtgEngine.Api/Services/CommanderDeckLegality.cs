@@ -13,10 +13,6 @@ public static class CommanderDeckLegality
     /// <summary>CR 903.5a.</summary>
     public const int DeckSize = 100;
 
-    public static DeckLegalityDto Evaluate(
-        IReadOnlyList<DeckLegalityEntry> main, string? commanderOracleId, string? partnerOracleId) =>
-        DeckLegality.Commander.Evaluate(main, [], commanderOracleId, partnerOracleId);
-
     /// <summary>Check the designation once and return the colour check for cards in Main.</summary>
     internal static Func<CardDefinition, ManaColor[]>? CheckCommanders(
         IReadOnlyList<DeckLegalityEntry> main, string? commanderOracleId, string? partnerOracleId,
