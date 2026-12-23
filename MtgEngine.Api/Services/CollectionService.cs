@@ -36,7 +36,7 @@ public interface ICollectionService : ICollectionReader
         string userId,
         AddCardToCollectionRequest request,
         CancellationToken ct);
-    Task<CollectionCardDto> UpdateCollectionCardAsync(
+    Task<CardUpdateDto> UpdateCollectionCardAsync(
         Guid collectionId,
         Guid cardId,
         string userId,
@@ -65,6 +65,7 @@ public interface ICollectionService : ICollectionReader
         Guid targetCollectionId, string userId, MergeCollectionsRequest request, CancellationToken ct);
 
     // Decks (IsDeck = true)
+    Task<DeckBulkResultDto> EditDeckCardsAsync(Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct);
     Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct);
     Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct);
     Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct);
@@ -434,7 +435,7 @@ public sealed class CollectionService : ICollectionService
         return (DomainMapper.ToDto(cardRecord, cardDef), created);
     }
 
-    public async Task<CollectionCardDto> UpdateCollectionCardAsync(
+    public async Task<CardUpdateDto> UpdateCollectionCardAsync(
         Guid collectionId,
         Guid cardId,
         string userId,
@@ -453,24 +454,41 @@ public sealed class CollectionService : ICollectionService
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection not found");
 
+        // Every board but side and maybe is shown as main (seeded "commander" rows), so asking for
+        // the board a row is shown on is a plain edit and keeps the stored board.
+        var board = request.Board is null || request.Board == NormalizeBoard(card.Board) ? card.Board : request.Board;
+        var moving = board != card.Board;
+        var printing = request.ScryfallId ?? card.ScryfallId;
+        var rePinned = printing != card.ScryfallId;
         var etched = request.QuantityEtched ?? card.QuantityEtched;
         if (request.Quantity < 0 || request.QuantityFoil < 0 || etched < 0 || request.Quantity + request.QuantityFoil + etched < 1)
             throw new InvalidRequestException("Total quantity must be at least one and no finish may be negative.");
+        if (moving && !collection.IsDeck)
+            throw new InvalidRequestException("Only deck cards can change boards.");
         var etchedDelta = etched - card.QuantityEtched;
         var qtyDelta = request.Quantity - card.Quantity;
         var foilDelta = request.QuantityFoil - card.QuantityFoil;
-        var rePinned = request.ScryfallId is not null && request.ScryfallId != card.ScryfallId;
+        if (moving && (qtyDelta > 0 || foilDelta > 0 || etchedDelta > 0))
+            throw new InvalidResourceStateException("Cannot move more copies than the collection holds.");
+
         // A new printing must come in every finish the row holds; on the same printing only the
         // finishes this edit raises are checked, so a count saved before the rule is left alone.
-        await EnsurePrintingHasFinishesAsync(collection, request.ScryfallId ?? card.ScryfallId,
+        await EnsurePrintingHasFinishesAsync(collection, printing,
             rePinned ? request.Quantity : qtyDelta, rePinned ? request.QuantityFoil : foilDelta, rePinned ? etched : etchedDelta, ct);
 
-        card.Quantity = request.Quantity;
-        card.QuantityFoil = request.QuantityFoil;
-        card.QuantityEtched = etched;
-        var updatedDefinition = await _scryfallService.ResolveForEntryAsync(card, ct);
-        CollectionFinishData.Initialize(card, qtyDelta, foilDelta, etchedDelta, updatedDefinition, DateTime.UtcNow);
-        CollectionFinishData.ClearEmpty(card);
+        CardDefinition? definition;
+        if (collection.IsDeck && rePinned && printing is not null)
+        {
+            definition = await _scryfallService.GetByScryfallIdAsync(printing, ct);
+            if (definition is not null && !string.Equals(definition.OracleId, card.OracleId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidRequestException("That printing belongs to a different card.");
+            definition ??= await _scryfallService.GetByOracleIdAsync(card.OracleId, ct);
+        }
+        else
+        {
+            definition = await _scryfallService.ResolveForEntryAsync(card, ct);
+        }
+
         if (request.Notes is not null || request.UpdateNotes)
             card.Notes = request.Notes;
         if (request.StorageLocationId is not null || request.UpdateLocation)
@@ -478,26 +496,149 @@ public sealed class CollectionService : ICollectionService
             await StorageLocationService.EnsureCanFileAsync(_context, userId, collection.Id, request.StorageLocationId, ct);
             card.StorageLocationId = request.StorageLocationId;
         }
-        if (request.ScryfallId is not null)
-            card.ScryfallId = request.ScryfallId;
-        collection.UpdatedAt = DateTime.UtcNow;
 
         // One edit can do both, and they are different questions later ("when did I get the
         // third copy" vs "when did this become the foil printing"), so they are two events.
         // A notes-only edit records neither — nothing about the card itself moved.
+        if (!moving)
+        {
+            card.Quantity = request.Quantity;
+            card.QuantityFoil = request.QuantityFoil;
+            card.QuantityEtched = etched;
+            CollectionFinishData.Initialize(card, qtyDelta, foilDelta, etchedDelta, definition, DateTime.UtcNow);
+            CollectionFinishData.ClearEmpty(card);
+            if (!collection.IsDeck)
+                card.ScryfallId = printing;
+        }
+
+        var whole = !moving || (qtyDelta == 0 && foilDelta == 0 && etchedDelta == 0);
+        string[] cleared = moving && whole && board != "main"
+            ? await ClearDepartingCommandersAsync(collection, [card], ct) : [];
+        var target = card;
+        if (moving || (collection.IsDeck && rePinned))
+            target = await TransferDeckCopiesAsync(collection, card, printing, board,
+                request.Quantity, request.QuantityFoil, etched, null, ct);
+
         if (rePinned)
             _history.RecordFinishes(
-                collection, card, CollectionCardEventType.PrintingChanged,
-                0, 0, card.Quantity, card.QuantityFoil, quantityEtchedDelta: 0, quantityEtchedAfter: card.QuantityEtched);
-        if (qtyDelta != 0 || foilDelta != 0 || etchedDelta != 0)
+                collection, target, CollectionCardEventType.PrintingChanged,
+                0, 0, target.Quantity, target.QuantityFoil, quantityEtchedAfter: target.QuantityEtched);
+        if (!moving && target == card && (qtyDelta != 0 || foilDelta != 0 || etchedDelta != 0))
             _history.RecordFinishes(
                 collection, card, CollectionCardEventType.QuantityChanged,
                 qtyDelta, foilDelta, card.Quantity, card.QuantityFoil, quantityEtchedDelta: etchedDelta, quantityEtchedAfter: card.QuantityEtched);
 
+        collection.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
+        return new CardUpdateDto(DomainMapper.ToDto(target, definition))
+        {
+            Remainder = whole ? null : DomainMapper.ToDto(card, rePinned ? await _scryfallService.ResolveForEntryAsync(card, ct) : definition),
+            RemovedIds = whole && target != card ? [card.Id] : [],
+            ClearedCommanders = cleared,
+        };
+    }
 
-        var cardDef = updatedDefinition;
-        return DomainMapper.ToDto(card, cardDef);
+    // Only whole rows leaving both commander-bearing boards count. A saved designation
+    // with no matching row is valid while building a deck, so never clear an untouched one.
+    private async Task<string[]> ClearDepartingCommandersAsync(Collection deck, CollectionCard[] leaving, CancellationToken ct)
+    {
+        var departing = leaving.Where(c => c.Board is "main" or "commander").ToArray();
+        var candidates = departing.Select(c => c.OracleId)
+            .Where(id => id == deck.CommanderOracleId || id == deck.SecondaryCommanderOracleId).Distinct().ToArray();
+        if (candidates.Length == 0)
+            return [];
+
+        var ids = departing.Select(c => c.Id).ToArray();
+        var remaining = await _context.CollectionCards
+            .Where(c => c.CollectionId == deck.Id && candidates.Contains(c.OracleId) && !ids.Contains(c.Id)
+                && (c.Board == "main" || c.Board == "commander"))
+            .Select(c => c.OracleId).ToArrayAsync(ct);
+        var cleared = candidates.Except(remaining).ToArray();
+        foreach (var id in cleared)
+        {
+            if (deck.CommanderOracleId == id)
+                deck.CommanderOracleId = null;
+            if (deck.SecondaryCommanderOracleId == id)
+                deck.SecondaryCommanderOracleId = null;
+        }
+        return cleared;
+    }
+
+    private async Task<CollectionCard> TransferDeckCopiesAsync(Collection deck, CollectionCard source,
+        string? printing, string board, int normal, int foil, int etched,
+        Dictionary<(string Oracle, string? Printing, string Board, string Language), CollectionCard>? targets, CancellationToken ct)
+    {
+        var (target, created) = await FoldIntoAsync(deck.Id, source, normal, foil, ct, etched, targets, (printing, board));
+        if (target == source)
+            return target;
+
+        if (normal == source.Quantity && foil == source.QuantityFoil && etched == source.QuantityEtched)
+            RemoveRow(deck, source);
+        else
+        {
+            source.Quantity -= normal;
+            source.QuantityFoil -= foil;
+            source.QuantityEtched -= etched;
+            CollectionFinishData.ClearEmpty(source);
+            _history.RecordFinishes(deck, source, CollectionCardEventType.QuantityChanged,
+                -normal, -foil, source.Quantity, source.QuantityFoil, quantityEtchedDelta: -etched, quantityEtchedAfter: source.QuantityEtched);
+        }
+        _history.RecordFinishes(deck, target, created ? CollectionCardEventType.Added : CollectionCardEventType.QuantityChanged,
+            normal, foil, target.Quantity, target.QuantityFoil, quantityEtchedDelta: etched, quantityEtchedAfter: target.QuantityEtched);
+        return target;
+    }
+
+    public async Task<DeckBulkResultDto> EditDeckCardsAsync(Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct)
+    {
+        var deck = await _context.Collections.FirstOrDefaultAsync(c => c.Id == deckId && c.UserId == userId && c.IsDeck, ct)
+            ?? throw new ResourceNotFoundException("Deck not found");
+        var ids = request.CardIds.Distinct().ToArray();
+        var selected = await _context.CollectionCards.Where(c => c.CollectionId == deckId && ids.Contains(c.Id))
+            .ToDictionaryAsync(c => c.Id, ct);
+        if (selected.Count != ids.Length)
+            throw new ResourceNotFoundException("One or more cards no longer exist.");
+
+        var removed = new List<Guid>();
+        var changed = new Dictionary<Guid, CollectionCard>();
+        var cards = ids.Select(id => selected[id]).ToArray();
+        var cleared = request.Action == "move" && request.Board == "main"
+            ? Array.Empty<string>() : await ClearDepartingCommandersAsync(deck, cards, ct);
+        if (request.Action == "remove")
+        {
+            foreach (var card in cards)
+            {
+                ct.ThrowIfCancellationRequested();
+                RemoveRow(deck, card);
+                removed.Add(card.Id);
+            }
+        }
+        else
+        {
+            var board = request.Board!;
+            var oracles = cards.Select(c => c.OracleId).Distinct().ToArray();
+            var targets = (await _context.CollectionCards
+                .Where(c => c.CollectionId == deckId && c.Board == board && oracles.Contains(c.OracleId)).ToListAsync(ct))
+                .ToDictionary(c => (c.OracleId, c.ScryfallId, c.Board, c.Language));
+            foreach (var card in cards)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (NormalizeBoard(card.Board) == board)
+                    continue;
+                var target = await TransferDeckCopiesAsync(deck, card, card.ScryfallId, board,
+                    card.Quantity, card.QuantityFoil, card.QuantityEtched, targets, ct);
+                changed[target.Id] = target;
+                if (target != card)
+                    removed.Add(card.Id);
+            }
+        }
+
+        if (changed.Count > 0 || removed.Count > 0)
+            deck.UpdatedAt = DateTime.UtcNow;
+        await _context.SaveChangesAsync(ct);
+        var rows = new List<CollectionCardDto>();
+        foreach (var row in changed.Values)
+            rows.Add(DomainMapper.ToDto(row, await _scryfallService.ResolveForEntryAsync(row, ct)));
+        return new DeckBulkResultDto([.. rows], [.. removed], cleared);
     }
 
     public async Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct = default)
@@ -516,14 +657,23 @@ public sealed class CollectionService : ICollectionService
         if (card == null)
             return false;
 
-        _history.RecordFinishes(
-            collection, card, CollectionCardEventType.Removed,
-            -card.Quantity, -card.QuantityFoil, 0, 0, quantityEtchedDelta: -card.QuantityEtched, quantityEtchedAfter: 0);
-
-        _context.CollectionCards.Remove(card);
+        RemoveRow(collection, card);
         collection.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
         return true;
+    }
+
+    private void RemoveRow(Collection collection, CollectionCard card)
+    {
+        // A re-pin may also have edited the counts. Undo brings back the original copies,
+        // while the destination's positive event already includes the edited counts.
+        var entry = _context.Entry(card);
+        _history.RecordFinishes(
+            collection, card, CollectionCardEventType.Removed,
+            -entry.Property(c => c.Quantity).OriginalValue, -entry.Property(c => c.QuantityFoil).OriginalValue,
+            0, 0, quantityEtchedDelta: -entry.Property(c => c.QuantityEtched).OriginalValue, quantityEtchedAfter: 0);
+
+        _context.CollectionCards.Remove(card);
     }
 
     // ---- Moving and merging ----
@@ -590,19 +740,23 @@ public sealed class CollectionService : ICollectionService
     /// because it is the same physical card — resetting them would silently restate when
     /// it was acquired and wipe the baseline the price-change display compares against.
     /// When two rows fold together the earlier acquisition wins, so the surviving row
-    /// still describes the oldest copy in it.
+    /// still describes the oldest copy in it. A deck edit supplies a new printing or
+    /// board and can reuse the source row when all its copies move together.
     /// </summary>
     /// <returns>The destination row, and whether it had to be created.</returns>
     private async Task<(CollectionCard Row, bool Created)> FoldIntoAsync(
-        Guid targetCollectionId, CollectionCard source, int quantity, int quantityFoil, CancellationToken ct, int quantityEtched = 0, Dictionary<(string Oracle, string? Printing, string Board, string Language), CollectionCard>? targets = null)
+        Guid targetCollectionId, CollectionCard source, int quantity, int quantityFoil, CancellationToken ct, int quantityEtched = 0,
+        Dictionary<(string Oracle, string? Printing, string Board, string Language), CollectionCard>? targets = null,
+        (string? Printing, string Board)? destination = null)
     {
-        var key = (source.OracleId, source.ScryfallId, source.Board, source.Language);
+        var (printing, board) = destination ?? (source.ScryfallId, source.Board);
+        var key = (source.OracleId, printing, board, source.Language);
         var existing = targets is not null ? targets.GetValueOrDefault(key) : await _context.CollectionCards
             .Where(cc => cc.CollectionId == targetCollectionId
-                      && cc.ScryfallId == source.ScryfallId
+                      && cc.ScryfallId == printing
                       && cc.Language == source.Language
                       && cc.OracleId == source.OracleId
-                      && cc.Board == source.Board)
+                      && cc.Board == board)
             .FirstOrDefaultAsync(ct);
 
         if (existing is not null)
@@ -621,13 +775,22 @@ public sealed class CollectionService : ICollectionService
                 existing.PriceUsdEtchedAtAdd = source.PriceUsdEtchedAtAdd;
             }
             existing.Condition ??= source.Condition;
+            existing.Notes ??= source.Notes;
             existing.TagsJson = System.Text.Json.JsonSerializer.Serialize(CollectionMetadataService.Tags(existing.TagsJson).Concat(CollectionMetadataService.Tags(source.TagsJson)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
             return (existing, false);
         }
 
+        if (destination is not null && quantity == source.Quantity && quantityFoil == source.QuantityFoil && quantityEtched == source.QuantityEtched)
+        {
+            source.ScryfallId = printing;
+            source.Board = board;
+            targets?.Add(key, source);
+            return (source, false);
+        }
+
         var moved = new CollectionCard(
-            targetCollectionId, source.OracleId, source.ScryfallId,
-            quantity, quantityFoil, source.Notes, source.Board)
+            targetCollectionId, source.OracleId, printing,
+            quantity, quantityFoil, source.Notes, board)
         {
             QuantityEtched = quantityEtched,
             FinishMetadataJson = CollectionFinishData.Subset(source, quantity, quantityFoil, quantityEtched),

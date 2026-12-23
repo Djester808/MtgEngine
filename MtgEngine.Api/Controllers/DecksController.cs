@@ -109,24 +109,27 @@ public sealed class DecksController : ControllerBase
     }
 
     [HttpPut("{deckId:guid}/cards/{cardId:guid}")]
-    public async Task<ActionResult<CollectionCardDto>> UpdateCard(
+    public async Task<ActionResult<CardUpdateDto>> UpdateCard(
         Guid deckId,
         Guid cardId,
         [FromBody] UpdateCollectionCardRequest request,
         CancellationToken ct)
     {
-        var card = await _service.UpdateCollectionCardAsync(deckId, cardId, UserId, request, ct);
-        return Ok(card);
+        return Ok(CollectionUndoHeaders.Apply(Response, await _changes.UpdateAsync(deckId, cardId, UserId, request, ct)));
     }
 
     [HttpDelete("{deckId:guid}/cards/{cardId:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult> RemoveCard(Guid deckId, Guid cardId, CancellationToken ct)
     {
-        var success = await _service.RemoveCardFromCollectionAsync(deckId, cardId, UserId, ct);
-        if (!success)
-            return NotFound();
+        CollectionUndoHeaders.Apply(Response, await _changes.RemoveAsync(deckId, cardId, UserId, ct));
         return NoContent();
     }
+
+    [HttpPost("{deckId:guid}/cards/bulk")]
+    public async Task<ActionResult<DeckBulkResultDto>> BulkCards(Guid deckId, [FromBody] DeckBulkRequest request, CancellationToken ct) =>
+        Ok(CollectionUndoHeaders.Apply(Response, await _changes.DeckBulkAsync(deckId, UserId, request, ct)));
 
     // ---- Deck suggestions ------------------------------------------
 
