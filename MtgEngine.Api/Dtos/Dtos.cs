@@ -820,10 +820,28 @@ public sealed record ForumCommentDto
 /// record, so a property the client knows about and this does not is dropped on save and
 /// comes back empty — the setting appears to work until the page is reloaded. The client's
 /// <c>UserPreferences</c> in <c>preferences-api.service.ts</c> is the matching half.
+/// Deck and collection views are independent. PUT replaces <see cref="DeckLayout"/> even
+/// when omitted or null. For the other six deck fields, omission or null keeps the saved value.
+/// GET returns stored layouts unchanged. Only the client knows how to interpret <c>visual</c>.
 /// </remarks>
 public sealed record UserPreferencesDto
 {
-    [StringLength(200)] public string? DeckLayout { get; init; }
+    private const string UnknownValue = "{0} is not a known value.";
+
+    [AllowedValues(null, "list", "grid", "stacks", "free", "visual", ErrorMessage = UnknownValue)]
+    public string? DeckLayout { get; init; }
+    [AllowedValues(null, "none", "cmc", "type", "creature-split", "name", "subtype", "color", "color-identity",
+        "rarity", "artist", "set", "price", "month", ErrorMessage = UnknownValue)]
+    public string? DeckGroup { get; init; }
+    [AllowedValues(null, "cmc", "name", "price", "rarity", "added", ErrorMessage = UnknownValue)]
+    public string? DeckSort { get; init; }
+    [AllowedValues(null, "asc", "desc", ErrorMessage = UnknownValue)]
+    public string? DeckSortDir { get; init; }
+    [AllowedValues(null, "full", "half", "name", "text", "thumbnail", ErrorMessage = UnknownValue)]
+    public string? DeckDisplay { get; init; }
+    [Range(0.5, 2.0)] public double? DeckZoom { get; init; }
+    public bool? DeckSwapMode { get; init; }
+
     [StringLength(200)] public string? ForumLayout { get; init; }
     [StringLength(200)] public string? ForumSort { get; init; }
     [StringLength(200)] public string? CollectionLayout { get; init; }
