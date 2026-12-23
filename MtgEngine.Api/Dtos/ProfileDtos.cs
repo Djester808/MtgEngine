@@ -115,7 +115,7 @@ public sealed record PlayedCardDto
     public string? ImageUriArtCrop { get; init; }
     public string? ImageUriNormal { get; init; }
 
-    /// <summary>Number of the user's decks containing it.</summary>
+    /// <summary>Number of the user's decks with at least one main-board copy.</summary>
     public int DeckCount { get; init; }
 }
 
@@ -127,6 +127,8 @@ public sealed record ActiveDeckDto
     public string? CoverUri { get; init; }
     public string? Format { get; init; }
     public int CardCount { get; init; }
+    public int SideboardCount { get; init; }
+    public int MaybeboardCount { get; init; }
     public DateTime UpdatedAt { get; init; }
 
     /// <summary>Set when the deck is published, so the client can link to the forum post.</summary>
