@@ -326,7 +326,10 @@ public sealed record DeckDetailDto
     public DateTime UpdatedAt { get; init; }
     public CollectionCardDto[] Cards { get; init; } = [];
 
-    /// <summary>Commander legality of the main deck; null when the format is not <c>commander</c>.</summary>
+    /// <summary>
+    /// Advisory verdict for the deck's format, null when absent or unsupported.
+    /// Oathbreaker checks only the card pool. See <see cref="DeckLegalityDto.Checked"/> for all rules applied.
+    /// </summary>
     public DeckLegalityDto? Legality { get; init; }
 }
 

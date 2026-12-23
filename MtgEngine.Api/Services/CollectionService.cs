@@ -72,9 +72,9 @@ public interface ICollectionService : ICollectionReader
     Task<bool> DeleteDeckAsync(Guid deckId, string userId, CancellationToken ct);
 
     /// <summary>
-    /// The deck's Commander legality (the same verdict as <see cref="DeckDetailDto.Legality"/>), so
-    /// the builder can recheck it after a card edit without reloading every card. Null when the
-    /// format is not <c>commander</c>; an unknown or unowned deck is <see cref="ResourceNotFoundException"/>.
+    /// Recheck <see cref="DeckDetailDto.Legality"/> after a card edit without returning every card.
+    /// Null for an absent or unsupported format. Oathbreaker checks only the card pool.
+    /// An unknown or unowned deck throws <see cref="ResourceNotFoundException"/>.
     /// </summary>
     Task<DeckLegalityDto?> GetDeckLegalityAsync(Guid deckId, string userId, CancellationToken ct);
 }
@@ -888,7 +888,7 @@ public sealed class CollectionService : ICollectionService
             CreatedAt = deck.CreatedAt,
             UpdatedAt = deck.UpdatedAt,
             Cards = [.. cards],
-            Legality = Legality(deck, resolved),
+            Legality = DeckLegality.ForFormat(deck.Format)?.Evaluate(deck, resolved),
         };
     }
 
@@ -897,32 +897,21 @@ public sealed class CollectionService : ICollectionService
         var deck = await _context.Collections
             .AsNoTracking()
             .Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck)
-            .Include(c => c.Cards.Where(card => card.Board == MainBoard))
+            .Include(c => c.Cards.Where(card => card.Board != "maybe"))
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Deck not found");
-        if (deck.Format != CommanderFormat)
+        var rules = DeckLegality.ForFormat(deck.Format);
+        if (rules is null)
             return null;
 
         var resolved = new List<(CollectionCard Row, CardDefinition? Card)>();
         foreach (var card in deck.Cards)
-            resolved.Add((card, await _scryfallService.ResolveForEntryAsync(card, ct)));
-        return Legality(deck, resolved);
+            resolved.Add((card, rules.NeedsDefinition(card) ? await _scryfallService.ResolveForEntryAsync(card, ct) : null));
+        return rules.Evaluate(deck, resolved);
     }
 
-    private const string MainBoard = "main";
     private const string CommanderFormat = "commander";
     private const string BrawlFormat = "brawl";
-
-    /// <summary>
-    /// CR 903.5e: Commander has no sideboard, so only the main board is the deck. Every finish of a
-    /// row is a copy of the card.
-    /// </summary>
-    private static DeckLegalityDto? Legality(Collection deck, IEnumerable<(CollectionCard Row, CardDefinition? Card)> rows) =>
-        deck.Format != CommanderFormat ? null
-        : CommanderDeckLegality.Evaluate(
-            [.. rows.Where(r => r.Row.Board == MainBoard)
-                .Select(r => new DeckLegalityEntry(r.Row.OracleId, r.Card, r.Row.Quantity + r.Row.QuantityFoil + r.Row.QuantityEtched))],
-            deck.CommanderOracleId, deck.SecondaryCommanderOracleId);
 
     /// <summary>
     /// One rule for every screen that sets a format: a deck has commanders only in Commander
@@ -960,7 +949,7 @@ public sealed class CollectionService : ICollectionService
             CreatedAt = deck.CreatedAt,
             UpdatedAt = deck.UpdatedAt,
             Cards = [],
-            Legality = Legality(deck, []),
+            Legality = DeckLegality.ForFormat(deck.Format)?.Evaluate(deck, []),
         };
     }
 

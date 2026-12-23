@@ -41,8 +41,14 @@ public sealed class DecksController : ControllerBase
         return Ok(deck);
     }
 
-    /// <summary>The deck's Commander legality; 204 when its format is not commander.</summary>
+    /// <summary>Recheck the caller's deck under its format's rules. Oathbreaker checks only the card pool.</summary>
+    /// <response code="200">The same advisory verdict returned on deck detail.</response>
+    /// <response code="204">The format is absent or unsupported.</response>
+    /// <response code="404">Deck not found or owned by another user.</response>
     [HttpGet("{deckId:guid}/legality")]
+    [ProducesResponseType(typeof(DeckLegalityDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<DeckLegalityDto?>> GetLegality(Guid deckId, CancellationToken ct) =>
         Ok(await _service.GetDeckLegalityAsync(deckId, UserId, ct));
 

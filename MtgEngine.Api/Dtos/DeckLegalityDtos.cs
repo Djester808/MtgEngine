@@ -1,59 +1,84 @@
 namespace MtgEngine.Api.Dtos;
 
-/// <summary>A reason the deck as a whole is not a legal Commander deck.</summary>
+/// <summary>A rule the deck as a whole fails in its format.</summary>
 public enum DeckLegalityIssue
 {
-    /// <summary>CR 903.5a: exactly 100 cards, including the commander(s).</summary>
+    /// <summary>Main is outside the format's size bounds, counting commanders (CR 100.2a, 903.5a, 903.12d).</summary>
     DeckSize,
 
     /// <summary>CR 903.3: each deck has a card designated as its commander.</summary>
     NoCommander,
 
-    /// <summary>CR 903.5a, 702.124b: the commander is one of the deck's 100 cards.</summary>
+    /// <summary>A designated commander is missing from Main (CR 903.5a, 903.12d, 702.124b).</summary>
     CommanderNotInDeck,
 
-    /// <summary>CR 903.3, 903.3a: the commander is a legendary creature or says it can be your commander.</summary>
+    /// <summary>The card cannot lead this format's deck (CR 903.3, 903.3a, 903.12c).</summary>
     IneligibleCommander,
 
     /// <summary>CR 702.124: two commanders need matching partner abilities.</summary>
     IncompatiblePair,
+
+    /// <summary>Side exceeds the constructed limit of fifteen copies (CR 100.4a).</summary>
+    SideboardSize,
 }
 
-/// <summary>A reason one card cannot be in this Commander deck.</summary>
+/// <summary>A reason one card cannot be used as listed in this deck.</summary>
 public enum CardLegalityIssue
 {
-    /// <summary>Not legal in the format at all (Scryfall <c>not_legal</c>); CR 100.6, 113.6n.</summary>
+    /// <summary>Outside the format's pool, including missing legality data (CR 100.6, 113.6n).</summary>
     NotLegal,
 
     /// <summary>On the format's banned list (Scryfall <c>banned</c>); CR 100.6, 113.6n.</summary>
     Banned,
 
-    /// <summary>CR 903.5b: more copies than its name allows (basic lands and CR 113.6n card text excepted).</summary>
+    /// <summary>More copies than the English name allows, excepting basics and card text (CR 100.2a, 100.4a, 903.5b, 113.6n).</summary>
     TooManyCopies,
 
-    /// <summary>CR 903.5c, 903.5d: a colour outside the commander's colour identity.</summary>
+    /// <summary>A colour outside the commanders' combined identity (CR 903.5c–d, 903.12e).</summary>
     ColorIdentity,
+
+    /// <summary>More than one copy of a restricted card across Main and Side.</summary>
+    Restricted,
 }
 
-/// <summary>One main-deck card with at least one legality issue.</summary>
+/// <summary>One card with all its violations on the boards judged by this format.</summary>
+/// <param name="OracleId">The card's Oracle identifier.</param>
+/// <param name="Name">English card name.</param>
+/// <param name="Copies">Copies across all finishes in Main, plus Side for constructed and Oathbreaker.</param>
+/// <param name="Issues">All rules this card fails.</param>
 /// <param name="OutsideColors">
 /// The colours that put the card outside the commanders' combined identity (CR 903.5c, 903.5d,
 /// 702.124c), in WUBRG order, as the same W/U/B/R/G letters a card's colour identity uses.
 /// Empty unless <see cref="CardLegalityIssue.ColorIdentity"/> is listed.
 /// </param>
+/// <param name="Limit">Allowed copies for TooManyCopies or Restricted, otherwise null.</param>
 public sealed record DeckLegalityCardDto(
     string OracleId,
     string Name,
     int Copies,
     CardLegalityIssue[] Issues,
-    ManaColorDto[] OutsideColors);
+    ManaColorDto[] OutsideColors,
+    int? Limit);
 
-/// <summary>
-/// The server's Commander legality verdict for a deck (CR 903). Present only when the deck's format
-/// is <c>commander</c>. The deck is legal only when both lists are empty.
-/// </summary>
+/// <summary>The server's advisory verdict for a supported deck format. A violation never prevents saving.</summary>
+/// <param name="IsLegal">True when both issue lists are empty under the rules checked.</param>
+/// <param name="CardCount">All Main copies, including commanders and unresolved cards.</param>
+/// <param name="Issues">Deck-wide violations.</param>
+/// <param name="Cards">Resolved cards with violations.</param>
+/// <param name="MinCards">Minimum Main count, or null when unchecked.</param>
+/// <param name="MaxCards">Maximum Main count, or null when unlimited or unchecked.</param>
+/// <param name="SideboardCount">All Side copies, even when Side is not judged.</param>
+/// <param name="SideboardLimit">Maximum Side count, or null when unchecked.</param>
+/// <param name="Checked">All applicable issue names in declaration order, deck first, including rules passed.</param>
+/// <param name="IsComplete">False only for Oathbreaker, which checks format legality alone.</param>
 public sealed record DeckLegalityDto(
     bool IsLegal,
     int CardCount,
     DeckLegalityIssue[] Issues,
-    DeckLegalityCardDto[] Cards);
+    DeckLegalityCardDto[] Cards,
+    int? MinCards,
+    int? MaxCards,
+    int SideboardCount,
+    int? SideboardLimit,
+    string[] Checked,
+    bool IsComplete);
