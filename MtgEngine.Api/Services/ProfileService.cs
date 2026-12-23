@@ -267,7 +267,7 @@ public sealed class ProfileService : IProfileService
                 c.SecondaryCommanderOracleId,
                 c.IsDeck,
                 c.UpdatedAt,
-                c.IsDeck ? 0 : c.Cards.Sum(cc => cc.Quantity + cc.QuantityFoil + cc.QuantityEtched)))
+                c.Cards.Sum(cc => cc.Quantity + cc.QuantityFoil + cc.QuantityEtched)))
             .ToListAsync(ct);
 
         ct.ThrowIfCancellationRequested();
@@ -706,7 +706,7 @@ public sealed class ProfileService : IProfileService
     private static string? Clean(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    /// <summary>One collection or deck. Only non-deck collections contribute to cards owned.</summary>
+    /// <summary>One owned collection or deck, flattened with its copy count.</summary>
     private sealed record OwnedCollection(
         Guid Id,
         string Name,

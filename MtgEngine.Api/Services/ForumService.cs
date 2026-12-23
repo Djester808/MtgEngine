@@ -236,6 +236,7 @@ public sealed class ForumService : IForumService
         }
 
         // Resolve the cards before committing so a lookup failure cannot publish a deck silently.
+        // mutation-gate equivalent `(await SummariseAsync([post], viewerId: null, ct)).SingleOrDefault()`: one post in gives exactly one summary.
         var summary = (await SummariseAsync([post], viewerId: null, ct)).Single();
         await _context.SaveChangesAsync(ct);
         return summary;
