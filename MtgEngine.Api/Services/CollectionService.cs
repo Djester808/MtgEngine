@@ -996,7 +996,7 @@ public sealed class CollectionService : ICollectionService
 
     public async Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct = default)
     {
-        return await _context.Collections
+        var decks = await _context.Collections
             .Where(c => c.UserId == userId && c.IsDeck)
             .OrderByDescending(c => c.UpdatedAt)
             .Select(c => new DeckDto
@@ -1007,12 +1007,24 @@ public sealed class CollectionService : ICollectionService
                 Format = c.Format,
                 CommanderOracleId = c.CommanderOracleId,
                 SecondaryCommanderOracleId = c.SecondaryCommanderOracleId,
-                CardCount = c.Cards.Sum(cc => cc.Quantity + cc.QuantityFoil + cc.QuantityEtched),
                 IsPublished = _context.ForumPosts.Any(p => p.DeckId == c.Id),
                 CreatedAt = c.CreatedAt,
                 UpdatedAt = c.UpdatedAt,
             })
             .ToArrayAsync(ct);
+
+        var tallies = await DeckTallies.LoadAsync(_context, _scryfallService, [.. decks.Select(d => d.Id)], ct);
+        return [.. decks.Select(d =>
+        {
+            var tally = tallies[d.Id];
+            return d with
+            {
+                CardCount = tally.Main,
+                SideboardCount = tally.Side,
+                MaybeboardCount = tally.Maybe,
+                ColorIdentity = tally.Colors,
+            };
+        })];
     }
 
     public async Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default)

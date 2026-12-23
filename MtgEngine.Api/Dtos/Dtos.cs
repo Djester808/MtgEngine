@@ -323,6 +323,9 @@ public sealed record DeckDto
     public string? CommanderOracleId { get; init; }
     public string? SecondaryCommanderOracleId { get; init; }
     public int CardCount { get; init; }
+    public int SideboardCount { get; init; }
+    public int MaybeboardCount { get; init; }
+    public string[] ColorIdentity { get; init; } = [];
     /// <summary>The deck has a forum post; deleting it removes the post and its comments.</summary>
     public bool IsPublished { get; init; }
     public DateTime CreatedAt { get; init; }
@@ -767,6 +770,8 @@ public sealed record ForumPostSummaryDto
     public string? Description { get; init; }
     public string[] ColorIdentity { get; init; } = [];
     public int CardCount { get; init; }
+    public int SideboardCount { get; init; }
+    public int MaybeboardCount { get; init; }
     public int CommentCount { get; init; }
     public DateTime PublishedAt { get; init; }
 }
@@ -792,6 +797,9 @@ public sealed record ForumPostDetailDto
     public string? CommanderName { get; init; }
     public string? Description { get; init; }
     public string[] ColorIdentity { get; init; } = [];
+    public int CardCount { get; init; }
+    public int SideboardCount { get; init; }
+    public int MaybeboardCount { get; init; }
     public DateTime PublishedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
     public PublicDeckCardDto[] Cards { get; init; } = [];
@@ -838,10 +846,28 @@ public sealed record ForumCommentDto
 /// record, so a property the client knows about and this does not is dropped on save and
 /// comes back empty — the setting appears to work until the page is reloaded. The client's
 /// <c>UserPreferences</c> in <c>preferences-api.service.ts</c> is the matching half.
+/// Deck and collection views are independent. PUT replaces <see cref="DeckLayout"/> even
+/// when omitted or null. For the other six deck fields, omission or null keeps the saved value.
+/// GET returns stored layouts unchanged. Only the client knows how to interpret <c>visual</c>.
 /// </remarks>
 public sealed record UserPreferencesDto
 {
-    [StringLength(200)] public string? DeckLayout { get; init; }
+    private const string UnknownValue = "{0} is not a known value.";
+
+    [AllowedValues(null, "list", "grid", "stacks", "free", "visual", ErrorMessage = UnknownValue)]
+    public string? DeckLayout { get; init; }
+    [AllowedValues(null, "none", "cmc", "type", "creature-split", "name", "subtype", "color", "color-identity",
+        "rarity", "artist", "set", "price", "month", ErrorMessage = UnknownValue)]
+    public string? DeckGroup { get; init; }
+    [AllowedValues(null, "cmc", "name", "price", "rarity", "added", ErrorMessage = UnknownValue)]
+    public string? DeckSort { get; init; }
+    [AllowedValues(null, "asc", "desc", ErrorMessage = UnknownValue)]
+    public string? DeckSortDir { get; init; }
+    [AllowedValues(null, "full", "half", "name", "text", "thumbnail", ErrorMessage = UnknownValue)]
+    public string? DeckDisplay { get; init; }
+    [Range(0.5, 2.0)] public double? DeckZoom { get; init; }
+    public bool? DeckSwapMode { get; init; }
+
     [StringLength(200)] public string? ForumLayout { get; init; }
     [StringLength(200)] public string? ForumSort { get; init; }
     [StringLength(200)] public string? CollectionLayout { get; init; }
@@ -925,6 +951,8 @@ public sealed record CommanderDeckDto
     public string AuthorUsername { get; init; } = string.Empty;
     public DateTime PublishedAt { get; init; }
     public int CardCount { get; init; }
+    public int SideboardCount { get; init; }
+    public int MaybeboardCount { get; init; }
     public int Bracket { get; init; }
     public string[] Tags { get; init; } = [];
     public string[] ColorIdentity { get; init; } = [];

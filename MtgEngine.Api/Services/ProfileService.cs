@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
-using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
@@ -265,6 +264,7 @@ public sealed class ProfileService : IProfileService
                 c.CoverUri,
                 c.Format,
                 c.CommanderOracleId,
+                c.SecondaryCommanderOracleId,
                 c.IsDeck,
                 c.UpdatedAt,
                 c.Cards.Sum(cc => cc.Quantity + cc.QuantityFoil + cc.QuantityEtched)))
@@ -325,10 +325,8 @@ public sealed class ProfileService : IProfileService
 
         var topCommanders = await ResolveCommandersAsync(commanderCounts.Take(RailSize), ct);
 
-        // The colour spread describes decks whose commander resolves â€” the deck's own
-        // colour identity is not stored, and deriving it from every card in every deck
-        // would cost far more than this stat is worth.
-        var colorSpread = await BuildColorSpreadAsync(commanderCounts, ct);
+        // Two decks with the same primary commander can have different partners.
+        var colorSpread = await BuildColorSpreadAsync(decks, ct);
 
         var favoriteCommander = await ResolveFavoriteCommanderAsync(
             showDecks ? user.FavoriteCommanderOracleId : null, commanderCounts, ct);
@@ -346,20 +344,28 @@ public sealed class ProfileService : IProfileService
             ? decks
             : decks.Where(d => publishedByDeck.ContainsKey(d.Id));
 
-        var recentlyActive = activeSource
+        var recent = activeSource
             .OrderByDescending(d => d.UpdatedAt)
             .Take(RailSize)
-            .Select(d => new ActiveDeckDto
+            .ToArray();
+        var drafts = await DeckTallies.LoadAsync(_db, _cards,
+            [.. recent.Where(d => !publishedByDeck.ContainsKey(d.Id)).Select(d => d.Id)], ct);
+        var recentlyActive = recent.Select(d =>
+        {
+            publishedByDeck.TryGetValue(d.Id, out var post);
+            return new ActiveDeckDto
             {
                 DeckId = d.Id,
                 Name = d.Name,
                 CoverUri = d.CoverUri,
                 Format = d.Format,
-                CardCount = d.CardCount,
+                CardCount = post?.CardCount ?? drafts[d.Id].Main,
+                SideboardCount = post?.SideboardCount ?? drafts[d.Id].Side,
+                MaybeboardCount = post?.MaybeboardCount ?? drafts[d.Id].Maybe,
                 UpdatedAt = d.UpdatedAt,
-                ForumPostId = publishedByDeck.TryGetValue(d.Id, out var post) ? post.Id : null,
-            })
-            .ToArray();
+                ForumPostId = post?.Id,
+            };
+        }).ToArray();
 
         var stats = new ProfileStatsDto
         {
@@ -470,7 +476,7 @@ public sealed class ProfileService : IProfileService
     // ---- Stats helpers -----------------------------------------------------
 
     /// <summary>
-    /// The cards appearing in the most of this user's decks.
+    /// The cards with at least one main-board copy in the most decks built by this user.
     /// </summary>
     /// <remarks>
     /// Basic lands are dropped. Without that the answer is Forest, Island, Mountain,
@@ -483,6 +489,7 @@ public sealed class ProfileService : IProfileService
         var counts = await _db.CollectionCards
             .AsNoTracking()
             .Where(cc => cc.Collection.UserId == userId && cc.Collection.IsDeck)
+            .Where(DeckTallies.Played)
             .GroupBy(cc => cc.OracleId)
             .Select(g => new
             {
@@ -539,7 +546,7 @@ public sealed class ProfileService : IProfileService
                 OracleId = oracleId,
                 Name = card.Name,
                 ImageUriArtCrop = card.ImageUriArtCrop,
-                ColorIdentity = ToColorLetters(card.ColorIdentity),
+                ColorIdentity = DeckTallies.Letters(card.ColorIdentity),
                 DeckCount = count,
             });
         }
@@ -559,20 +566,21 @@ public sealed class ProfileService : IProfileService
     }
 
     private async Task<ColorCountDto[]> BuildColorSpreadAsync(
-        List<(string OracleId, int Count)> commanderCounts, CancellationToken ct)
+        List<OwnedCollection> decks, CancellationToken ct)
     {
         var perColor = new Dictionary<string, int>(StringComparer.Ordinal);
+        var batch = new DeckTallies.Batch(_cards);
 
-        foreach (var (oracleId, count) in commanderCounts)
+        foreach (var deck in decks)
         {
             ct.ThrowIfCancellationRequested();
-
-            var card = await _cards.GetByOracleIdAsync(oracleId, ct);
-            if (card is null)
+            var colors = await batch.CommandersAsync(
+                deck.Format, deck.CommanderOracleId, deck.SecondaryCommanderOracleId, ct);
+            if (colors is null)
                 continue;
 
-            foreach (var letter in ToColorLetters(card.ColorIdentity))
-                perColor[letter] = perColor.GetValueOrDefault(letter) + count;
+            foreach (var letter in DeckTallies.Letters(colors))
+                perColor[letter] = perColor.GetValueOrDefault(letter) + 1;
         }
 
         // WUBRG order, and only colours actually played â€” an empty bar for every colour a
@@ -698,19 +706,6 @@ public sealed class ProfileService : IProfileService
     private static string? Clean(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    private static string[] ToColorLetters(IReadOnlyList<ManaColor> colors) =>
-        [.. ColorOrder.Where(l => colors.Any(c => ColorToLetter(c) == l))];
-
-    private static string ColorToLetter(ManaColor c) => c switch
-    {
-        ManaColor.White => "W",
-        ManaColor.Blue => "U",
-        ManaColor.Black => "B",
-        ManaColor.Red => "R",
-        ManaColor.Green => "G",
-        _ => "C",
-    };
-
     /// <summary>One owned collection or deck, flattened with its copy count.</summary>
     private sealed record OwnedCollection(
         Guid Id,
@@ -718,6 +713,7 @@ public sealed class ProfileService : IProfileService
         string? CoverUri,
         string? Format,
         string? CommanderOracleId,
+        string? SecondaryCommanderOracleId,
         bool IsDeck,
         DateTime UpdatedAt,
         int CardCount);
