@@ -1526,22 +1526,25 @@ has none leaves the field out of the JSON.
 - **Owner-only.** `PublicDtoPrivacyTests` lists `CollectionInsightDto`, `CollectionValueSeries` and
   `CollectionInsightPoint` as private, so no anonymous response can carry them.
 
-**Saved views.** `GET`/`PUT /api/preferences` has an optional `insightViews` map, one choice for every
-collection, stored in the preferences JSON (no migration). `InsightViewsAttribute` holds the list; an
-unknown section or view, or another spelling, is a 400 and nothing is saved. The PUT replaces every
-other preference, but one without `insightViews` keeps the saved map: a client from before the field
-drops it when it saves anything else. Send `{}` to go back to the defaults.
+**Saved views.** `GET` and `PUT /api/preferences` return an optional `insightViews` map stored in
+the preferences JSON. Each section's view applies to all collections. PUT replaces every other
+preference and updates only the sections supplied. Omitting `insightViews`, sending `null` or
+sending `{}` keeps all saved views. Concurrent saves to different sections preserve both choices.
+PUT returns the merged map. To restore a section's default, send its first view below.
+`InsightViewsAttribute` checks the exact names. An unknown section or a view that the section
+doesn't offer returns 400 and nothing is saved.
 
 | Section | Views, default first |
 |---|---|
 | `colors` | `donut`, `bars`, `table` |
-| `manaCurve` | `columns`, `table` |
-| `types` | `bars`, `table` |
+| `manaCurve` | `columns`, `table`, `line` |
+| `types` | `bars`, `table`, `icons` |
 | `sets` | `tiles`, `bars`, `table` |
-| `rarityAndFinish` | `splitBar`, `bars`, `table` |
+| `rarityAndFinish` | `splitBar`, `bars`, `table`, `donut` |
 | `mostValuable` | `art`, `bars`, `table` |
-| `movers` | `gainsAndLosses`, `table` |
-| `cardsAdded` | `columns`, `table` |
+| `movers` | `gainsAndLosses`, `table`, `art` |
+| `cardsAdded` | `columns`, `table`, `runningTotal` |
+| `valueOverTime` | `line`, `changes`, `table` |
 
 Tests: `CollectionInsightsTests`, `PreferencesTests`.
 

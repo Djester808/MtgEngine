@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 
@@ -10,23 +11,33 @@ public interface IPreferencesService
     /// <summary>The stored preferences, defaults when none are stored, or null for an unknown user.</summary>
     Task<UserPreferencesDto?> GetAsync(Guid userId, CancellationToken ct);
 
-    /// <summary>Replaces the stored preferences, but keeps the stored insight views when none are
-    /// sent; an empty map clears them. Null for an unknown user.</summary>
+    /// <summary>Replaces other preferences and merges Insights views by section. An omitted, null
+    /// or empty map keeps all views. Returns the merged preferences or null for an unknown user.</summary>
     Task<UserPreferencesDto?> ReplaceAsync(Guid userId, UserPreferencesDto preferences, CancellationToken ct);
 }
 
 public sealed class PreferencesService(MtgEngineDbContext db) : IPreferencesService
 {
+    // Distinguish a missing user from an existing user with no preferences yet.
+    private sealed record StoredPreferences(string? Json);
+
+    private Task<StoredPreferences?> ReadAsync(Guid userId, CancellationToken ct) =>
+        db.Users.AsNoTracking().Where(u => u.Id == userId)
+            .Select(u => new StoredPreferences(u.PreferencesJson)).SingleOrDefaultAsync(ct);
+
     public async Task<UserPreferencesDto?> GetAsync(Guid userId, CancellationToken ct)
     {
-        var user = await db.Users.FindAsync([userId], ct);
-        if (user is null)
-            return null;
-        if (string.IsNullOrEmpty(user.PreferencesJson))
+        var stored = await ReadAsync(userId, ct);
+        return stored is null ? null : Deserialize(stored.Json);
+    }
+
+    private static UserPreferencesDto Deserialize(string? json)
+    {
+        if (string.IsNullOrEmpty(json))
             return new UserPreferencesDto();
         try
         {
-            return JsonSerializer.Deserialize<UserPreferencesDto>(user.PreferencesJson) ?? new UserPreferencesDto();
+            return JsonSerializer.Deserialize<UserPreferencesDto>(json) ?? new UserPreferencesDto();
         }
         catch (JsonException)
         {
@@ -37,14 +48,28 @@ public sealed class PreferencesService(MtgEngineDbContext db) : IPreferencesServ
 
     public async Task<UserPreferencesDto?> ReplaceAsync(Guid userId, UserPreferencesDto preferences, CancellationToken ct)
     {
-        var user = await db.Users.FindAsync([userId], ct);
-        if (user is null)
-            return null;
-        // A client from before #753 replaces the profile without the map: keep the views chosen elsewhere.
-        if (preferences.InsightViews is null)
-            preferences = preferences with { InsightViews = (await GetAsync(userId, ct))?.InsightViews };
-        user.PreferencesJson = JsonSerializer.Serialize(preferences);
-        await db.SaveChangesAsync(ct);
-        return preferences;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var stored = await ReadAsync(userId, ct);
+            if (stored is null)
+                return null;
+
+            var views = Deserialize(stored.Json).InsightViews;
+            if (preferences.InsightViews is { Count: > 0 } changes)
+            {
+                views ??= [];
+                foreach (var (section, view) in changes)
+                    views[section] = view;
+            }
+
+            // If another save won, reapply only this request's sections to the latest map.
+            var merged = preferences with { InsightViews = views };
+            var json = JsonSerializer.Serialize(merged);
+            var updated = await db.Users.Where(u => u.Id == userId && u.PreferencesJson == stored.Json)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.PreferencesJson, json), ct);
+            if (updated == 1)
+                return merged;
+        }
     }
 }

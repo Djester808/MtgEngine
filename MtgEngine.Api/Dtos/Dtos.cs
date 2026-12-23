@@ -830,7 +830,8 @@ public sealed record UserPreferencesDto
     [StringLength(200)] public string? CollectionGroup { get; init; }
     [Range(0.5, 2.0)] public double? CollectionZoom { get; init; }
     public bool? CollectionSwapMode { get; init; }
-    /// <summary>The chosen view of each Insights section, for every collection (#753).</summary>
+    /// <summary>The chosen view of each Insights section, shared across collections (#753).
+    /// PUT updates only the sections supplied. An omitted, null or empty map keeps all choices.</summary>
     [MaxLength(InsightViewsAttribute.Sections), InsightViews] public Dictionary<string, string>? InsightViews { get; init; }
 }
 
