@@ -500,8 +500,12 @@ skips loading Maybe and skips card resolution entirely for an unsupported format
 | `Restricted` | A constructed card marked `restricted` has more than one copy across Main and Side. This replaces `TooManyCopies` even when text allows more. |
 
 `checked` lists every rule applied, including those passed, in enum order with deck codes
-first. `isLegal` means both violation lists are empty for those checks. Only Oathbreaker is
-partial. A card's `limit` is null unless it exceeds a copy limit. In constructed and
+first. `isLegal` means both violation lists are empty for those checks.
+
+`unreadCopies` counts the copies on the judged boards (Main, plus Side in constructed and
+Oathbreaker; never Maybe) that the catalog could not read. `isComplete` is false for Oathbreaker
+and whenever `unreadCopies` is above 0. An unread card never makes `isLegal` false, so show a
+verdict with `isComplete: false` as partly checked, not as legal. A card's `limit` is null unless it exceeds a copy limit. In constructed and
 Oathbreaker, `copies` includes both boards. For example, three copies in Main and two in
 Side give one constructed violation.
 
@@ -515,6 +519,7 @@ Side give one constructed violation.
   "sideboardLimit": 15,
   "checked": ["DeckSize", "SideboardSize", "NotLegal", "Banned", "TooManyCopies", "Restricted"],
   "isComplete": true,
+  "unreadCopies": 0,
   "issues": [],
   "cards": [
     { "oracleId": "...", "name": "Lightning Bolt", "copies": 5,

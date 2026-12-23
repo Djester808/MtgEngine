@@ -122,7 +122,8 @@ public sealed class DeckRulesTests : IAsyncDisposable
         Assert.True(JsonElement.DeepEquals(wanted, actual), $"Expected {wanted.GetRawText()}, got {actual.GetRawText()}");
     }
 
-    private async Task CheckAsync(int cardCount, int sideboardCount = 0, string[]? issues = null, object[]? cards = null)
+    private async Task CheckAsync(int cardCount, int sideboardCount = 0, string[]? issues = null, object[]? cards = null,
+        int unread = 0)
     {
         await SaveAsync();
         (int? Min, int? Max, int? Side, string[] Checks) rules = _deck.Format switch
@@ -143,7 +144,8 @@ public sealed class DeckRulesTests : IAsyncDisposable
             sideboardCount,
             sideboardLimit = rules.Side,
             @checked = rules.Checks,
-            isComplete = _deck.Format != "oathbreaker",
+            isComplete = _deck.Format != "oathbreaker" && unread == 0,
+            unreadCopies = unread,
         };
         var detail = await _service.GetDeckAsync(_deck.Id, "owner", default);
         AssertJson(expected, JsonSerializer.SerializeToElement(detail, Json).GetProperty("legality"));
@@ -186,7 +188,7 @@ public sealed class DeckRulesTests : IAsyncDisposable
         Add("missing", 16, "side");
         _lookup.Cards.Remove("missing");
         Add("ignored", 20, "maybe", "banned");
-        await CheckAsync(60, 16, ["SideboardSize"]);
+        await CheckAsync(60, 16, ["SideboardSize"], unread: 76);
 
         var loaded = new LoadedRows();
         await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>()
@@ -349,7 +351,25 @@ public sealed class DeckRulesTests : IAsyncDisposable
         Add("leader", supertypes: ["Legendary"]);
         Add("missing", count - 1);
         _lookup.Cards.Remove("missing");
-        await CheckAsync(count, issues: issue == null ? null : [issue]);
+        await CheckAsync(count, issues: issue == null ? null : [issue], unread: count - 1);
+    }
+
+    [Theory] // Side is judged in constructed and Oathbreaker but not in Commander; Maybe never is.
+    [InlineData("modern", 60, 7)]
+    [InlineData("commander", 100, 4)]
+    [InlineData("oathbreaker", 60, 7)]
+    public async Task A_card_the_catalog_cannot_read_makes_the_verdict_partial_but_not_illegal(string format, int size, int unread)
+    {
+        _deck.Format = format;
+        _deck.CommanderOracleId = "leader";
+        Add("leader", supertypes: ["Legendary"]);
+        Lands(size - 5);
+        Add("missing", 2, foil: 1, etched: 1);
+        Add("missing", 3, "side");
+        Add("missing", 9, "maybe");
+        _lookup.Cards.Remove("missing");
+
+        await CheckAsync(size, 3, unread: unread);
     }
 
     [Theory]

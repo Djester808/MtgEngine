@@ -28,7 +28,7 @@ internal sealed partial record DeckLegality(string Key, int? MinCards, int? MaxC
     };
 
     private bool IsConstructed => SideboardLimit.HasValue;
-    private bool IsComplete => Key != "oathbreaker";
+    private bool JudgesConstruction => Key != "oathbreaker";
     private bool UsesCommanders => Key is "commander" or StandardBrawl;
 
     internal bool NeedsDefinition(CollectionCard row) => row.Board != "side" || !UsesCommanders;
@@ -81,9 +81,11 @@ internal sealed partial record DeckLegality(string Key, int? MinCards, int? MaxC
         var outsideIdentity = UsesCommanders
             ? CommanderDeckLegality.CheckCommanders(main, commanderOracleId, partnerOracleId, issues, Key == StandardBrawl)
             : null;
-        var cards = CheckCards(UsesCommanders ? main : main.Concat(side), outsideIdentity);
+        var judged = (UsesCommanders ? main : main.Concat(side)).ToList();
+        var cards = CheckCards(judged, outsideIdentity);
+        var unread = judged.Where(entry => entry.Card is null).Sum(entry => entry.Copies);
         return new DeckLegalityDto(issues.Count == 0 && cards.Length == 0, cardCount, [.. issues], cards,
-            MinCards, MaxCards, sideCount, SideboardLimit, CheckedRules(), IsComplete);
+            MinCards, MaxCards, sideCount, SideboardLimit, CheckedRules(), JudgesConstruction && unread == 0, unread);
     }
 
     private DeckLegalityCardDto[] CheckCards(IEnumerable<DeckLegalityEntry> entries,
@@ -131,7 +133,7 @@ internal sealed partial record DeckLegality(string Key, int? MinCards, int? MaxC
             issues.Add(string.Equals(status, "banned", StringComparison.OrdinalIgnoreCase)
                 ? CardLegalityIssue.Banned : CardLegalityIssue.NotLegal);
 
-        if (!IsComplete)
+        if (!JudgesConstruction)
             return null;
         var allowed = CopyLimit(card, IsConstructed ? 4 : 1);
         if (copies <= allowed)

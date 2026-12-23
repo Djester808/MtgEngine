@@ -70,7 +70,13 @@ public sealed record DeckLegalityCardDto(
 /// <param name="SideboardCount">All Side copies, even when Side is not judged.</param>
 /// <param name="SideboardLimit">Maximum Side count, or null when unchecked.</param>
 /// <param name="Checked">All applicable issue names in declaration order, deck first, including rules passed.</param>
-/// <param name="IsComplete">False only for Oathbreaker, which checks format legality alone.</param>
+/// <param name="IsComplete">
+/// False when part of the deck was not judged: Oathbreaker checks format legality alone, and a card the
+/// catalog cannot read is not checked in any format.
+/// </param>
+/// <param name="UnreadCopies">
+/// Copies on the judged boards that the catalog could not read. They never make <paramref name="IsLegal"/> false.
+/// </param>
 public sealed record DeckLegalityDto(
     bool IsLegal,
     int CardCount,
@@ -81,4 +87,5 @@ public sealed record DeckLegalityDto(
     int SideboardCount,
     int? SideboardLimit,
     string[] Checked,
-    bool IsComplete);
+    bool IsComplete,
+    int UnreadCopies);
