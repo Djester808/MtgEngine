@@ -305,6 +305,9 @@ public sealed record DeckDto
     public string? CommanderOracleId { get; init; }
     public string? SecondaryCommanderOracleId { get; init; }
     public int CardCount { get; init; }
+    public int SideboardCount { get; init; }
+    public int MaybeboardCount { get; init; }
+    public string[] ColorIdentity { get; init; } = [];
     /// <summary>The deck has a forum post; deleting it removes the post and its comments.</summary>
     public bool IsPublished { get; init; }
     public DateTime CreatedAt { get; init; }
@@ -749,6 +752,8 @@ public sealed record ForumPostSummaryDto
     public string? Description { get; init; }
     public string[] ColorIdentity { get; init; } = [];
     public int CardCount { get; init; }
+    public int SideboardCount { get; init; }
+    public int MaybeboardCount { get; init; }
     public int CommentCount { get; init; }
     public DateTime PublishedAt { get; init; }
 }
@@ -774,6 +779,9 @@ public sealed record ForumPostDetailDto
     public string? CommanderName { get; init; }
     public string? Description { get; init; }
     public string[] ColorIdentity { get; init; } = [];
+    public int CardCount { get; init; }
+    public int SideboardCount { get; init; }
+    public int MaybeboardCount { get; init; }
     public DateTime PublishedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
     public PublicDeckCardDto[] Cards { get; init; } = [];
@@ -907,6 +915,8 @@ public sealed record CommanderDeckDto
     public string AuthorUsername { get; init; } = string.Empty;
     public DateTime PublishedAt { get; init; }
     public int CardCount { get; init; }
+    public int SideboardCount { get; init; }
+    public int MaybeboardCount { get; init; }
     public int Bracket { get; init; }
     public string[] Tags { get; init; } = [];
     public string[] ColorIdentity { get; init; } = [];

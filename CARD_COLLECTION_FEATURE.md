@@ -405,6 +405,25 @@ DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/by-oracle/e95
 
 ### Deck Building
 
+#### Deck counts and colours (#843)
+
+`GET /api/decks` returns a `DeckDto` per deck. Its `cardCount` counts main-board copies.
+`sideboardCount` and `maybeboardCount` count the `side` and `maybe` rows separately.
+Every other board belongs to main, including the seeder's `commander` rows. Each row
+contributes `quantity + quantityFoil + quantityEtched` once. Designating a commander
+adds no copies.
+
+The same three counts appear on forum summaries (including the publish response and
+profile lists), forum post detail, commander deck lists and the profile's recently
+active rail. Post detail still lists cards from every board.
+
+The deck list, forum summaries and detail, and commander deck lists return
+`colorIdentity` as distinct letters in WUBRG order, omitting colourless. In Commander
+and Brawl, the colours come from the primary and secondary commanders that resolve.
+A resolved colourless commander can therefore give `[]`. When neither resolves, or in
+any other format, only main-board rows with copies contribute colours. `DeckTallies`
+computes these values on read, so older posts reflect the current deck without republishing.
+
 #### GET /api/collections/{collectionId}/deck-cards
 Get all cards from a collection available for deck building.
 ```http

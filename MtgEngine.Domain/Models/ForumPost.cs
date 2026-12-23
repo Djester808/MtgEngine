@@ -7,6 +7,7 @@ public sealed class ForumPost
     public string AuthorId { get; set; } = string.Empty;
     public string AuthorUsername { get; set; } = string.Empty;
     public string? Description { get; set; }
+    /// <summary>Unused legacy column kept until it is dropped. Colours come from the live deck.</summary>
     public string ColorIdentityJson { get; set; } = "[]";
     public DateTime PublishedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
