@@ -1546,9 +1546,10 @@ has none leaves the field out of the JSON.
   `CollectionInsightPoint` as private, so no anonymous response can carry them.
 
 **Saved views.** `GET` and `PUT /api/preferences` return an optional `insightViews` map stored in
-the preferences JSON. Each section's view applies to all collections. PUT replaces every other
-preference and updates only the sections supplied. Omitting `insightViews`, sending `null` or
-sending `{}` keeps all saved views. Concurrent saves to different sections preserve both choices.
+the preferences JSON. Each section's view applies to all collections. PUT replaces the forum
+and collection preferences and the deck layout. It updates only the Insights sections supplied.
+Omitting `insightViews`, sending `null` or sending `{}` keeps all saved views.
+Concurrent saves to different sections preserve both choices.
 PUT returns the merged map. To restore a section's default, send its first view below.
 `InsightViewsAttribute` checks the exact names. An unknown section or a view that the section
 doesn't offer returns 400 and nothing is saved.
@@ -1566,6 +1567,27 @@ doesn't offer returns 400 and nothing is saved.
 | `valueOverTime` | `line`, `changes`, `table` |
 
 Tests: `CollectionInsightsTests`, `PreferencesTests`.
+
+### Saved deck view (#845)
+
+`GET` and `PUT /api/preferences` return the account's deck view. It is separate from the
+collection view. All fields are optional. PUT checks exact spelling and case.
+
+| Field | Accepted values |
+|---|---|
+| `deckLayout` | `list`, `grid`, `stacks`, `free`, `visual` |
+| `deckGroup` | `none`, `cmc`, `type`, `creature-split`, `name`, `subtype`, `color`, `color-identity`, `rarity`, `artist`, `set`, `price`, `month` |
+| `deckSort` | `cmc`, `name`, `price`, `rarity`, `added` |
+| `deckSortDir` | `asc`, `desc` |
+| `deckDisplay` | `full`, `half`, `name`, `text`, `thumbnail` |
+| `deckZoom` | 0.5 to 2.0 inclusive |
+| `deckSwapMode` (Build) | `true`, `false` |
+
+Omitting `deckLayout` or sending `null` clears it. For the other six fields, either keeps
+the saved value. Sending `false` turns Build off. An invalid value returns 400 and saves nothing.
+
+GET returns old layouts unchanged. The server keeps `visual` because only the client knows
+the old direction. The client uses Stacks for columns and Grid otherwise (#847).
 
 ### Query bounds (issue #29)
 

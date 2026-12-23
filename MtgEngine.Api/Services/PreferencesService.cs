@@ -11,8 +11,9 @@ public interface IPreferencesService
     /// <summary>The stored preferences, defaults when none are stored, or null for an unknown user.</summary>
     Task<UserPreferencesDto?> GetAsync(Guid userId, CancellationToken ct);
 
-    /// <summary>Replaces other preferences and merges Insights views by section. An omitted, null
-    /// or empty map keeps all views. Returns the merged preferences or null for an unknown user.</summary>
+    /// <summary>Replaces the deck layout, forum and collection preferences. Other deck fields
+    /// keep their saved values when omitted or null. Insights views merge by section. An omitted,
+    /// null or empty map keeps all views. Returns the merged preferences or null for an unknown user.</summary>
     Task<UserPreferencesDto?> ReplaceAsync(Guid userId, UserPreferencesDto preferences, CancellationToken ct);
 }
 
@@ -55,7 +56,8 @@ public sealed class PreferencesService(MtgEngineDbContext db) : IPreferencesServ
             if (stored is null)
                 return null;
 
-            var views = Deserialize(stored.Json).InsightViews;
+            var current = Deserialize(stored.Json);
+            var views = current.InsightViews;
             if (preferences.InsightViews is { Count: > 0 } changes)
             {
                 views ??= [];
@@ -63,8 +65,17 @@ public sealed class PreferencesService(MtgEngineDbContext db) : IPreferencesServ
                     views[section] = view;
             }
 
-            // If another save won, reapply only this request's sections to the latest map.
-            var merged = preferences with { InsightViews = views };
+            // If another save wins, retry with its latest deck settings and Insights views.
+            var merged = preferences with
+            {
+                DeckGroup = preferences.DeckGroup ?? current.DeckGroup,
+                DeckSort = preferences.DeckSort ?? current.DeckSort,
+                DeckSortDir = preferences.DeckSortDir ?? current.DeckSortDir,
+                DeckDisplay = preferences.DeckDisplay ?? current.DeckDisplay,
+                DeckZoom = preferences.DeckZoom ?? current.DeckZoom,
+                DeckSwapMode = preferences.DeckSwapMode ?? current.DeckSwapMode,
+                InsightViews = views
+            };
             var json = JsonSerializer.Serialize(merged);
             var updated = await db.Users.Where(u => u.Id == userId && u.PreferencesJson == stored.Json)
                 .ExecuteUpdateAsync(s => s.SetProperty(u => u.PreferencesJson, json), ct);

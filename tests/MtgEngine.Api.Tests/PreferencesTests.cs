@@ -3,9 +3,12 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
@@ -83,11 +86,179 @@ public sealed class PreferencesTests : IDisposable
         Assert.False(previous.GetProperty("collectionSwapMode").GetBoolean());
     }
 
-    private async Task<HttpResponseMessage> SaveViewsAsync(string token, object? views)
+    private async Task<HttpResponseMessage> SaveAsync(string token, object body, HttpClient? client = null)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Put, "/api/preferences") { Content = JsonContent.Create(new { deckLayout = "list", insightViews = views }) };
+        using var request = new HttpRequestMessage(HttpMethod.Put, "/api/preferences") { Content = JsonContent.Create(body) };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        return await _http.SendAsync(request);
+        return await (client ?? _http).SendAsync(request);
+    }
+
+    private Task<HttpResponseMessage> SaveViewsAsync(string token, object? views) =>
+        SaveAsync(token, new { deckLayout = "list", insightViews = views });
+
+    private async Task<JsonElement> AssertSavedAsync(string token, HttpResponseMessage response, object expected)
+    {
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var answer = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var read = await GetAsync(token);
+        var fields = JsonSerializer.SerializeToElement(expected);
+        Assert.NotEmpty(fields.EnumerateObject());
+        foreach (var field in fields.EnumerateObject())
+        {
+            Assert.True(JsonElement.DeepEquals(field.Value, answer.GetProperty(field.Name)), $"PUT {field.Name}: {answer}");
+            Assert.True(JsonElement.DeepEquals(field.Value, read.GetProperty(field.Name)), $"GET {field.Name}: {read}");
+        }
+        return read;
+    }
+
+    [Theory]
+    [InlineData("deckLayout", "list,grid,stacks,free,visual")]
+    [InlineData("deckGroup", "none,cmc,type,creature-split,name,subtype,color,color-identity,rarity,artist,set,price,month")]
+    [InlineData("deckSort", "cmc,name,price,rarity,added")]
+    [InlineData("deckSortDir", "asc,desc")]
+    [InlineData("deckDisplay", "full,half,name,text,thumbnail")]
+    public async Task Every_deck_view_choice_round_trips_unchanged(string field, string choices)
+    {
+        var (_, owner) = await SignInAsync();
+        foreach (var choice in choices.Split(','))
+        {
+            var request = new Dictionary<string, string> { [field] = choice };
+            using var response = await SaveAsync(owner, request);
+            await AssertSavedAsync(owner, response, request);
+        }
+    }
+
+    [Theory]
+    [InlineData("DeckLayout", "List", "tiles")]
+    [InlineData("DeckGroup", "Type", "location")]
+    [InlineData("DeckSort", "Price", "quantity")]
+    [InlineData("DeckSortDir", "Asc", "ascending")]
+    [InlineData("DeckDisplay", "Full", "compact")]
+    public async Task Invalid_deck_choices_reject_the_whole_save_without_echoing_input(string field, string wrongCase, string unknown)
+    {
+        var (_, owner) = await SignInAsync();
+        var initial = new
+        {
+            deckLayout = "grid",
+            deckGroup = "cmc",
+            deckSort = "added",
+            deckSortDir = "desc",
+            deckDisplay = "half",
+            forumSort = "new"
+        };
+        using var first = await SaveAsync(owner, initial);
+        var before = await AssertSavedAsync(owner, first, initial);
+
+        foreach (var invalid in new[] { wrongCase, unknown, "" })
+        {
+            using var rejected = await SaveAsync(owner, new Dictionary<string, string> { [field] = invalid, ["forumSort"] = "top" });
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            var body = await rejected.Content.ReadAsStringAsync();
+            var errors = JsonSerializer.Deserialize<JsonElement>(body).GetProperty("errors");
+            var error = Assert.Single(errors.GetProperty(field).EnumerateArray());
+            Assert.Equal($"{field} is not a known value.", error.GetString());
+            Assert.DoesNotContain(invalid.Length == 0 ? "\"\"" : invalid, body);
+            Assert.True(JsonElement.DeepEquals(before, await GetAsync(owner)));
+        }
+    }
+
+    [Fact]
+    public async Task Deck_zoom_accepts_both_limits_and_rejects_the_whole_save_just_outside_them()
+    {
+        var (_, owner) = await SignInAsync();
+        foreach (var (limit, invalid) in new[] { (0.5, 0.4999), (2.0, 2.0001) })
+        {
+            var valid = new { deckZoom = limit, deckSwapMode = true };
+            using var saved = await SaveAsync(owner, valid);
+            await AssertSavedAsync(owner, saved, valid);
+
+            using var rejected = await SaveAsync(owner, new { deckZoom = invalid, deckSwapMode = false });
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            var errors = (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("errors");
+            Assert.Single(errors.GetProperty("DeckZoom").EnumerateArray());
+            var read = await GetAsync(owner);
+            Assert.Equal(limit, read.GetProperty("deckZoom").GetDouble());
+            Assert.True(read.GetProperty("deckSwapMode").GetBoolean());
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Omitted_and_null_deck_settings_keep_all_six_choices_but_clear_the_layout(bool build)
+    {
+        var (_, owner) = await SignInAsync();
+        var kept = new
+        {
+            deckLayout = (string?)null,
+            deckGroup = "artist",
+            deckSort = "price",
+            deckSortDir = "asc",
+            deckDisplay = "thumbnail",
+            deckZoom = 1.25,
+            deckSwapMode = build
+        };
+        var initial = kept with { deckLayout = "visual" };
+        using var first = await SaveAsync(owner, initial);
+        await AssertSavedAsync(owner, first, initial);
+
+        using var older = await SaveDisplayAsync(owner, 1.5, !build);
+        await AssertSavedAsync(owner, older, kept);
+
+        using var resetLayout = await SaveAsync(owner, new { deckLayout = "grid" });
+        await AssertSavedAsync(owner, resetLayout, kept with { deckLayout = "grid" });
+        using var nulls = await SaveAsync(owner, new
+        {
+            deckLayout = (string?)null,
+            deckGroup = (string?)null,
+            deckSort = (string?)null,
+            deckSortDir = (string?)null,
+            deckDisplay = (string?)null,
+            deckZoom = (double?)null,
+            deckSwapMode = (bool?)null
+        });
+        await AssertSavedAsync(owner, nulls, kept);
+    }
+
+    [Fact]
+    public async Task Turning_build_off_changes_only_the_deck_switch()
+    {
+        var (_, owner) = await SignInAsync();
+        var initial = new
+        {
+            deckGroup = "color",
+            deckSort = "rarity",
+            deckSortDir = "desc",
+            deckDisplay = "full",
+            deckZoom = 1.75,
+            deckSwapMode = true
+        };
+        using var first = await SaveAsync(owner, initial);
+        await AssertSavedAsync(owner, first, initial);
+        using var change = await SaveAsync(owner, new { deckSwapMode = false });
+        await AssertSavedAsync(owner, change, initial with { deckSwapMode = false });
+    }
+
+    [Theory]
+    [InlineData("visual")]
+    [InlineData("list")]
+    [InlineData("legacy-layout")]
+    public async Task Old_layouts_read_unchanged_without_copying_collection_settings_to_the_deck(string layout)
+    {
+        var (id, owner) = await SignInAsync();
+        var stored = $$"""
+            {"DeckLayout":"{{layout}}","CollectionLayout":"grid","CollectionGroup":"type","CollectionZoom":1.5,"CollectionSwapMode":true}
+            """;
+        await _api.WithDbAsync(db => db.Users.Where(u => u.Id == id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PreferencesJson, stored)));
+
+        var read = await GetAsync(owner);
+        Assert.Equal(layout, read.GetProperty("deckLayout").GetString());
+        Assert.Equal("grid", read.GetProperty("collectionLayout").GetString());
+        Assert.Equal("type", read.GetProperty("collectionGroup").GetString());
+        Assert.Equal(1.5, read.GetProperty("collectionZoom").GetDouble());
+        Assert.True(read.GetProperty("collectionSwapMode").GetBoolean());
+        foreach (var field in new[] { "deckGroup", "deckSort", "deckSortDir", "deckDisplay", "deckZoom", "deckSwapMode" })
+            Assert.Equal(JsonValueKind.Null, read.GetProperty(field).ValueKind);
     }
 
     [Theory]
@@ -204,27 +375,33 @@ public sealed class PreferencesTests : IDisposable
 
     [Theory]
     [InlineData(null)]
-    [InlineData("""{"InsightViews":{"types":"bars"}}""")]
-    public async Task A_save_between_read_and_write_survives_alongside_the_requested_section(string? stored)
+    [InlineData("""{"InsightViews":{"types":"bars"},"DeckGroup":"type","DeckSwapMode":true,"DeckZoom":1}""")]
+    public async Task A_save_between_read_and_write_preserves_both_deck_changes_and_both_insight_sections(string? stored)
     {
         var (id, owner) = await SignInAsync();
-        var saved = await _api.WithDbAsync(async other =>
+        await _api.WithDbAsync(db => db.Users.Where(u => u.Id == id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PreferencesJson, stored)));
+        var race = new BeforeFirstUpdate(async () =>
         {
-            await other.Users.Where(u => u.Id == id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PreferencesJson, stored));
-            var race = new BeforeFirstUpdate(async () =>
+            using var competing = await SaveAsync(owner, new
             {
-                var competing = new UserPreferencesDto { InsightViews = new() { ["types"] = "table" } };
-                Assert.NotNull(await new PreferencesService(other).ReplaceAsync(id, competing, default));
+                deckGroup = "month",
+                deckSwapMode = false,
+                insightViews = new { types = "table" }
             });
-            using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>()
-                .UseSqlite(other.Database.GetDbConnection()).AddInterceptors(race).Options);
-            var request = new UserPreferencesDto { InsightViews = new() { ["colors"] = "bars" } };
-            return await new PreferencesService(db).ReplaceAsync(id, request, default);
+            Assert.Equal(HttpStatusCode.OK, competing.StatusCode);
         });
+        using var host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+            services.ConfigureDbContext<MtgEngineDbContext>(o => o.AddInterceptors(race))));
+        using var client = host.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
 
-        var expected = new Dictionary<string, string> { ["types"] = "table", ["colors"] = "bars" };
-        Assert.Equal(expected, (await GetAsync(owner)).GetProperty("insightViews").Deserialize<Dictionary<string, string>>());
-        Assert.Equal(expected, saved!.InsightViews);
+        using var response = await SaveAsync(owner, new { deckZoom = 1.5, insightViews = new { colors = "bars" } }, client);
+        await AssertSavedAsync(owner, response, new
+        {
+            deckGroup = "month",
+            deckSwapMode = false,
+            deckZoom = 1.5,
+            insightViews = new { types = "table", colors = "bars" }
+        });
     }
 
     // SQLite uses a reader for SaveChanges with RETURNING and a non-query for ExecuteUpdate.
@@ -251,21 +428,14 @@ public sealed class PreferencesTests : IDisposable
             CancellationToken cancellationToken = default) => InterleaveAsync(command, result);
     }
 
-    private async Task<HttpResponseMessage> SaveDisplayAsync(string token, double zoom, bool build)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Put, "/api/preferences")
+    private Task<HttpResponseMessage> SaveDisplayAsync(string token, double zoom, bool build) =>
+        SaveAsync(token, new
         {
-            Content = JsonContent.Create(new
-            {
-                collectionLayout = "list",
-                collectionGroup = "type",
-                collectionZoom = zoom,
-                collectionSwapMode = build
-            })
-        };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        return await _http.SendAsync(request);
-    }
+            collectionLayout = "list",
+            collectionGroup = "type",
+            collectionZoom = zoom,
+            collectionSwapMode = build
+        });
 
     [Fact]
     public async Task Saved_preferences_are_what_the_next_read_returns()
