@@ -293,18 +293,28 @@ GET /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/guid
 **Response**: `CollectionCardDto` (200 OK)
 
 #### PUT /api/collections/{collectionId}/cards/{cardId}
-Update a card's quantity, foil status, or notes.
+Update a card's finish counts, printing, notes or location.
 ```http
 PUT /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/guid
 Content-Type: application/json
 
 {
   "quantity": 3,
-  "isFoil": true,
+  "quantityFoil": 1,
   "notes": "Updated notes"
 }
 ```
 **Response**: `CollectionCardChangedDto` (200 OK): the row plus `summary`.
+
+Changing `scryfallId` to a printing already held on the same board in the same language
+folds the edited copies into that row using the transfer rule below (#882). The response
+identifies the surviving row. Undo restores both rows and their original finish counts.
+On both collection and deck edits, a known printing of another card returns 400
+(`That printing belongs to a different card.`). An unknown printing is allowed unless
+another card already holds it on that board in that language, which returns 409
+(`That printing is already saved under a different card.`).
+Moves return the same 409 and leave the whole batch unchanged without offering Undo,
+even when two selected cards would cause the conflict.
 
 The same finish check as the add applies (#633), with the same 400 and nothing written. On the
 row's own printing only a finish whose count the edit raises is checked, so a count saved before
