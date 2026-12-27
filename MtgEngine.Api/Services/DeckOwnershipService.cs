@@ -24,7 +24,6 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
         var result = new List<DeckOwnershipCardDto>();
         foreach (var group in snapshot.Deck.GroupBy(r => r.OracleId))
         {
-            ct.ThrowIfCancellationRequested();
             result.Add(await CompareAsync(group, snapshot.Owned[group.Key], snapshot.Others[group.Key], includeBasicLands, ct));
         }
         var ordered = result.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.OracleId, StringComparer.Ordinal).ToArray();
@@ -85,9 +84,8 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
         CardDefinition? definition = null;
         bool? exact = null;
 
-        foreach (var selection in rows.GroupBy(r => r.Pin))
+        foreach (var selection in rows.GroupBy(r => r.Pin).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
-            ct.ThrowIfCancellationRequested();
             var pin = selection.Key;
             var printing = await cards.ResolveSelectionAsync(rows.Key, pin, ct: ct);
             definition ??= printing;
@@ -103,8 +101,6 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
             foreach (var finish in CollectionFinishData.Finishes)
             {
                 int copies = required.Sum(r => r.Quantity(finish));
-                if (copies == 0)
-                    continue;
                 var line = new DeckMissingCopiesDto(pin, printing?.SetCode, printing?.CollectorNumber,
                     finish, copies, CollectionFinishData.PriceUsd(prices, finish));
                 demand.Add(line);
@@ -112,8 +108,7 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
                 // Reserve only exact matches. Even an unpinned copy at the default price is interchangeable.
                 int matched = pin is null ? 0 : Math.Min(copies, samePrinting.Sum(r => r.Quantity(finish)));
                 remaining -= matched;
-                if (matched < copies)
-                    unmatched.Add(line with { Copies = copies - matched });
+                unmatched.Add(line with { Copies = copies - matched });
             }
         }
 

@@ -463,6 +463,19 @@ public sealed class DeckOwnershipEndpointTests : IDisposable
         Assert.Equal([P, A], _cards.Requests);
     }
 
+    [Fact]
+    public async Task A_printing_that_cannot_be_resolved_does_not_erase_the_cards_name()
+    {
+        var deck = await DeckAsync();
+        _cards.Add(A, "Bolt", 1, pin: P);
+        Add(deck, A, pin: P);
+        Add(deck, A, pin: Q);
+        await SaveAsync(deck);
+
+        Assert.Equal("Bolt", (await CardAsync(deck)).GetProperty("name").GetString());
+        Assert.Equal([P, Q, A], _cards.Requests);
+    }
+
     [Theory]
     [InlineData(0, 6)]
     [InlineData(1, 5)]
