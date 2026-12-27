@@ -474,6 +474,76 @@ A resolved colourless commander can therefore give `[]`. When neither resolves, 
 any other format, only main-board rows with copies contribute colours. `DeckTallies`
 computes these values on read, so older posts reflect the current deck without republishing.
 
+#### GET /api/decks/{deckId}/ownership (#861)
+
+An authenticated owner can read a saved deck's inventory and buy list. The response carries
+`Cache-Control: no-store`. An anonymous request gets 401. An unknown GUID, a collection,
+a soft-deleted deck or another user's deck (even one published on the forum) gets 404
+ProblemDetails with `detail` equal to `Deck not found`.
+
+The optional query parameter `includeBasicLands` accepts one `true` or `false`, ignoring case,
+and defaults to false. A five-character limit and a regular expression validate the string.
+Anything else gets a 400 ValidationProblemDetails whose `errors.includeBasicLands` is the fixed
+text `includeBasicLands must be true or false.` A blank value reads as not given.
+
+The 200 response is `DeckOwnershipDto` with `deckId`, `cards[]` and `totals`. Each card has
+`oracleId`, `name` (`Unknown card` when unresolved), the counts and prices below,
+`exactPrintingOwned`, `missingCopies[]`, `locations[]` and `otherDecks[]`. Cards sort by name
+(ordinal, ignoring case), then oracle id. An empty deck returns an empty array and zero totals.
+
+- Each oracle id with at least one copy on any board has one row. Add `quantity`,
+  `quantityFoil` and `quantityEtched` across printings and languages. `needed` includes every
+  board except `maybe`, including main, side and seeded commander rows. Designating a commander
+  adds nothing. `maybe` counts the maybeboard separately. A candidate alone has zero need
+  and cost.
+- `owned` counts the caller's physical copies in all live non-deck collections, including
+  trade binders and excluding wishlists, on any board and in any printing, finish or language.
+  It can exceed `needed`. Each collection and storage location with copies contributes one
+  `locations` entry with `collectionId`, `collectionName`, `storageLocationId`,
+  `storageLocationName` and `copies`. Both storage fields are null for unfiled copies.
+  Sort by collection name, storage name, collection id and storage id.
+- `otherDecks` lists each of the caller's other live decks with copies outside the maybeboard.
+  Each entry has `deckId`, `name` and `copies`, ordered by name then id. These copies never
+  subtract from inventory or add to the shortfall.
+- A land with the Basic supertype gets `assumed = max(0, needed - owned)` unless
+  `includeBasicLands=true`. Otherwise `assumed` is zero. Always report
+  `missing = max(0, needed - owned - assumed)`.
+  `POST /api/wishlist/from-deck/{deckId}` does not use this rule yet: it counts main and side only
+  and wants basic lands the user does not own.
+- `exactPrintingOwned` is null when no needed row pins a printing. Otherwise it is true only
+  when every pinned printing has at least its needed quantity in real inventory, counting
+  all finishes together for that printing.
+
+**Pricing and allocation.** Group demand outside the maybeboard by requested Scryfall id
+(or null) and finish. Resolve each distinct oracle id and pin once per request with
+`ResolveSelectionAsync`, using the default printing for an unpinned row or an unavailable pin.
+Use the deck's finish and the same `CollectionFinishData.PriceUsd` rule as the collection
+summary. Nonfoil uses `usd`, foil uses `usdFoil` and etched uses `usdEtched`.
+
+1. Cover pinned demand with owned copies of that exact printing and finish.
+2. Spend the remaining owned copies once each, including unpinned inventory. Cover unpriced
+   copies first, then the most expensive. Break ties by Scryfall id (null first), then
+   nonfoil, foil and etched in that order.
+3. Assume any remaining basic land shortfall by default. Each remaining purchase appears in
+   `missingCopies` with `scryfallId` (the original pin or null), `setCode` and `collectorNumber`
+   of the printing used for pricing, `finish`, `copies` and nullable **per-copy** `priceUsd`.
+   Sort by set code, collector number, Scryfall id and finish in ordinal string order.
+
+On a card and in `totals`, `priceUsd` covers all needed copies (including assumed lands) and
+`missingPriceUsd` covers purchases only. Sum the listed decimal USD amounts, returning null
+when every copy in a nonempty group lacks a listing and zero when there are no copies.
+`unpricedCopies` and `unpricedMissingCopies` count the gaps in each sum. Totals aggregate
+these four fields and `needed`, `maybe`, `owned`, `assumed`, `missing` across all cards.
+`totals.unpricedCards` lists names in card order for every card with any unpriced needed copy.
+
+`DeckOwnershipService` reads the deck, inventory with locations and other decks in three
+untracked queries in one transaction. Queries are owner-scoped and EF filters deleted
+collections. Both related reads restrict oracle ids in SQL. Catalogue resolution follows
+the transaction. `DeckOwnershipEndpointTests` covers the HTTP contract, access, validation,
+ordering, allocation, prices and a command count comparison between
+one card and 100 cards with 10,000 inventory rows. `PublicDtoPrivacyTests` keeps the
+response off anonymous endpoints.
+
 #### GET /api/collections/{collectionId}/deck-cards
 Get all cards from a collection available for deck building.
 ```http

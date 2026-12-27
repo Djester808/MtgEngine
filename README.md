@@ -42,7 +42,8 @@ MtgEngine.sln
 
 - **Collection and decks** — per-printing entries with foil/non-foil quantities across
   boards, deck import, CSV collection import from ManaBox, Moxfield, Archidekt and TCGplayer,
-  price tracking and history. See `CARD_COLLECTION_FEATURE.md`.
+  price tracking and history. `GET /api/decks/{deckId}/ownership` shows the owner where copies
+  are stored and what the missing cards cost. See `CARD_COLLECTION_FEATURE.md`.
 - **AI deck building** — build, refine and explain Commander decks against the doctrine in
   `MtgEngine.Api/Knowledge/commander-doctrine.md`, which is injected verbatim into prompts.
 - **Commander tools** — stats, suggestions, synergy scoring, EDHREC-backed pools.

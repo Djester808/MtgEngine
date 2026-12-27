@@ -34,6 +34,7 @@ public sealed class PublicDtoPrivacyTests
         typeof(PrivateStatsDto), typeof(CollectionDetailDto), typeof(CollectionValuePointDto),
         typeof(CollectionValuation), typeof(CollectionInsightDto), typeof(CollectionValueSeries),
         typeof(CollectionInsightPoint),
+        typeof(DeckOwnershipDto),
     ];
 
     /// <summary>

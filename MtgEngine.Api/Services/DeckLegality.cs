@@ -142,15 +142,13 @@ internal sealed partial record DeckLegality(string Key, int? MinCards, int? MaxC
         return allowed;
     }
 
-    internal static bool IsBasicLand(CardDefinition card) => card.IsLand && card.Supertypes.Contains("Basic");
-
     /// <summary>
     /// CR 100.2a and 903.5b exempt basic lands. A card that states its own limit modifies the
     /// format default for its English name (CR 101.1, 113.6n).
     /// </summary>
     private static int CopyLimit(CardDefinition card, int defaultLimit)
     {
-        if (IsBasicLand(card))
+        if (card.IsBasicLand)
             return int.MaxValue;
         foreach (Match match in CopyPermission().Matches(card.OracleText))
         {
