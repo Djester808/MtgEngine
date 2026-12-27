@@ -121,9 +121,9 @@ public sealed class DeckLegalityServiceTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_deck_in_another_format_carries_no_commander_verdict()
+    public async Task An_unsupported_format_carries_no_verdict()
     {
-        var id = await SeedAsync("modern", null, null, Row("unprinted", 4));
+        var id = await SeedAsync("unknown", null, null, Row("unprinted", 4));
 
         Assert.Null((await _service.GetDeckAsync(id, "owner", CancellationToken.None))!.Legality);
         Assert.Null(await _service.GetDeckLegalityAsync(id, "owner", CancellationToken.None));

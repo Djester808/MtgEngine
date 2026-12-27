@@ -5,10 +5,14 @@ namespace MtgEngine.Api.Services;
 /// <summary>Compatibility of the two designated commanders under CR 702.124.</summary>
 public static class CommanderPairPolicy
 {
-    public static bool CanPair(CardDefinition first, CardDefinition second)
+    public static bool CanPair(CardDefinition first, CardDefinition second) =>
+        CommanderRules.IsLegalInCommander(first) && CommanderRules.IsLegalInCommander(second)
+        && CanPair(first, second, CommanderRules.IsCommanderEligible);
+
+    /// <summary>The caller checks its format's pool and supplies eligibility for a Background's leader.</summary>
+    internal static bool CanPair(CardDefinition first, CardDefinition second, Func<CardDefinition, bool> eligible)
     {
-        if (first.OracleId == second.OracleId || !CommanderRules.IsLegalInCommander(first)
-            || !CommanderRules.IsLegalInCommander(second)
+        if (first.OracleId == second.OracleId
             || !first.Supertypes.Contains("Legendary") || !second.Supertypes.Contains("Legendary"))
             return false;
         var left = Abilities(first);
@@ -19,12 +23,13 @@ public static class CommanderPairPolicy
             return true;
         if (left.Contains($"Partner with {second.Name}") && right.Contains($"Partner with {first.Name}"))
             return true;
-        return Background(first, left, second) || Background(second, right, first)
+        return Background(first, left, second, eligible) || Background(second, right, first, eligible)
             || Doctor(first, left, second) || Doctor(second, right, first);
     }
 
-    private static bool Background(CardDefinition leader, HashSet<string> abilities, CardDefinition background) =>
-        CommanderRules.IsCommanderEligible(leader) && abilities.Contains("Choose a Background")
+    private static bool Background(CardDefinition leader, HashSet<string> abilities, CardDefinition background,
+        Func<CardDefinition, bool> eligible) =>
+        eligible(leader) && abilities.Contains("Choose a Background")
         && background.IsEnchantment && background.Subtypes.Contains("Background");
 
     private static bool Doctor(CardDefinition companion, HashSet<string> abilities, CardDefinition doctor) =>

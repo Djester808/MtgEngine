@@ -21,8 +21,11 @@ public sealed class CommanderDeckLegalityTests
     private static readonly CardDefinition SevenDwarves = Card("Seven Dwarves", CardType.Creature, colors: [ManaColor.Red],
         text: "This creature gets +1/+1 for each other creature you control named Seven Dwarves.\nA deck can have up to seven cards named Seven Dwarves.");
 
+    private static DeckLegalityDto Judge(IReadOnlyList<DeckLegalityEntry> main, string? commander, string? partner) =>
+        DeckLegality.Commander.Evaluate(main, [], commander, partner);
+
     private static DeckLegalityDto Evaluate(IEnumerable<(CardDefinition? Card, int Copies)> deck, string? commander = "leader", string? partner = null) =>
-        CommanderDeckLegality.Evaluate([.. deck.Select((e, i) => new DeckLegalityEntry(e.Card?.OracleId ?? $"unresolved-{i}", e.Card, e.Copies))], commander, partner);
+        Judge([.. deck.Select((e, i) => new DeckLegalityEntry(e.Card?.OracleId ?? $"unresolved-{i}", e.Card, e.Copies))], commander, partner);
 
     private static (CardDefinition?, int)[] LeaderDeck(params (CardDefinition? Card, int Copies)[] rest) =>
         [(Leader, 1), .. rest, (Mountain, 99 - rest.Sum(e => e.Copies))];
@@ -131,7 +134,7 @@ public sealed class CommanderDeckLegalityTests
     {
         var spell = Card("spell", CardType.Instant, colors: [ManaColor.Red]);
 
-        var legality = CommanderDeckLegality.Evaluate(
+        var legality = Judge(
             [new("leader", Leader, 1), new("spell", spell, 1), new("spell", spell, 1), new("Mountain", Mountain, 97)], "leader", null);
 
         Assert.Equal(2, Assert.Single(legality.Cards).Copies);
@@ -204,7 +207,7 @@ public sealed class CommanderDeckLegalityTests
     {
         var spell = Card("spell", CardType.Instant, colors: [ManaColor.Red]);
 
-        var legality = CommanderDeckLegality.Evaluate(
+        var legality = Judge(
             [new("leader", Leader, 1), new("spell-a", spell, 1), new("spell-b", spell, 1), new("Mountain", Mountain, 97)], "leader", null);
 
         Assert.All(legality.Cards, card => Assert.Equal([CardLegalityIssue.TooManyCopies], card.Issues));
@@ -365,7 +368,7 @@ public sealed class CommanderDeckLegalityTests
     {
         var blue = Card("blue", CardType.Instant, colors: [ManaColor.Blue]);
 
-        var legality = CommanderDeckLegality.Evaluate(
+        var legality = Judge(
             [new("leader", null, 1), new("blue", blue, 1), new("Mountain", Mountain, 98)], "leader", null);
 
         Assert.True(legality.IsLegal);

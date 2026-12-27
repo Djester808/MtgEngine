@@ -57,10 +57,10 @@ public sealed class DeckLegalityEndpointTests : IDisposable
     }
 
     [Fact]
-    public async Task A_deck_in_another_format_has_no_content()
+    public async Task An_unsupported_format_has_no_content()
     {
         var token = await TokenAsync("Builder");
-        var id = await CreateDeckAsync(token, "modern");
+        var id = await CreateDeckAsync(token, "unknown");
 
         var response = await _http.SendAsync(ApiFactory.Get($"/api/decks/{id}/legality", token));
 
@@ -75,5 +75,7 @@ public sealed class DeckLegalityEndpointTests : IDisposable
         var response = await _http.SendAsync(ApiFactory.Get($"/api/decks/{id}/legality", await TokenAsync("Stranger")));
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("Deck not found", json.RootElement.GetProperty("detail").GetString());
     }
 }
