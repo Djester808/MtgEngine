@@ -38,7 +38,7 @@ public static class CollectionReadSummary
                     continue;
                 row.FinishData.TryGetValue(finish, out var data);
                 months.Add((data?.AddedAt ?? row.AddedAt).ToString("yyyy-MM", CultureInfo.InvariantCulture), quantity);
-                var price = finish == "foil" ? card?.Prices?.UsdFoil : finish == "etched" ? card?.Prices?.UsdEtched : card?.Prices?.Usd;
+                var price = CollectionFinishData.PriceUsd(card?.Prices, finish);
                 var finishValue = quantity * (price ?? 0);
                 finishes.Add(finish == "nonfoil" ? "Nonfoil" : finish == "foil" ? "Foil" : "Etched", quantity, finishValue);
                 if (card is null || price is not { } market)

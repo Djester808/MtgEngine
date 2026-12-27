@@ -14,7 +14,7 @@ internal static class DeckTallies
     internal static readonly Tally Empty = new(0, 0, 0, []);
 
     private const string Side = "side";
-    private const string Maybe = "maybe";
+    internal const string Maybe = "maybe";
 
     // Keep the most-played filter in SQL, including seeded "commander" rows on the main board.
     internal static readonly Expression<Func<CollectionCard, bool>> Played =
