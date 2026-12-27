@@ -31,8 +31,6 @@ public sealed class CollectionCardChanges(UndoableCollectionChanges changes, Col
     public async Task<UndoOffer<CollectionCardsChangedDto>> RemoveAsync(Guid collectionId, Guid cardId, string owner, CancellationToken ct)
     {
         var offer = await changes.RemoveAsync(collectionId, cardId, owner, ct);
-        if (!offer.Change.Value)
-            throw new ResourceNotFoundException("Collection card not found");
         return Rebind(offer, await reads.ChangedAsync(collectionId, owner, [], [cardId], ct));
     }
 

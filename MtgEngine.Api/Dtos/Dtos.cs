@@ -74,7 +74,7 @@ public sealed record CardPricesDto
 
 // ---- Collection Management --------------------------------
 
-/// <remarks>Unsealed for <see cref="CollectionCardChangedDto"/> (#115), the add/edit answer.</remarks>
+/// <remarks>Unsealed for <see cref="CollectionCardChangedDto"/> (#115) and <see cref="CardUpdateDto"/> (#849).</remarks>
 public record CollectionCardDto
 {
     public string Language { get; init; } = "en";
@@ -216,6 +216,15 @@ public sealed record AddCardToCollectionRequest(
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext) =>
         CardRowLimits.AtLeastOneCopy(Quantity, QuantityFoil, QuantityEtched);
 }
+
+/// <summary>The board and finish counts shown when the caller started editing the row.</summary>
+public sealed record SeenCollectionCard(
+    [Required, AllowedValues("main", "side", "maybe")] string Board,
+    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
+    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil,
+    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityEtched
+);
+
 public sealed record UpdateCollectionCardRequest(
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil,
@@ -225,12 +234,15 @@ public sealed record UpdateCollectionCardRequest(
     bool UpdateNotes = false,
     // A storage location sets it; null with UpdateLocation=true clears it; otherwise it is kept (#122).
     Guid? StorageLocationId = null,
-    bool UpdateLocation = false
+    bool UpdateLocation = false,
+    // Changing boards moves the specified copies. Otherwise the counts replace the row's counts.
+    [AllowedValues(null, "main", "side", "maybe")] string? Board = null,
+    // Required with Board so a stale move cannot become a count replacement.
+    SeenCollectionCard? Seen = null
 ) : IValidatableObject
 {
-    // A null QuantityEtched keeps the row's etched count, which only the service can see, so
-    // the copy check runs there against the counts the update leaves (#234). Counted as 0
-    // here, a notes save on an etched-only row was refused.
+    // Only the service knows whether an omitted QuantityEtched keeps the stored count (edit)
+    // or moves zero (board change). Counting it as zero here refused notes on etched-only rows (#234).
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext) =>
         QuantityEtched is null ? [] : CardRowLimits.AtLeastOneCopy(Quantity, QuantityFoil, QuantityEtched);
 }
@@ -295,6 +307,22 @@ public sealed record MergeCollectionsResultDto
 }
 
 // ---- Deck Management (reuses CollectionCardDto for cards) --
+
+/// <summary>The row holding the edited copies, plus any remainder and removals (#849).</summary>
+public sealed record CardUpdateDto : CollectionCardDto
+{
+    public CardUpdateDto(CollectionCardDto card) : base(card) { }
+    public CollectionCardDto? Remainder { get; init; }
+    public Guid[] RemovedIds { get; init; } = [];
+    public string[] ClearedCommanders { get; init; } = [];
+}
+
+public sealed record DeckBulkRequest(
+    [Required, MinLength(1), MaxLength(500)] Guid[] CardIds,
+    [Required, AllowedValues("move", "remove")] string Action,
+    [AllowedValues(null, "main", "side", "maybe")] string? Board = null);
+
+public sealed record DeckBulkResultDto(CollectionCardDto[] Rows, Guid[] RemovedIds, string[] ClearedCommanders);
 
 public sealed record DeckDto
 {

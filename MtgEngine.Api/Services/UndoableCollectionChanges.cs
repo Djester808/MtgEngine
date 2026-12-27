@@ -69,7 +69,7 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
         return new(change, ids, "add");
     }
 
-    public async Task<UndoOffer<CollectionCardDto>> UpdateAsync(
+    public async Task<UndoOffer<CardUpdateDto>> UpdateAsync(
         Guid collectionId, Guid cardId, string owner, UpdateCollectionCardRequest request, CancellationToken ct)
     {
         Guid[] ids = [collectionId];
@@ -84,8 +84,20 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
         Guid[] ids = [collectionId];
         var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct);
         var change = await undo.RunAsync(owner, ids, oracles,
-            () => collections.RemoveCardFromCollectionAsync(collectionId, cardId, owner, ct), addition: false, ct);
+            async () => await collections.RemoveCardFromCollectionAsync(collectionId, cardId, owner, ct)
+                ? true : throw new ResourceNotFoundException("Collection card not found"), addition: false, ct);
         return new(change, ids, "remove");
+    }
+
+    public async Task<UndoOffer<DeckBulkResultDto>> DeckBulkAsync(Guid deckId, string owner, DeckBulkRequest request, CancellationToken ct)
+    {
+        if (request.Action == "move" && request.Board is null)
+            throw new InvalidRequestException("Choose a board to move the cards to.");
+        Guid[] ids = [deckId];
+        var oracles = await undo.OraclesAsync(deckId, owner, request.CardIds, ct);
+        var change = await undo.RunAsync(owner, ids, oracles,
+            () => collections.EditDeckCardsAsync(deckId, owner, request, ct), addition: false, ct);
+        return new(change, ids, request.Action);
     }
 
     public async Task<UndoOffer<MoveCardResultDto>> MoveAsync(

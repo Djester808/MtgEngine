@@ -42,7 +42,8 @@ Represents a specific card instance owned in a collection:
 Uses Entity Framework Core with SQLite (can be changed to PostgreSQL/SQL Server):
 - **Collections** table - User's collections with cascade delete
 - **CollectionCards** table - Cards in collections with foreign key to Collection
-- Indexes on UserId, CollectionId, and (CollectionId, OracleId) unique constraint
+- A collection has one row per printing, board and language. Unpinned rows use OracleId
+  in place of the printing id.
 
 ## API Endpoints
 
@@ -383,9 +384,9 @@ collection ids). Undo puts every row back where it was and, when `deleteSource` 
 true, un-hides the source. It is refused with 409 if either collection changed since.
 
 **Transfer semantics (both endpoints)**
-- Copies fold into the destination row for the same **(OracleId, ScryfallId, Board)**;
-  anything else becomes its own row. This is the same key as the unique index, so a
-  transfer can never collide with it.
+- Copies fold into the destination row for the same **(OracleId, ScryfallId, Board, Language)**.
+  Tags combine, ignoring case. The destination keeps its location and
+  metadata for finishes it already holds. A missing note or condition takes the source value.
 - **Acquisition data travels with the copies**: the moved row keeps its original
   `AddedAt` and price-at-add, because it is the same physical card. When two rows fold
   together the *earlier* acquisition wins, so the surviving row still describes the
@@ -404,6 +405,45 @@ DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/by-oracle/e95
 **Response**: 204 No Content
 
 ### Deck Building
+
+#### Editing deck cards (#849)
+
+- `PUT /api/decks/{deckId}/cards/{cardId}` takes `quantity`, `quantityFoil`, optional
+  `quantityEtched`, `scryfallId`, `board` (`main`, `side`, `maybe`), `notes`, `updateNotes`,
+  `storageLocationId`, `updateLocation` and `seen`. Whenever you send `board`, include the
+  row as displayed before the edit, for example
+  `"seen": { "board": "main", "quantity": 4, "quantityFoil": 2, "quantityEtched": 1 }`.
+  Omitting `seen` with a board returns 400 (`Include the board and counts you saw in 'seen'.`).
+  Even without a destination board, a supplied `seen` must match the displayed board and
+  all three counts. A mismatch returns 409 (`This card changed. Reload the deck.`) without
+  changing the deck or issuing Undo. Unknown or unowned rows return 404.
+- Omit the board or repeat the displayed board to set counts. Omitting `quantityEtched`
+  keeps the row's etched count. A different board moves the requested copies and leaves
+  the remainder on its original printing. In a move, omitting `quantityEtched` moves zero
+  etched copies. Overdrawing a finish returns 409.
+  Changing boards outside a deck returns 400.
+- The printing applies to the edited copies. A known printing of another card returns 400.
+  Whole moves keep the row id, date and prices unless the destination exists. Moves and
+  printing changes use the transfer rule above, including the earlier acquisition's prices.
+  Explicit notes and location override the merge defaults on the surviving row and also
+  apply to any remainder. To clear either field, send null with `updateNotes` or
+  `updateLocation` set to true, respectively. The 200 response is the resulting flat card
+  plus `remainder` (source row or null), `removedIds` and `clearedCommanders` (oracle ids).
+- `DELETE /api/decks/{deckId}/cards/{cardId}` removes one row, leaves commander designations
+  alone and returns 204. Unknown or unowned rows return 404.
+- `POST /api/decks/{deckId}/cards/bulk` takes `cardIds` (1–500), `action` (`move` or `remove`)
+  and `board` (required for moves). It moves whole rows, skipping those already there, or
+  removes them. A missing deck, wrong owner or missing row rejects the batch with 404.
+  The 200 response contains `rows` (each changed survivor once), `removedIds` and `clearedCommanders`.
+
+Single and bulk removals keep commander designations. Only a single or bulk move to
+`side` or `maybe` clears a primary or secondary commander and reports it in
+`clearedCommanders`, and only when it takes the last copy off `main` and the seeded
+`commander` board combined.
+A seeded `commander` row is shown as `main`, so asking for `main` leaves its board as it is.
+All three routes offer one five-second Undo through the `X-Compleat-Undo` headers.
+`POST /api/collections/undo/{token}` restores the rows and any changed commander pair. A newer
+edit to those rows or that pair returns 409.
 
 #### Deck counts and colours (#843)
 
@@ -1020,6 +1060,9 @@ GET /api/cards/{oracleId}/history?limit=100
   is exactly the question the tab exists to answer. Names are the values as they read at
   the time; renaming a collection later does not rewrite its past events.
 - A notes-only edit records nothing — nothing about the card itself moved.
+- Within a deck, a board change in place records no copy event. A split or fold records
+  the loss and gain on the two rows (`Removed` or `Added` for a row that disappears or
+  appears, otherwise `QuantityChanged`). A re-pin records `PrintingChanged` on the survivor.
 - `SetCode`/`PriceUsd` are only populated where the server already had the card definition
   in hand (the add path). Resolving them on every event would put a Scryfall lookup inside
   merge loops that already iterate hundreds of rows. Null means "not recorded".
