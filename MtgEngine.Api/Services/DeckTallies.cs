@@ -59,9 +59,20 @@ internal static class DeckTallies
     internal sealed class Batch(ICardLookup cards)
     {
         private readonly Dictionary<string, CardDefinition?> _cache = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, CardDefinition?> _printings = new(StringComparer.OrdinalIgnoreCase);
+
+        internal async Task<CardDefinition?> PrintingAsync(CollectionCard row, CancellationToken ct)
+        {
+            if (string.IsNullOrWhiteSpace(row.ScryfallId))
+                return await GetAsync(row.OracleId, ct);
+            if (!_printings.TryGetValue(row.ScryfallId, out var printing))
+                _printings[row.ScryfallId] = printing = await cards.GetByScryfallIdAsync(row.ScryfallId, ct);
+            return string.Equals(printing?.OracleId, row.OracleId, StringComparison.OrdinalIgnoreCase) ? printing : null;
+        }
 
         internal async Task<CardDefinition?> GetAsync(string? id, CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             if (string.IsNullOrEmpty(id))
                 return null;
             if (!_cache.TryGetValue(id, out var card))

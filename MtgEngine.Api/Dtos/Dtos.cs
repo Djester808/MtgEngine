@@ -324,8 +324,37 @@ public sealed record DeckBulkRequest(
 
 public sealed record DeckBulkResultDto(CollectionCardDto[] Rows, Guid[] RemovedIds, string[] ClearedCommanders);
 
+public sealed record DeckFolderDto(Guid Id, string Name);
+public sealed record DuplicateDeckDto(Guid Id, string Name, Guid? FolderId);
+
+public sealed record DeckFolderRequest(
+    [Required(ErrorMessage = "Enter a folder name of 1 to 60 characters.")]
+    [StringLength(DeckFolder.NameLimit, MinimumLength = 1, ErrorMessage = "Enter a folder name of 1 to 60 characters.")] string Name)
+{
+    public string Name { get; init; } = Name?.Trim() ?? "";
+}
+
+public sealed record FolderOrderRequest(
+    [Required(ErrorMessage = "Send the folder ids.")]
+    [MaxLength(DeckFolder.MaxPerUser, ErrorMessage = "Send at most 100 folder ids.")] Guid[] FolderIds);
+
+public sealed record DeckOrderRequest(
+    [Required(ErrorMessage = "Send the deck ids.")]
+    [MaxLength(10_000, ErrorMessage = "Send at most 10000 deck ids.")] Guid[] DeckIds,
+    [Required(ErrorMessage = "Send the previous deck order.")]
+    [MaxLength(10_000, ErrorMessage = "Send at most 10000 deck ids.")] Guid[] Seen,
+    Guid? FolderId = null);
+
 public sealed record DeckDto
 {
+    public Guid? FolderId { get; init; }
+    public string? CommanderName { get; init; }
+    public string? SecondaryCommanderName { get; init; }
+    /// <summary>Subtotal of priced main-board copies, null when none are priced.</summary>
+    public decimal? PriceUsd { get; init; }
+    public int UnpricedCount { get; init; }
+    /// <summary>Deck and card violations combined. Null when the format has no verdict.</summary>
+    public int? BrokenRuleCount { get; init; }
     public Guid Id { get; init; }
     public string Name { get; init; } = string.Empty;
     public string? CoverUri { get; init; }
@@ -344,6 +373,7 @@ public sealed record DeckDto
 
 public sealed record DeckDetailDto
 {
+    public Guid? FolderId { get; init; }
     public Guid Id { get; init; }
     public string Name { get; init; } = string.Empty;
     public string? CoverUri { get; init; }
@@ -365,11 +395,12 @@ public sealed record DeckDetailDto
 }
 
 public sealed record CreateDeckRequest(
-    [Required, StringLength(200, MinimumLength = 1)] string Name,
+    [Required, StringLength(Collection.DeckNameLimit, MinimumLength = 1)] string Name,
     [StringLength(2048), HttpUrl] string? CoverUri = null,
     [StringLength(40)] string? Format = null,
     [CardId] string? CommanderOracleId = null,
-    [CardId] string? SecondaryCommanderOracleId = null);
+    [CardId] string? SecondaryCommanderOracleId = null,
+    Guid? FolderId = null);
 /// <summary>
 /// Body of PUT /api/decks/{id}, applied as a merge patch: a property absent from the JSON
 /// leaves the deck's value alone, a property present as null clears it. System.Text.Json
@@ -379,7 +410,10 @@ public sealed record CreateDeckRequest(
 /// </summary>
 public sealed class UpdateDeckRequest
 {
-    [StringLength(200, MinimumLength = 1)]
+    public Guid? FolderId { get; init { field = value; HasFolderId = true; } }
+    [JsonIgnore] public bool HasFolderId { get; private set; }
+
+    [StringLength(Collection.DeckNameLimit, MinimumLength = 1)]
     public string? Name { get; init { field = value; HasName = true; } }
 
     [StringLength(2048), HttpUrl]

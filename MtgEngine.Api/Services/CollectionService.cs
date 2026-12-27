@@ -1010,38 +1010,8 @@ public sealed class CollectionService : ICollectionService
 
     // ---- Deck methods ----
 
-    public async Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct = default)
-    {
-        var decks = await _context.Collections
-            .Where(c => c.UserId == userId && c.IsDeck)
-            .OrderByDescending(c => c.UpdatedAt)
-            .Select(c => new DeckDto
-            {
-                Id = c.Id,
-                Name = c.Name,
-                CoverUri = c.CoverUri,
-                Format = c.Format,
-                CommanderOracleId = c.CommanderOracleId,
-                SecondaryCommanderOracleId = c.SecondaryCommanderOracleId,
-                IsPublished = _context.ForumPosts.Any(p => p.DeckId == c.Id),
-                CreatedAt = c.CreatedAt,
-                UpdatedAt = c.UpdatedAt,
-            })
-            .ToArrayAsync(ct);
-
-        var tallies = await DeckTallies.LoadAsync(_context, _scryfallService, [.. decks.Select(d => d.Id)], ct);
-        return [.. decks.Select(d =>
-        {
-            var tally = tallies[d.Id];
-            return d with
-            {
-                CardCount = tally.Main,
-                SideboardCount = tally.Side,
-                MaybeboardCount = tally.Maybe,
-                ColorIdentity = tally.Colors,
-            };
-        })];
-    }
+    public Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct = default) =>
+        DeckList.ReadAsync(_context, _scryfallService, userId, ct);
 
     public async Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default)
     {
@@ -1068,6 +1038,7 @@ public sealed class CollectionService : ICollectionService
         return new DeckDetailDto
         {
             Id = deck.Id,
+            FolderId = deck.FolderId,
             Name = deck.Name,
             CoverUri = deck.CoverUri,
             Format = deck.Format,
@@ -1119,8 +1090,12 @@ public sealed class CollectionService : ICollectionService
 
     public async Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default)
     {
+        await using var tx = request.FolderId.HasValue && _context.Database.CurrentTransaction is null
+            ? await _context.Database.BeginTransactionAsync(ct) : null;
+        await DeckLibraryService.EnsureFolderAsync(_context, userId, request.FolderId, ct);
         var deck = new Collection(userId, request.Name, isDeck: true, coverUri: request.CoverUri)
         {
+            FolderId = request.FolderId,
             Format = request.Format,
             CommanderOracleId = CardId.Normalize(request.CommanderOracleId),
             SecondaryCommanderOracleId = CardId.Normalize(request.SecondaryCommanderOracleId),
@@ -1128,10 +1103,13 @@ public sealed class CollectionService : ICollectionService
         KeepCommandersOnlyWhereTheFormatHasThem(deck);
         _context.Collections.Add(deck);
         await _context.SaveChangesAsync(ct);
+        if (tx is not null)
+            await tx.CommitAsync(ct);
 
         return new DeckDetailDto
         {
             Id = deck.Id,
+            FolderId = deck.FolderId,
             Name = deck.Name,
             CoverUri = deck.CoverUri,
             Format = deck.Format,
@@ -1153,11 +1131,19 @@ public sealed class CollectionService : ICollectionService
         if (request.HasName && string.IsNullOrWhiteSpace(request.Name))
             throw new InvalidRequestException("Deck name is required");
 
+        await using var tx = request.HasFolderId && _context.Database.CurrentTransaction is null
+            ? await _context.Database.BeginTransactionAsync(ct) : null;
         var deck = await _context.Collections
             .Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck)
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Deck not found");
 
+        if (request.HasFolderId && request.FolderId != deck.FolderId)
+        {
+            await DeckLibraryService.EnsureFolderAsync(_context, userId, request.FolderId, ct);
+            deck.FolderId = request.FolderId;
+            deck.DeckOrder = null;
+        }
         if (request.HasName)
             deck.Name = request.Name!;
         if (request.HasCoverUri)
@@ -1183,6 +1169,8 @@ public sealed class CollectionService : ICollectionService
             deck.Notes = request.Notes;
         deck.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
+        if (tx is not null)
+            await tx.CommitAsync(ct);
 
         return await GetDeckAsync(deckId, userId, ct)
             ?? throw new InvalidOperationException("Failed to retrieve updated deck");

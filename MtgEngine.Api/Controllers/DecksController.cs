@@ -32,6 +32,69 @@ public sealed class DecksController : ControllerBase
         return Ok(decks);
     }
 
+    [HttpGet("folders")]
+    public async Task<ActionResult<DeckFolderDto[]>> GetFolders([FromServices] DeckLibraryService library, CancellationToken ct) =>
+        Ok(await library.ListAsync(UserId, ct));
+
+    [HttpPost("folders")]
+    [ProducesResponseType(typeof(DeckFolderDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<DeckFolderDto>> CreateFolder(
+        [FromBody] DeckFolderRequest request, [FromServices] DeckLibraryService library, CancellationToken ct) =>
+        StatusCode(StatusCodes.Status201Created, await library.SaveAsync(UserId, null, request, ct));
+
+    [HttpPut("folders/{folderId:guid}")]
+    [ProducesResponseType(typeof(DeckFolderDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<DeckFolderDto>> RenameFolder(Guid folderId,
+        [FromBody] DeckFolderRequest request, [FromServices] DeckLibraryService library, CancellationToken ct) =>
+        Ok(await library.SaveAsync(UserId, folderId, request, ct));
+
+    [HttpDelete("folders/{folderId:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DeleteFolder(Guid folderId, [FromServices] DeckLibraryService library, CancellationToken ct)
+    {
+        await library.DeleteAsync(UserId, folderId, ct);
+        return NoContent();
+    }
+
+    [HttpPut("folders/order")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> OrderFolders(
+        [FromBody] FolderOrderRequest request, [FromServices] DeckLibraryService library, CancellationToken ct)
+    {
+        await library.OrderFoldersAsync(UserId, request.FolderIds, ct);
+        return NoContent();
+    }
+
+    [HttpPut("order")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> OrderDecks(
+        [FromBody] DeckOrderRequest request, [FromServices] DeckLibraryService library, CancellationToken ct)
+    {
+        await library.OrderDecksAsync(UserId, request, ct);
+        return NoContent();
+    }
+
+    [HttpPost("{deckId:guid}/duplicate")]
+    [ProducesResponseType(typeof(DuplicateDeckDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<DuplicateDeckDto>> Duplicate(Guid deckId, [FromServices] DeckLibraryService library, CancellationToken ct)
+    {
+        var copy = await library.DuplicateAsync(UserId, deckId, ct);
+        return CreatedAtAction(nameof(GetDeck), new { deckId = copy.Id }, copy);
+    }
+
     [HttpGet("{deckId:guid}")]
     public async Task<ActionResult<DeckDetailDto>> GetDeck(Guid deckId, CancellationToken ct)
     {
@@ -53,6 +116,8 @@ public sealed class DecksController : ControllerBase
         Ok(await _service.GetDeckLegalityAsync(deckId, UserId, ct));
 
     [HttpPost]
+    [ProducesResponseType(typeof(DeckDetailDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<DeckDetailDto>> CreateDeck([FromBody] CreateDeckRequest request, CancellationToken ct)
     {
         var deck = await _service.CreateDeckAsync(UserId, request, ct);
@@ -60,6 +125,8 @@ public sealed class DecksController : ControllerBase
     }
 
     [HttpPut("{deckId:guid}")]
+    [ProducesResponseType(typeof(DeckDetailDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<DeckDetailDto>> UpdateDeck(Guid deckId, [FromBody] UpdateDeckRequest request, CancellationToken ct)
     {
         // Merge patch; a blank name is refused by the service as InvalidRequestException (400).

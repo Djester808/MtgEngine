@@ -1,10 +1,25 @@
 namespace MtgEngine.Domain.Models;
 
+/// <summary>A private, ordered group of decks. NameKey is the invariant uppercase of the trimmed name.</summary>
+public sealed class DeckFolder
+{
+    public const int MaxPerUser = 100;
+    public const int NameLimit = 60;
+
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public required string UserId { get; set; }
+    public required string Name { get; set; }
+    public required string NameKey { get; set; }
+    public int Position { get; set; }
+}
+
 /// <summary>
 /// Represents a user's card collection (e.g., "My Collection", "Modern Staples", etc.)
 /// </summary>
 public sealed class Collection
 {
+    public const int DeckNameLimit = 200;
+
     public Guid Id { get; set; } = Guid.NewGuid();
     public string UserId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
@@ -14,6 +29,11 @@ public sealed class Collection
     public string? CommanderOracleId { get; set; }
     public string? SecondaryCommanderOracleId { get; set; }
     public bool IsDeck { get; set; }
+    public Guid? FolderId { get; set; }
+    public DeckFolder? Folder { get; set; }
+
+    /// <summary>Within a folder, unranked decks come first, newest first.</summary>
+    public int? DeckOrder { get; set; }
 
     /// <summary>
     /// What a non-deck collection holds (#119): <see cref="CollectionKinds.Collection"/> (owned
