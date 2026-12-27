@@ -81,6 +81,7 @@ public sealed class CardDefinition
     public bool IsInstant => CardTypes.HasFlag(CardType.Instant);
     public bool IsSorcery => CardTypes.HasFlag(CardType.Sorcery);
     public bool IsLand => CardTypes.HasFlag(CardType.Land);
+    public bool IsBasicLand => IsLand && Supertypes.Any(s => s.Equals("Basic", StringComparison.OrdinalIgnoreCase));
     public bool IsEnchantment => CardTypes.HasFlag(CardType.Enchantment);
     public bool IsArtifact => CardTypes.HasFlag(CardType.Artifact);
     public bool IsPlaneswalker => CardTypes.HasFlag(CardType.Planeswalker);
