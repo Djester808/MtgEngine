@@ -85,6 +85,9 @@ public sealed class DeckCardEditTests : IDisposable
     private static string? Text(JsonElement row, string field) => row.GetProperty(field).GetString();
     private static JsonElement[] Rows(JsonElement deck) => [.. deck.GetProperty("cards").EnumerateArray()];
 
+    private static object Seen(int quantity = 1, int quantityFoil = 0, int quantityEtched = 0, string? board = "main") =>
+        new { board, quantity, quantityFoil, quantityEtched };
+
     private async Task<string> DeckAsync(string? primary = null, string? secondary = null)
     {
         await RegisterAsync(_http, "editor");
@@ -128,11 +131,120 @@ public sealed class DeckCardEditTests : IDisposable
     }
 
     [Fact]
+    public async Task Repeating_a_partial_move_rejects_the_stale_counts_without_another_undo()
+    {
+        var deck = await DeckAsync();
+        var id = Id(await AddAsync(deck, 4, 2, 1));
+        var path = $"{deck}/cards/{id}";
+        var request = new { board = "side", seen = Seen(4, 2, 1), quantity = 1, quantityEtched = 0 };
+        var first = await _http.PutAsJsonAsync(path, request);
+        var moved = await JsonAsync(first);
+        var undo = UndoPath(first, deck, "edit");
+        var stamp = await UpdatedAtAsync(deck);
+        var count = await _api.WithDbAsync(db => db.CollectionUndos.CountAsync());
+
+        await ErrorAsync(await _http.PutAsJsonAsync(path, request), HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+        Assert.Equal(count, await _api.WithDbAsync(db => db.CollectionUndos.CountAsync()));
+        Assert.Equal(stamp, await UpdatedAtAsync(deck));
+        var rows = Rows(await ReadAsync(deck));
+        Assert.Equal(2, rows.Length);
+        AssertRow(Assert.Single(rows, r => Id(r) == id), "main", First, 3, 2, 1);
+        AssertRow(Assert.Single(rows, r => Id(r) == Id(moved)), "side", First, 1, 0, 0);
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.PostAsync(undo, null)).StatusCode);
+        AssertRow(Assert.Single(Rows(await ReadAsync(deck))), "main", First, 4, 2, 1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stale_partial_move_cannot_replace_counts_after_a_whole_move_on_the_same_id(bool bulk)
+    {
+        var deck = await DeckAsync();
+        var id = Id(await AddAsync(deck, 4, 2, 1));
+        var path = $"{deck}/cards/{id}";
+        var seen = Seen(4, 2, 1);
+        if (bulk)
+            await JsonAsync(await _http.PostAsJsonAsync($"{deck}/cards/bulk", new { action = "move", board = "side", cardIds = new[] { id } }));
+        else
+            await JsonAsync(await _http.PutAsJsonAsync(path, new { board = "side", seen, quantity = 4, quantityFoil = 2, quantityEtched = 1 }));
+
+        await ErrorAsync(await _http.PutAsJsonAsync(path, new { board = "side", seen, quantity = 1, quantityEtched = 0 }),
+            HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+        var row = Assert.Single(Rows(await ReadAsync(deck)));
+        Assert.Equal(id, Id(row));
+        AssertRow(row, "side", First, 4, 2, 1);
+    }
+
+    [Theory]
+    [InlineData("side", 4, 2, 1)]
+    [InlineData("main", 3, 2, 1)]
+    [InlineData("main", 4, 3, 1)]
+    [InlineData("main", 4, 2, 0)]
+    public async Task Even_without_a_destination_each_stale_seen_field_blocks_the_edit(string board, int normal, int foil, int etched)
+    {
+        var deck = await DeckAsync();
+        var path = $"{deck}/cards/{Id(await AddAsync(deck, 4, 2, 1))}";
+        await ErrorAsync(await _http.PutAsJsonAsync(path, new { quantity = 9, seen = Seen(normal, foil, etched, board) }),
+            HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+        AssertRow(Assert.Single(Rows(await ReadAsync(deck))), "main", First, 4, 2, 1);
+    }
+
+    [Theory]
+    [InlineData("main")]
+    [InlineData("side")]
+    public async Task Sending_a_board_requires_seen_even_when_repeating_the_board(string board)
+    {
+        var deck = await DeckAsync();
+        var path = $"{deck}/cards/{Id(await AddAsync(deck, 2))}";
+        await ErrorAsync(await _http.PutAsJsonAsync(path, new { quantity = 1, board }),
+            HttpStatusCode.BadRequest, "Include the board and counts you saw in 'seen'.");
+        AssertRow(Assert.Single(Rows(await ReadAsync(deck))), "main", First, 2, 0, 0);
+    }
+
+    [Theory]
+    [InlineData(null, 1, 0, 0)]
+    [InlineData("commander", 1, 0, 0)]
+    [InlineData("main", -1, 0, 0)]
+    [InlineData("main", 10000, 0, 0)]
+    [InlineData("main", 1, -1, 0)]
+    [InlineData("main", 1, 10000, 0)]
+    [InlineData("main", 1, 0, -1)]
+    [InlineData("main", 1, 0, 10000)]
+    public async Task Invalid_seen_values_are_bad_requests_before_comparison(string? board, int normal, int foil, int etched)
+    {
+        var deck = await DeckAsync();
+        var path = $"{deck}/cards/{Id(await AddAsync(deck))}";
+        var response = await _http.PutAsJsonAsync(path, new { quantity = 1, board = "side", seen = Seen(normal, foil, etched, board) });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.False(response.Headers.Contains("X-Compleat-Undo"));
+        AssertRow(Assert.Single(Rows(await ReadAsync(deck))), "main", First, 1, 0, 0);
+    }
+
+    [Fact]
+    public async Task Omitting_etched_on_a_move_leaves_every_etched_copy_behind()
+    {
+        var deck = await DeckAsync(Bolt);
+        var id = Id(await AddAsync(deck, 4, 2, 1));
+        var moved = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{id}",
+            new { board = "side", seen = Seen(4, 2, 1), quantity = 4, quantityFoil = 2 }));
+        AssertRow(moved, "side", First, 4, 2, 0);
+        AssertRow(moved.GetProperty("remainder"), "main", First, 0, 0, 1);
+        Assert.Empty(moved.GetProperty("clearedCommanders").EnumerateArray());
+        var saved = await ReadAsync(deck);
+        Assert.Equal(Bolt, Text(saved, "commanderOracleId"));
+        var rows = Rows(saved);
+        Assert.Equal(2, rows.Length);
+        AssertRow(Assert.Single(rows, r => Id(r) == id), "main", First, 0, 0, 1);
+        AssertRow(Assert.Single(rows, r => Id(r) == Id(moved)), "side", First, 4, 2, 0);
+    }
+
+    [Fact]
     public async Task Whole_move_keeps_the_row_and_its_acquisition_without_an_extra_history_event()
     {
         var deck = await DeckAsync();
         var card = await AddAsync(deck, 2, 3, 4, notes: "keep");
-        var response = await _http.PutAsJsonAsync($"{deck}/cards/{Id(card)}", new { board = "side", quantity = 2, quantityFoil = 3 });
+        var response = await _http.PutAsJsonAsync($"{deck}/cards/{Id(card)}",
+            new { board = "side", seen = Seen(2, 3, 4), quantity = 2, quantityFoil = 3, quantityEtched = 4 });
         var moved = await JsonAsync(response);
         AssertRow(moved, "side", First, 2, 3, 4);
         Assert.Equal(Id(card), Id(moved));
@@ -155,7 +267,17 @@ public sealed class DeckCardEditTests : IDisposable
         var card = await AddAsync(deck, 4, 3, 2);
         var box = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/storage-locations", new { name = "Box" })));
         var response = await _http.PutAsJsonAsync($"{deck}/cards/{Id(card)}",
-            new { board = "maybe", quantity = 1, quantityFoil = 2, scryfallId = Second, notes = "both", storageLocationId = box });
+            new
+            {
+                board = "maybe",
+                seen = Seen(4, 3, 2),
+                quantity = 1,
+                quantityFoil = 2,
+                quantityEtched = 2,
+                scryfallId = Second,
+                notes = "both",
+                storageLocationId = box
+            });
         var moved = await JsonAsync(response);
         AssertRow(moved, "maybe", Second, 1, 2, 2);
         Assert.NotEqual(Id(card), Id(moved));
@@ -204,11 +326,11 @@ public sealed class DeckCardEditTests : IDisposable
 
     [Theory]
     [InlineData("destination", "destination")]
-    [InlineData(null, "edited")]
+    [InlineData(null, "source")]
     public async Task Fold_keeps_destination_finish_data_and_unions_tags_with_the_earlier_prices(string? note, string expected)
     {
         var deck = await DeckAsync();
-        var source = Id(await AddAsync(deck, 2, 1, 3));
+        var source = Id(await AddAsync(deck, 2, 1, 3, notes: "source"));
         var target = Id(await AddAsync(deck, 1, 0, 1, "side", Second, note));
         // Deck row tags and historical acquisition dates have no deck write endpoint.
         var earlier = new DateTime(2020, 4, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -221,7 +343,7 @@ public sealed class DeckCardEditTests : IDisposable
             return await db.SaveChangesAsync();
         });
         var result = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{source}",
-            new { board = "side", quantity = 2, quantityFoil = 1, quantityEtched = 3, scryfallId = Second, notes = "edited" }));
+            new { board = "side", seen = Seen(2, 1, 3), quantity = 2, quantityFoil = 1, quantityEtched = 3, scryfallId = Second }));
         Assert.Equal(target, Id(result));
         Assert.Equal(source, Assert.Single(result.GetProperty("removedIds").EnumerateArray()).GetGuid());
         Assert.Equal(JsonValueKind.Null, result.GetProperty("remainder").ValueKind);
@@ -238,18 +360,59 @@ public sealed class DeckCardEditTests : IDisposable
         AssertEvent(history, "PrintingChanged", "side", Second, 0, 0, 0);
     }
 
+    [Theory]
+    [InlineData("side", 1, false)]
+    [InlineData("side", 1, true)]
+    [InlineData("side", 2, false)]
+    [InlineData("side", 2, true)]
+    [InlineData("main", 2, false)]
+    [InlineData("main", 2, true)]
+    public async Task Merging_a_move_or_printing_change_sets_or_clears_the_survivors_note_and_location(
+        string board, int quantity, bool clear)
+    {
+        var deck = await DeckAsync();
+        var source = Id(await AddAsync(deck, 2, notes: "source"));
+        var oldBox = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/storage-locations", new { name = "Old" })));
+        var printing = board == "main" ? Second : First;
+        var target = Id(await JsonAsync(await _http.PostAsJsonAsync($"{deck}/cards",
+            new { oracleId = Bolt, board, scryfallId = printing, quantity = 3, notes = "destination", storageLocationId = oldBox })));
+        Guid? box = clear ? null : Id(await JsonAsync(await _http.PostAsJsonAsync("/api/storage-locations", new { name = "New" })));
+        var notes = clear ? null : "edited";
+
+        var result = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{source}", new
+        {
+            board,
+            seen = Seen(2),
+            quantity,
+            scryfallId = printing,
+            notes,
+            updateNotes = clear,
+            storageLocationId = box,
+            updateLocation = clear
+        }));
+
+        var saved = Assert.Single(Rows(await ReadAsync(deck)), row => Id(row) == target);
+        foreach (var row in new[] { result, saved })
+        {
+            Assert.Equal(target, Id(row));
+            AssertRow(row, board, printing, 3 + quantity, 0, 0);
+            Assert.Equal(notes, Text(row, "notes"));
+            Assert.Equal(box?.ToString(), Text(row, "storageLocationId"));
+        }
+    }
+
     [Fact]
-    public async Task Partial_fold_leaves_unmoved_etched_copies_and_keeps_the_destinations_location()
+    public async Task Partial_fold_leaves_unmoved_etched_copies_and_files_both_rows()
     {
         var deck = await DeckAsync(Bolt);
         var source = Id(await AddAsync(deck, 1, 2, 3));
         var target = Id(await AddAsync(deck, 0, 1, 1, "side"));
         var box = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/storage-locations", new { name = "Binder" })));
         var result = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{source}",
-            new { board = "side", quantity = 1, quantityFoil = 2, quantityEtched = 2, storageLocationId = box }));
+            new { board = "side", seen = Seen(1, 2, 3), quantity = 1, quantityFoil = 2, quantityEtched = 2, storageLocationId = box }));
         AssertRow(result, "side", First, 1, 3, 3);
         Assert.Equal(target, Id(result));
-        Assert.Null(Text(result, "storageLocationId"));
+        Assert.Equal(box, result.GetProperty("storageLocationId").GetGuid());
         Assert.Empty(result.GetProperty("removedIds").EnumerateArray());
         Assert.Empty(result.GetProperty("clearedCommanders").EnumerateArray());
         var rest = result.GetProperty("remainder");
@@ -266,7 +429,7 @@ public sealed class DeckCardEditTests : IDisposable
         var source = Id(await AddAsync(deck, 1, 0, 2));
         var target = Id(await AddAsync(deck, 5, printing: Second));
         var result = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{source}",
-            new { board = "main", quantity = 3, quantityFoil = 1, scryfallId = Second }));
+            new { board = "main", seen = Seen(1, 0, 2), quantity = 3, quantityFoil = 1, scryfallId = Second }));
         Assert.Equal(target, Id(result));
         Assert.Equal(source, Assert.Single(result.GetProperty("removedIds").EnumerateArray()).GetGuid());
         AssertRow(Assert.Single(Rows(await ReadAsync(deck))), "main", Second, 8, 1, 2);
@@ -297,7 +460,7 @@ public sealed class DeckCardEditTests : IDisposable
     {
         var deck = await DeckAsync();
         var path = $"{deck}/cards/{Id(await AddAsync(deck, 2, 2, 2))}";
-        await ErrorAsync(await _http.PutAsJsonAsync(path, new { quantity, quantityFoil, quantityEtched, board = "side" }),
+        await ErrorAsync(await _http.PutAsJsonAsync(path, new { quantity, quantityFoil, quantityEtched, board = "side", seen = Seen(2, 2, 2) }),
             HttpStatusCode.Conflict, "Cannot move more copies than the collection holds.");
         AssertRow(Assert.Single(Rows(await ReadAsync(deck))), "main", First, 2, 2, 2);
     }
@@ -326,7 +489,7 @@ public sealed class DeckCardEditTests : IDisposable
 
         // Sending back the board the row is shown on sets the counts; it is not a move.
         var echoed = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{id}",
-            new { board = shown, quantity = 7, quantityFoil = 2 }));
+            new { board = shown, seen = Seen(1, 2, 3, shown), quantity = 7, quantityFoil = 2 }));
         AssertRow(echoed, shown, First, 7, 2, 3);
         Assert.Equal(board, await StoredBoardAsync(id));
     }
@@ -347,11 +510,11 @@ public sealed class DeckCardEditTests : IDisposable
         var id = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Cards" })));
         var binder = $"/api/collections/{id}";
         var row = Id(await AddAsync(binder));
-        await ErrorAsync(await _http.PutAsJsonAsync($"{binder}/cards/{row}", new { quantity = 1, board = "maybe" }),
+        await ErrorAsync(await _http.PutAsJsonAsync($"{binder}/cards/{row}", new { quantity = 1, board = "maybe", seen = Seen() }),
             HttpStatusCode.BadRequest, "Only deck cards can change boards.");
         await ErrorAsync(await _http.PostAsJsonAsync($"/api/decks/{id}/cards/bulk", new { cardIds = new[] { row }, action = "remove" }),
             HttpStatusCode.NotFound, "Deck not found");
-        var edit = await JsonAsync(await _http.PutAsJsonAsync($"{binder}/cards/{row}", new { quantity = 3, board = "main", scryfallId = Other }));
+        var edit = await JsonAsync(await _http.PutAsJsonAsync($"{binder}/cards/{row}", new { quantity = 3, board = "main", seen = Seen(), scryfallId = Other }));
         AssertRow(edit, "main", Other, 3, 0, 0);
         Assert.Equal(1, edit.GetProperty("summary").GetProperty("totalRows").GetInt32());
         Assert.False(edit.TryGetProperty("remainder", out _));
@@ -364,9 +527,9 @@ public sealed class DeckCardEditTests : IDisposable
     {
         var deck = await DeckAsync();
         var path = $"{deck}/cards/{Id(await AddAsync(deck))}";
-        Assert.Equal(HttpStatusCode.BadRequest, (await _http.PutAsJsonAsync(path, new { quantity = 1, board = "commander" })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await _http.PutAsJsonAsync(path, new { quantity = 0, board = "maybe" })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await _http.PutAsJsonAsync(path, new { quantity = -1, quantityFoil = 2, board = "maybe" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _http.PutAsJsonAsync(path, new { quantity = 1, board = "commander", seen = Seen() })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _http.PutAsJsonAsync(path, new { quantity = 0, board = "maybe", seen = Seen() })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _http.PutAsJsonAsync(path, new { quantity = -1, quantityFoil = 2, board = "maybe", seen = Seen() })).StatusCode);
         AssertRow(Assert.Single(Rows(await ReadAsync(deck))), "main", First, 1, 0, 0);
     }
 
@@ -416,22 +579,48 @@ public sealed class DeckCardEditTests : IDisposable
     }
 
     [Fact]
-    public async Task Bulk_remove_clears_only_the_secondary_and_undo_restores_both_rows_and_the_pair()
+    public async Task Bulk_remove_keeps_both_commanders_and_undo_restores_the_rows()
+    {
+        var deck = await DeckAsync(Bolt, Ring);
+        var first = Id(await AddAsync(deck));
+        var second = Id(await AddAsync(deck, 2, printing: Other, oracleId: Ring));
+        await SeedCommanderAsync(second);
+        var response = await _http.PostAsJsonAsync($"{deck}/cards/bulk",
+            new { cardIds = new[] { first, second }, action = "remove" });
+        var result = await JsonAsync(response);
+        Assert.Empty(result.GetProperty("rows").EnumerateArray());
+        Assert.Equal([first, second], result.GetProperty("removedIds").EnumerateArray().Select(e => e.GetGuid()));
+        Assert.Empty(result.GetProperty("clearedCommanders").EnumerateArray());
+        var saved = await ReadAsync(deck);
+        Assert.Empty(Rows(saved));
+        Assert.Equal(Bolt, Text(saved, "commanderOracleId"));
+        Assert.Equal(Ring, Text(saved, "secondaryCommanderOracleId"));
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.PostAsync(UndoPath(response, deck, "remove"), null)).StatusCode);
+        var restored = Rows(await ReadAsync(deck));
+        AssertRow(Assert.Single(restored, r => Id(r) == first), "main", First, 1, 0, 0);
+        AssertRow(Assert.Single(restored, r => Id(r) == second), "main", Other, 2, 0, 0);
+        Assert.Equal("commander", await StoredBoardAsync(second));
+    }
+
+    [Fact]
+    public async Task Bulk_move_clears_only_the_secondary_and_undo_restores_both_rows_and_the_pair()
     {
         var deck = await DeckAsync(Bolt, Ring);
         var first = Id(await AddAsync(deck, board: "side"));
         var second = Id(await AddAsync(deck, 2, printing: Other, oracleId: Ring));
         await SeedCommanderAsync(second);
-        var response = await _http.PostAsJsonAsync($"{deck}/cards/bulk", new { cardIds = new[] { first, second }, action = "remove" });
+        var response = await _http.PostAsJsonAsync($"{deck}/cards/bulk",
+            new { cardIds = new[] { first, second }, action = "move", board = "maybe" });
         var result = await JsonAsync(response);
-        Assert.Empty(result.GetProperty("rows").EnumerateArray());
-        Assert.Equal([first, second], result.GetProperty("removedIds").EnumerateArray().Select(e => e.GetGuid()));
+        Assert.Equal(2, result.GetProperty("rows").GetArrayLength());
+        Assert.Empty(result.GetProperty("removedIds").EnumerateArray());
         Assert.Equal(Ring, Assert.Single(result.GetProperty("clearedCommanders").EnumerateArray()).GetString());
         var saved = await ReadAsync(deck);
-        Assert.Empty(Rows(saved));
+        AssertRow(Assert.Single(Rows(saved), r => Id(r) == first), "maybe", First, 1, 0, 0);
+        AssertRow(Assert.Single(Rows(saved), r => Id(r) == second), "maybe", Other, 2, 0, 0);
         Assert.Equal(Bolt, Text(saved, "commanderOracleId"));
         Assert.Null(Text(saved, "secondaryCommanderOracleId"));
-        Assert.Equal(HttpStatusCode.NoContent, (await _http.PostAsync(UndoPath(response, deck, "remove"), null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.PostAsync(UndoPath(response, deck, "move"), null)).StatusCode);
         var restored = await ReadAsync(deck);
         Assert.Equal(Bolt, Text(restored, "commanderOracleId"));
         Assert.Equal(Ring, Text(restored, "secondaryCommanderOracleId"));
@@ -478,7 +667,8 @@ public sealed class DeckCardEditTests : IDisposable
         var id = Id(await AddAsync(deck));
         using var stranger = Client(_host);
         await RegisterAsync(stranger, "reader");
-        await ErrorAsync(await stranger.PutAsJsonAsync($"{deck}/cards/{id}", new { quantity = 2 }), HttpStatusCode.NotFound, "Collection not found.");
+        await ErrorAsync(await stranger.PutAsJsonAsync($"{deck}/cards/{id}", new { quantity = 2, board = "side", seen = Seen(9) }),
+            HttpStatusCode.NotFound, "Collection not found.");
         await ErrorAsync(await stranger.DeleteAsync($"{deck}/cards/{id}"), HttpStatusCode.NotFound, "Collection not found.");
         await ErrorAsync(await stranger.PostAsJsonAsync($"{deck}/cards/bulk", new { action = "remove", cardIds = new[] { id } }),
             HttpStatusCode.NotFound, "Collection not found.");
@@ -490,7 +680,7 @@ public sealed class DeckCardEditTests : IDisposable
     {
         var deck = await DeckAsync(Bolt, Ring);
         var id = Id(await AddAsync(deck));
-        var response = await _http.PutAsJsonAsync($"{deck}/cards/{id}", new { board = "side", quantity = 1 });
+        var response = await _http.PutAsJsonAsync($"{deck}/cards/{id}", new { board = "side", seen = Seen(), quantity = 1 });
         var result = await JsonAsync(response);
         Assert.Equal(Bolt, Assert.Single(result.GetProperty("clearedCommanders").EnumerateArray()).GetString());
         var saved = await ReadAsync(deck);
@@ -509,12 +699,12 @@ public sealed class DeckCardEditTests : IDisposable
         var deck = await DeckAsync(Bolt);
         var id = Id(await AddAsync(deck));
         await SeedCommanderAsync(id);
-        var main = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{id}", new { board = "main", quantity = 1 }));
+        var main = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{id}", new { board = "main", seen = Seen(), quantity = 1 }));
         AssertRow(main, "main", First, 1, 0, 0);
         Assert.Empty(main.GetProperty("clearedCommanders").EnumerateArray());
         Assert.Equal(Bolt, Text(await ReadAsync(deck), "commanderOracleId"));
         var other = Id(await AddAsync(deck, printing: Second));
-        var move = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{other}", new { board = "side", quantity = 1 }));
+        var move = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{other}", new { board = "side", seen = Seen(), quantity = 1 }));
         Assert.Empty(move.GetProperty("clearedCommanders").EnumerateArray());
         Assert.Equal(Bolt, Text(await ReadAsync(deck), "commanderOracleId"));
     }
@@ -545,7 +735,7 @@ public sealed class DeckCardEditTests : IDisposable
     {
         var deck = await DeckAsync(Bolt);
         var id = Id(await AddAsync(deck));
-        var response = await _http.PutAsJsonAsync($"{deck}/cards/{id}", new { board = "maybe", quantity = 1 });
+        var response = await _http.PutAsJsonAsync($"{deck}/cards/{id}", new { board = "maybe", seen = Seen(), quantity = 1 });
         var undo = UndoPath(response, deck, "edit");
         object change = primary ? new { commanderOracleId = Ring } : new { secondaryCommanderOracleId = Ring };
         await JsonAsync(await _http.PutAsJsonAsync(deck, change));
@@ -593,7 +783,7 @@ public sealed class DeckCardEditTests : IDisposable
         var deck = await DeckAsync();
         var id = Id(await AddAsync(deck, 2, 2, 2));
         var result = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{id}",
-            new { board = "side", quantity, quantityFoil, quantityEtched }));
+            new { board = "side", seen = Seen(2, 2, 2), quantity, quantityFoil, quantityEtched }));
         AssertRow(result, "side", First, quantity, quantityFoil, quantityEtched);
         AssertRow(result.GetProperty("remainder"), "main", First, 2 - quantity, 2 - quantityFoil, 2 - quantityEtched);
     }
@@ -666,9 +856,9 @@ public sealed class DeckCardEditTests : IDisposable
         var other = $"/api/decks/{Id(await JsonAsync(await _http.PostAsJsonAsync("/api/decks", new { name = "Other" })))}";
         await AddAsync(other);
 
-        var one = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{first}", new { board = "side", quantity = 1 }));
+        var one = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{first}", new { board = "side", seen = Seen(), quantity = 1 }));
         Assert.Empty(one.GetProperty("clearedCommanders").EnumerateArray());
-        var last = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{second}", new { board = "maybe", quantity = 1 }));
+        var last = await JsonAsync(await _http.PutAsJsonAsync($"{deck}/cards/{second}", new { board = "maybe", seen = Seen(), quantity = 1 }));
         Assert.Equal(Bolt, Assert.Single(last.GetProperty("clearedCommanders").EnumerateArray()).GetString());
     }
 
@@ -681,7 +871,77 @@ public sealed class DeckCardEditTests : IDisposable
     }
 
     [Fact]
-    public async Task Parallel_relative_moves_and_adds_conserve_every_copy_on_separate_sqlite_connections()
+    public Task Parallel_relative_moves_and_adds_apply_one_move_per_snapshot_and_keep_every_addition() =>
+        WithFileDatabaseAsync(async http =>
+        {
+            var deck = Id(await JsonAsync(await http.PostAsJsonAsync("/api/decks", new { name = "Race" })));
+            var path = $"/api/decks/{deck}/cards";
+            var id = Id(await JsonAsync(await http.PostAsJsonAsync(path, new { oracleId = Bolt, scryfallId = First, quantity = 8 })));
+
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var requests = Enumerable.Range(0, 16).Select(async i =>
+            {
+                await start.Task;
+                return i % 2 == 0
+                    ? await http.PutAsJsonAsync($"{path}/{id}", new { board = "side", seen = Seen(8), quantity = 1 })
+                    : await http.PostAsJsonAsync(path, new { oracleId = Bolt, scryfallId = First, board = "side", quantity = 1 });
+            }).ToArray();
+            start.SetResult();
+            var answers = await Task.WhenAll(requests);
+            var moves = answers.Where((_, i) => i % 2 == 0).ToArray();
+            Assert.Single(moves, answer => answer.StatusCode == HttpStatusCode.OK);
+            foreach (var rejected in moves.Where(answer => answer.StatusCode != HttpStatusCode.OK))
+                await ErrorAsync(rejected, HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+            Assert.All(answers.Where((_, i) => i % 2 != 0), answer => Assert.True(answer.IsSuccessStatusCode, answer.StatusCode.ToString()));
+            var rows = Rows(await http.GetFromJsonAsync<JsonElement>($"/api/decks/{deck}"));
+            Assert.Equal(2, rows.Length);
+            AssertRow(Assert.Single(rows, r => Id(r) == id), "main", First, 7, 0, 0);
+            AssertRow(Assert.Single(rows, r => Id(r) != id), "side", First, 9, 0, 0);
+            Assert.All(rows, row => Assert.Equal("en", Text(row, "language")));
+        });
+
+    [Fact]
+    public Task Racing_bulk_and_partial_moves_conserve_every_finish_on_separate_sqlite_connections() =>
+        WithFileDatabaseAsync(async http =>
+        {
+            for (var i = 0; i < 20; i++)
+            {
+                var deck = Id(await JsonAsync(await http.PostAsJsonAsync("/api/decks", new { name = $"Race {i}" })));
+                var path = $"/api/decks/{deck}/cards";
+                var id = Id(await JsonAsync(await http.PostAsJsonAsync(path,
+                    new { oracleId = Bolt, scryfallId = First, quantity = 4, quantityFoil = 2, quantityEtched = 1 })));
+
+                var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                async Task<HttpResponseMessage> MoveAsync(bool bulk)
+                {
+                    await start.Task;
+                    return bulk
+                        ? await http.PostAsJsonAsync($"{path}/bulk", new { action = "move", board = "side", cardIds = new[] { id } })
+                        : await http.PutAsJsonAsync($"{path}/{id}", new { board = "side", seen = Seen(4, 2, 1), quantity = 1 });
+                }
+
+                var whole = MoveAsync(true);
+                var split = MoveAsync(false);
+                start.SetResult();
+                var answers = await Task.WhenAll(whole, split);
+
+                // Bulk first keeps the id. Split first creates the row the remainder folds into.
+                var row = Assert.Single(Rows(await http.GetFromJsonAsync<JsonElement>($"/api/decks/{deck}")));
+                AssertRow(row, "side", First, 4, 2, 1);
+                Assert.Equal(HttpStatusCode.OK, answers[0].StatusCode);
+                if (Id(row) == id)
+                    await ErrorAsync(answers[1], HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+                else
+                {
+                    var moved = await JsonAsync(answers[1]);
+                    Assert.Equal(Id(row), Id(moved));
+                    AssertRow(moved, "side", First, 1, 0, 0);
+                    AssertRow(moved.GetProperty("remainder"), "main", First, 3, 2, 1);
+                }
+            }
+        });
+
+    private async Task WithFileDatabaseAsync(Func<HttpClient, Task> run)
     {
         var folder = Directory.CreateTempSubdirectory("deck-edit-");
         try
@@ -696,24 +956,7 @@ public sealed class DeckCardEditTests : IDisposable
             using var http = Client(host);
             await RegisterAsync(http, "parallel");
             Assert.True(File.Exists(file));
-            var deck = Id(await JsonAsync(await http.PostAsJsonAsync("/api/decks", new { name = "Race" })));
-            var path = $"/api/decks/{deck}/cards";
-            var id = Id(await JsonAsync(await http.PostAsJsonAsync(path, new { oracleId = Bolt, scryfallId = First, quantity = 8 })));
-
-            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var requests = Enumerable.Range(0, 16).Select(async i =>
-            {
-                await start.Task;
-                return i % 2 == 0
-                    ? await http.PutAsJsonAsync($"{path}/{id}", new { board = "side", quantity = 1 })
-                    : await http.PostAsJsonAsync(path, new { oracleId = Bolt, scryfallId = First, board = "side", quantity = 1 });
-            }).ToArray();
-            start.SetResult();
-            var answers = await Task.WhenAll(requests);
-            Assert.All(answers, answer => Assert.True(answer.IsSuccessStatusCode, answer.StatusCode.ToString()));
-            var row = Assert.Single(Rows(await http.GetFromJsonAsync<JsonElement>($"/api/decks/{deck}")));
-            AssertRow(row, "side", First, 16, 0, 0);
-            Assert.Equal("en", Text(row, "language"));
+            await run(http);
         }
         finally
         {

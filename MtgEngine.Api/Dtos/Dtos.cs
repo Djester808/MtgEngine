@@ -216,6 +216,15 @@ public sealed record AddCardToCollectionRequest(
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext) =>
         CardRowLimits.AtLeastOneCopy(Quantity, QuantityFoil, QuantityEtched);
 }
+
+/// <summary>The board and finish counts shown when the caller started editing the row.</summary>
+public sealed record SeenCollectionCard(
+    [Required, AllowedValues("main", "side", "maybe")] string Board,
+    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
+    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil,
+    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityEtched
+);
+
 public sealed record UpdateCollectionCardRequest(
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil,
@@ -227,12 +236,13 @@ public sealed record UpdateCollectionCardRequest(
     Guid? StorageLocationId = null,
     bool UpdateLocation = false,
     // Changing boards moves the specified copies. Otherwise the counts replace the row's counts.
-    [AllowedValues(null, "main", "side", "maybe")] string? Board = null
+    [AllowedValues(null, "main", "side", "maybe")] string? Board = null,
+    // Required with Board so a stale move cannot become a count replacement.
+    SeenCollectionCard? Seen = null
 ) : IValidatableObject
 {
-    // A null QuantityEtched keeps the row's etched count, which only the service can see, so
-    // the copy check runs there against the counts the update leaves (#234). Counted as 0
-    // here, a notes save on an etched-only row was refused.
+    // Only the service knows whether an omitted QuantityEtched keeps the stored count (edit)
+    // or moves zero (board change). Counting it as zero here refused notes on etched-only rows (#234).
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext) =>
         QuantityEtched is null ? [] : CardRowLimits.AtLeastOneCopy(Quantity, QuantityFoil, QuantityEtched);
 }

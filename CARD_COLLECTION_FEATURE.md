@@ -410,14 +410,24 @@ DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/by-oracle/e95
 
 - `PUT /api/decks/{deckId}/cards/{cardId}` takes `quantity`, `quantityFoil`, optional
   `quantityEtched`, `scryfallId`, `board` (`main`, `side`, `maybe`), `notes`, `updateNotes`,
-  `storageLocationId` and `updateLocation`. Omit the board or repeat it to set the row's counts.
-  A different board moves those counts and leaves any remainder on its original printing.
-  Omitted etched means all the row's etched copies. Overdrawing a finish returns 409.
+  `storageLocationId`, `updateLocation` and `seen`. Whenever you send `board`, include the
+  row as displayed before the edit, for example
+  `"seen": { "board": "main", "quantity": 4, "quantityFoil": 2, "quantityEtched": 1 }`.
+  Omitting `seen` with a board returns 400 (`Include the board and counts you saw in 'seen'.`).
+  Even without a destination board, a supplied `seen` must match the displayed board and
+  all three counts. A mismatch returns 409 (`This card changed. Reload the deck.`) without
+  changing the deck or issuing Undo. Unknown or unowned rows return 404.
+- Omit the board or repeat the displayed board to set counts. Omitting `quantityEtched`
+  keeps the row's etched count. A different board moves the requested copies and leaves
+  the remainder on its original printing. In a move, omitting `quantityEtched` moves zero
+  etched copies. Overdrawing a finish returns 409.
   Changing boards outside a deck returns 400.
 - The printing applies to the edited copies. A known printing of another card returns 400.
-  Notes and location apply before moving. Whole moves keep the row id, date and prices
-  unless the destination exists. Moves and printing changes use the transfer rule above,
-  including the earlier acquisition's prices. The 200 response is the resulting flat card
+  Whole moves keep the row id, date and prices unless the destination exists. Moves and
+  printing changes use the transfer rule above, including the earlier acquisition's prices.
+  Explicit notes and location override the merge defaults on the surviving row and also
+  apply to any remainder. To clear either field, send null with `updateNotes` or
+  `updateLocation` set to true, respectively. The 200 response is the resulting flat card
   plus `remainder` (source row or null), `removedIds` and `clearedCommanders` (oracle ids).
 - `DELETE /api/decks/{deckId}/cards/{cardId}` removes one row, leaves commander designations
   alone and returns 204. Unknown or unowned rows return 404.
@@ -426,8 +436,10 @@ DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/by-oracle/e95
   removes them. A missing deck, wrong owner or missing row rejects the batch with 404.
   The 200 response contains `rows` (each changed survivor once), `removedIds` and `clearedCommanders`.
 
-A board move or bulk removal clears a primary or secondary commander only if it takes
-that card off `main` or the seeded `commander` board and leaves no row on either board.
+Single and bulk removals keep commander designations. Only a single or bulk move to
+`side` or `maybe` clears a primary or secondary commander and reports it in
+`clearedCommanders`, and only when it takes the last copy off `main` and the seeded
+`commander` board combined.
 A seeded `commander` row is shown as `main`, so asking for `main` leaves its board as it is.
 All three routes offer one five-second Undo through the `X-Compleat-Undo` headers.
 `POST /api/collections/undo/{token}` restores the rows and any changed commander pair. A newer

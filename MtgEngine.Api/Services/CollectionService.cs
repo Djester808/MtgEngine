@@ -456,11 +456,18 @@ public sealed class CollectionService : ICollectionService
 
         // Every board but side and maybe is shown as main (seeded "commander" rows), so asking for
         // the board a row is shown on is a plain edit and keeps the stored board.
-        var board = request.Board is null || request.Board == NormalizeBoard(card.Board) ? card.Board : request.Board;
+        var shownBoard = NormalizeBoard(card.Board);
+        if (request.Board is not null && request.Seen is null)
+            throw new InvalidRequestException("Include the board and counts you saw in 'seen'.");
+        if (request.Seen is { } seen && (seen.Board != shownBoard || seen.Quantity != card.Quantity
+            || seen.QuantityFoil != card.QuantityFoil || seen.QuantityEtched != card.QuantityEtched))
+            throw new InvalidResourceStateException("This card changed. Reload the deck.");
+
+        var board = request.Board is null || request.Board == shownBoard ? card.Board : request.Board;
         var moving = board != card.Board;
         var printing = request.ScryfallId ?? card.ScryfallId;
         var rePinned = printing != card.ScryfallId;
-        var etched = request.QuantityEtched ?? card.QuantityEtched;
+        var etched = request.QuantityEtched ?? (moving ? 0 : card.QuantityEtched);
         if (request.Quantity < 0 || request.QuantityFoil < 0 || etched < 0 || request.Quantity + request.QuantityFoil + etched < 1)
             throw new InvalidRequestException("Total quantity must be at least one and no finish may be negative.");
         if (moving && !collection.IsDeck)
@@ -489,13 +496,9 @@ public sealed class CollectionService : ICollectionService
             definition = await _scryfallService.ResolveForEntryAsync(card, ct);
         }
 
-        if (request.Notes is not null || request.UpdateNotes)
-            card.Notes = request.Notes;
-        if (request.StorageLocationId is not null || request.UpdateLocation)
-        {
+        var updateLocation = request.StorageLocationId is not null || request.UpdateLocation;
+        if (updateLocation)
             await StorageLocationService.EnsureCanFileAsync(_context, userId, collection.Id, request.StorageLocationId, ct);
-            card.StorageLocationId = request.StorageLocationId;
-        }
 
         // One edit can do both, and they are different questions later ("when did I get the
         // third copy" vs "when did this become the foil printing"), so they are two events.
@@ -518,6 +521,18 @@ public sealed class CollectionService : ICollectionService
         if (moving || (collection.IsDeck && rePinned))
             target = await TransferDeckCopiesAsync(collection, card, printing, board,
                 request.Quantity, request.QuantityFoil, etched, null, ct);
+
+        // Explicit edits override the merge defaults on the survivor and also apply to any remainder.
+        void ApplyMetadata(CollectionCard row)
+        {
+            if (request.Notes is not null || request.UpdateNotes)
+                row.Notes = request.Notes;
+            if (updateLocation)
+                row.StorageLocationId = request.StorageLocationId;
+        }
+        ApplyMetadata(target);
+        if (!whole)
+            ApplyMetadata(card);
 
         if (rePinned)
             _history.RecordFinishes(
@@ -601,8 +616,8 @@ public sealed class CollectionService : ICollectionService
         var removed = new List<Guid>();
         var changed = new Dictionary<Guid, CollectionCard>();
         var cards = ids.Select(id => selected[id]).ToArray();
-        var cleared = request.Action == "move" && request.Board == "main"
-            ? Array.Empty<string>() : await ClearDepartingCommandersAsync(deck, cards, ct);
+        string[] cleared = request.Action == "move" && request.Board is "side" or "maybe"
+            ? await ClearDepartingCommandersAsync(deck, cards, ct) : [];
         if (request.Action == "remove")
         {
             foreach (var card in cards)
