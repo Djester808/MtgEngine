@@ -172,6 +172,21 @@ public sealed class DeckOwnershipEndpointTests : IDisposable
         new { collectionId = collection.Id, collectionName = collection.Name, storageLocationId = box?.Id, storageLocationName = box?.Name, copies };
 
     [Fact]
+    public async Task Locations_with_the_same_names_are_ordered_by_box_id()
+    {
+        var deck = await DeckAsync();
+        var high = new StorageLocation { Id = Guid.Parse(Q), UserId = deck.UserId, Name = "Ärger" };
+        var low = new StorageLocation { Id = Guid.Parse(P), UserId = deck.UserId, Name = "ärger" };
+        var binder = new Collection(deck.UserId, "Binder");
+        Add(deck, A);
+        Add(binder, A, 1, box: high);
+        Add(binder, A, 2, pin: P, box: low);
+        await SaveAsync(deck, high, low, binder);
+
+        EqualJson(new[] { Location(binder, low, 2), Location(binder, high, 1) }, (await CardAsync(deck)).GetProperty("locations"));
+    }
+
+    [Fact]
     public async Task Locations_group_by_collection_and_box_and_other_decks_never_consume_inventory()
     {
         var deck = await DeckAsync();
@@ -539,9 +554,10 @@ public sealed class DeckOwnershipEndpointTests : IDisposable
     }
 
     [Theory]
-    [InlineData(1, false)]
-    [InlineData(2, true)]
-    public async Task Exact_requires_enough_of_each_pin_across_finishes_even_if_the_deck_is_covered(int second, bool exact)
+    [InlineData(3, 1, false)]
+    [InlineData(3, 2, true)]
+    [InlineData(0, 2, false)]
+    public async Task Exact_requires_enough_of_each_pin_across_finishes_even_if_the_deck_is_covered(int first, int second, bool exact)
     {
         var deck = await DeckAsync();
         var binder = new Collection(deck.UserId, "Owned");
@@ -549,8 +565,9 @@ public sealed class DeckOwnershipEndpointTests : IDisposable
         Add(deck, A, 1, pin: Q);
         Add(deck, A, 0, 1, pin: Q, board: "side");
         Add(deck, A, 5, pin: R, board: "maybe");
-        Add(binder, A, 3, pin: P);
+        Add(binder, A, first, pin: P);
         Add(binder, A, 0, 0, second, pin: Q);
+        Add(binder, A, 3, pin: R);
         await SaveAsync(deck, binder);
 
         var card = await CardAsync(deck);

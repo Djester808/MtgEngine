@@ -31,7 +31,7 @@ public static class CommanderDeckLegality
 
     // CR 903.12e: count basic land types across printings and names, breaking ties in WUBRG order.
     private static ManaColor? PreferredBasicType(IReadOnlyList<DeckLegalityEntry> main) =>
-        main.Where(entry => entry.Card is { } card && DeckLegality.IsBasicLand(card))
+        main.Where(entry => entry.Card is { } card && card.IsBasicLand)
             .SelectMany(entry => entry.Card!.Subtypes.Select(BasicLandColor).OfType<ManaColor>(),
                 (entry, color) => (Color: color, entry.Copies))
             .GroupBy(entry => entry.Color)
@@ -97,7 +97,7 @@ public static class CommanderDeckLegality
         var landColors = card.IsLand
             ? card.Subtypes.Select(BasicLandColor).OfType<ManaColor>()
             : [];
-        var allowedBasic = basic is { } colorType && DeckLegality.IsBasicLand(card) && landColors.Contains(colorType)
+        var allowedBasic = basic is { } colorType && card.IsBasicLand && landColors.Contains(colorType)
             ? basic : null;
         return [.. card.ColorIdentity.Concat(landColors)
             .Where(color => color != ManaColor.Colorless && color != allowedBasic && !identity.Contains(color))

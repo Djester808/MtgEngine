@@ -33,7 +33,7 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
     // Release the read transaction before any catalogue lookup, including a possible live fallback.
     private async Task<Snapshot> ReadAsync(string userId, Guid deckId, CancellationToken ct)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await using var transaction = await db.Database.BeginReadSnapshotAsync(ct);
         var deck = await db.Collections.AsNoTracking().AsSingleQuery()
             .Where(d => d.Id == deckId && d.UserId == userId && d.IsDeck)
             .Select(d => new
@@ -54,8 +54,9 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
             join box in db.StorageLocations.AsNoTracking().Where(l => l.UserId == userId)
                 on c.StorageLocationId equals (Guid?)box.Id into boxes
             from box in boxes.DefaultIfEmpty()
+                // mutation-gate equivalent `true`: an owned row's board flag is never read
             select new Holding(new Row(c.OracleId, c.ScryfallId, false, c.Quantity, c.QuantityFoil, c.QuantityEtched),
-                c.CollectionId, c.Collection.Name, box == null ? (Guid?)null : box.Id, box == null ? null : box.Name))
+                c.CollectionId, c.Collection.Name, (Guid?)box!.Id, box!.Name))
             .ToListAsync(ct);
         var others = await related.Where(c => c.Collection.IsDeck && c.Board != DeckTallies.Maybe)
             .GroupBy(c => new { c.OracleId, c.CollectionId, c.Collection.Name })
