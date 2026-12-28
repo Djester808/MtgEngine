@@ -32,12 +32,14 @@ public sealed class ExploreServiceTests
         public int Calls { get; private set; }
         public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
         public string Body { get; set; } = EdhrecFixtures.Text(EdhrecFixtures.Commander);
+        public string AverageBody { get; init; } = EdhrecFixtures.Text(EdhrecFixtures.AverageDeck);
         public List<string> Paths { get; } = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
             Paths.Add(request.RequestUri!.AbsolutePath);
-            return Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(request.RequestUri.AbsolutePath.Contains("average-decks", StringComparison.Ordinal) && Body == EdhrecFixtures.Text(EdhrecFixtures.Commander) ? EdhrecFixtures.Text(EdhrecFixtures.AverageDeck) : Body) });
+            var body = request.RequestUri.AbsolutePath.StartsWith("/pages/average-decks/", StringComparison.Ordinal) ? AverageBody : Body;
+            return Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(body) });
         }
         public HttpClient CreateClient(string name) => new(this, false) { BaseAddress = new Uri("https://fixture.test/") };
     }
@@ -56,6 +58,70 @@ public sealed class ExploreServiceTests
         await service.Page(Id, "commander", "", default);
         Assert.Equal(2, upstream.Calls);
     }
+    [Fact]
+    public async Task Average_deck_keeps_the_commander_and_card_quantities_in_their_sections()
+    {
+        using var upstream = new Upstream
+        {
+            AverageBody = """
+                {"deck":{"commander":["Atraxa, Praetors' Voice"],"cards":{
+                  "Artifact":[["Arcane Signet",1]],
+                  "Land":[["Forest",4],["Island",2]]
+                }}}
+                """,
+        };
+        var service = new ExploreService(new Lookup(), upstream, new MemoryCache());
+
+        var page = await service.Page(Id, "average", "", default);
+
+        Assert.Equal(
+            ["/pages/commanders/atraxa-praetors-voice.json", "/pages/average-decks/atraxa-praetors-voice.json"],
+            upstream.Paths);
+        var commander = Assert.Single(page.Commanders);
+        Assert.Equal(("Atraxa, Praetors' Voice", "commander"), (commander.Name, commander.Kind));
+        Assert.Equal(
+            [("Artifact", "Arcane Signet", 1, "card"), ("Land", "Forest", 4, "card"), ("Land", "Island", 2, "card")],
+            page.Sections.SelectMany(s => s.Cards.Select(c => (s.Tag, c.Name, c.Quantity, c.Kind))));
+    }
+
+    [Theory]
+    [InlineData("card", "commander", "card")]
+    [InlineData("commander", "card", "commander")]
+    public async Task Only_card_pages_treat_a_commander_tag_or_heading_as_a_list_of_commanders(
+        string pageKind,
+        string markedKind,
+        string similarKind)
+    {
+        using var upstream = new Upstream
+        {
+            Body = """
+                {"container":{"json_dict":{"cardlists":[
+                  {"tag":"topCOMMANDERS","header":"Top picks","cardviews":[{"name":"Marwyn, the Nurturer"}]},
+                  {"tag":"new","header":"New Commanders","cardviews":[{"name":"Krenko, Mob Boss"}]},
+                  {"tag":"artifacts","header":"Artifacts","cardviews":[{"name":"Sol Ring","num_decks":3,"potential_decks":8}]}
+                ]}},"similar":[{"value":"Atraxa, Grand Unifier"}]}
+                """,
+        };
+        var service = new ExploreService(new Lookup(), upstream, new MemoryCache());
+
+        var page = await service.Page(Id, pageKind, "", default);
+
+        string[] expectedPaths = pageKind == "card"
+            ? ["/pages/cards/atraxa-praetors-voice.json"]
+            : ["/pages/commanders/atraxa-praetors-voice.json", "/pages/average-decks/atraxa-praetors-voice.json"];
+        Assert.Equal(expectedPaths, upstream.Paths);
+        Assert.Equal(
+            [
+                ("topCOMMANDERS", "Marwyn, the Nurturer", markedKind),
+                ("new", "Krenko, Mob Boss", markedKind),
+                ("artifacts", "Sol Ring", "card"),
+            ],
+            page.Sections.SelectMany(s => s.Cards.Select(c => (s.Tag, c.Name, c.Kind))));
+        Assert.Equal(3d / 8, page.Sections[2].Cards[0].Inclusion);
+        var similar = Assert.Single(page.Similar);
+        Assert.Equal(("Atraxa, Grand Unifier", similarKind), (similar.Name, similar.Kind));
+    }
+
     [Fact]
     public async Task Invalid_paths_and_unlisted_themes_never_reach_upstream()
     {
