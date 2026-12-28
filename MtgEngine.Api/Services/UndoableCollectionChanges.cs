@@ -81,12 +81,13 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
         return new(change, ids, "edit");
     }
 
-    public async Task<UndoOffer<bool>> RemoveAsync(Guid collectionId, Guid cardId, string owner, CancellationToken ct)
+    public async Task<UndoOffer<bool>> RemoveAsync(
+        Guid collectionId, Guid cardId, string owner, SeenCollectionCard? seen, CancellationToken ct)
     {
         Guid[] ids = [collectionId];
         var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct);
         var change = await undo.RunAsync(owner, ids, oracles,
-            async () => await collections.RemoveCardFromCollectionAsync(collectionId, cardId, owner, ct)
+            async () => await collections.RemoveCardFromCollectionAsync(collectionId, cardId, owner, seen, ct)
                 ? true : throw new ResourceNotFoundException("Collection card not found"), addition: false, ct);
         return new(change, ids, "remove");
     }
