@@ -3,11 +3,13 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Threading.Channels;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -1682,26 +1684,88 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
         }
     }
 
+    // A registered delay means the sweep has released its scope. Polling the shared
+    // SQLite connection while the worker is using it can itself break the sweep.
+    private sealed class CleanupClock() : FakeTimeProvider(new DateTimeOffset(2050, 1, 1, 0, 0, 0, TimeSpan.Zero))
+    {
+        private readonly Channel<TimeSpan> _delays = Channel.CreateUnbounded<TimeSpan>();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            _delays.Writer.TryWrite(dueTime);
+            return timer;
+        }
+
+        public Task<TimeSpan> NextDelayAsync() =>
+            _delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private Task<Guid> SeedHistoryAsync(DateTime createdAt) => _api.WithDbAsync(async db =>
+    {
+        var deck = new Collection("owner", "Old", isDeck: true);
+        db.Add(deck);
+        await db.SaveChangesAsync();
+        Assert.Equal(1, await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE DeckHistory SET CreatedAt = {createdAt} WHERE DeckId = {deck.Id}"));
+        return deck.Id;
+    });
+
     [Fact]
     public async Task The_cleanup_worker_sweeps_old_entries()
     {
-        using var http = _api.Client();
-        var id = await _api.WithDbAsync(async db =>
-        {
-            var deck = new Collection("owner", "Old", isDeck: true);
-            db.Add(deck);
-            await db.SaveChangesAsync();
-            await db.Database.ExecuteSqlRawAsync("UPDATE DeckHistory SET CreatedAt = '2020-01-01'");
-            return deck.Id;
-        });
-        using var worker = new CacheCleanupWorker(_api.Services.GetRequiredService<IServiceScopeFactory>(),
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<CacheCleanupWorker>.Instance);
+        var clock = new CleanupClock();
+        var cutoff = clock.GetUtcNow().UtcDateTime.AddDays(-90);
+        var old = await SeedHistoryAsync(cutoff.AddTicks(-1));
+        var boundary = await SeedHistoryAsync(cutoff);
+        using var log = new LogCapture();
+        using var worker = new CacheCleanupWorker(
+            _api.Services.GetRequiredService<IServiceScopeFactory>(),
+            clock,
+            log.For<CacheCleanupWorker>());
+
         await worker.StartAsync(default);
-        var deadline = DateTime.UtcNow.AddSeconds(30);
-        while ((await _api.WithDbAsync(db => Kinds(db, id))).Length > 0 && DateTime.UtcNow < deadline)
-            await Task.Delay(20);
-        await worker.StopAsync(default);
+        Assert.Equal(TimeSpan.FromHours(24), await clock.NextDelayAsync());
+        Assert.Empty(await _api.WithDbAsync(db => Kinds(db, old)));
+        Assert.Equal(["Create"], await _api.WithDbAsync(db => Kinds(db, boundary)));
+
+        clock.Advance(TimeSpan.FromHours(24));
+        Assert.Equal(TimeSpan.FromHours(24), await clock.NextDelayAsync());
+        await worker.StopAsync(default).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
+        Assert.Empty(await _api.WithDbAsync(db => Kinds(db, boundary)));
+        Assert.Empty(log.Entries);
+    }
+
+    [Fact]
+    public async Task A_failed_cleanup_logs_once_retries_in_five_minutes_then_returns_to_daily_sweeps()
+    {
+        var clock = new CleanupClock();
+        var id = await SeedHistoryAsync(clock.GetUtcNow().UtcDateTime.AddDays(-91));
+        await _api.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("""
+            CREATE TEMP TRIGGER fail_cleanup BEFORE DELETE ON DeckHistory
+            BEGIN SELECT RAISE(ABORT, 'cleanup blocked'); END;
+            """));
+        using var log = new LogCapture();
+        using var worker = new CacheCleanupWorker(
+            _api.Services.GetRequiredService<IServiceScopeFactory>(),
+            clock,
+            log.For<CacheCleanupWorker>());
+
+        await worker.StartAsync(default);
+        Assert.Equal(TimeSpan.FromMinutes(5), await clock.NextDelayAsync());
+        Assert.Equal(["Create"], await _api.WithDbAsync(db => Kinds(db, id)));
+        var failure = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Error, failure.Level);
+        Assert.Equal("CacheCleanupWorker: sweep failed", failure.Message);
+        Assert.Contains("cleanup blocked", Assert.IsType<Microsoft.Data.Sqlite.SqliteException>(failure.Exception).Message, StringComparison.Ordinal);
+
+        await _api.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("DROP TRIGGER fail_cleanup"));
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal(TimeSpan.FromHours(24), await clock.NextDelayAsync());
+        await worker.StopAsync(default).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(worker.ExecuteTask!.IsCompletedSuccessfully);
         Assert.Empty(await _api.WithDbAsync(db => Kinds(db, id)));
+        Assert.Single(log.Entries);
     }
 
     [Fact]

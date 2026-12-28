@@ -70,6 +70,18 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     }
 
     [Fact]
+    public async Task Commander_analysis_stores_requirements_under_the_commander_reqs_cache_kind()
+    {
+        using var db = Db();
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var sut = new CommanderAnalysis(cache, new Recorder(), TestModels.Options, NullLogger<CommanderAnalysis>.Instance);
+
+        await sut.AnalyseAsync(Card("cmd", "Flying."), CancellationToken.None);
+
+        Assert.Equal("commander-reqs", await db.AiResponseCache.Select(row => row.Kind).SingleAsync());
+    }
+
+    [Fact]
     public async Task Card_vision_runs_on_its_role_at_low_effort()
     {
         var model = new Recorder();
