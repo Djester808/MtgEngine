@@ -22,6 +22,9 @@ namespace MtgEngine.Api.Services;
 public interface ICardLookup
 {
     long CatalogVersion => 0;
+    /// <summary>Local display metadata for a known set code, including a digital printing already in a binder.</summary>
+    (string? Name, DateOnly? ReleasedAt) GetLocalSet(string code) => default;
+
     Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
     Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
 

@@ -18,8 +18,14 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
     public async Task<CollectionFilterChoices?> FilterChoicesAsync(Guid id, string owner, string? prefix, CancellationToken ct)
     {
         var snapshot = await SnapshotAsync(id, owner, ct);
-        return snapshot is null ? null : CollectionFilterIndex.For(snapshot, ct).Match(prefix);
+        if (snapshot is null)
+            return null;
+        var index = CollectionFilterIndex.For(snapshot, lookup, ct);
+        return index.Match(prefix, await LocationNamesAsync(owner, ct));
     }
+
+    private Task<Dictionary<Guid, string>> LocationNamesAsync(string owner, CancellationToken ct) =>
+        db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).ToDictionaryAsync(l => l.Id, l => l.Name, ct);
 
     public async Task<CollectionDetailDto?> PageAsync(Guid id, string owner, CollectionPageQuery query, CancellationToken ct)
     {
@@ -27,7 +33,7 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
             return null;
         // Location names are read fresh, not cached with the rows: a rename does not touch the rows (#122).
         var locations = query.Group == "location"
-            ? await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).ToDictionaryAsync(l => l.Id, l => l.Name, ct)
+            ? await LocationNamesAsync(owner, ct)
             : null;
         return Project(collection, query, locations, ct);
     }
@@ -89,7 +95,7 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         // A failed expression (invalid, or one row timed out) stops the scan: one hostile pattern
         // costs a single 50 ms timeout, not 50 ms per row, and the result is the error alone.
         var matching = collection.Cards.TakeWhile(_ => matcher.Error is null)
-            .Where(row => { ct.ThrowIfCancellationRequested(); return Matches(row, query, matcher, matchesColor); }).ToArray();
+            .Where(row => { ct.ThrowIfCancellationRequested(); return CollectionFilterIndex.Matches(row, query, matcher, matchesColor); }).ToArray();
         if (matcher.Error is not null)
             matching = [];
         var ordered = CollectionReadOrdering.Group(Order(matching, query), query.Group, locationNames).ToArray();
@@ -98,7 +104,7 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         var page = Math.Clamp(query.Page, 1, Math.Max(1, (int)Math.Ceiling(units.Length / (double)size)));
         var cards = units.Skip((page - 1) * size).Take(size).SelectMany(g => g).ToArray();
         var summary = Summarize(collection);
-        return collection with { Cards = cards, PageData = new(page, size, units.Length, summary.TotalRows, summary.Valuation, summary.Insights, summary.SetOptions, matcher.Error) { MatchingCopies = matching.Sum(row => MatchingCopies(row, query)) } };
+        return collection with { Cards = cards, PageData = new(page, size, units.Length, summary.TotalRows, summary.Valuation, summary.Insights, summary.SetOptions, matcher.Error) { MatchingCopies = matching.Sum(row => CollectionFilterIndex.MatchingCopies(row, query)) } };
     }
 
     /// <summary>One summary per snapshot (#753). A snapshot belongs to one owner, collection, revision
@@ -117,50 +123,6 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
             .Order(StringComparer.OrdinalIgnoreCase).Select(s => new CollectionSetOption(s!.ToLowerInvariant(), s.ToUpperInvariant())).ToArray();
         return new(collection.Cards.Length, valuation, insights, [new("__all", "All Sets"), .. sets]);
     }
-
-    private static bool Matches(CollectionCardDto row, CollectionPageQuery q, OwnedNameMatcher matcher, Func<ManaColorDto[], bool> matchesColor)
-    {
-        var card = row.CardDetails;
-        if (!matcher.Matches(card?.Name ?? "", row.OracleId))
-            return false;
-        if (!string.IsNullOrEmpty(q.Language) && !Equal(q.Language, row.Language))
-            return false;
-        if (q.DuplicatesOnly && Copies(row) < 2)
-            return false;
-        if (!string.IsNullOrEmpty(q.Set) && !Equal(q.Set, card?.SetCode))
-            return false;
-        if (q.Location is { } location && (location == CollectionPageQuery.NoLocation
-                ? row.StorageLocationId is not null
-                : !(Guid.TryParse(location, out var wanted) && row.StorageLocationId == wanted)))
-            return false;
-        if (q.Types.Length > 0 && !(card?.CardTypes ?? []).Any(t => q.Types.Contains(t.ToString(), StringComparer.OrdinalIgnoreCase)))
-            return false;
-        if (q.Rarities.Length > 0 && !q.Rarities.Contains(card?.Rarity ?? "", StringComparer.OrdinalIgnoreCase))
-            return false;
-        if (!matchesColor(card?.ColorIdentity ?? []))
-            return false;
-        if (!string.IsNullOrEmpty(q.Cmc) && !ManaValueMatches(card, q.Cmc))
-            return false;
-        return MatchingCopies(row, q) > 0;
-    }
-
-    /// <summary>A card with no details has no known mana value: the curve counts it as Unknown, so no value matches it.</summary>
-    private static bool ManaValueMatches(CardDto? card, string wanted) => card is not null && wanted switch
-    {
-        "6+" => card.ManaValue >= 6,
-        "7+" => card.ManaValue >= 7,
-        _ => int.TryParse(wanted, out var exact) && card.ManaValue == exact,
-    };
-
-    /// <summary>The row's copies in the finishes that pass the finish, condition and tag filters together.</summary>
-    private static int MatchingCopies(CollectionCardDto row, CollectionPageQuery q) =>
-        CollectionFinishData.Finishes.Where(f => string.IsNullOrEmpty(q.Finish) || Equal(f, q.Finish)).Sum(f =>
-        {
-            row.FinishData.TryGetValue(f, out var data);
-            return (string.IsNullOrEmpty(q.Condition) || Equal(q.Condition, data is null ? row.Condition : data.Condition))
-                && (string.IsNullOrEmpty(q.Tag) || (data?.Tags ?? row.Tags).Contains(q.Tag, StringComparer.OrdinalIgnoreCase))
-                ? Quantity(row, f) : 0;
-        });
 
     private static IEnumerable<CollectionCardDto> Order(CollectionCardDto[] rows, CollectionPageQuery q)
     {
@@ -183,7 +145,6 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         public static readonly ReadKeyComparer Instance = new();
         public int Compare(IComparable? x, IComparable? y) => x is string a && y is string b ? StringComparer.OrdinalIgnoreCase.Compare(a, b) : x?.CompareTo(y) ?? (y is null ? 0 : -1);
     }
-    private static bool Equal(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
     internal static int Copies(CollectionCardDto c) => c.Quantity + c.QuantityFoil + c.QuantityEtched;
     internal static int Quantity(CollectionCardDto c, string f) => f == "foil" ? c.QuantityFoil : f == "etched" ? c.QuantityEtched : c.Quantity;
 }

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
 
 namespace MtgEngine.Api.Tests;
 
@@ -56,6 +57,29 @@ public sealed class CollectionQueryLimitsTests : IDisposable
         foreach (var colorMode in new[] { "includes", "only", "exactly" })
             Assert.Equal(HttpStatusCode.OK, (await QueryAsync(owner, new { colorMode })).StatusCode);
         await AssertRejectedAsync(await QueryAsync(owner, new { colorMode = "any" }), "colorMode");
+    }
+
+    [Fact]
+    public async Task Filter_choices_schema_and_empty_response_include_all_query_fields()
+    {
+        using var host = _api.WithWebHostBuilder(b => b.UseEnvironment("Development"));
+        using var client = host.CreateClient(new() { BaseAddress = new Uri("https://localhost") });
+        var spec = await client.GetFromJsonAsync<JsonElement>("/swagger/v1/swagger.json");
+        var properties = spec.GetProperty("components").GetProperty("schemas").GetProperty("CollectionFilterChoices").GetProperty("properties");
+        var owner = await OwnerAsync("emptychoices");
+        using var response = await _http.SendAsync(ApiFactory.Post($"/api/collections/{owner.Collection}/filter-choices", new { }, owner.Token));
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        foreach (var field in new[] { "types", "tags", "colors", "cmc", "rarities", "finish", "condition", "language", "set", "location" })
+        {
+            Assert.Equal("array", properties.GetProperty(field).GetProperty("type").GetString());
+            Assert.Empty(body.GetProperty(field).EnumerateArray());
+        }
+        foreach (var field in new[] { "hasNoLocation", "duplicatesOnly" })
+        {
+            Assert.Equal("boolean", properties.GetProperty(field).GetProperty("type").GetString());
+            Assert.False(body.GetProperty(field).GetBoolean());
+        }
     }
 
     // ---- 400: each bound, with the value at the limit accepted ----

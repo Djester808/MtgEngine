@@ -81,7 +81,7 @@ public sealed class CollectionReadTests
             CardDetails = new CardDto { CardTypes = [CardTypeDto.Instant, CardTypeDto.Artifact] }
         };
         binder.Cards[1] = binder.Cards[1] with { CardDetails = null, Tags = ["legacy"] };
-        var index = CollectionFilterIndex.For(binder, default);
+        var index = CollectionFilterIndex.For(binder, null, default);
         var matches = index.Match("tRaDe");
         Assert.Equal(["Artifact", "Creature", "Instant"], matches.Types);
         Assert.Equal(["Trade", "Trade 1", "Trade 2", "Trade 3", "Trade 4", "Trade 5", "Trade 6", "Trade 7"], matches.Tags);
@@ -92,11 +92,11 @@ public sealed class CollectionReadTests
         Assert.Empty(index.Match("zz").Tags);
         Assert.Empty(index.Match("empty").Tags);
         Assert.Empty(index.Match("not owned").Tags);
-        Assert.Same(index, CollectionFilterIndex.For(binder, default));
-        Assert.Empty(CollectionFilterIndex.For(Fixture(1), default).Match(null).Tags);
+        Assert.Same(index, CollectionFilterIndex.For(binder, null, default));
+        Assert.Empty(CollectionFilterIndex.For(Fixture(1), null, default).Match(null).Tags);
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
-        Assert.Throws<OperationCanceledException>(() => CollectionFilterIndex.For(Fixture(1), cancelled.Token));
+        Assert.Throws<OperationCanceledException>(() => CollectionFilterIndex.For(Fixture(1), null, cancelled.Token));
     }
 
     [Fact]

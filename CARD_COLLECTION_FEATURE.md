@@ -1631,7 +1631,7 @@ Send `colorMode` beside `colors` in the collection query body or alongside the e
 `only` for older requests, Home, commanders and the forum. Unknown modes return 400.
 Offline pages are cached by request, so a new combination may need an online visit.
 
-## Binder filter choices (#365)
+## Binder filter choices (#365, #897)
 
 The collection command bar can request `POST /api/collections/{id}/filter-choices` with
 `{}` or a `tagPrefix` up to 64 characters long. The response includes the card type
@@ -1639,6 +1639,24 @@ names present across all pages in `types` and up to eight matching values in `ta
 Tags are distinct and sorted without regard to case. An exact match comes first. Only
 finishes with copies contribute tags, using the same finish metadata and row fallback
 as the exact tag filter in the page query. The prefix lookup leaves that filter unchanged.
+
+All other choices cover the whole collection, whatever the prefix or current page.
+Only rows with copies contribute. Arrays use the field names of `CollectionPageQuery`.
+For a single-choice filter send one value from the array.
+
+| Response field | Values to send to `POST /api/collections/{id}/query` |
+|---|---|
+| `colors` | Present identity letters in W, U, B, R, G order, then `C` for colourless and `M` for multicolour when present. Use `colorMode: "includes"` to find a colour within a larger identity. |
+| `cmc` | Strings `0` through `6` and `7+` for seven or higher. Older `6+` and exact numeric queries still work. |
+| `rarities` | Rarity strings from the same card details as the page. |
+| `finish`, `condition`, `language` | Owned finishes in nonfoil, foil, etched order, recorded condition codes on those finishes and row language codes. |
+| `set` | Objects with `code` and `name`. Send the lower-case code. Newest release first, undated sets last, ties by name then code. A missing name uses the upper-case code. |
+| `location`, `hasNoLocation` | Used locations as `id` and `name`, ordered by name. Send the id or, when the flag is true, `"none"`. Names come from the owner's current list so a rename appears on the next request. |
+| `duplicatesOnly` | True when a single row holds at least two copies across its finishes. Separate printings or languages do not combine. |
+
+An unresolved card still contributes its saved details and matches `C`, as on the page.
+It contributes no type, mana value, rarity or set. Empty collections return empty arrays
+and false flags. Clients reading only `types` and `tags` can keep doing so.
 
 The owner check precedes each lookup. Missing collections, decks and binders belonging to
 another user return 404. Responses carry `Cache-Control: no-store`. The server builds an
