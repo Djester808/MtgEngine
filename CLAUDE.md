@@ -239,14 +239,15 @@ the base because deny-by-default returned the same 401).
   in the PR. When a test could pass for another reason, assert the specific reason (the ProblemDetails `Detail`,
   the row that must not exist).
 - **Mutation-resistant.** Changing the code under test must break a test: a flipped condition, a moved boundary,
-  a dropped statement, a swapped return value. Run Stryker.NET: install once with
-  `dotnet tool install -g dotnet-stryker`, then run `dotnet stryker` from `tests/MtgEngine.Api.Tests`.
+  a dropped statement, a swapped return value. Run `dotnet tool restore`
+  from the solution root to use the pinned Stryker.NET version.
   - **Let the gate write the config.** `node tools/mutation/gate.js --plan --base origin/master` prints the
-    character-offset spans CI will mutate, writes CI's config per project with a `test-case-filter` (every
-    test class in a file that names a changed type; `--filter "<expr>"` to change it), and prints the
-    command. Run it, then `node tools/mutation/gate.js --score` for the score with CI's arithmetic. A test
-    outside the filter can kill a mutant in CI, so the local score can be below CI's but not above it.
-    The points below are what the plan does for you.
+    character-offset spans and writes one config per project. The local `test-case-filter`
+    selects test classes in files that name a changed type (`--filter "<expr>"` to override). Run the
+    printed commands from the solution root, then `node tools/mutation/gate.js --score`. If it prints
+    survivor commands, you can run those locally and score again. They select the exact surviving
+    and uncovered spans, drop the test filter and turn coverage analysis off so every test can
+    kill them. The local plan's class filter can miss kills that CI finds.
   - Scope it to the changed lines with a span: `dotnet stryker -m "**/File.cs{start..end}"`. A plain
     `-m "**/File.cs"` mutates the whole file. `start` and `end` are character offsets into the file, not line
     numbers (drop the BOM, count each CRLF as two characters). Before a full run, check that the mutants in
@@ -254,15 +255,28 @@ the base because deny-by-default returned the same 401).
   - Do not scope with `--since`. A changed test file marks every mutant its tests cover as changed, so a PR
     that adds tests widens `--since` far past the change.
   - To run only the relevant tests, put `"test-case-filter"` in a `stryker-config.json` under
-    `"stryker-config"`. The installed `dotnet-stryker` (5.0) has no `--test-case-filter` command-line flag.
+    `"stryker-config"`. The pinned `dotnet-stryker` (5.2.0) has no `--test-case-filter` command-line flag.
   Report the mutation score of the changed code; kill every surviving mutant with an assertion or explain it.
-  - **CI measures it on every pull request.** The `mutation` workflow runs `node tools/mutation/gate.js`:
-    Stryker.NET over the lines the PR adds or edits in `MtgEngine.Api` and `MtgEngine.Domain` (migrations
-    excluded), spans computed for you. It fails when that code scores below `MUTATION_THRESHOLD` (80%), when
-    the change edits more than `MUTATION_MAX_LINES` source lines, or when Stryker does not finish in
-    `MUTATION_TIMEOUT_MIN`, and it posts the score and every surviving mutant on the PR. You may run the same
-    command before you push (`dotnet tool restore` once, then `node tools/mutation/gate.js --base origin/master`);
-    it runs every test, so the plan above is quicker.
+  - **CI measures it on every pull request.** The `mutation` workflow measures added or edited lines in
+    `MtgEngine.Api` and `MtgEngine.Domain`, excluding migrations, designer files and build outputs.
+    Above `MUTATION_MAX_LINES` (400) it suggests splitting the PR and still measures the change.
+    Each of up to three parallel Windows jobs starts Stryker once for one project. The 253-line
+    trial gave each job 65–79 mutants, so aim for 85 lines per job. Add jobs above 85 and 170
+    lines. If both projects change, reserve one job each and split the larger above 85 lines.
+    Build, initial tests, mutant compilation and coverage take about 14 minutes per start, leaving
+    about 21 of the 35 minutes (`MUTATION_TIMEOUT_MIN`) for mutant tests. The workflow allows
+    40 minutes per job including setup and upload.
+    CI runs only the tests Stryker identifies as covering each mutant. A missed association can
+    leave a false survivor or a false `NoCoverage`. For a full-suite check, extract the
+    `mutation-report` artifact into `.mutation-gate` at the same revision with Windows line endings
+    and run the survivor command from the merge log. This manual check does not change CI's verdict.
+    The merge scores completed reports together. A kill or mutant timeout counts as detected.
+    The advisory check fails below `MUTATION_THRESHOLD` (80%), on a failed or incomplete run,
+    or when known mutants exist but none can be scored. No changed source
+    or a complete run with no mutants passes, subject to the comment checks below. The PR summary
+    lists unmeasured spans and fits whole rows within 60,000 characters. The `mutation-report`
+    artifact contains every row in `full.md`. For the full run locally use
+    `node tools/mutation/gate.js --base origin/master` (all tests, shards run serially).
   - **Explain a mutant no test can kill in the code, not in a lower threshold.** For an equivalent mutant
     (it behaves exactly like the original, such as `value < min` → `value <= min` in a clamp), put
     ``// mutation-gate equivalent `value <= min`: <reason>`` on its line or up to three lines above it. Each
@@ -281,7 +295,7 @@ the base because deny-by-default returned the same 401).
     `tests/MtgEngine.Api.Tests/stryker-config.json`, which a local `dotnet stryker` reads too. A probe
     (#348) showed it hides only the log call and its arguments: a separate `var kept = a * b;` on its own
     line next to a `LogInformation` call is still mutated.
-  - The threshold is a plain percentage with no floor for small changes: on a six-mutant diff one
+  - The threshold is a plain percentage with no floor for small changes: on a four-mutant diff one
     unexplained survivor fails it. That is deliberate. An equivalent mutant costs one comment, and a floor
     would pass exactly the small fix whose test cannot fail, which is what this gate exists to catch.
   - The check is advisory: it is not in the master ruleset's required checks.

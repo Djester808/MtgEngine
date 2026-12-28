@@ -245,6 +245,17 @@ public sealed class RequestBoundsEndpointTests : IDisposable
         Assert.Contains("must be a card id", await notAnId.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task A_scanner_frame_with_legacy_mediaType_reaches_the_model()
+    {
+        var json = JsonSerializer.Serialize(new { imageBase64 = TestImages.ScanFrame, mediaType = "image/jpeg" });
+        var response = await SendAsync("POST", "/api/vision/identify-card", json);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(ReachedService.Detail, problem.GetProperty("detail").GetString());
+    }
+
     public static TheoryData<string, int, string> ScannerFramesRefused() => new()
     {
         // One pixel past the 1,568 px edge, either way round.
