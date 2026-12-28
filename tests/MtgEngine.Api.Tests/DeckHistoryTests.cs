@@ -158,7 +158,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
                 """);
             var seen = await db.DeckHistory.MaxAsync(h => h.Id);
             db.ChangeTracker.Clear();
-            await new DeckHistoryService(db, new Lookup()).RestoreAsync("owner", deck.Id, oldest, seen, default);
+            await new DeckHistoryService(db, new Lookup(), new CardHistoryService(db)).RestoreAsync("owner", deck.Id, oldest, seen, default);
 
             Assert.Equal("Original", await db.Collections.Select(d => d.Name).SingleAsync());
             var restored = await db.CollectionCards.AsNoTracking().SingleAsync();
@@ -1166,6 +1166,163 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
+    public async Task Restore_records_only_the_changed_printings_and_reversing_it_appends_the_inverse_events()
+    {
+        using var owner = await LoginAsync("owner");
+        using var other = await LoginAsync("other");
+        var path = await Deck(owner);
+        var deckId = Guid.Parse(path.Split('/')[^1]);
+        var oracle = Guid.NewGuid().ToString();
+        var added = new CollectionCard(deckId, oracle, "first", 1, 2, board: "side") { QuantityEtched = 3 };
+        var removed = new CollectionCard(deckId, oracle, "second", 4, 5, board: "maybe") { QuantityEtched = 6 };
+        var unchanged = new CollectionCard(deckId, oracle, "first", board: "side") { Language = "ja" };
+        await _api.WithDbAsync(async db =>
+        {
+            var foreign = new Collection("someone-else", "Private", isDeck: true);
+            db.AddRange(foreign, new CollectionCard(foreign.Id, oracle, "private"));
+            db.AddRange(added, unchanged);
+            await db.SaveChangesAsync();
+            db.Remove(added);
+            db.Add(removed);
+            unchanged.Notes = "only metadata";
+            (await db.Collections.SingleAsync(d => d.Id == deckId)).Name = "Later";
+            return await db.SaveChangesAsync();
+        });
+
+        var url = path + "/history";
+        var seen = (await Body(await owner.GetAsync(url)))[0].GetProperty("id").GetInt64();
+        var post = $"{url}/{seen}/restore";
+        await Error(await other.PostAsJsonAsync(post, new { seen }), HttpStatusCode.NotFound, "Deck not found");
+        Assert.False(await _api.WithDbAsync(db => db.CollectionCardEvents.AnyAsync()));
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(post, new { seen })).StatusCode);
+        var trail = $"/api/cards/{oracle}/history";
+        Assert.Empty((await Body(await other.GetAsync(trail))).EnumerateArray());
+        var events = (await Body(await owner.GetAsync(trail))).EnumerateArray().ToArray();
+        Assert.Equal(2, events.Length);
+        Assert.All(events, e =>
+        {
+            Assert.Equal(deckId, e.GetProperty("collectionId").GetGuid());
+            Assert.True(e.GetProperty("isDeck").GetBoolean());
+            Assert.Equal("Original", e.GetProperty("collectionName").GetString());
+        });
+        AssertCopies(Assert.Single(events, e => e.GetProperty("scryfallId").GetString() == "first"), "Added", "side", (1, 2, 3), (1, 2, 3));
+        AssertCopies(Assert.Single(events, e => e.GetProperty("scryfallId").GetString() == "second"), "Removed", "maybe", (-4, -5, -6), (0, 0, 0));
+
+        var latest = (await Body(await owner.GetAsync(url)))[0];
+        Assert.Equal("Restore", latest.GetProperty("kind").GetString());
+        seen = latest.GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync($"{url}/{seen}/restore", new { seen })).StatusCode);
+        var all = (await Body(await owner.GetAsync(trail))).EnumerateArray().ToArray();
+        Assert.Equal(4, all.Length);
+        var inverse = all.Where(e => e.GetProperty("collectionName").GetString() == "Later").ToArray();
+        AssertCopies(Assert.Single(inverse, e => e.GetProperty("scryfallId").GetString() == "first"), "Removed", "side", (-1, -2, -3), (0, 0, 0));
+        AssertCopies(Assert.Single(inverse, e => e.GetProperty("scryfallId").GetString() == "second"), "Added", "maybe", (4, 5, 6), (4, 5, 6));
+    }
+
+    private static void AssertCopies(JsonElement entry, string kind, string board, (int, int, int) delta, (int, int, int) after)
+    {
+        int Count(string name) => entry.GetProperty(name).GetInt32();
+        Assert.Equal(kind, entry.GetProperty("eventType").GetString());
+        Assert.Equal(board, entry.GetProperty("board").GetString());
+        Assert.Equal(delta, (Count("quantityDelta"), Count("quantityFoilDelta"), Count("quantityEtchedDelta")));
+        Assert.Equal(after, (Count("quantityAfter"), Count("quantityFoilAfter"), Count("quantityEtchedAfter")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Restore_rejects_rows_or_categories_from_another_deck_before_writing_events(bool category)
+    {
+        using var owner = await LoginAsync("owner");
+        var path = await Deck(owner);
+        var id = Guid.Parse(path.Split('/')[^1]);
+        var seen = await _api.WithDbAsync(async db =>
+        {
+            // Misfile a real snapshot after the foreign row has gone. No primary key clash
+            // can mask a restore that writes back into the wrong deck.
+            var foreign = new Collection("other", "Private", isDeck: true);
+            object item = category
+                ? new DeckCategory { DeckId = foreign.Id, Name = "Ramp", NameKey = "RAMP" }
+                : new CollectionCard(foreign.Id, "private");
+            db.AddRange(foreign, item);
+            await db.SaveChangesAsync();
+            db.Remove(item);
+            await db.SaveChangesAsync();
+            var latest = await db.DeckHistory.Where(h => h.DeckId == foreign.Id).MaxAsync(h => h.Id);
+            await db.DeckHistory.Where(h => h.Id == latest).ExecuteUpdateAsync(s => s.SetProperty(h => h.DeckId, id));
+            return latest;
+        });
+        await Error(
+            await owner.PostAsJsonAsync($"{path}/history/{seen}/restore", new { seen }),
+            HttpStatusCode.Conflict,
+            "The deck could not be restored.");
+        await _api.WithDbAsync(async db =>
+        {
+            Assert.False(await db.CollectionCardEvents.AnyAsync());
+            Assert.False(await db.CollectionCards.AnyAsync());
+            Assert.False(await db.DeckCategories.AnyAsync());
+            Assert.False(await db.DeckHistory.AnyAsync(h => h.Kind == DeckChange.Restore));
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData(1, 3, 4, 1, 0, 0)]
+    [InlineData(2, 5, 4, 0, -2, 0)]
+    [InlineData(2, 3, 1, 0, 0, 3)]
+    [InlineData(4, 2, 3, -2, 1, 1)]
+    public async Task Restore_reports_each_finish_delta_even_when_the_total_is_unchanged(int regular, int foil, int etched, int dr, int df, int de)
+    {
+        using var http = await LoginAsync("owner");
+        var path = await Deck(http);
+        var row = new CollectionCard(Guid.Parse(path.Split('/')[^1]), Guid.NewGuid().ToString(), null, 2, 3) { QuantityEtched = 4 };
+        await _api.WithDbAsync(async db =>
+        {
+            db.Add(row);
+            await db.SaveChangesAsync();
+            (row.Quantity, row.QuantityFoil, row.QuantityEtched) = (regular, foil, etched);
+            return await db.SaveChangesAsync();
+        });
+        await RestoreLatestAsync(http, path);
+        var trail = await Body(await http.GetAsync($"/api/cards/{row.OracleId}/history"));
+        AssertCopies(Assert.Single(trail.EnumerateArray()), "QuantityChanged", "main", (dr, df, de), (2, 3, 4));
+    }
+
+    private static async Task RestoreLatestAsync(HttpClient http, string path)
+    {
+        var url = path + "/history";
+        var seen = (await Body(await http.GetAsync(url)))[0].GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.NoContent, (await http.PostAsJsonAsync($"{url}/{seen}/restore", new { seen })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Restore_records_both_boards_for_a_move_and_nothing_for_a_second_restore_of_the_same_state()
+    {
+        using var http = await LoginAsync("owner");
+        var path = await Deck(http);
+        var row = new CollectionCard(Guid.Parse(path.Split('/')[^1]), Guid.NewGuid().ToString(), "pin", 0, 1) { QuantityEtched = 2 };
+        await _api.WithDbAsync(async db =>
+        {
+            db.Add(row);
+            await db.SaveChangesAsync();
+            row.Board = "side";
+            return await db.SaveChangesAsync();
+        });
+        var url = path + "/history";
+        var move = (await Body(await http.GetAsync(url)))[0].GetProperty("id").GetInt64();
+        var post = $"{url}/{move}/restore";
+        Assert.Equal(HttpStatusCode.NoContent, (await http.PostAsJsonAsync(post, new { seen = move })).StatusCode);
+        var trail = $"/api/cards/{row.OracleId}/history";
+        var events = (await Body(await http.GetAsync(trail))).EnumerateArray().ToArray();
+        Assert.Equal(2, events.Length);
+        AssertCopies(Assert.Single(events, e => e.GetProperty("board").GetString() == "side"), "Removed", "side", (0, -1, -2), (0, 0, 0));
+        AssertCopies(Assert.Single(events, e => e.GetProperty("board").GetString() == "main"), "Added", "main", (0, 1, 2), (0, 1, 2));
+        var seen = (await Body(await http.GetAsync(url)))[0].GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.NoContent, (await http.PostAsJsonAsync(post, new { seen })).StatusCode);
+        Assert.Equal(2, await _api.WithDbAsync(db => db.CollectionCardEvents.CountAsync()));
+    }
+
+    [Fact]
     public async Task Missing_foreign_hidden_and_wrong_deck_entries_are_indistinguishable()
     {
         using var owner = await LoginAsync("owner");
@@ -1307,6 +1464,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
         await Error(await http.PostAsJsonAsync(post, new { seen }), HttpStatusCode.Conflict, "The deck could not be restored.");
         await _api.WithDbAsync(async db =>
         {
+            Assert.False(await db.CollectionCardEvents.AnyAsync());
             Assert.Equal(8, (await db.CollectionCards.SingleAsync()).Quantity);
             Assert.Empty(await db.DeckCategories.ToArrayAsync());
             Assert.Equal("modern", (await db.Collections.SingleAsync()).Format);
@@ -1337,6 +1495,49 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
+    public async Task Restore_reads_the_rows_once_for_both_histories_and_saves_once_under_one_transaction()
+    {
+        var reads = new List<string>();
+        var saves = 0;
+        var transactions = 0;
+        var options = new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite("Data Source=:memory:")
+            .LogTo(
+                (id, _) => id == RelationalEventId.CommandExecuted || id == CoreEventId.SaveChangesStarting || id == RelationalEventId.TransactionStarted,
+                e =>
+                {
+                    if (e.EventId == CoreEventId.SaveChangesStarting)
+                        saves++;
+                    if (e.EventId == RelationalEventId.TransactionStarted)
+                        transactions++;
+                    if (e is CommandExecutedEventData command && command.Command.CommandText.StartsWith("SELECT", StringComparison.Ordinal))
+                        reads.Add(command.Command.CommandText);
+                }).Options;
+        await using var db = new MtgEngineDbContext(options);
+        await db.Database.OpenConnectionAsync();
+        await db.Database.EnsureCreatedAsync();
+        var deck = new Collection("owner", "Deck", isDeck: true);
+        for (var i = 0; i < 12; i++)
+            deck.Cards.Add(new(deck.Id, $"card-{i}"));
+        db.Add(deck);
+        await db.SaveChangesAsync();
+        foreach (var row in deck.Cards)
+            row.Quantity = 2;
+        await db.SaveChangesAsync();
+        var seen = await db.DeckHistory.MaxAsync(h => h.Id);
+        db.ChangeTracker.Clear();
+        reads.Clear();
+        saves = transactions = 0;
+        await new DeckHistoryService(db, new Lookup(), new CardHistoryService(db)).RestoreAsync("owner", deck.Id, seen, seen, default);
+
+        Assert.Equal(1, saves);
+        Assert.Equal(1, transactions);
+        Assert.Single(reads, sql => sql.Contains("\"CollectionCards\"", StringComparison.Ordinal));
+        Assert.Single(reads, sql => sql.Contains("\"Before\"", StringComparison.Ordinal));
+        Assert.Equal(12, await db.CollectionCardEvents.CountAsync(e => e.QuantityDelta == -1 && e.QuantityAfter == 1));
+        Assert.Equal(12, (await Before(db, deck.Id)).GetProperty("Rows").GetArrayLength());
+    }
+
+    [Fact]
     public async Task An_unrelated_edit_skips_the_old_blob_and_a_join_skips_reloading_the_deck()
     {
         var commands = new List<string>();
@@ -1361,7 +1562,10 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
         commands.Clear();
         other.Quantity = 3;
         await db.SaveChangesAsync();
-        Assert.Contains(commands, ReadsRows);
+        Assert.Single(commands, ReadsRows);
+        var header = Assert.Single(commands, sql => sql.Contains("FROM \"Collections\"", StringComparison.Ordinal));
+        Assert.DoesNotContain("\"DeckOrder\"", header, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"UserId\"", header, StringComparison.Ordinal);
         Assert.DoesNotContain(commands, ReadsBlob);
 
         commands.Clear();
@@ -1627,7 +1831,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             var moved = await service.MoveCardAsync(source.Id, row.Id, "owner", new(target.Id));
             var seen = await db.DeckHistory.Where(h => h.DeckId == source.Id).MaxAsync(h => h.Id);
             db.ChangeTracker.Clear();
-            await new DeckHistoryService(db, new Lookup()).RestoreAsync("owner", source.Id, seen, seen, default);
+            await new DeckHistoryService(db, new Lookup(), new CardHistoryService(db)).RestoreAsync("owner", source.Id, seen, seen, default);
             var rows = await db.CollectionCards.AsNoTracking().ToDictionaryAsync(c => c.CollectionId);
             Assert.Equal((row.Id, 2), (rows[source.Id].Id, rows[source.Id].Quantity));
             Assert.Equal((moved.Target.Id, 2), (rows[target.Id].Id, rows[target.Id].Quantity));
@@ -1667,7 +1871,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
                     await using var db = new MtgEngineDbContext(options);
                     // A restore that loses the race is refused; it never overwrites the edit.
                     try
-                    { await new DeckHistoryService(db, new Lookup()).RestoreAsync("owner", deck.Id, seen, seen, default); }
+                    { await new DeckHistoryService(db, new Lookup(), new CardHistoryService(db)).RestoreAsync("owner", deck.Id, seen, seen, default); }
                     catch (InvalidResourceStateException ex) { Assert.Equal("The deck changed. Reload its history.", ex.Message); }
                     // The edit joined the entry being restored, which gave it a new id.
                     catch (ResourceNotFoundException) { }
