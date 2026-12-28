@@ -20,7 +20,7 @@ public sealed class CollectionMutationUndoTests
         db.Collections.AddRange(source, target);
         db.CollectionCards.Add(row);
         await db.SaveChangesAsync();
-        var service = new CollectionMutationUndoService(db, TimeProvider.System, new CardHistoryService(db));
+        var service = new CollectionMutationUndoService(db, new ManualClock(), new CardHistoryService(db));
         var moved = await service.RunAsync("owner", [source.Id, target.Id], ["oracle"], async () => { row.Quantity = 2; db.CollectionCards.Add(new CollectionCard(target.Id, "oracle", "printing", 1)); await db.SaveChangesAsync(); return true; }, false, default);
         Assert.True(await service.TryUndoAsync(moved.Token, "owner", default));
         db.ChangeTracker.Clear();
@@ -32,7 +32,8 @@ public sealed class CollectionMutationUndoTests
         var changed = await service.RunAsync("owner", [source.Id], ["oracle"], async () => { db.CollectionCards.Remove(restored); await db.SaveChangesAsync(); return true; }, false, default);
         db.CollectionCards.Add(new CollectionCard(source.Id, "oracle", "printing", 9));
         await db.SaveChangesAsync();
-        await Assert.ThrowsAsync<InvalidResourceStateException>(() => service.TryUndoAsync(changed.Token, "owner", default));
+        var conflict = await Assert.ThrowsAsync<InvalidResourceStateException>(() => service.TryUndoAsync(changed.Token, "owner", default));
+        Assert.Equal("These cards changed after the action. Undo would overwrite newer work.", conflict.Message);
         Assert.False(await service.TryUndoAsync(changed.Token, "stranger", default));
     }
 }

@@ -837,6 +837,9 @@ One import is bounded so it cannot stall other users' card lookups:
 | Live Scryfall lookups per import | `DeckImport:LiveLookupsPerImport`, default 10 (0 = bulk catalogue only) | name reported in `unresolvedCards` |
 | Live Scryfall lookups, all imports together | `DeckImport:LiveLookupsPerMinute`, default 60 (`DeckImportLookupBudget`) | name reported in `unresolvedCards` |
 
+A card line with no readable name appears verbatim in `unresolvedCards` and counts towards
+`cardsTotal`. Comments, section headings and blank lines do not count.
+
 Names resolve against the bulk catalogue first (`GetLocalByNameAsync`, which also matches a
 double-faced card by its front face). Only a miss may use the live API, and only while both
 allowances have a lookup left; a lookup is never waited for, so an import does not queue behind
@@ -1028,8 +1031,9 @@ ambiguous row's own reason). The file is decoded as UTF-8 unless a byte order ma
 encoding, so a UTF-16 list (Notepad's "Unicode") reads too; the read buffer is sized to the file. A line with no printing is
 matched by name: one printing matches, more than one is `ambiguous`. The 2 MB and 5,000-row caps are
 the CSV's (a body longer than its declared length is refused too), and an empty list is a 400
-`The list has no card lines.` Every pattern carries a 50 ms match timeout; a line that times out
-names no card. Round trip: the `text` export reads back to the same printing, finish, quantity,
+`The list has no card lines.` The fixed line grammar uses non-backtracking patterns with no wall-clock
+deadline. A line with no card name is an `invalid` row with `The line names no card.`
+Round trip: the `text` export reads back to the same printing, finish, quantity,
 language, condition and owned fields (its note is one line, as it was written); the
 `tcgplayer-mass-entry` export (`N Name [SET] number`, `text/plain`, `collection-tcgplayer-mass-entry.txt`,
 an unpinned row by name alone) writes one line per printing, summing its finishes and boards, and reads

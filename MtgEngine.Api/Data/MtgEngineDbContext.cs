@@ -354,7 +354,6 @@ public sealed class MtgEngineDbContext : DbContext
             entity.Property(e => e.AuthorId).IsRequired().HasMaxLength(256);
             entity.Property(e => e.AuthorUsername).IsRequired().HasMaxLength(64);
             entity.Property(e => e.Description).HasMaxLength(2000);
-            entity.Property(e => e.ColorIdentityJson).IsRequired().HasColumnType("TEXT").HasDefaultValue("[]");
             entity.Property(e => e.PublishedAt).IsRequired();
             entity.Property(e => e.UpdatedAt).IsRequired();
 

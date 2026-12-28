@@ -28,12 +28,16 @@ public static class DeckListParser
         string? DetectedFormat,
         string? CommanderName,
         IReadOnlyList<(int Qty, string Name)> Cards,
-        string? DeckName = null);
+        string? DeckName = null)
+    {
+        public IReadOnlyList<string> UnreadableLines { get; init; } = [];
+    }
 
     public static ParseResult Parse(string text)
     {
         var lines = text.ReplaceLineEndings("\n").Split('\n');
         var cards = new List<(int, string)>();
+        var unreadable = new List<string>();
         string? commanderName = null;
         string? format = null;
         string? deckName = null;
@@ -72,7 +76,10 @@ public static class DeckListParser
             // The count is clamped: a pasted line like "99999999999 Sol Ring" used to overflow
             // int.Parse into a 500, and nothing bounded the quantity a single line could insert.
             if (DeckListLine.Parse(line) is not { } card)
+            {
+                unreadable.Add(line);
                 continue;
+            }
             var qty = Math.Clamp(card.Quantity ?? 1, 1, MaxQuantityPerLine);
 
             cards.Add((qty, card.Name));
@@ -80,7 +87,7 @@ public static class DeckListParser
                 commanderName = card.Name;
         }
 
-        return new ParseResult(format, commanderName, cards, deckName);
+        return new ParseResult(format, commanderName, cards, deckName) { UnreadableLines = unreadable };
     }
 }
 
@@ -148,7 +155,7 @@ public sealed class DeckImportService
         var deck = await _collection.CreateDeckAsync(userId,
             new CreateDeckRequest(deckName, null, format), ct);
 
-        var unresolved = new List<string>();
+        var unresolved = new List<string>(parsed.UnreadableLines);
         int resolved = 0;
         int liveLookupsLeft = _liveLookups.PerImport;
         string? commanderName = detectedCommanderName ?? parsed.CommanderName;
@@ -193,7 +200,7 @@ public sealed class DeckImportService
         }
 
         var fullDeck = await _collection.GetDeckAsync(deck.Id, userId, ct) ?? deck;
-        return new ImportDeckResult(fullDeck, resolved, parsed.Cards.Count, unresolved);
+        return new ImportDeckResult(fullDeck, resolved, parsed.Cards.Count + parsed.UnreadableLines.Count, unresolved);
     }
 
     // ---- URL fetchers -------------------------------------------------------

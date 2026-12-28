@@ -104,7 +104,7 @@ public sealed class DeckBoardCountTests : IDisposable
             CommanderOracleId = Golgari,
             SecondaryCommanderOracleId = partner,
         };
-        var post = new ForumPost { AuthorId = owner, AuthorUsername = "tallies", DeckId = deck.Id, ColorIdentityJson = "[\"U\"]" };
+        var post = new ForumPost { AuthorId = owner, AuthorUsername = "tallies", DeckId = deck.Id };
         await _api.WithDbAsync(async db =>
         {
             db.Collections.Add(deck);
@@ -135,7 +135,7 @@ public sealed class DeckBoardCountTests : IDisposable
     [InlineData("/api/decks")]
     [InlineData("/api/forum")]
     [InlineData("/api/commanders/" + Golgari + "/decks")]
-    public async Task Deck_lists_count_the_seeded_commander_once_and_ignore_stale_published_colours(string path)
+    public async Task Deck_lists_count_the_seeded_commander_once_and_use_live_colours(string path)
     {
         await SeedAsync();
         var deck = Assert.Single((await _http.GetFromJsonAsync<JsonElement>(path)).EnumerateArray());
@@ -157,14 +157,13 @@ public sealed class DeckBoardCountTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Publishing_returns_live_totals_without_writing_the_old_colour_column(bool republish)
+    public async Task Publishing_returns_live_totals_and_colours(bool republish)
     {
         var post = await SeedAsync(published: republish);
         using var response = await _http.PostAsJsonAsync("/api/forum", new { post.DeckId });
         var summary = await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
         AssertBoards(summary);
         AssertColors(summary, "B", "G");
-        Assert.Equal(republish ? "[\"U\"]" : "[]", await _api.WithDbAsync(db => db.ForumPosts.Select(p => p.ColorIdentityJson).SingleAsync()));
     }
 
     [Fact]
