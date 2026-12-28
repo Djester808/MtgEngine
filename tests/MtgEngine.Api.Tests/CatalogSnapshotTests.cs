@@ -467,6 +467,53 @@ public sealed class CatalogSnapshotTests : IDisposable
         return (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
     }
 
+    [Theory]
+    // Rank 1 is the most played. Equal ranks go by name, and a card without a rank is last in both directions.
+    [InlineData("popular", "asc", "Zed Ring,Arcane Signet,Mind Stone,Aardvark,Beta")]
+    [InlineData("Popular", "desc", "Arcane Signet,Mind Stone,Zed Ring,Aardvark,Beta")]
+    public async Task PopularSortPutsTheMostPlayedCardsFirstAndKeepsThatOrderAcrossPages(string sortBy, string sortDir, string expected)
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"beta","name":"Beta","type_line":"Artifact"}
+            {"oracle_id":"mind","name":"Mind Stone","type_line":"Artifact","edhrec_rank":40}
+            {"oracle_id":"zed","name":"Zed Ring","type_line":"Artifact","edhrec_rank":2}
+            {"oracle_id":"aardvark","name":"Aardvark","type_line":"Artifact"}
+            {"oracle_id":"signet","name":"Arcane Signet","type_line":"Artifact","edhrec_rank":40}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        async Task<string[]> Page(string paging)
+        {
+            using var response = await client.SendAsync(ApiFactory.Get($"/api/cards/search?q=cmc%3E%3D0&sortBy={sortBy}&sortDir={sortDir}{paging}", token));
+            response.EnsureSuccessStatusCode();
+            var rows = await response.Content.ReadFromJsonAsync<JsonElement>();
+            return [.. rows.EnumerateArray().Select(row => row.GetProperty("name").GetString()!)];
+        }
+
+        Assert.Equal(expected.Split(','), await Page(""));
+        string[] paged = [.. await Page("&limit=2"), .. await Page("&limit=2&offset=2"), .. await Page("&limit=2&offset=4")];
+        Assert.Equal(expected.Split(','), paged);
+    }
+
+    [Theory]
+    [InlineData("q=cmc%3E%3D0&sortBy=rank")]
+    [InlineData("q=cmc%3E%3D0&sortBy=popularity")]
+    [InlineData("q=Sol&sortBy=price")]
+    public async Task AnUnknownSortIsRefusedWithAShortReason(string query)
+    {
+        using var api = new ApiFactory();
+        using var client = api.Client();
+        var token = await SignInAsync(api, client);
+
+        using var response = await client.SendAsync(ApiFactory.Get($"/api/cards/search?{query}", token));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Sort cards by name, cmc or popular.", problem.GetProperty("detail").GetString());
+    }
+
     [Fact]
     public async Task AwkwardNamesFindOnlyTheirOwnRowBareFilteredAndInTheClientForm()
     {
