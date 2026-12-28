@@ -338,10 +338,18 @@ carries copies that already exist.
 #### DELETE /api/collections/{collectionId}/cards/{cardId}
 Remove a card from a collection.
 ```http
-DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/guid
+DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/guid?seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=0
 ```
 **Response**: `CollectionCardsChangedDto` (200 OK) — `{ rows: [], removedIds: [cardId], summary }`.
 Until #115 this was 204 No Content.
+
+Both the collection and deck DELETE accept the optional PUT snapshot in the query (#952).
+Send all four fields, including zeroes, with no body. Use the displayed `seen.board`
+(`main`, `side` or `maybe`, with seeded commanders shown as `main`) and `seen.quantity`,
+`seen.quantityFoil` and `seen.quantityEtched` (each 0–9999). A partial or invalid check
+returns 400. The server compares the snapshot under the write lock. A mismatch returns
+409 (`This card changed. Reload and try again.`) and leaves the row, history and Undo unchanged.
+Omitting the snapshot still removes the entire current row.
 
 #### Card changes answer with the page's totals (#115)
 The collection page used to refetch its page (`POST .../query`) after every card change, to
@@ -375,6 +383,11 @@ Content-Type: application/json
 ```
 **Response**: `MoveCardResultDto` — `{ target, sourceRemainder }`, where `sourceRemainder`
 is null when the row moved whole and left the source, and `summary`, the source's new totals (#115).
+
+The body also accepts the same optional `seen` object as PUT. It checks the source board
+and all three counts again under the write lock. Without it, each omitted finish moves
+all copies of that finish held at write time, including any added since the last read.
+Explicit quantities are subtracted from current counts.
 
 #### POST /api/collections/{collectionId}/cards/move
 Move several whole rows at once (multi-select in the UI). **All-or-nothing**: if any id is
@@ -450,9 +463,11 @@ Edits, bulk board moves and single-card transfers check ownership and resolve ca
 before Record opens its write transaction. Splits can need both printings. A bulk move
 looks up each printing and each fallback oracle once, skipping rows already on the board.
 Under the lock the writers recheck ownership and read current counts and fold targets.
-A deleted collection, a selected row that disappeared in a fold or a changed printing
-returns 404 without writing the change, history or Undo. A selected row that left the bulk
-move's target board during the lookup returns 409: no details were resolved for it.
+A deleted or transferred collection or a missing row (including one lost in a fold)
+returns 404. A row whose oracle or printing changed during lookup returns 409
+(`This card changed. Reload and try again.`). A selected row that left the bulk move's
+target board during the lookup returns 409 when no details were resolved for it.
+These failures write no change, history or Undo.
 
 Folder placement and rank (UpdateDeck, DeckLibraryService.Delete and OrderDecks) organize the
 library separately. CollectionMetadataService and CollectionImportService target binders.
@@ -523,7 +538,7 @@ A hidden deck retains its history subject to this policy until physical deletion
   `"seen": { "board": "main", "quantity": 4, "quantityFoil": 2, "quantityEtched": 1 }`.
   Omitting `seen` with a board returns 400 (`Include the board and counts you saw in 'seen'.`).
   Even without a destination board, a supplied `seen` must match the displayed board and
-  all three counts. A mismatch returns 409 (`This card changed. Reload the deck.`) without
+  all three counts. A mismatch returns 409 (`This card changed. Reload and try again.`) without
   changing the deck or issuing Undo. Unknown or unowned rows return 404.
 - Omit the board or repeat the displayed board to set counts. Omitting `quantityEtched`
   keeps the row's etched count. A different board moves the requested copies and leaves
@@ -539,7 +554,8 @@ A hidden deck retains its history subject to this policy until physical deletion
   `updateLocation` set to true, respectively. The 200 response is the resulting flat card
   plus `remainder` (source row or null), `removedIds` and `clearedCommanders` (oracle ids).
 - `DELETE /api/decks/{deckId}/cards/{cardId}` removes one row, leaves commander designations
-  alone and returns 204. Unknown or unowned rows return 404.
+  alone and returns 204. It takes the same optional four `seen.*` query fields as the
+  collection DELETE above (#952). Unknown or unowned rows return 404.
 - `POST /api/decks/{deckId}/cards/bulk` takes `cardIds` (1–500), `action` (`move` or `remove`)
   and `board` (required for moves). It moves whole rows, skipping those already there, or
   removes them. A missing deck, wrong owner or missing row rejects the batch with 404.
