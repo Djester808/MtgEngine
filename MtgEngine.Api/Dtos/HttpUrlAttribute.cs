@@ -43,9 +43,8 @@ public sealed class HttpUrlAttribute : ValidationAttribute
         url is null
         || (IsSafe(url, out var uri)
             && uri!.Scheme == Uri.UriSchemeHttps
-            && uri.Host.Equals(host, StringComparison.OrdinalIgnoreCase)
-            // Uri normalizes empty user info and explicit default ports. Require the
-            // original authority to be just the host, including for those spellings.
+            // Compare the authority as written: Uri normalizes empty user info and explicit
+            // default ports, and both must be refused.
             && Authority(url).Equals(host, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsSafe(string url, out Uri? uri)

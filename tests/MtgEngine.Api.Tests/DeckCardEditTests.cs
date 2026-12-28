@@ -34,6 +34,12 @@ public sealed partial class DeckCardEditTests : IDisposable
         /// <summary>What the local catalogue calls a card; null when it does not have it.</summary>
         public Func<string, string?> LocalName { get; set; } = oracleId => oracleId == Ring ? "Sol Ring" : "Lightning Bolt";
 
+        /// <summary>The local catalogue's printing for a Scryfall id; null when it does not have it.</summary>
+        public Func<string, CardDefinition?> Printing { get; set; } = _ => null;
+
+        public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct = default) =>
+            Task.FromResult(Printing(scryfallId));
+
         public Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId, CancellationToken ct = default) =>
             Task.FromResult(LocalName(oracleId) is { } name ? new CardDefinition { OracleId = oracleId, Name = name } : null);
 
@@ -551,7 +557,7 @@ public sealed partial class DeckCardEditTests : IDisposable
         return _api.WithDbAsync(db => db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == id).ToArrayAsync());
     }
 
-    private static string TooLong(string name) => $"The joined note of {name} is longer than 4,000 characters. Shorten one of them.";
+    private static string TooLong(string name) => $"The joined note of {name} is longer than 4,000 characters. Shorten one of the two notes.";
 
     private async Task AssertNoteOverflowAsync(Func<Task<HttpResponseMessage>> send, string name = "Lightning Bolt")
     {
@@ -641,6 +647,8 @@ public sealed partial class DeckCardEditTests : IDisposable
         var conflict = Id(await AddAsync(source, printing: Other, oracleId: Ring, notes: "source"));
         var target = $"/api/collections/{targetCollectionId}";
         await AddAsync(target, printing: Other, oracleId: Ring, notes: new string('d', 4000));
+        // Only one Sol Ring printing is held, so the answer does not need to name it.
+        _catalogue.Printing = _ => new CardDefinition { OracleId = Ring, Name = "Sol Ring", SetCode = "c21", CollectorNumber = "263" };
 
         await AssertNoteOverflowAsync(() => route switch
         {
@@ -664,11 +672,95 @@ public sealed partial class DeckCardEditTests : IDisposable
         await AssertNoteOverflowAsync(() => _http.PostAsJsonAsync($"{source}/cards/{card}/move", new { targetCollectionId }), name ?? "this card");
     }
 
-    private async Task<(string Source, string Target, Guid TargetId)> TwoBindersAsync()
+    [Theory]
+    [InlineData(First, First, "main")]
+    [InlineData(null, First, "main")]
+    [InlineData(First, First, "side")]
+    public async Task Adding_to_an_existing_row_appends_the_new_note(string? held, string added, string board)
+    {
+        var deck = await DeckAsync();
+        var row = Id(await AddAsync(deck, printing: held, board: board, notes: "signed"));
+
+        var again = await AddAsync(deck, printing: added, board: board, notes: "from a trade");
+        await AddAsync(deck, printing: added, board: board, notes: "signed");
+        var silent = await AddAsync(deck, printing: added, board: board);
+
+        Assert.Equal(row, Id(again));
+        Assert.Equal("signed\nfrom a trade", Text(again, "notes"));
+        Assert.Equal("signed\nfrom a trade", Text(silent, "notes"));
+        var stored = Assert.Single(await StoredRowsAsync(deck));
+        Assert.Equal(("signed\nfrom a trade", 4), (stored.Notes, stored.Quantity));
+    }
+
+    [Fact]
+    public async Task Undoing_a_noted_add_restores_the_note_the_row_had()
+    {
+        var binder = await BinderAsync();
+        await AddAsync(binder, notes: "signed");
+        var response = await _http.PostAsJsonAsync($"{binder}/cards",
+            new { oracleId = Bolt, scryfallId = First, quantity = 1, notes = "from a trade" });
+        Assert.Equal("signed\nfrom a trade", Assert.Single(await StoredRowsAsync(binder)).Notes);
+
+        var undone = await _http.PostAsync("/api/collections/undo/" + Assert.Single(response.Headers.GetValues("X-Compleat-Undo")), null);
+
+        Assert.Equal(HttpStatusCode.NoContent, undone.StatusCode);
+        var stored = Assert.Single(await StoredRowsAsync(binder));
+        Assert.Equal(("signed", 1), (stored.Notes, stored.Quantity));
+    }
+
+    [Fact]
+    public async Task An_add_that_would_overflow_the_note_is_refused_and_writes_nothing()
+    {
+        var binder = await BinderAsync();
+        await AddAsync(binder, notes: new string('d', 2000));
+
+        await AssertNoteOverflowAsync(() => _http.PostAsJsonAsync($"{binder}/cards",
+            new { oracleId = Bolt, scryfallId = First, quantity = 1, notes = new string('s', 2000) }));
+    }
+
+    [Fact]
+    public async Task A_refused_add_outside_the_undo_path_writes_no_copies_either()
+    {
+        var binder = await BinderAsync();
+        await AddAsync(binder, notes: new string('d', 4000));
+        var id = Guid.Parse(binder.Split('/')[^1]);
+        var owner = await _api.WithDbAsync(async db => (await db.Collections.AsNoTracking().SingleAsync(c => c.Id == id)).UserId);
+        using var scope = _host.Services.CreateScope();
+        var collections = scope.ServiceProvider.GetRequiredService<ICollectionService>();
+
+        await Assert.ThrowsAsync<InvalidRequestException>(() =>
+            collections.AddCardToCollectionAsync(id, owner, new(Bolt, First, 1, Notes: "source"), default));
+
+        Assert.Equal(1, Assert.Single(await StoredRowsAsync(binder)).Quantity);
+    }
+
+    [Theory]
+    [InlineData("single")]
+    [InlineData("bulk")]
+    [InlineData("merge")]
+    public async Task A_refused_transfer_names_the_printing_when_the_card_has_several(string route)
+    {
+        _catalogue.Printing = id => new CardDefinition { OracleId = Ring, Name = "Sol Ring", SetCode = "c21", CollectorNumber = "263" };
+        var source = await BinderAsync();
+        var targetCollectionId = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
+        var target = $"/api/collections/{targetCollectionId}";
+        var conflict = Id(await AddAsync(source, printing: Other, oracleId: Ring, notes: "source"));
+        await AddAsync(target, printing: Other, oracleId: Ring, notes: new string('d', 4000));
+        await AddAsync(target, printing: Unknown, oracleId: Ring);
+
+        await AssertNoteOverflowAsync(() => route switch
+        {
+            "single" => _http.PostAsJsonAsync($"{source}/cards/{conflict}/move", new { targetCollectionId }),
+            "merge" => _http.PostAsJsonAsync($"{target}/merge", new { sourceCollectionId = Guid.Parse(source.Split('/')[^1]) }),
+            _ => _http.PostAsJsonAsync($"{source}/cards/move", new { targetCollectionId, cardIds = new[] { conflict } }),
+        }, "Sol Ring (C21 263)");
+    }
+
+    private async Task<(string Source, string Target)> TwoBindersAsync()
     {
         var source = await BinderAsync();
         var targetId = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
-        return (source, $"/api/collections/{targetId}", targetId);
+        return (source, $"/api/collections/{targetId}");
     }
 
     private async Task MoveOneAsync(string source, Guid card, string target) =>
@@ -678,7 +770,7 @@ public sealed partial class DeckCardEditTests : IDisposable
     [Fact]
     public async Task A_two_line_note_moved_one_copy_at_a_time_is_appended_once()
     {
-        var (source, target, _) = await TwoBindersAsync();
+        var (source, target) = await TwoBindersAsync();
         var card = Id(await AddAsync(source, 4, notes: "signed\nfrom a trade"));
         await AddAsync(target, notes: "shelf");
 
@@ -692,7 +784,7 @@ public sealed partial class DeckCardEditTests : IDisposable
     [Fact]
     public async Task Notes_moved_there_and_back_stop_changing_after_the_first_round_trip()
     {
-        var (first, second, _) = await TwoBindersAsync();
+        var (first, second) = await TwoBindersAsync();
         var there = Id(await AddAsync(first, 2, notes: "alpha"));
         var back = Id(await AddAsync(second, notes: "beta"));
 
@@ -718,7 +810,7 @@ public sealed partial class DeckCardEditTests : IDisposable
     [InlineData("keep", "new\r\nkeep", "keep\nnew")]
     public async Task A_move_appends_only_the_lines_the_note_does_not_have(string kept, string moved, string expected)
     {
-        var (source, target, _) = await TwoBindersAsync();
+        var (source, target) = await TwoBindersAsync();
         var card = Id(await AddAsync(source, 2, notes: moved));
         await AddAsync(target, notes: kept);
 

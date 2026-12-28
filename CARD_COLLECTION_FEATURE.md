@@ -263,6 +263,9 @@ Content-Type: application/json
 into an existing one): every `CollectionCardDto` field plus `summary` (see "Card changes
 answer with the page's totals" below).
 
+`notes` on an add that folds into an existing row joins that row's note by the line rule under
+"Card notes" below, and a join past 4,000 characters refuses the whole add.
+
 **A printing's finishes bound the add** (#633). When `scryfallId` names a printing, a positive
 `quantity`, `quantityFoil` or `quantityEtched` for a finish that printing does not come in (see
 "Finishes per printing" below) is a 400 ProblemDetails with the fixed `Detail`
@@ -432,10 +435,13 @@ true, un-hides the source. It is refused with 409 if either collection changed s
   source lines it does not already have. Lines are compared whole, ignoring edge spaces, and
   keep their order, so moving the same note again adds nothing. Blank lines in the source stay
   only between two appended lines with nothing else between them. With no new line the note is
-  unchanged. The same rule applies to language moves and imports. If the result would exceed
+  unchanged. The same rule applies to language moves, imports and adding a card to a row that
+  already exists. If the result would exceed
   4,000 characters including the line breaks, the entire request returns 400 and writes
-  nothing: `The joined note of <card name> is longer than 4,000 characters. Shorten one of them.`
-  The name comes from the local catalogue, or `this card` when the catalogue lacks it.
+  nothing: `The joined note of <card name> is longer than 4,000 characters. Shorten one of the two notes.`
+  The name comes from the local catalogue, or `this card` when the catalogue lacks it. A refused
+  move or merge also names the printing, such as `Sol Ring (C21 263)`, when the two collections
+  hold more than one printing of the card.
   Only a join is checked: a single note already past the limit (from an earlier migration)
   moves or stays as it is.
 - **Acquisition data travels with the copies**: the moved row keeps its original
@@ -1243,7 +1249,20 @@ A plan holds only what applying it accepts, so both read the local catalogue.
   pin, the cheapest catalogue printing that fits is stored (the newest with `any`). If none
   fits, the card is skipped as `above-price-ceiling`; basic lands are kept without a printing.
 - While the catalogue loads, planning, applying and building answer 503
-  `Card data is still loading. Try again in a minute.`
+  `Card data is still loading. Try again in a minute.` They answer the same, before any model
+  call, while cards or printings are missing (#1007).
+- A bulk file is cut or damaged when it gives no cards, its last line does not parse, more than
+  1% of its rows are unreadable, or it is a broken array file. It never replaces a catalogue
+  already loaded; with none, what could be read is loaded and counts as incomplete. Fewer
+  unreadable rows are skipped, their count is logged, and the file counts as whole.
+- A download whose last line is cut never replaces the file already on disk. The same
+  `updated_at` is fetched once more for either fault (kept in `<file>.refetched` and, for a
+  refused download, `<file>.refused`, so across a restart too), then a newer version is waited
+  for.
+- After a load that did not read both files in full, Scryfall is checked again after 1, 2, 4, 8,
+  16 and then every 30 minutes. The same files are not parsed twice.
+- A catalogue with no cards is never ready. Once the first load has ended, live lookups stop
+  waiting for it and go to Scryfall; catalogue-only features still answer 503.
 
 ### Not found and undo across the collection and deck endpoints (#66)
 
@@ -1517,6 +1536,8 @@ stay on the owner endpoints. `DomainMapper.ToPublicDto` is the one mapping; owne
 the post and its comments name their author by `authorUsername` only — the user GUID is not
 needed to route to `/u/{username}`. Copying a published deck therefore copies cards,
 printings, finishes and boards, never the author's notes.
+`GET /api/forum/{postId}` gives `deckCoverUri` only when the cover is one a new deck may store
+(HTTPS on the Scryfall image host), so a copy of an older deck gets no cover instead of a 400.
 
 Two tests hold the line: `PublicSurfacePrivacyTests` serialises every anonymous deck/card read
 (forum list and detail, public profile, comment history, commander pages) over a seeded deck
@@ -2240,7 +2261,7 @@ caps this issue added, beside the ones above and the AI caps of #74:
 | Card metadata | `tags` | each at most 64 characters |
 | `POST /api/collections/{id}/rows` | body | at most 100 card ids, each a Guid |
 | Identify card | `imageBase64` | required; the frame itself is checked by `CardScanImage` (see "Card scanner cost" below) |
-| Apply build plan | each card | `board` main/side/maybe; local oracle id and optional matching printing id (Guids up to 64 characters), mana cost and type line 200, art URI 2048 characters. See "AI build plan and the catalogue" below |
+| Apply build plan | each card | `board` main/side/maybe; local oracle id and optional matching printing id (Guids up to 64 characters), mana cost and type line 200, art URI 2048 characters. See "AI build plan and the catalogue" above |
 | Mana fine-tune | `activeColors` | each one character |
 
 The controllers' own checks for blank names, blank comments, missing oracle ids, quantities and

@@ -16,6 +16,29 @@ public sealed class ForumAuditTests
             Task.FromResult<CardDefinition?>(new CardDefinition { OracleId = oracleId, Name = oracleId });
     }
 
+    [Theory]
+    [InlineData("https://cards.scryfall.io/a.jpg", "https://cards.scryfall.io/a.jpg")]
+    [InlineData("https://old.example.test/a.jpg", null)]
+    [InlineData("http://cards.scryfall.io/a.jpg", null)]
+    public async Task A_public_deck_offers_only_a_cover_a_copy_may_store(string stored, string? offered)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var owner = Guid.NewGuid().ToString();
+        var deck = new Collection(owner, "Deck", isDeck: true, coverUri: stored);
+        db.Collections.Add(deck);
+        await db.SaveChangesAsync();
+        var service = new ForumService(db, new Lookup());
+        var post = await service.PublishDeckAsync(owner, "Author", new(deck.Id));
+
+        var detail = await service.GetPostAsync(post.Id);
+
+        // The client copies this value into the new deck, which refuses any other host.
+        Assert.Equal(offered, detail!.DeckCoverUri);
+    }
+
     [Fact]
     public async Task Forum_pages_are_bounded_and_republish_preserves_comment_count()
     {

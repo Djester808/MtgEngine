@@ -272,7 +272,7 @@ public sealed class AiBuildService : IAiBuildService
         // Resolve the whole request before the deck gate, even rows that might later
         // be skipped as duplicates or over the slot limit. Only probe the bulk indexes.
         ct.ThrowIfCancellationRequested();
-        await _scryfall.RequireReadyAsync(ct);
+        await _scryfall.RequireCompleteAsync(ct);
         var commander = await _scryfall.GetLocalByOracleIdAsync(CardId.Normalize(request.CommanderOracleId), ct)
             ?? throw new InvalidRequestException("That commander could not be found.");
         var definitions = new Dictionary<string, CardDefinition> { [commander.OracleId] = commander };
@@ -369,7 +369,7 @@ public sealed class AiBuildService : IAiBuildService
         var commanderOracleId = request.CommanderOracleId;
 
         // A plan can only be applied from the local catalogue, so it is made from it too.
-        await _scryfall.RequireReadyAsync(ct);
+        await _scryfall.RequireCompleteAsync(ct);
         var cmdDef = await _scryfall.GetLocalByOracleIdAsync(CardId.Normalize(commanderOracleId), ct)
             ?? throw new ResourceNotFoundException($"Commander not found: {commanderOracleId}");
 
@@ -383,7 +383,7 @@ public sealed class AiBuildService : IAiBuildService
         var existingCards = existingDeck.Cards;
 
         var addedOracleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { commanderOracleId };
+            { cmdDef.OracleId };
 
         if (!string.IsNullOrEmpty(existingDeck.SecondaryCommanderOracleId))
             addedOracleIds.Add(existingDeck.SecondaryCommanderOracleId);
@@ -392,7 +392,7 @@ public sealed class AiBuildService : IAiBuildService
         {
             if ((c.Board ?? "main") != "main")
                 continue;
-            if (string.Equals(c.OracleId, commanderOracleId, StringComparison.OrdinalIgnoreCase) || IsCommander(c.OracleId, existingDeck))
+            if (string.Equals(c.OracleId, cmdDef.OracleId, StringComparison.OrdinalIgnoreCase) || IsCommander(c.OracleId, existingDeck))
                 continue;
             existingMainCount += Copies(c);
             addedOracleIds.Add(c.OracleId);
