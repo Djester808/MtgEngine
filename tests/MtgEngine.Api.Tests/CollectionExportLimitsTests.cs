@@ -216,7 +216,7 @@ public sealed class CollectionExportLimitsTests
         var deck = new Collection("owner", "Deck", isDeck: true);
         db.Collections.AddRange(collection, deck);
         await db.SaveChangesAsync();
-        var service = new CollectionExportService(new CollectionService(db, new Lookup(), new CardHistoryService(db)), db);
+        var service = new CollectionExportService(new Lookup(), db);
 
         await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.LimitsAsync(collection.Id, "stranger", default));
         await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.LimitsAsync(deck.Id, "owner", default));
@@ -234,7 +234,7 @@ public sealed class CollectionExportLimitsTests
         var collection = new Collection("owner", "Binder");
         db.Collections.Add(collection);
         await db.SaveChangesAsync();
-        var service = new CollectionExportService(new CollectionService(db, new Lookup(), new CardHistoryService(db)), db);
+        var service = new CollectionExportService(new Lookup(), db);
 
         var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.LimitsAsync(collection.Id, "stranger", default));
 
@@ -256,7 +256,7 @@ public sealed class CollectionExportLimitsTests
         db.CollectionCards.Add(new CollectionCard { CollectionId = collection.Id, OracleId = "o3", ScryfallId = "p3", Quantity = 2, QuantityFoil = 1, Notes = "card note" });
         await db.SaveChangesAsync();
         // Lookup throws on every call, so any card resolution fails the test.
-        var service = new CollectionExportService(new CollectionService(db, new Lookup(), new CardHistoryService(db)), db);
+        var service = new CollectionExportService(new Lookup(), db);
 
         var limits = (await service.LimitsAsync(collection.Id, "owner", default)).Presets.ToDictionary(p => p.Format);
 

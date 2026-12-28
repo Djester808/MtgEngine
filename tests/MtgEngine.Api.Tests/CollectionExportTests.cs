@@ -100,12 +100,41 @@ public sealed class CollectionExportTests
         var deck = new Collection("owner", "Deck", isDeck: true);
         db.Collections.AddRange(collection, deck);
         await db.SaveChangesAsync();
-        var service = new CollectionExportService(new CollectionService(db, new Lookup(), new CardHistoryService(db)), db);
+        var service = new CollectionExportService(new Lookup(), db);
         await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.ExportAsync(collection.Id, "stranger", "csv", default));
         await Assert.ThrowsAsync<ResourceNotFoundException>(() => service.ExportAsync(deck.Id, "owner", "csv", default));
         await Assert.ThrowsAsync<InvalidRequestException>(() => service.ExportAsync(collection.Id, "owner", "html", default));
         var result = await service.ExportAsync(collection.Id, "owner", "csv", default);
         Assert.StartsWith("scryfallId,", result.Content);
         Assert.Equal("", (await service.ExportAsync(collection.Id, "owner", "text", default)).Content);
+    }
+
+    private sealed class Printings : StubScryfallService
+    {
+        public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) =>
+            Task.FromResult<CardDefinition?>(new CardDefinition { OracleId = "oracle-" + scryfallId, Name = scryfallId == "p3" ? "Arcane Signet" : "Sol Ring" });
+    }
+
+    // The rows come from an unordered query, so the file's order must not depend on how the database returns them.
+    [Theory]
+    [InlineData("text", "scryfallId=")]
+    [InlineData("manabox", "")]
+    public async Task Export_orders_rows_by_name_then_row_id_whatever_order_the_database_returns(string format, string before)
+    {
+        using var conn = new SqliteConnection("Data Source=:memory:");
+        conn.Open();
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(conn).Options);
+        await db.Database.EnsureCreatedAsync();
+        var collection = new Collection("owner", "Binder");
+        db.Collections.Add(collection);
+        CollectionCard Row(string printing, int id) => new(collection.Id, "oracle-" + printing, printing, quantity: 1) { Id = new Guid(id, 0, 0, new byte[8]) };
+        db.CollectionCards.AddRange(Row("p1", 2), Row("p2", 1), Row("p3", 3));
+        await db.SaveChangesAsync();
+
+        var file = await new CollectionExportService(new Printings(), db).ExportAsync(collection.Id, "owner", format, default);
+
+        var lines = file.Content.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var printed = lines.TakeLast(3).Select(l => new[] { "p1", "p2", "p3" }.Single(p => l.Contains(before + p, StringComparison.Ordinal)));
+        Assert.Equal(["p3", "p2", "p1"], printed);
     }
 }

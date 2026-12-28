@@ -3,18 +3,30 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Mapping;
 using MtgEngine.Domain.Models;
 namespace MtgEngine.Api.Services;
 
 public sealed record CollectionExport(string Content, string ContentType, string FileName);
-public sealed class CollectionExportService(ICollectionReader collections, MtgEngineDbContext db)
+public sealed class CollectionExportService(ICardLookup lookup, MtgEngineDbContext db)
 {
     public async Task<CollectionExport> ExportAsync(Guid id, string owner, string format, CancellationToken ct)
     {
         if (format is not ("csv" or "text" or CollectionExportPresets.MassEntry) && !CollectionExportPresets.Names.Contains(format))
             throw new InvalidRequestException("Choose CSV, plain text, ManaBox, Moxfield, Archidekt, TCGplayer or TCGplayer Mass Entry.");
-        var (collection, metadata, locations) = await LoadAsync(id, owner, ct);
-        return Format(collection, metadata, format, locations);
+        Dictionary<Guid, CollectionCard> rows;
+        Dictionary<Guid, string> locations;
+        await using (await db.Database.BeginReadSnapshotAsync(ct))
+        {
+            rows = await LoadRowsAsync(id, owner, ct);
+            locations = await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).ToDictionaryAsync(l => l.Id, l => l.Name, ct);
+        }
+
+        // A missing printing can require a live lookup. Release the snapshot before resolving it.
+        var cards = new List<CollectionCardDto>(rows.Count);
+        foreach (var row in rows.Values)
+            cards.Add(DomainMapper.ToDto(row, await lookup.ResolveForEntryAsync(row, ct)));
+        return Format(new CollectionDetailDto { Cards = [.. cards] }, rows, format, locations);
     }
 
     /// <summary>What each preset changes or leaves out of the owner's collection (#329). A read: nothing is written.</summary>
@@ -22,12 +34,11 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
     {
         // Every warning reads columns of the row itself, so one query over the rows is enough: no card
         // definition is resolved, and no Scryfall call is made, on a dialog the owner may only look at.
-        await using var snapshot = await db.Database.BeginTransactionAsync(ct);
-        if (!await db.Collections.AnyAsync(c => c.Id == id && c.UserId == owner && !c.IsDeck, ct))
-            throw new ResourceNotFoundException("Collection not found.");
-        var rows = await db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == id).ToListAsync(ct);
-        var cards = rows.Select(r => new CollectionCardDto { Id = r.Id, OracleId = r.OracleId, ScryfallId = r.ScryfallId, Quantity = r.Quantity, QuantityFoil = r.QuantityFoil, QuantityEtched = r.QuantityEtched });
-        return Limits(new CollectionDetailDto { Cards = [.. cards] }, rows.ToDictionary(r => r.Id));
+        Dictionary<Guid, CollectionCard> rows;
+        await using (await db.Database.BeginReadSnapshotAsync(ct))
+            rows = await LoadRowsAsync(id, owner, ct);
+        var cards = rows.Values.Select(r => new CollectionCardDto { Id = r.Id, OracleId = r.OracleId, ScryfallId = r.ScryfallId, Quantity = r.Quantity, QuantityFoil = r.QuantityFoil, QuantityEtched = r.QuantityEtched });
+        return Limits(new CollectionDetailDto { Cards = [.. cards] }, rows);
     }
 
     public static CollectionExportLimitsDto Limits(CollectionDetailDto collection, IReadOnlyDictionary<Guid, CollectionCard> metadata)
@@ -36,18 +47,14 @@ public sealed class CollectionExportService(ICollectionReader collections, MtgEn
         return new([.. CollectionExportPresets.Names.Select(preset => CollectionExportPresets.Limits(preset, lines)), CollectionExportPresets.MassEntryLimits(lines)]);
     }
 
-    // One read transaction, so the row metadata matches the quantities the reader returns.
-    private async Task<(CollectionDetailDto Collection, Dictionary<Guid, CollectionCard> Metadata, Dictionary<Guid, string> Locations)> LoadAsync(Guid id, string owner, CancellationToken ct)
+    // Both exports read ownership, quantities and metadata from the caller's snapshot.
+    private async Task<Dictionary<Guid, CollectionCard>> LoadRowsAsync(Guid id, string owner, CancellationToken ct)
     {
-        await using var snapshot = await db.Database.BeginTransactionAsync(ct);
         if (!await db.Collections.AnyAsync(c => c.Id == id && c.UserId == owner && !c.IsDeck, ct))
             throw new ResourceNotFoundException("Collection not found.");
-        var collection = await collections.GetCollectionAsync(id, owner, ct)
-            ?? throw new ResourceNotFoundException("Collection not found.");
-        var metadata = await db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == id).ToDictionaryAsync(c => c.Id, ct);
-        var locations = await db.StorageLocations.AsNoTracking().Where(l => l.UserId == owner).ToDictionaryAsync(l => l.Id, l => l.Name, ct);
-        return (collection, metadata, locations);
+        return await db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == id).ToDictionaryAsync(c => c.Id, ct);
     }
+
     public static CollectionExport Format(CollectionDetailDto collection, IReadOnlyDictionary<Guid, CollectionCard> metadata, string format,
         IReadOnlyDictionary<Guid, string>? locationNames = null)
     {
