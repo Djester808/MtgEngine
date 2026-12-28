@@ -103,6 +103,15 @@ public sealed class DeckImportBoundsTests : IDisposable
             factory, budget, NullLogger<DeckImportService>.Instance);
     }
 
+    [Fact]
+    public async Task Import_records_one_deck_action_across_repeated_adds()
+    {
+        var importer = await ImporterAsync(new Network(), perImport: 0);
+        var result = await importer.ImportAsync(UserId, Paste(["1 Sol Ring", "2 Sol Ring"]), default);
+        Assert.Equal(3, result.Deck.Cards.Sum(c => c.Quantity));
+        Assert.Equal("Import", await _db.Database.SqlQueryRaw<string>("SELECT Kind AS Value FROM DeckHistory").SingleAsync());
+    }
+
     private static ImportDeckRequest Paste(IEnumerable<string> lines) => new("Imported", string.Join('\n', lines));
 
     private static IEnumerable<string> Junk(int count, string prefix = "Not A Card") =>
