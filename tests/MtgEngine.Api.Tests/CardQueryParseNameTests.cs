@@ -17,6 +17,18 @@ public class CardQueryParseNameTests
     [InlineData("t:instant Fact or Fiction", "Fact or Fiction")]
     [InlineData("c:r \"Lightning Bolt\" cmc<=3", "Lightning Bolt")]
     [InlineData("cmc>=2 foo:bar r:rare", "foo:bar")]
+    [InlineData("Fact OR Fiction t:instant", "Fact OR Fiction")]
+    [InlineData("t:sorcery Rise AND Shine", "Rise AND Shine")]
+    [InlineData("Erase (Not the Urza's Legacy One) t:instant", "Erase (Not the Urza's Legacy One)")]
+    [InlineData("(Erase (Not the Urza's Legacy One) t:instant)", "Erase (Not the Urza's Legacy One)")]
+    [InlineData("(\"Goblin Scout\" t:creature)", "Goblin Scout")]
+    [InlineData("(goblin t:creature)", "goblin")]
+    [InlineData("[t:creature goblin]", "goblin")]
+    [InlineData("goblin and ( t:creature OR t:instant )", "goblin")]
+    [InlineData("goblin (t:creature or t:instant)", "goblin")]
+    [InlineData("goblin cmc>3 mv<=3 -t:land", "goblin")]
+    [InlineData("goblin MV<=3", "goblin")]
+    [InlineData("\"cmc>3\" t:land", "cmc>3")]
     public void PlainText_IsANameFilter(string query, string expected) =>
         Assert.Equal(expected, CardQuery.ParseName(query));
 
@@ -27,6 +39,14 @@ public class CardQueryParseNameTests
     [InlineData("cmc<=3")]
     [InlineData("r:mythic s:m21")]
     [InlineData("c:rg")]
+    [InlineData("( ) [ ]")]
+    [InlineData("( t:creature or t:instant )")]
+    [InlineData("t:creature AND c:g")]
+    [InlineData("goblin or t:creature")]
+    [InlineData("t:creature OR goblin")]
+    [InlineData("cmc>3")]
+    [InlineData("mv<=3")]
+    [InlineData("-t:land")]
     public void FiltersAlone_HaveNoNameFilter(string query) =>
         Assert.Null(CardQuery.ParseName(query));
 
@@ -58,6 +78,34 @@ public class CardQueryParseNameTests
         Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes("t:creature"));
         Assert.Equal("<=", CardQuery.ParseCmc("cmc<=3").Op);
     }
+
+    [Fact]
+    public void QuotedFilterValuesKeepTheirOwnMeaning()
+    {
+        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes("t:\"creature\""));
+        Assert.Equal("legendary", Assert.Single(CardQuery.ParseSupertypes("t:\"legendary\"")));
+        Assert.Equal("m21", CardQuery.ParseSet("s:\"m21\""));
+        Assert.Equal("rare", Assert.Single(CardQuery.ParseRarities("r:\"rare\"")));
+        Assert.Equal(Domain.Enums.ManaColor.Green, Assert.Single(CardQuery.ParseColors("c:\"g\"").Colors));
+        Assert.Equal(("<=", 3), CardQuery.ParseCmc("cmc<=\"3\""));
+        Assert.Equal("draw", CardQuery.ParseOracleText("(o:draw)"));
+    }
+
+    [Theory]
+    [InlineData("t:\"land")]
+    [InlineData("t:\"land card\"")]
+    [InlineData("o:\"find a t:land card\"")]
+    [InlineData("\"Note t:land\"")]
+    public void PartialValuesAndWordsInsidePhrasesDoNotAddTypes(string query) =>
+        Assert.Equal(Domain.Enums.CardType.None, CardQuery.ParseTypes(query));
+
+    [Fact]
+    public void RawRegexKeepsComparisonCharactersAndGrouping() =>
+        Assert.Equal("(a=b)", CardQuery.ParseName("(a=b)", useRegex: true));
+
+    [Fact]
+    public void AWordLaterInTheNameDoesNotDemoteAPrefix() =>
+        Assert.Equal(CardQuery.NameMatch.Prefix, CardQuery.RankName("Forestwalk in the Forest", "Forest"));
 
     [Fact]
     public void QuotedNameToken_ExtractsTheQuotedText() =>

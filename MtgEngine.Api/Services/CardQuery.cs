@@ -13,7 +13,8 @@ namespace MtgEngine.Api.Services;
 /// <remarks>
 /// Understands a subset of Scryfall's syntax -- <c>name:"..."</c>, <c>o:</c>, <c>t:</c>,
 /// <c>s:</c>, <c>r:</c>, <c>c:</c>, <c>f:</c> or <c>format:</c> (negate with <c>-</c>)
-/// and <c>cmc</c> comparisons -- and treats remaining free text as a name filter.
+/// and <c>cmc</c> comparisons. Unsupported operators are ignored. Remaining free text
+/// is a name filter.
 /// <para>
 /// Lives apart from <see cref="BulkDataService"/> because none of it needs the card index:
 /// every method here is a pure function of its arguments. That makes the query language
@@ -58,7 +59,7 @@ internal static class CardQuery
 
     /// <summary>
     /// The index of <paramref name="token"/> at a word boundary (start of query,
-    /// whitespace, or an opening bracket), or -1. A loose
+    /// whitespace, or an opening bracket) outside quoted values, or -1. A loose
     /// <c>IndexOf</c> made "foo:bar" match "o:" mid-word, which turned unrecognised
     /// queries into accidental oracle-text searches — or, before the name-filter fix,
     /// into a match of the entire corpus.
@@ -76,7 +77,8 @@ internal static class CardQuery
         var idx = q.IndexOf(token, startIndex, StringComparison.OrdinalIgnoreCase);
         while (idx >= 0)
         {
-            if (idx == 0 || char.IsWhiteSpace(q[idx - 1]) || q[idx - 1] is '(' or '[')
+            if ((idx == 0 || char.IsWhiteSpace(q[idx - 1]) || q[idx - 1] is '(' or '[')
+                && q.AsSpan(startIndex, idx - startIndex).Count('"') % 2 == 0)
                 return idx;
             idx = q.IndexOf(token, idx + 1, StringComparison.OrdinalIgnoreCase);
         }
@@ -84,12 +86,43 @@ internal static class CardQuery
     }
 
     /// <summary>
-    /// True only for syntax this parser will actually act on. "cmc" counts only with a
-    /// comparison operator — a bare "cmcguffin" is a name, and suppressing the name
-    /// filter without producing any structured filter matches everything.
+    /// Recognize filter-shaped words even when the operator is unsupported. A bare
+    /// "cmcguffin" or an unknown "foo:bar" is still a name.
     /// </summary>
-    private static bool HasQuerySyntax(string q) =>
-        QueryTokens.Any(t => IndexOfToken(q, t) >= 0) || ParseCmc(q).Op is not null;
+    private static bool IsFilter(string word)
+    {
+        var token = word.TrimStart('(', '[');
+        if (token.StartsWith('-'))
+            token = token[1..];
+        if (QueryTokens.Any(t => token.StartsWith(t, StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        var op = 0;
+        while (op < token.Length && char.IsAsciiLetter(token[op]))
+            op++;
+        return op > 0 && op < token.Length && token[op] is '<' or '>' or '=';
+    }
+
+    private static string Unquote(string text) =>
+        text.Length > 2 && text[0] == '"' && text[^1] == '"' ? text[1..^1] : text;
+
+    // Removing a filter can leave one side of its group on the name. Preserve
+    // paired brackets in the name itself, as in "Erase (Not the Urza's Legacy One)".
+    private static string TrimGrouping(string name, char open, char close)
+    {
+        var balance = name.AsSpan().Count(open) - name.AsSpan().Count(close);
+        while (balance > 0 && name.StartsWith(open))
+        {
+            name = name[1..];
+            balance--;
+        }
+        while (balance < 0 && name.EndsWith(close))
+        {
+            name = name[..^1];
+            balance++;
+        }
+        return name;
+    }
 
     internal static string? ParseName(string q, bool useRegex = false)
     {
@@ -102,27 +135,45 @@ internal static class CardQuery
             if (end > start)
                 return q[start..end];
         }
-        // Quotes in a raw regex belong to the pattern.
-        string Unquote(string text) =>
-            !useRegex && text.Length > 2 && text[0] == '"' && text[^1] == '"' ? text[1..^1] : text;
+        // In a raw regex, brackets, quotes and comparisons belong to the pattern.
+        if (useRegex && !QueryTokens.Any(t => IndexOfToken(q, t) >= 0) && ParseCmc(q).Op is null)
+            return q.Trim();
 
         // Keep the free text alongside filters, whichever comes first. A quoted
         // filter value such as o:"draw a card" belongs entirely to that filter.
-        if (!HasQuerySyntax(q))
-            return Unquote(q.Trim());
-
+        var words = QueryWords(q).Where(w => useRegex || w.Trim('(', '[', ')', ']').Length > 0).ToArray();
+        var filters = Array.ConvertAll(words, IsFilter);
         var text = new List<string>();
-        bool previousFilter = false;
-        foreach (var token in QueryWords(q))
+        for (var i = 0; i < words.Length; i++)
         {
-            // Leave "or" in names like Fact or Fiction, but skip the join
-            // in a filter group like (t:instant or t:sorcery).
-            var filter = token[0] != '"' && HasQuerySyntax(token);
-            if (!filter && !(previousFilter && token.Equals("or", StringComparison.OrdinalIgnoreCase)))
-                text.Add(Unquote(token));
-            previousFilter = filter;
+            if (filters[i])
+                continue;
+            var word = words[i];
+            var left = i > 0 && filters[i - 1];
+            var right = i + 1 < words.Length && filters[i + 1];
+            if (left || right)
+            {
+                if (word.Equals("and", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (word.Equals("or", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Master applied only the structured filters in "goblin or t:creature".
+                    // An OR between two filters must not discard a name outside their group.
+                    if (left != right && i > 0 && i + 1 < words.Length)
+                        return null;
+                    continue;
+                }
+            }
+            text.Add(word);
         }
-        return text.Count == 0 ? null : string.Join(' ', text);
+        if (text.Count == 0)
+            return null;
+        if (useRegex)
+            return string.Join(' ', text);
+        var name = text.Count == 1 ? text[0] : string.Join(' ', text.Select(Unquote));
+        if (filters.Contains(true))
+            name = TrimGrouping(TrimGrouping(name, '(', ')'), '[', ']');
+        return Unquote(name);
     }
 
     private static IEnumerable<string> QueryWords(string q)
@@ -153,7 +204,7 @@ internal static class CardQuery
             var prefix = Array.Find(FormatTokens, p => token.StartsWith(p, StringComparison.OrdinalIgnoreCase));
             if (prefix is null)
                 continue;
-            var pool = DeckLegality.ForSearchFormat(token[prefix.Length..].ToLowerInvariant());
+            var pool = DeckLegality.ForSearchFormat(Unquote(token[prefix.Length..]).ToLowerInvariant());
             if (pool is not null)
                 formats.Add((pool, prefix[0] == '-'));
         }
@@ -162,10 +213,22 @@ internal static class CardQuery
 
     internal static bool MatchesFormats(CardDefinition card, (DeckLegality Pool, bool Exclude)[] formats)
     {
+        var hasPositive = false;
+        var included = false;
         foreach (var (pool, exclude) in formats)
-            if (pool.InCardPool(card) == exclude)
-                return false;
-        return true;
+        {
+            if (exclude)
+            {
+                if (pool.InCardPool(card))
+                    return false;
+            }
+            else
+            {
+                hasPositive = true;
+                included = included || pool.InCardPool(card);
+            }
+        }
+        return !hasPositive || included;
     }
 
     /// <summary>
@@ -201,7 +264,7 @@ internal static class CardQuery
             while (end < q.Length && !char.IsWhiteSpace(q[end]))
                 end++;
             if (end > start)
-                return q[start..end];
+                return q[start..end].TrimEnd(')', ']');
         }
         return null;
     }
@@ -212,6 +275,21 @@ internal static class CardQuery
         return d.OracleText.Contains(filter, comparison);
     }
 
+    // Quoted values end at the closing quote. Unquoted values keep the
+    // vocabulary of the field (e.g. digits for cmc, letters for colors).
+    private static string ReadValue(string q, int start, Func<char, bool> accepts)
+    {
+        var quoted = start < q.Length && q[start] == '"';
+        if (quoted)
+            start++;
+        var end = start;
+        while (end < q.Length && accepts(q[end]))
+            end++;
+        if (quoted && (end == q.Length || q[end] != '"'))
+            return "";
+        return q[start..end];
+    }
+
     internal static CardType ParseTypes(string q)
     {
         var flags = CardType.None;
@@ -219,10 +297,7 @@ internal static class CardQuery
         while ((i = IndexOfToken(q, "t:", i)) >= 0)
         {
             i += 2;
-            var end = i;
-            while (end < q.Length && char.IsLetterOrDigit(q[end]))
-                end++;
-            flags |= q[i..end].ToLowerInvariant() switch
+            flags |= ReadValue(q, i, char.IsLetterOrDigit).ToLowerInvariant() switch
             {
                 "creature" => CardType.Creature,
                 "instant" => CardType.Instant,
@@ -236,7 +311,6 @@ internal static class CardQuery
                 "other" => CardType.Other,
                 _ => CardType.None
             };
-            i = end;
         }
         return flags;
     }
@@ -248,13 +322,9 @@ internal static class CardQuery
         while ((i = IndexOfToken(q, "t:", i)) >= 0)
         {
             i += 2;
-            var end = i;
-            while (end < q.Length && char.IsLetterOrDigit(q[end]))
-                end++;
-            var token = q[i..end].ToLowerInvariant();
+            var token = ReadValue(q, i, char.IsLetterOrDigit).ToLowerInvariant();
             if (token is "legendary" or "basic" or "snow" or "world")
                 result.Add(token);
-            i = end;
         }
         return result;
     }
@@ -264,11 +334,8 @@ internal static class CardQuery
         var idx = IndexOfToken(q, "s:");
         if (idx < 0)
             return null;
-        var start = idx + 2;
-        var end = start;
-        while (end < q.Length && char.IsLetterOrDigit(q[end]))
-            end++;
-        return end > start ? q[start..end] : null;
+        var set = ReadValue(q, idx + 2, char.IsLetterOrDigit);
+        return set.Length > 0 ? set : null;
     }
 
     internal static HashSet<string> ParseRarities(string q)
@@ -278,13 +345,9 @@ internal static class CardQuery
         while ((i = IndexOfToken(q, "r:", i)) >= 0)
         {
             i += 2;
-            var end = i;
-            while (end < q.Length && char.IsLetterOrDigit(q[end]))
-                end++;
-            var r = q[i..end].ToLowerInvariant();
+            var r = ReadValue(q, i, char.IsLetterOrDigit).ToLowerInvariant();
             if (r is "common" or "uncommon" or "rare" or "mythic")
                 result.Add(r);
-            i = end;
         }
         return result;
     }
@@ -297,11 +360,7 @@ internal static class CardQuery
             var idx = IndexOfToken(q, key);
             if (idx < 0)
                 continue;
-            var start = idx + key.Length;
-            var end = start;
-            while (end < q.Length && char.IsDigit(q[end]))
-                end++;
-            if (end > start && int.TryParse(q[start..end], out var val))
+            if (int.TryParse(ReadValue(q, idx + key.Length, char.IsDigit), out var val))
                 return (op, val);
         }
         return (null, 0);
@@ -315,17 +374,11 @@ internal static class CardQuery
         var idx = IndexOfToken(q, "c:");
         if (idx < 0)
             return (false, false, false, []);
-        var start = idx + 2;
-        var end = start;
-        while (end < q.Length && char.IsLetter(q[end]))
-            end++;
-        if (end == start)
-            return (false, false, false, []);
         // Every lit pip rides in one token — 'm' and 'c' are not colour letters, so they
         // cannot be confused with one. The old form only recognised a whole token of "m" or
         // "c", which meant a combination like "multicolour, within red and white" had to be
         // thrown away by the client before it was ever sent.
-        var token = q[start..end].ToLowerInvariant();
+        var token = ReadValue(q, idx + 2, char.IsLetter).ToLowerInvariant();
         var multicolor = token.Contains('m');
         var colorless = token.Contains('c');
         var colors = new HashSet<ManaColor>();

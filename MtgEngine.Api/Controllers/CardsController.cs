@@ -16,6 +16,15 @@ namespace MtgEngine.Api.Controllers;
 [Route("api/[controller]")]
 public sealed class CardsController : ControllerBase
 {
+    // Add Cards repeats the text in name: and o: before appending the chip and commander filters.
+    internal const int MaxQueryLength = 1024;
+
+    private static void ValidateQuery(string? q)
+    {
+        if (q?.Length > MaxQueryLength)
+            throw new InvalidRequestException($"Use at most {MaxQueryLength} characters for card search.");
+    }
+
     private readonly IScryfallService _scryfall;
     private readonly IPriceHistoryService _priceHistory;
     private readonly ICardHistoryService _cardHistory;
@@ -45,6 +54,7 @@ public sealed class CardsController : ControllerBase
         [FromQuery, AllowedValues(null, "includes", "only", "exactly")] string? colorMode = null,
         CancellationToken ct = default)
     {
+        ValidateQuery(q);
         if (string.IsNullOrWhiteSpace(q))
             return Ok(Array.Empty<CardDto>());
 
@@ -123,6 +133,7 @@ public sealed class CardsController : ControllerBase
     public async Task<ActionResult<SetSummaryDto[]>> GetSets([FromQuery] string? q = null,
         [FromQuery, AllowedValues(null, "includes", "only", "exactly")] string? colorMode = null, CancellationToken ct = default)
     {
+        ValidateQuery(q);
         var sets = await _scryfall.GetSetsAsync(q, colorMode, ct);
         return Ok(sets);
     }

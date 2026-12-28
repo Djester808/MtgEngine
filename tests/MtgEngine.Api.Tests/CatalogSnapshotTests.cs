@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Services;
 
@@ -227,7 +228,71 @@ public sealed class CatalogSnapshotTests : IDisposable
     }
 
     [Theory]
+    [InlineData("( t:creature or t:instant )", "elf,spell,goblin,blue")]
+    [InlineData("t:creature and c:g", "elf,goblin")]
+    [InlineData("t:\"creature\" AND c:\"g\"", "elf,goblin")]
+    [InlineData("goblin or t:creature", "elf,goblin,blue")]
+    [InlineData("t:creature OR goblin", "elf,goblin,blue")]
+    [InlineData("goblin t:creature", "goblin")]
+    [InlineData("(goblin t:creature)", "goblin")]
+    [InlineData("goblin AND t:creature", "goblin")]
+    [InlineData("t:creature cmc>3 mv<=3 -t:land", "elf,goblin,blue")]
+    [InlineData("cmc>3", "elf,land,spell,goblin,blue")]
+    [InlineData("mv<=3", "elf,land,spell,goblin,blue")]
+    [InlineData("-t:land", "elf,land,spell,goblin,blue")]
+    public async Task GroupingAndIgnoredOperatorsDoNotBecomeNameRequirements(string query, string expected)
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"elf","name":"Elf","type_line":"Creature","color_identity":["G"],"cmc":5}
+            {"oracle_id":"land","name":"Forest","type_line":"Land","color_identity":["G"]}
+            {"oracle_id":"spell","name":"Goblin Blast","type_line":"Instant"}
+            {"oracle_id":"goblin","name":"Goblin Scout","type_line":"Creature","color_identity":["G"]}
+            {"oracle_id":"blue","name":"Wizard","type_line":"Creature","color_identity":["U"]}
+            """);
+
+        Assert.Equal(expected.Split(','), (await _catalog.SearchAsync(query)).Select(c => c.OracleId));
+    }
+
+    [Theory]
+    [InlineData("Fact or Fiction t:instant", "fact")]
+    [InlineData("fact or fiction", "fact")]
+    [InlineData("Rise and Shine", "rise")]
+    [InlineData("Rise AND Shine t:sorcery", "rise")]
+    [InlineData("Erase (Not the Urza's Legacy One) t:instant", "erase")]
+    public async Task JoinersAndParenthesesInsideNamesStayLiteral(string query, string expected)
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"fact","name":"Fact or Fiction","type_line":"Instant"}
+            {"oracle_id":"rise","name":"Rise and Shine","type_line":"Sorcery"}
+            {"oracle_id":"erase","name":"Erase (Not the Urza's Legacy One)","type_line":"Instant"}
+            {"oracle_id":"other","name":"Erase","type_line":"Instant"}
+            """);
+
+        Assert.Equal(expected, Assert.Single(await _catalog.SearchAsync(query)).OracleId);
+    }
+
+    [Theory]
+    [InlineData("(f:standard or f:modern)", "standard,modern,both")]
+    [InlineData("f:standard format:modern", "standard,modern,both")]
+    [InlineData("-f:standard -f:modern", "neither")]
+    [InlineData("f:standard OR -f:modern", "standard")]
+    [InlineData("-format:modern (f:standard or f:modern)", "standard")]
+    [InlineData("(f:standard OR f:modern) -f:\"standard\"", "modern")]
+    public async Task PositiveFormatsAreAlternativesAndEveryExclusionWins(string query, string expected)
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"standard","name":"Alpha","type_line":"Instant","legalities":{"standard":"legal"}}
+            {"oracle_id":"modern","name":"Beta","type_line":"Instant","legalities":{"modern":"restricted"}}
+            {"oracle_id":"both","name":"Delta","type_line":"Instant","legalities":{"modern":"legal","standard":"legal"}}
+            {"oracle_id":"neither","name":"Omega","type_line":"Instant","legalities":{"standard":"banned"}}
+            """);
+
+        Assert.Equal(expected.Split(','), (await _catalog.SearchAsync(query)).Select(c => c.OracleId));
+    }
+
+    [Theory]
     [InlineData("f:commander", "commander")]
+    [InlineData("f:\"commander\"", "commander")]
     [InlineData("FORMAT:BRAWL", "standardbrawl")]
     [InlineData("F:STANDARD", "standard")]
     [InlineData("format:modern", "modern")]
@@ -390,6 +455,32 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal("ABC", Assert.Single(await _catalog.GetSetsAsync("jotun o:flying")).Code);
     }
 
+    [Theory]
+    [InlineData("search")]
+    [InlineData("sets")]
+    public async Task CatalogueAcceptsTheFullClientQueryAndRejectsOnlyPastTheLimit(string route)
+    {
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        await api.AddUserAsync("searcher");
+        var login = await client.SendAsync(ApiFactory.Post("/api/auth/login", new { username = "searcher", password = ApiFactory.Password }));
+        var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
+        Task<HttpResponseMessage> Search(string query) =>
+            client.SendAsync(ApiFactory.Get($"/api/cards/{route}?q={Uri.EscapeDataString(query)}", token));
+
+        var text = new string('a', 200);
+        var full = $"(name:\"{text}\" or o:\"{text}\") c:wubrgcm " +
+            "(t:creature or t:instant or t:sorcery or t:enchantment or t:artifact or t:land or t:planeswalker or t:token or t:other) " +
+            "(r:common or r:uncommon or r:rare or r:mythic) cmc>=7 s:abc t:legendary (t:creature OR t:planeswalker)";
+        Assert.Equal(HttpStatusCode.OK, (await Search(full)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Search(new string('a', 1024))).StatusCode);
+        var bad = await Search(new string('a', 1025));
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        var problem = await bad.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Use at most 1024 characters for card search.", problem.GetProperty("detail").GetString());
+    }
+
     [Fact]
     public async Task OpenApiExplainsFormatSearchOnCardAndSetQueries()
     {
@@ -407,6 +498,10 @@ public sealed class CatalogSnapshotTests : IDisposable
             Assert.Contains("format:commander", description);
             Assert.Contains("legal or restricted", description);
             Assert.Contains("-f:commander", description);
+            Assert.Contains("any listed format, with or without the word 'or'", description);
+            Assert.Contains("Exclusions always win", description);
+            if (path.StartsWith("/api/cards/", StringComparison.Ordinal))
+                Assert.Equal(1024, query.GetProperty("schema").GetProperty("maxLength").GetInt32());
         }
     }
 

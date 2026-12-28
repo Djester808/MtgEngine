@@ -1849,6 +1849,25 @@ filters such as `t:land`. The search ranks matches before applying `offset` and 
 Name matching ignores accents unless Match case is on. A bare word beside `o:` narrows it (both must match);
 `name:"x"` beside `o:"x"` keeps either. `GET /api/cards/sets` matches the same way.
 
+Both routes accept up to 1,024 characters in `q`. Longer queries return 400.
+Add Cards sends the text twice, in `name:` and `o:`. With 200 characters of text,
+all the chips, a three-letter set code and the commander filter, that takes 650
+characters. Explore keeps its separate 200-character limit.
+
+Brackets can group filters, with or without spaces. `and` and `or` next to a
+filter ignore case. `(goblin t:creature)` and `goblin AND t:creature` both narrow
+the creature search to goblins. For compatibility, `goblin or t:creature` keeps all
+creatures. A bare name joined to a filter by `or` adds no name requirement or
+extra results outside the filter. Names such as `Fact or Fiction`, `Rise and Shine`
+and `Erase (Not the Urza's Legacy One)` keep their words and parentheses.
+
+Filter values can be quoted. The supported mana value comparisons are `cmc=`,
+`cmc<=` and `cmc>=`. Words with unsupported operators such as `cmc>3`, `mv<=3`
+and `-t:land` are ignored, even alongside other filters. An unknown colon word
+such as `foo:bar` remains name text.
+
+### Name ranking
+
 1. The whole name equals the text, ignoring case and accents.
 2. One face of a split name equals the text.
 3. The name starts with the text.
@@ -1870,6 +1889,12 @@ queries have their own ordering.
 Commander legality data. Unknown format values are ignored, like unknown rarities.
 Search accepts `commander`, `brawl`, `standard`, `modern`, `pioneer`, `legacy`,
 `vintage` and `pauper` in any case. Brawl uses the deck rules' `standardbrawl` pool.
+
+Like repeated types or rarities, positive formats are alternatives.
+`(f:standard or f:modern)` and `f:standard f:modern` both accept cards in
+either pool. Every exclusion applies, regardless of order or joiner.
+`f:standard -f:modern` keeps Standard cards outside Modern.
+`f:"commander"` means the same as `f:commander`.
 
 Combine these filters with card text and color identity in `q`. For example,
 `c:bgc f:commander` finds Commander cards within black and green, including
