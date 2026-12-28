@@ -67,6 +67,7 @@ public sealed class CommanderSuggestionTests
     {
         private readonly object[] _picks;
         public AnthropicRequest? Last { get; private set; }
+        public CancellationToken StreamToken { get; private set; }
 
         public ScriptedModel(params object[] picks) => _picks = picks;
 
@@ -84,6 +85,7 @@ public sealed class CommanderSuggestionTests
             AnthropicRequest request, Func<string, Task> onText,
             Func<int, Task>? onThinking = null, CancellationToken ct = default)
         {
+            StreamToken = ct;
             var envelope = await SendAsync(request, ct);
             var text = System.Text.Json.JsonDocument.Parse(envelope)
                 .RootElement.GetProperty("content")[0].GetProperty("text").GetString() ?? string.Empty;
@@ -112,10 +114,13 @@ public sealed class CommanderSuggestionTests
     public async Task Returns_the_commanders_the_model_picked_from_the_pool()
     {
         var cards = new Cards { Pool = { Commander("Green Legend", [ManaColor.Green]) } };
-        var sut = Build(cards, new ScriptedModel(Pick("Green Legend")));
+        var model = new ScriptedModel(Pick("Green Legend"));
+        var sut = Build(cards, model);
+        using var cancel = new CancellationTokenSource();
 
-        var result = await sut.SuggestAsync("u1", new CommanderSuggestionRequest { Count = 4 });
+        var result = await sut.SuggestAsync("u1", new CommanderSuggestionRequest { Count = 4 }, cancel.Token);
 
+        Assert.Equal(cancel.Token, model.StreamToken);
         var only = Assert.Single(result.Commanders);
         Assert.Equal("Green Legend", only.Name);
         Assert.Equal(["G"], only.ColorIdentity);
