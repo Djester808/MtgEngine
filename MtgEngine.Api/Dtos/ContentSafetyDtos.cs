@@ -61,6 +61,9 @@ public sealed record ReportedContentDto
 
     public string? AuthorUsername { get; init; }
     public string Excerpt { get; init; } = string.Empty;
+
+    /// <summary>A comment's whole text, which a block can keep off the deck page. Null for a post and a profile.</summary>
+    public string? Content { get; init; }
     public bool IsHidden { get; init; }
     public int ReportCount { get; init; }
     public ReasonCountDto[] Reasons { get; init; } = [];

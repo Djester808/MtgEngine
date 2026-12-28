@@ -87,6 +87,7 @@ public sealed class ProfileService : IProfileService
         var take = Math.Clamp(limit, 1, MaxPlayerLimit);
 
         // Rank and cap in SQL before materializing the directory.
+        var publicComments = _db.ForumComments.AllowedByDeckAuthor(_db);
         var users = await _db.Users.AsNoTracking()
             .Select(u => new
             {
@@ -96,7 +97,7 @@ public sealed class ProfileService : IProfileService
                 u.CreatedAt,
                 u.AvatarUpdatedAt,
                 DeckCount = u.HideProfileDecks ? 0 : _db.ForumPosts.Count(p => p.AuthorId == u.Id.ToString().ToLower()),
-                CommentCount = _db.ForumComments.Count(c => c.AuthorId == u.Id.ToString().ToLower()),
+                CommentCount = publicComments.Count(c => c.AuthorId == u.Id.ToString().ToLower()),
             })
             .OrderByDescending(u => u.DeckCount)
             .ThenByDescending(u => u.CommentCount)
@@ -148,7 +149,7 @@ public sealed class ProfileService : IProfileService
     {
         var comments = _db.ForumComments.AsNoTracking()
             .Where(c => c.AuthorId == authorId)
-            .VisibleTo(_db, viewerId);
+            .VisibleTo(_db, viewerId, ownHistory: viewerId == authorId);
         if (viewerId is not null)
         {
             var posts = _db.ForumPosts.VisibleTo(_db, viewerId);

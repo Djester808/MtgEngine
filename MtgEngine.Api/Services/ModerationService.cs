@@ -81,6 +81,7 @@ public sealed class ModerationService(MtgEngineDbContext db, TimeProvider clock)
                 PostId = target.PostId,
                 AuthorUsername = target.AuthorUsername,
                 Excerpt = target.Excerpt,
+                Content = target.Content,
                 IsHidden = target.IsHidden,
                 ReportCount = g.Count,
                 Reasons = [.. mine.GroupBy(r => r.Reason)
@@ -96,7 +97,7 @@ public sealed class ModerationService(MtgEngineDbContext db, TimeProvider clock)
         })];
     }
 
-    private sealed record Target(Guid? PostId, string? AuthorUsername, string Excerpt, bool IsHidden);
+    private sealed record Target(Guid? PostId, string? AuthorUsername, string Excerpt, string? Content, bool IsHidden);
 
     /// <summary>What the queue shows of each target: unfiltered, so moderator-hidden content is described too.</summary>
     private async Task<Dictionary<(ContentKind, string), Target>> DescribeAsync(List<(ContentKind Kind, string TargetId)> keys, CancellationToken ct)
@@ -111,17 +112,17 @@ public sealed class ModerationService(MtgEngineDbContext db, TimeProvider clock)
             .Where(p => postIds.Contains(p.Id))
             .Select(p => new { p.Id, p.AuthorUsername, p.HiddenAt, DeckName = db.Collections.Where(c => c.Id == p.DeckId).Select(c => c.Name).FirstOrDefault() })
             .ToListAsync(ct))
-            described[(ContentKind.Post, p.Id.ToString())] = new(p.Id, p.AuthorUsername, ContentVisibility.Excerpt(p.DeckName ?? string.Empty), p.HiddenAt != null);
+            described[(ContentKind.Post, p.Id.ToString())] = new(p.Id, p.AuthorUsername, ContentVisibility.Excerpt(p.DeckName ?? string.Empty), null, p.HiddenAt != null);
         foreach (var c in await db.ForumComments.IgnoreQueryFilters().AsNoTracking()
             .Where(c => commentIds.Contains(c.Id))
             .Select(c => new { c.Id, c.ForumPostId, c.AuthorUsername, c.Content, c.HiddenAt })
             .ToListAsync(ct))
-            described[(ContentKind.Comment, c.Id.ToString())] = new(c.ForumPostId, c.AuthorUsername, ContentVisibility.Excerpt(c.Content), c.HiddenAt != null);
+            described[(ContentKind.Comment, c.Id.ToString())] = new(c.ForumPostId, c.AuthorUsername, ContentVisibility.Excerpt(c.Content), c.Content, c.HiddenAt != null);
         foreach (var u in await db.Users.AsNoTracking()
             .Where(u => userIds.Contains(u.Id))
             .Select(u => new { u.Id, u.Username })
             .ToListAsync(ct))
-            described[(ContentKind.Profile, u.Id.ToString())] = new(null, u.Username, u.Username, false);
+            described[(ContentKind.Profile, u.Id.ToString())] = new(null, u.Username, u.Username, null, false);
         return described;
     }
 
