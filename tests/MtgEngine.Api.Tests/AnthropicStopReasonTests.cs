@@ -495,7 +495,7 @@ public sealed class AnthropicStopReasonTests
         clock.Advance(TimeSpan.FromSeconds(1199));
         Assert.False(call.IsCompleted);
         clock.Advance(TimeSpan.FromSeconds(1));
-        var failure = await Assert.ThrowsAsync<TimeoutException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
+        var failure = await Assert.ThrowsAsync<AiTimeoutException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(504, AiExceptionHandler.Describe(failure).Status);
         writing.SetResult();
         Assert.False(clock.HasTimers);
@@ -526,7 +526,7 @@ public sealed class AnthropicStopReasonTests
         Assert.False(pending.IsCancellationRequested);
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.True(pending.IsCancellationRequested);
-        var failure = await Assert.ThrowsAsync<TimeoutException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
+        var failure = await Assert.ThrowsAsync<AiTimeoutException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal((504, "AI provider timed out", "The AI provider did not respond in time. Please retry."),
             AiExceptionHandler.Describe(failure));
         Assert.Equal(2, calls);
@@ -555,7 +555,7 @@ public sealed class AnthropicStopReasonTests
         {
             Assert.False(call.IsCompleted);
             clock.Advance(TimeSpan.FromSeconds(1));
-            var failure = await Assert.ThrowsAsync<TimeoutException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
+            var failure = await Assert.ThrowsAsync<AiTimeoutException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(504, AiExceptionHandler.Describe(failure).Status);
         }
         else
@@ -661,7 +661,7 @@ public sealed class AnthropicStopReasonTests
         Assert.False(pending.IsCancellationRequested);
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.True(pending.IsCancellationRequested);
-        var failure = await Assert.ThrowsAsync<TimeoutException>(() => plan).WaitAsync(TimeSpan.FromSeconds(5));
+        var failure = await Assert.ThrowsAsync<AiTimeoutException>(() => plan).WaitAsync(TimeSpan.FromSeconds(5));
         var problem = await ProblemAsync(log, failure, 504);
         Assert.Equal("AI provider timed out", problem.GetProperty("title").GetString());
         Assert.Equal("The AI provider did not respond in time. Please retry.", problem.GetProperty("detail").GetString());
@@ -698,7 +698,7 @@ public sealed class AnthropicStopReasonTests
         Assert.Equal((chunk == FirstDelta ? "event: text\ndata: \"first\"\n\n" : "")
             + "event: error\ndata: {\"status\":504,\"title\":\"AI provider timed out\","
             + "\"detail\":\"The AI provider did not respond in time. Please retry.\"}\n\n", frames);
-        Assert.IsType<TimeoutException>(Assert.Single(log.Entries, e => e.Level == LogLevel.Error).Exception);
+        Assert.IsType<AiTimeoutException>(Assert.Single(log.Entries, e => e.Level == LogLevel.Error).Exception);
         Assert.False(clock.HasTimers);
     }
 
@@ -763,7 +763,7 @@ public sealed class AnthropicStopReasonTests
         Assert.False(pending.IsCancellationRequested);
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.True(pending.IsCancellationRequested);
-        var failure = await Assert.ThrowsAsync<TimeoutException>(() => build).WaitAsync(TimeSpan.FromSeconds(5));
+        var failure = await Assert.ThrowsAsync<AiTimeoutException>(() => build).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("reacquired", await next.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.False(clock.HasTimers);
 
@@ -798,7 +798,7 @@ public sealed class AnthropicStopReasonTests
         var pending = await input.WaitForStallAsync();
         clock.Advance(TimeSpan.FromSeconds(300));
         Assert.True(pending.IsCancellationRequested);
-        await Assert.ThrowsAsync<TimeoutException>(() => read).WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<AiTimeoutException>(() => read).WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
@@ -895,15 +895,44 @@ public sealed class AnthropicStopReasonTests
         Assert.Equal(cancel.Token, failure.CancellationToken);
     }
 
-    [Fact]
-    public async Task A_provider_timeout_still_maps_to_504()
+    [Theory]
+    [InlineData(typeof(TimeoutRejectedException))]
+    [InlineData(typeof(TaskCanceledException))]
+    public async Task A_provider_timeout_names_the_AI_provider(Type timeout)
     {
-        using var provider = new Provider(() => throw new TimeoutRejectedException());
+        using var provider = new Provider(() => throw (Exception)Activator.CreateInstance(timeout)!);
         var client = Client(provider, new ListLogger());
-        var failure = await Assert.ThrowsAsync<TimeoutRejectedException>(() => client.SendAsync(Request()));
+
+        var failure = await Assert.ThrowsAsync<AiTimeoutException>(() => client.SendAsync(Request()));
+
+        Assert.IsType(timeout, failure.InnerException);
         Assert.Equal((504, "AI provider timed out", "The AI provider did not respond in time. Please retry."),
             AiExceptionHandler.Describe(failure));
     }
+
+    [Fact]
+    public async Task A_caller_who_leaves_during_an_AI_call_is_not_an_AI_timeout()
+    {
+        using var cancel = new CancellationTokenSource();
+        using var provider = new Provider(() =>
+        {
+            cancel.Cancel();
+            throw new TaskCanceledException();
+        });
+        var client = Client(provider, new ListLogger());
+
+        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.SendAsync(Request(), cancel.Token));
+
+        Assert.Equal(cancel.Token, failure.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(typeof(TimeoutException))]
+    [InlineData(typeof(TaskCanceledException))]
+    [InlineData(typeof(TimeoutRejectedException))]
+    public void A_timeout_outside_an_AI_call_does_not_name_the_AI_provider(Type timeout) =>
+        Assert.Equal((504, "Request timed out", "The server took too long. Try again."),
+            AiExceptionHandler.Describe((Exception)Activator.CreateInstance(timeout)!));
 
     [Fact]
     public async Task A_buffered_refusal_fails_and_warns_with_its_category()

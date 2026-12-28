@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Polly.Timeout;
 
 namespace MtgEngine.Api.Services;
 
@@ -79,7 +80,7 @@ public interface IAnthropicClient
     /// it and already share <see cref="AnthropicResponse"/> for the parsing.
     /// </remarks>
     /// <exception cref="AiUpstreamException">The provider failed, refused or cut off the answer.</exception>
-    /// <exception cref="TimeoutException">The provider stopped sending response bytes.</exception>
+    /// <exception cref="AiTimeoutException">The provider stopped sending response bytes.</exception>
     Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default);
 
     /// <summary>
@@ -108,7 +109,7 @@ public interface IAnthropicClient
     /// liveness from the first second has to watch this instead.
     /// </param>
     /// <exception cref="AiUpstreamException">The provider failed, refused or cut off the answer.</exception>
-    /// <exception cref="TimeoutException">The provider stopped sending complete lines or the call deadline elapsed.</exception>
+    /// <exception cref="AiTimeoutException">The provider stopped sending complete lines or the call deadline elapsed.</exception>
     Task<string> StreamTextAsync(
         AnthropicRequest request,
         Func<string, Task> onText,
@@ -158,6 +159,11 @@ public sealed class AnthropicClient : IAnthropicClient
             ct.ThrowIfCancellationRequested();
             throw new AiUpstreamException("Anthropic", ex);
         }
+        // The pipeline's timeout, or the client's own. A caller who left stays a cancellation.
+        catch (Exception ex) when (ex is TimeoutRejectedException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            throw new AiTimeoutException("Anthropic did not answer in time.", ex);
+        }
     }
 
     // The handler pipeline has finished by the time we read the body. Give each
@@ -175,7 +181,7 @@ public sealed class AnthropicClient : IAnthropicClient
             // A disconnect wins even if the timer also fired. Preserve the caller's token.
             ct.ThrowIfCancellationRequested();
             if (idle.IsCancellationRequested)
-                throw new TimeoutException("Anthropic response body stalled.", ex);
+                throw new AiTimeoutException("Anthropic response body stalled.", ex);
             throw;
         }
     }
@@ -379,7 +385,7 @@ public sealed class AnthropicClient : IAnthropicClient
         {
             ct.ThrowIfCancellationRequested();
             if (deadline.IsCancellationRequested)
-                throw new TimeoutException("Anthropic stream deadline elapsed.", ex);
+                throw new AiTimeoutException("Anthropic stream deadline elapsed.", ex);
             throw;
         }
     }

@@ -68,11 +68,20 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public CardDefinition[]? Commanders;
         public HashSet<string>? Subtypes;
 
+        public int CardCount => _byOracleId.Count + _digitalOnlyByOracleId.Count;
+
         /// <summary>The card with this oracle id, a digital-only one included.</summary>
         // mutation-gate equivalent `_digitalOnlyByOracleId.GetValueOrDefault(oracleId)?? _byOracleId.GetValueOrDefault(oracleId)`: SettleDigitalCards puts an oracle id in exactly one of the two, so the order of the lookups changes nothing.
         public CardDefinition? Card(string oracleId) =>
             _byOracleId.GetValueOrDefault(oracleId) ?? _digitalOnlyByOracleId.GetValueOrDefault(oracleId);
     }
+
+    /// <summary>
+    /// A new catalogue with fewer cards than this share of the loaded one is not taken. Scryfall's
+    /// cards only grow: 34,835 in its file of October 2026 and 35,124 in December, with no row
+    /// rejected in either, so 5% fewer (about 1,700 cards) is rows we could not read.
+    /// </summary>
+    private const int MinCardsKeptPercent = 95;
 
     private readonly SemaphoreSlim _loadLock = new(1, 1);
     private volatile bool _ready = false;
@@ -1176,6 +1185,18 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 return;
             }
 
+            // A format change that CardParser rejects row by row leaves a whole-looking file with
+            // few cards (#1034). With nothing loaded the count held is zero, so a start takes what it can.
+            var held = _catalog.CardCount;
+            if (catalog.CardCount * 100 < held * MinCardsKeptPercent)
+            {
+                _logger.LogError(
+                    "The new card data holds {New} cards where {Held} are loaded, under {Percent}% of them; "
+                    + "keeping the loaded catalogue. If the drop is real, restart the API to take it",
+                    catalog.CardCount, held, MinCardsKeptPercent);
+                return;
+            }
+
             sw.Stop();
             _logger.LogInformation(
                 "Bulk indexes ready: {Oracle} oracle cards, {Prints} printing groups, {Scryfall} scryfall IDs ({Ms}ms)",
@@ -1275,6 +1296,23 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     }
 
     private static string? ReadMarker(string marker) => File.Exists(marker) ? File.ReadAllText(marker) : null;
+
+    /// <summary>
+    /// Whether this version was left alone after two cut downloads. An unreadable record counts as
+    /// none, so it cannot stop the refresh.
+    /// </summary>
+    private bool IsRefused(string path, string version)
+    {
+        try
+        {
+            return ReadMarker(path + ".refused") == version;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not read whether {File} was refused", Path.GetFileName(path));
+            return false;
+        }
+    }
 
     /// <summary>
     /// A download that arrived cut over a file already there. It gets one more attempt, soon; after
@@ -1526,6 +1564,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var rarityMap = new Dictionary<string, string>(32_000, StringComparer.OrdinalIgnoreCase);
         var digital = new Dictionary<string, CardDefinition>();
         int skippedByLayout = 0;
+        int rejected = 0;
 
         ForEachRow(path, stats, card =>
         {
@@ -1540,7 +1579,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
             var def = CardParser.Parse(card);
             if (def is null)
+            {
+                rejected++;
                 return;
+            }
 
             // Every value is read before the card is filed, so a row that cannot be read leaves nothing.
             var isDigital = card.TryGetProperty("digital", out var dig) && dig.GetBoolean();
@@ -1562,8 +1604,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         _logger.LogInformation(
             "Oracle index: {Cards} cards, {Skipped} non-card entries skipped "
-            + "(art, tokens, emblems, format supplements)",
-            byOracleId.Count, skippedByLayout);
+            + "(art, tokens, emblems, format supplements), {Rejected} card rows rejected",
+            byOracleId.Count, skippedByLayout, rejected);
 
         catalog._byOracleId = byOracleId;
         catalog._byName = byName;
@@ -1831,7 +1873,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var metaPath = localPath + ".meta";
 
         var version = entry.UpdatedAt.ToString("O");
-        if (File.Exists(localPath) && ReadMarker(localPath + ".refused") == version)
+        if (File.Exists(localPath) && IsRefused(localPath, version))
             return false;
 
         if (File.Exists(localPath) && File.Exists(metaPath))

@@ -38,6 +38,12 @@ public sealed class AiUpstreamException : Exception
 }
 
 /// <summary>
+/// A call to the AI provider ran out of time. Only this timeout names the provider to the caller
+/// (#1010); any other maps to the same 504 in general words.
+/// </summary>
+public sealed class AiTimeoutException(string message, Exception inner) : TimeoutException(message, inner);
+
+/// <summary>
 /// A deck site (Moxfield, Archidekt) could not be reached, or sent a body that is not the deck
 /// it describes. Maps to 502 with a fixed detail.
 /// </summary>
