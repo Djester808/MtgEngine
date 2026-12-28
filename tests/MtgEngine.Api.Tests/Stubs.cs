@@ -189,7 +189,7 @@ public abstract class StubCollectionService : ICollectionService
         Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct) =>
         NotStubbed<Task<Func<Task<MoveCardResultDto>>>>(nameof(PrepareMoveAsync));
 
-    public virtual Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct = default) =>
+    public virtual Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, SeenCollectionCard? seen, CancellationToken ct) =>
         NotStubbed<Task<bool>>(nameof(RemoveCardFromCollectionAsync));
 
     public virtual Task<MoveCardsResultDto> MoveCardsAsync(

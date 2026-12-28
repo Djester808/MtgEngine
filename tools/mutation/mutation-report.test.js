@@ -1,4 +1,4 @@
-// Kept identical in MtgEngine and mtg-client (tools/mutation/).
+// Shared report cases from mtg-client#331 plus API-only ConfigureAwait tests.
 //
 //   node --test tools/mutation/
 
@@ -86,10 +86,42 @@ describe('score', () => {
     assert.equal(run({ reports: [report(fourOfFive)], threshold: 80.01 }).pass, false);
   });
 
-  test('passes when no mutant lands on the changed lines', () => {
-    const result = run({ reports: [report([mutant(5, 'Survived')])] });
+  test('a fully tested import-only edit passes with no mutant on the changed line', () => {
+    const source = "import type { X } from './x';\nx();";
+    const result = run({
+      changed: { ...changed([[1, 1]]), lineCount: 1 },
+      reports: [{ files: { 'src/x.ts': { source, mutants: [mutant(2, 'Survived')] } } }],
+      readSource: () => source,
+    });
     assert.equal(result.score, null);
     assert.equal(result.pass, true);
+    assert.match(result.markdown, /Mutation score: n\/a \(no mutant on the changed lines\)/);
+    assert.match(result.markdown, /1 of 1 changed lines tested, 0 of 0 known mutants tested/);
+  });
+
+  test('one known mutant that could not compile fails even with all lines tested', () => {
+    const result = run({ reports: [report([mutant(2, 'CompileError')])] });
+    assert.equal(result.score, null);
+    assert.equal(result.pass, false);
+    assert.match(result.markdown, /2 of 2 changed lines tested, 0 of 1 known mutants tested/);
+    assert.deepEqual(result.problems, ['No known mutant was scored, so nothing was measured.']);
+    assert.doesNotMatch(result.markdown, /no mutant on the changed lines/i);
+  });
+
+  test('zero known mutants cannot excuse a missing span or an untested line', () => {
+    for (const gap of [{ missing: ['src/x.ts:3-3'] }, { testedLines: 1 }]) {
+      const result = run(gap);
+      assert.equal(result.pass, false);
+      assert.match(result.markdown, /incomplete.*nothing was measured/i);
+      assert.doesNotMatch(result.markdown, /no mutant on the changed lines/i);
+    }
+  });
+
+  test('a mix of excused mutants and compile errors still measures nothing', () => {
+    const result = run({ reports: [report([mutant(2, 'Ignored'), mutant(3, 'CompileError')])] });
+    assert.equal(result.pass, false);
+    assert.match(result.markdown, /nothing was measured/i);
+    assert.match(result.markdown, /0 of 2 known mutants tested/);
   });
 
   test('matches an absolute Windows report path to the changed path', () => {
@@ -412,7 +444,11 @@ describe('disable comments', () => {
   test('fails a Stryker disable comment on a changed line that gives no reason', () => {
     const text =
       'a\n// Stryker disable next-line all\nb\n// Stryker disable next-line all: equivalent, logging only\n';
-    const result = run({ changed: changed([[2, 4]]), readSource: () => text });
+    const result = run({
+      changed: changed([[2, 4]]),
+      reports: [report([mutant(3, 'Killed')])],
+      readSource: () => text,
+    });
     assert.equal(result.pass, false);
     assert.equal(result.problems.length, 1);
     assert.match(result.problems[0], /`src\/x\.ts:2` has a `Stryker disable` comment with no reason/);
@@ -449,6 +485,7 @@ describe('disable comments', () => {
         const text = `a\n${comment}\nb\n`;
         const result = run({
           changed: { base: 'abc', files: { [file]: [[2, 2]] }, lineCount: 1 },
+          reports: [report([mutant(2, 'Killed')], file)],
           readSource: () => text,
         });
         assert.equal(result.pass, false);
@@ -468,6 +505,7 @@ describe('disable comments', () => {
         const text = `a\n${comment}\nb\n`;
         const result = run({
           changed: { base: 'abc', files: { [file]: [[2, 2]] }, lineCount: 1 },
+          reports: [report([mutant(2, 'Killed')], file)],
           readSource: () => text,
         });
         assert.deepEqual(result.problems, []);
@@ -478,6 +516,7 @@ describe('disable comments', () => {
   test('ignores a file-wide disable on an unchanged line', () => {
     const result = run({
       changed: changed([[1, 1]]),
+      reports: [report([mutant(1, 'Killed')])],
       readSource: () => 'a\n// Stryker disable all: legacy\n',
     });
     assert.equal(result.pass, true);
@@ -509,15 +548,24 @@ describe('disable comments', () => {
     assert.equal(result.pass, true);
   });
 
-  test('passes with no mutant at all on the changed lines', () => {
-    const result = run({ reports: [report([mutant(1, 'Survived')])] });
-    assert.equal(result.score, null);
-    assert.equal(result.pass, true);
+  test('lists every survivor even after the fiftieth', () => {
+    const result = run({
+      reports: [
+        report(
+          Array.from({ length: 51 }, (_, i) =>
+            mutant(2, 'Survived', { replacement: 'replacement ' + i }),
+          ),
+        ),
+      ],
+    });
+    assert.equal(result.markdown.match(/\| Survived \|/g).length, 51);
+    assert.match(result.markdown, /replacement 50/);
   });
 
   test('ignores a reasonless disable comment on an unchanged line', () => {
     const result = run({
       changed: changed([[1, 1]]),
+      reports: [report([mutant(1, 'Killed')])],
       readSource: () => 'a\n// Stryker disable all\n',
     });
     assert.equal(result.pass, true);
@@ -639,6 +687,41 @@ describe('ConfigureAwait flips', () => {
   });
 });
 
+describe('PR summary', () => {
+  test('keeps exactly 60000 characters and cuts at whole rows one character over', () => {
+    const render = (padding) => run({ missing: ['first', 'last' + 'x'.repeat(padding)] });
+    const padding = 60000 - render(0).markdown.length;
+    const exact = render(padding);
+    assert.equal(exact.markdown.length, 60000);
+    assert.match(exact.markdown, /- `lastx/);
+    assert.doesNotMatch(exact.markdown, /omitted/);
+    const over = render(padding + 1);
+    assert.ok(over.markdown.length <= 60000);
+    assert.equal(over.fullMarkdown.length, 60001);
+    assert.equal(exact.markdown, exact.fullMarkdown);
+    assert.match(over.markdown, /incomplete and nothing was measured\.[\s\S]*### Not measured/);
+    assert.match(over.markdown, /### Not measured\n\n- `first`\n\n1 row omitted/);
+    assert.doesNotMatch(over.markdown, /lastx/);
+    assert.match(over.markdown, /`mutation-report`/);
+  });
+
+  test('long lists show missing spans before survivors and count both in omissions', () => {
+    const missing = Array.from({ length: 1000 }, (_, i) => 'src/' + 'x'.repeat(120) + '.ts:' + i);
+    const result = run({ missing, testedLines: 1, reports: [report([mutant(2, 'Survived')])] });
+    assert.ok(result.markdown.length <= 60000);
+    assert.match(result.markdown, /## Mutation gate: FAIL[\s\S]*1 of 2 changed lines tested/);
+    assert.match(
+      result.markdown,
+      /partly measured[\s\S]*below the 80% threshold[\s\S]*### Not measured/,
+    );
+    const shown = result.markdown.match(/^- `src\/.+?`$/gm);
+    assert.ok(shown.length > 0 && shown.length < missing.length);
+    assert.equal(shown.at(-1), '- `' + missing[shown.length - 1] + '`');
+    assert.ok(result.markdown.includes(1001 - shown.length + ' rows omitted'));
+    assert.match(result.fullMarkdown, /\.ts:999`[\s\S]*\| Survived \|/);
+  });
+});
+
 describe('runner outcomes', () => {
   test('nothing to mutate passes and says so', () => {
     const result = run({ runner: 'none', changed: { base: 'abc', files: {}, lineCount: 0 } });
@@ -646,18 +729,30 @@ describe('runner outcomes', () => {
     assert.match(result.markdown, /No changed source lines to mutate/);
   });
 
-  for (const [runner, words] of [
-    ['too-large', /edits 2 source lines; the gate runs on at most 400/],
-    ['timeout', /did not finish inside 15 minutes/],
-    ['failed', /failed before it produced a report/],
-  ]) {
-    test(`${runner} fails with the reason`, () => {
-      // A first pass that finished before the run failed lists no mutant as if it were measured.
-      const result = run({ runner, reports: [report([mutant(2, 'Survived')])] });
+  test('over 400 is advice, with the measured score still decisive', () => {
+    const result = run({
+      changed: { ...changed([[1, 401]]), lineCount: 401 },
+      reports: [report([mutant(2, 'Killed')])],
+    });
+    assert.equal(result.pass, true);
+    assert.match(result.markdown, /split the pull request/i);
+    assert.match(result.markdown, /401 of 401 changed lines tested.*1 of 1 known mutants tested/);
+  });
+
+  for (const runner of ['timeout', 'failed']) {
+    test(runner + ' preserves finished reports and fails even at 100%', () => {
+      const result = run({
+        runner,
+        reports: [report([mutant(2, 'Killed')])],
+        missing: ['src/x.ts:3-3'],
+        testedLines: 1,
+      });
       assert.equal(result.pass, false);
-      assert.deepEqual(result.undetected, []);
-      assert.match(result.problems[0], words);
-      assert.match(result.markdown, /## Mutation gate: FAIL/);
+      assert.equal(result.score, 100);
+      assert.match(result.markdown, /partly measured/i);
+      assert.match(result.markdown, /1 of 2 changed lines tested.*1 of 1 known mutants tested/);
+      assert.match(result.markdown, /src\/x.ts:3-3/);
+      assert.doesNotMatch(result.markdown, /nothing was measured/i);
     });
   }
 });
@@ -690,4 +785,15 @@ describe('comment', () => {
       '::warning file=src/x.ts,line=3,title=Mutant not killed::NoCoverage: EqualityOperator -> 100%25',
     ]);
   });
+});
+
+// Hash of mtg-client 536a8561:tools/mutation/mutation-report.js from "// The score counts"
+// through EOF (LF). Compare that revision before updating the pin. CI needs no sibling repo.
+test('the shared report reader matches mtg-client#331 outside the API ConfigureAwait hook', () => {
+  const source = require('node:fs').readFileSync(require.resolve('./mutation-report'), 'utf8');
+  const shared = source.slice(source.indexOf('// The score counts')).replaceAll('\r\n', '\n')
+    .replace('  excuseConfigureAwaitFlips(mutants, sources);\n', '')
+    .replace(/\/\*\*\n \* `ConfigureAwait[\s\S]*?\n}\n\n/, '');
+  assert.equal(require('node:crypto').createHash('sha256').update(shared).digest('hex'),
+    'd2e01308c741221dd947ccdd755d6a60c756f583d0871b36de7c54f8e9c55d00');
 });

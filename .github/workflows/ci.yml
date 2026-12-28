@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded PR runs. Each master commit has its own group.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # Lowest .NET runtime CI accepts. Runtimes 10.0.0-10.0.15 carry CVE-2026-128145.
   MIN_DOTNET_RUNTIME: '10.0.16'
