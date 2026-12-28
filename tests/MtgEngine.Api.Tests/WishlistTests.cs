@@ -91,6 +91,76 @@ public sealed class WishlistTests : IDisposable
     }
 
     [Fact]
+    public async Task Overlapping_deck_adds_raise_the_shortfall_once_and_keep_higher_wants()
+    {
+        var deck = Seed("Burn", CollectionKinds.Collection, true, (Bolt, 5, "commander"), (Ring, 1, "side"));
+        Seed("Owned", CollectionKinds.Collection, false, (Bolt, 1, "main"));
+        var wishlist = Seed("Wants", CollectionKinds.Wishlist, false, (Bolt, 1, "main"), (Ring, 7, "main"));
+        _db.CollectionCards.Add(new CollectionCard(wishlist.Id, Bolt, "pinned", 0, 1) { QuantityEtched = 1 });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        // Start the second request after the first has read the wants, before its save reaches SQLite.
+        await using var other = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_connection).Options);
+        var second = new WishlistService(other, new Lookup(), new CardHistoryService(other));
+        Task<WishlistAddResultDto>? pending = null;
+        _db.SavingChanges += (_, _) =>
+        {
+            Assert.NotNull(_db.Database.CurrentTransaction);
+            pending = second.AddMissingFromDeckAsync(Owner, deck.Id, default);
+        };
+
+        var first = await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
+        Assert.NotNull(pending);
+        var retry = await pending;
+
+        Assert.Equal(new WishlistAddResultDto(wishlist.Id, 1, 1), first);
+        Assert.Equal(new WishlistAddResultDto(wishlist.Id, 0, 2), retry);
+        var rows = await _db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == wishlist.Id).ToListAsync();
+        Assert.Equal([Bolt, Bolt, Ring], rows.Select(c => c.OracleId).Order(StringComparer.Ordinal));
+        Assert.Equal(7, rows.Single(c => c.OracleId == Ring).Quantity);
+        Assert.Equal(2, rows.Single(c => c.OracleId == Bolt && c.ScryfallId == null).Quantity);
+        var pinned = rows.Single(c => c.ScryfallId == "pinned");
+        Assert.Equal((0, 1, 1), (pinned.Quantity, pinned.QuantityFoil, pinned.QuantityEtched));
+        var change = Assert.Single(_db.CollectionCardEvents);
+        Assert.Equal((Bolt, CollectionCardEventType.QuantityChanged, 1, 2),
+            (change.OracleId, change.EventType, change.QuantityDelta, change.QuantityAfter));
+    }
+
+    [Fact]
+    public async Task Deck_and_inventory_edits_during_catalogue_lookup_are_included_in_the_saved_shortfall()
+    {
+        var deck = Seed("Burn", CollectionKinds.Collection, true, (Bolt, 4, "main"));
+        var binder = Seed("Binder", CollectionKinds.Collection, false);
+        var lookup = new EditDuringLookup(_db, deck.Id, binder.Id);
+        var service = new WishlistService(_db, lookup, new CardHistoryService(_db));
+
+        var result = await service.AddMissingFromDeckAsync(Owner, deck.Id, default);
+
+        Assert.Equal((2, 0), (result.CardsAdded, result.CardsUnchanged));
+        Assert.Equal(new Dictionary<string, int> { [Bolt] = 3, [Ring] = 1 }, Wishlist());
+        Assert.Equal([Bolt, Ring], lookup.Requests);
+    }
+
+    private sealed class EditDuringLookup(MtgEngineDbContext db, Guid deckId, Guid binderId) : StubScryfallService
+    {
+        public List<string> Requests { get; } = [];
+
+        public override async Task<CardDefinition?> GetByOracleIdAsync(string oracleId)
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            Requests.Add(oracleId);
+            if (Requests.Count == 1)
+            {
+                db.CollectionCards.Add(new CollectionCard(deckId, Ring, board: "commander"));
+                db.CollectionCards.Add(new CollectionCard(binderId, Bolt));
+                await db.SaveChangesAsync();
+            }
+            return new CardDefinition { OracleId = oracleId, Name = "Card" };
+        }
+    }
+
+    [Fact]
     public async Task Another_users_deck_or_a_collection_id_is_not_found()
     {
         var binder = Seed("Binder", CollectionKinds.Collection, false, (Bolt, 1, "main"));

@@ -10,6 +10,9 @@ public sealed record AddToWishlistRequest(
     [CardId] string OracleId,
     [Range(1, 99)] int Quantity = 1);
 
+/// <summary>Use the deck ownership read's default assumption for basic lands unless opted in.</summary>
+public sealed record AddMissingFromDeckRequest(bool IncludeBasicLands = false);
+
 /// <summary>What a wishlist add changed: cards whose wanted count rose, and cards already wanted enough.</summary>
 public sealed record WishlistAddResultDto(Guid WishlistId, int CardsAdded, int CardsUnchanged);
 

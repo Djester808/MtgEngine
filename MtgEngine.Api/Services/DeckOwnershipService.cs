@@ -20,20 +20,66 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
 
     public async Task<DeckOwnershipDto> GetAsync(string userId, Guid deckId, bool includeBasicLands, CancellationToken ct)
     {
-        var snapshot = await ReadAsync(userId, deckId, ct);
-        var result = new List<DeckOwnershipCardDto>();
-        foreach (var group in snapshot.Deck.GroupBy(r => r.OracleId))
+        // Release the read transaction before any catalogue lookup, including a possible live fallback.
+        Snapshot snapshot;
+        await using (var transaction = await db.Database.BeginReadSnapshotAsync(ct))
         {
-            result.Add(await CompareAsync(group, snapshot.Owned[group.Key], snapshot.Others[group.Key], includeBasicLands, ct));
+            snapshot = await ReadAsync(userId, deckId, ct);
         }
+        var printings = new Dictionary<(string, string?), CardDefinition?>();
+        await ResolveAsync(snapshot.Deck, printings, ct);
+        var result = Compare(snapshot, printings, includeBasicLands, ct);
         var ordered = result.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ThenBy(c => c.OracleId, StringComparer.Ordinal).ToArray();
         return new(deckId, ordered, Totals(ordered));
     }
 
-    // Release the read transaction before any catalogue lookup, including a possible live fallback.
-    private async Task<Snapshot> ReadAsync(string userId, Guid deckId, CancellationToken ct)
+    /// <summary>Read the shortfall and apply it within the same SQLite write transaction.</summary>
+    internal async Task<T> WithMissingAsync<T>(string userId, Guid deckId, bool includeBasicLands,
+        Func<Dictionary<string, int>, Task<T>> apply, CancellationToken ct)
     {
-        await using var transaction = await db.Database.BeginReadSnapshotAsync(ct);
+        // Only warm the catalogue outside the lock. If an edit introduced another selection,
+        // release the writer for its lookup and read fresh quantities again.
+        var deck = await ReadDeckAsync(userId, deckId, ct);
+        var printings = new Dictionary<(string, string?), CardDefinition?>();
+        while (true)
+        {
+            await ResolveAsync(deck, printings, ct);
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var snapshot = await ReadAsync(userId, deckId, ct);
+            deck = snapshot.Deck;
+            if (deck.Any(r => !printings.ContainsKey((r.OracleId, r.Pin))))
+                continue;
+
+            var missing = Compare(snapshot, printings, includeBasicLands, ct)
+                .Where(c => c.Missing > 0).ToDictionary(c => c.OracleId, c => c.Missing);
+            var result = await apply(missing);
+            await transaction.CommitAsync(ct);
+            return result;
+        }
+    }
+
+    private async Task ResolveAsync(List<Row> deck, Dictionary<(string, string?), CardDefinition?> printings, CancellationToken ct)
+    {
+        foreach (var row in deck.OrderBy(r => r.Pin, StringComparer.Ordinal))
+        {
+            var key = (row.OracleId, row.Pin);
+            if (!printings.ContainsKey(key))
+                printings[key] = await cards.ResolveSelectionAsync(row.OracleId, row.Pin, ct: ct);
+        }
+    }
+
+    private static IEnumerable<DeckOwnershipCardDto> Compare(Snapshot snapshot,
+        Dictionary<(string, string?), CardDefinition?> printings, bool includeBasicLands, CancellationToken ct)
+    {
+        foreach (var group in snapshot.Deck.GroupBy(r => r.OracleId))
+        {
+            ct.ThrowIfCancellationRequested();
+            yield return CompareCard(group, snapshot.Owned[group.Key], snapshot.Others[group.Key], printings, includeBasicLands);
+        }
+    }
+
+    private async Task<List<Row>> ReadDeckAsync(string userId, Guid deckId, CancellationToken ct)
+    {
         var deck = await db.Collections.AsNoTracking().AsSingleQuery()
             .Where(d => d.Id == deckId && d.UserId == userId && d.IsDeck)
             .Select(d => new
@@ -43,7 +89,12 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
                         c.Quantity, c.QuantityFoil, c.QuantityEtched)).ToList(),
             })
             .SingleOrDefaultAsync(ct) ?? throw new ResourceNotFoundException("Deck not found");
+        return deck.Rows;
+    }
 
+    private async Task<Snapshot> ReadAsync(string userId, Guid deckId, CancellationToken ct)
+    {
+        var deck = await ReadDeckAsync(userId, deckId, ct);
         var copies = db.CollectionCards.AsNoTracking()
             .Where(c => c.Collection.UserId == userId && c.Quantity + c.QuantityFoil + c.QuantityEtched > 0);
         var ids = copies.Where(c => c.CollectionId == deckId).Select(c => c.OracleId);
@@ -62,7 +113,7 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
             .GroupBy(c => new { c.OracleId, c.CollectionId, c.Collection.Name })
             .Select(g => new { g.Key.OracleId, g.Key.CollectionId, g.Key.Name, Copies = g.Sum(c => c.Quantity + c.QuantityFoil + c.QuantityEtched) })
             .ToListAsync(ct);
-        return new(deck.Rows, owned.ToLookup(h => h.Row.OracleId),
+        return new(deck, owned.ToLookup(h => h.Row.OracleId),
             others.ToLookup(d => d.OracleId, d => new DeckOwnershipOtherDeckDto(d.CollectionId, d.Name, d.Copies)));
     }
 
@@ -73,8 +124,8 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
             .ThenBy(l => l.StorageLocationName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(l => l.CollectionId).ThenBy(l => l.StorageLocationId)];
 
-    private async Task<DeckOwnershipCardDto> CompareAsync(IGrouping<string, Row> rows, IEnumerable<Holding> holdings,
-        IEnumerable<DeckOwnershipOtherDeckDto> others, bool includeBasicLands, CancellationToken ct)
+    private static DeckOwnershipCardDto CompareCard(IGrouping<string, Row> rows, IEnumerable<Holding> holdings,
+        IEnumerable<DeckOwnershipOtherDeckDto> others, Dictionary<(string, string?), CardDefinition?> printings, bool includeBasicLands)
     {
         var locations = Locations(holdings);
         var owned = locations.Sum(l => l.Copies);
@@ -88,7 +139,7 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
         foreach (var selection in rows.GroupBy(r => r.Pin).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
             var pin = selection.Key;
-            var printing = await cards.ResolveSelectionAsync(rows.Key, pin, ct: ct);
+            var printing = printings[(rows.Key, pin)];
             definition ??= printing;
             var required = selection.Where(r => !r.Maybe).ToArray();
             if (required.Length == 0)

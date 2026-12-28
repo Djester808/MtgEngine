@@ -16,7 +16,7 @@ public sealed class WishlistService(MtgEngineDbContext db, ICardLookup cards, IC
     /// <summary>The name of the wishlist created on a user's first add.</summary>
     public const string DefaultName = "Wishlist";
 
-    // The boards that make up a deck; the maybeboard is a list of candidates, not the deck.
+    // The cross-deck report counts main and side, leaving out maybeboard candidates.
     private static readonly string[] DeckBoards = ["main", "side"];
 
     // One add at a time per user, so two concurrent first adds cannot create two wishlists or
@@ -27,23 +27,15 @@ public sealed class WishlistService(MtgEngineDbContext db, ICardLookup cards, IC
         WithUserLockAsync(userId, () => WantAsync(userId, new Dictionary<string, int> { [CardId.Normalize(request.OracleId)] = request.Quantity }, ct), ct);
 
     public Task<WishlistAddResultDto> AddMissingFromDeckAsync(string userId, Guid deckId, CancellationToken ct) =>
-        WithUserLockAsync(userId, async () =>
-        {
-            var deckExists = await db.Collections.AnyAsync(c => c.Id == deckId && c.UserId == userId && c.IsDeck, ct);
-            if (!deckExists)
-                throw new ResourceNotFoundException("Deck not found");
-            var needs = await DeckNeedsAsync(userId, deckId, ct);
-            var owned = await OwnedCopiesAsync(userId, ct);
-            var missing = needs
-                .Select(n => (n.OracleId, Missing: n.Copies - owned.GetValueOrDefault(n.OracleId)))
-                .Where(n => n.Missing > 0)
-                .ToDictionary(n => n.OracleId, n => n.Missing);
-            return await WantAsync(userId, missing, ct);
-        }, ct);
+        AddMissingFromDeckAsync(userId, deckId, includeBasicLands: false, ct);
+
+    public Task<WishlistAddResultDto> AddMissingFromDeckAsync(string userId, Guid deckId, bool includeBasicLands, CancellationToken ct) =>
+        WithUserLockAsync(userId, () => new DeckOwnershipService(db, cards).WithMissingAsync(userId, deckId,
+            includeBasicLands, missing => WantAsync(userId, missing, ct), ct), ct);
 
     public async Task<WantedCardDto[]> WantedByDecksAsync(string userId, CancellationToken ct)
     {
-        var needs = await DeckNeedsAsync(userId, deckId: null, ct);
+        var needs = await DeckNeedsAsync(userId, ct);
         var owned = await OwnedCopiesAsync(userId, ct);
         var wanted = new List<WantedCardDto>();
         foreach (var card in needs.GroupBy(n => n.OracleId))
@@ -63,11 +55,10 @@ public sealed class WishlistService(MtgEngineDbContext db, ICardLookup cards, IC
     private sealed record DeckNeed(string OracleId, string DeckName, int Copies);
 
     /// <summary>Copies of each card each deck holds on its main board and sideboard, every finish.</summary>
-    private async Task<List<DeckNeed>> DeckNeedsAsync(string userId, Guid? deckId, CancellationToken ct)
+    private async Task<List<DeckNeed>> DeckNeedsAsync(string userId, CancellationToken ct)
     {
         var rows = await db.CollectionCards.AsNoTracking()
-            .Where(c => c.Collection.UserId == userId && c.Collection.IsDeck
-                && (deckId == null || c.CollectionId == deckId) && DeckBoards.Contains(c.Board))
+            .Where(c => c.Collection.UserId == userId && c.Collection.IsDeck && DeckBoards.Contains(c.Board))
             .GroupBy(c => new { c.CollectionId, c.Collection.Name, c.OracleId })
             .Select(g => new { g.Key.OracleId, g.Key.Name, Copies = g.Sum(c => c.Quantity + c.QuantityFoil + c.QuantityEtched) })
             .ToListAsync(ct);
