@@ -34,8 +34,16 @@ public sealed class CollectionFilterChoicesTests : IDisposable
         }
     }
 
-    private sealed class Catalog : StubScryfallService
+    private sealed class Catalog : StubScryfallService, ICardLookup
     {
+        public (string? Name, DateOnly? ReleasedAt) GetLocalSet(string code) => code switch
+        {
+            "zzz" => ("Alpha", new(2020, 1, 1)),
+            "aaa" => ("Beta", new(2020, 1, 1)),
+            "ccc" or "ddd" => ("Same", new(2019, 1, 1)),
+            _ => default
+        };
+
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             Task.FromResult<CardDefinition?>(oracleId switch
             {
@@ -130,6 +138,28 @@ public sealed class CollectionFilterChoicesTests : IDisposable
     }
 
     [Fact]
+    public void Two_rows_with_two_copies_each_still_offer_duplicates()
+    {
+        var snapshot = new CollectionDetailDto { Cards = [new() { Quantity = 2 }, new() { Quantity = 2 }] };
+
+        Assert.True(CollectionFilterIndex.For(snapshot, null, default).Match(null).DuplicatesOnly);
+    }
+
+    [Fact]
+    public void Sets_released_the_same_day_go_by_name_then_code_and_undated_sets_come_last()
+    {
+        var snapshot = new CollectionDetailDto
+        {
+            Cards = [.. new[] { "eee", "ddd", "aaa", "ccc", "zzz" }
+                .Select(code => new CollectionCardDto { Quantity = 1, CardDetails = new() { SetCode = code } })]
+        };
+
+        var sets = CollectionFilterIndex.For(snapshot, new Catalog(), default).Match(null).Set;
+
+        Assert.Equal(["zzz", "aaa", "ccc", "ddd", "eee"], sets.Select(set => set.Code));
+    }
+
+    [Fact]
     public void Missing_details_keep_real_copy_metadata_and_empty_finishes_and_rows_contribute_nothing()
     {
         var snapshot = new CollectionDetailDto
@@ -208,7 +238,7 @@ public sealed class CollectionFilterChoicesTests : IDisposable
     }
 
     [Fact]
-    public async Task Ten_and_ten_thousand_rows_take_the_same_number_of_commands_cold_and_warm()
+    public async Task Ten_and_a_thousand_rows_take_the_same_number_of_commands_cold_and_warm()
     {
         async Task<(int Cold, int Warm)> MeasureAsync(int size)
         {
@@ -232,6 +262,7 @@ public sealed class CollectionFilterChoicesTests : IDisposable
 
         var small = await MeasureAsync(10);
         Assert.Equal((3, 2), small);
-        Assert.Equal(small, await MeasureAsync(10_000));
+        // A hundred times the rows. Kept at 1,000 so the mutation gate, which reruns this test, finishes.
+        Assert.Equal(small, await MeasureAsync(1_000));
     }
 }
