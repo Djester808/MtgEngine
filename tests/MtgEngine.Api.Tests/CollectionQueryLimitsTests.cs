@@ -70,11 +70,12 @@ public sealed class CollectionQueryLimitsTests : IDisposable
         using var response = await _http.SendAsync(ApiFactory.Post($"/api/collections/{owner.Collection}/filter-choices", new { }, owner.Token));
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
-        foreach (var field in new[] { "types", "tags", "colors", "cmc", "rarities", "finish", "condition", "language", "set", "location" })
+        foreach (var field in new[] { "types", "tags", "colors", "cmc", "rarities", "finish", "condition", "language", "set", "location", "uniform" })
         {
             Assert.Equal("array", properties.GetProperty(field).GetProperty("type").GetString());
             Assert.Empty(body.GetProperty(field).EnumerateArray());
         }
+        Assert.Equal("string", properties.GetProperty("uniform").GetProperty("items").GetProperty("type").GetString());
         foreach (var field in new[] { "hasNoLocation", "duplicatesOnly" })
         {
             Assert.Equal("boolean", properties.GetProperty(field).GetProperty("type").GetString());
