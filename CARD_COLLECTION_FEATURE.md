@@ -464,6 +464,71 @@ All three routes offer one five-second Undo through the `X-Compleat-Undo` header
 `POST /api/collections/undo/{token}` restores the rows and any changed commander pair. A newer
 edit to those rows or that pair returns 409.
 
+#### Private deck list, folders and copying (#869)
+
+`GET /api/decks` still returns a flat array for the signed-in account. Unfiled decks
+come first, followed by folders in the same order as `GET /api/decks/folders`.
+Within each group, unranked decks (including new copies) come first, most recently
+edited first (`updatedAt` descending). Ranked decks follow in saved order, even after
+edits. The deck id breaks ties. Existing accounts start with all decks unfiled and unranked.
+
+| Owner list field | Meaning |
+|---|---|
+| `folderId` | Folder id or null. Also returned on deck detail. |
+| `updatedAt` | Last deck change in UTC. Reordering, deleting a folder and a PUT with only `folderId` preserve this time. |
+| `commanderName`, `secondaryCommanderName` | Name for the corresponding oracle id, null if absent or unresolved. |
+| `priceUsd` | USD subtotal of priced Main copies, including seeded commanders. Null if there are no priced copies. An absent or unavailable pin uses the default printing. Each finish uses its own price on the selected printing. |
+| `unpricedCount` | Main copies still missing a price after printing selection. A positive count means the subtotal is incomplete. |
+| `brokenRuleCount` | Number of deck issues plus the number of issues on each flagged card in the detail verdict. Null for an unsupported or missing format. Zero covers only the rules checked. See detail for completeness. |
+
+The list reads decks, publication and rows in one SQL query. It waits for the local
+catalogue before looking up commanders, oracle ids or pins and never calls live Scryfall.
+If startup takes longer than 30 seconds, the list still returns board counts, leaves
+card data unresolved and retries on the next read.
+Lookups are shared within the batch. Board totals and colours use `DeckTallies`. The process caches
+the count from `DeckLegality` by deck id, `updatedAt`, catalog instance and version, and
+rules version. A count is kept only when every card the rules needed was read, including
+rows with zero copies. Restarting clears the cache because catalog versions restart too. Prices
+are calculated on every read. These fields are private to the owner's list.
+
+| Method and route | Request and result |
+|---|---|
+| GET `/api/decks/folders` | Ordered array of `{ id, name }`, including empty folders. |
+| POST `/api/decks/folders` | `{ name }` appends a folder and returns it with 201. |
+| PUT `/api/decks/folders/{folderId}` | `{ name }` renames in place and returns the folder with 200. |
+| PUT `/api/decks/folders/order` | `{ folderIds }` lists all current folder ids once each, up to 100. Returns 204. |
+| DELETE `/api/decks/folders/{folderId}` | Returns 204. The decks become unfiled and lose their old ranks, including decks restored later with Undo. |
+| POST `/api/decks` or PUT `/api/decks/{deckId}` | Optional `folderId` assigns a folder. Null unfiles. Omission keeps the current folder on PUT. Changing folders clears the deck's old rank. |
+| PUT `/api/decks/order` | `{ folderId, seen, deckIds }` saves the complete order of one folder. Omit `folderId` or use null for unfiled decks. Returns 204. |
+| POST `/api/decks/{deckId}/duplicate` | No body. Returns `{ id, name, folderId }` with 201 and a Location for the new deck. |
+
+Names are trimmed, 1–60 UTF-16 units, unique per owner ignoring case (invariant uppercase).
+The limit is 100 folders per account. The 409 details are `A folder already has that name.`
+and `You can keep up to 100 deck folders.` A stale folder list returns 409
+`The folders changed. Reload the list.` Deleting an account erases its folders.
+
+For deck order, send the ids from the last read in `seen` and the same ids exactly once
+in the desired order in `deckIds` (up to 10,000 each). Both arrays can be empty for an
+empty group. The server checks both in the write transaction. Ranked decks must appear
+in `seen` in their saved relative order. Editing an unranked deck between reading and
+saving can change its position without invalidating the request. A membership change,
+duplicate id or conflicting saved order returns 409 `The decks changed. Reload the list.`
+with no partial write. Invalid names and missing or oversized lists return 400 validation
+errors. A missing or unowned folder or deck returns 404 `Folder not found` or `Deck not found`.
+
+A duplicate keeps the folder, description, format, commanders, cover, tags, notes and every
+card row across all boards, including printing, finish data, language and prices at add.
+Copied rows have no physical storage location (`storageLocationId` is null).
+The name adds ` (Copy)` within the 200-unit cap, preserving surrogate pairs.
+The new deck and rows have fresh ids. The copy starts unpublished, with its own Added
+events and no discussion. A failed insert rolls back the entire transaction and returns
+409 `The deck could not be copied.`
+
+Tests in `DeckLibraryTests` cover the HTTP and OpenAPI contracts and rollback.
+`DeckLibraryLockTests` covers concurrent folder creation and moves during deletion.
+`DeckListTests` covers local prices, query count and legality reuse and invalidation.
+`DeckOwnershipEndpointTests` compares the two price totals for a Main-only deck with an unavailable pin.
+
 #### Deck counts and colours (#843)
 
 `GET /api/decks` returns a `DeckDto` per deck. Its `cardCount` counts main-board copies.
@@ -575,7 +640,7 @@ Content-Type: application/json
 - A field **absent** from the body keeps its stored value. Renaming a deck leaves its
   cover, format, commanders, tags and notes alone.
 - A field **present as `null`** clears it: `coverUri`, `format`, `commanderOracleId`,
-  `secondaryCommanderOracleId`, `notes`. `tags: null` clears the tags, the same as `tags: []`.
+  `secondaryCommanderOracleId`, `folderId`, `notes`. `tags: null` clears the tags, the same as `tags: []`.
 - `name` cannot be cleared. Absent keeps it; present as null or blank is a 400 ProblemDetails
   (`Deck name is required`).
 - Commanders only exist where the format has them (#129). When the body carries `format`

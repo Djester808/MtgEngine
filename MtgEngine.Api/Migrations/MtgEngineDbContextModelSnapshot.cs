@@ -235,11 +235,17 @@ namespace MtgEngine.Api.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("DeckOrder")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Description")
                         .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("FolderId")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Format")
@@ -283,6 +289,8 @@ namespace MtgEngine.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("DeletedAt");
+
+                    b.HasIndex("FolderId");
 
                     b.HasIndex("UserId");
 
@@ -582,6 +590,38 @@ namespace MtgEngine.Api.Migrations
                     b.HasIndex("ResolvedAt", "Kind", "TargetId");
 
                     b.ToTable("ContentReports");
+                });
+
+            modelBuilder.Entity("MtgEngine.Domain.Models.DeckFolder", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("NameKey")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "NameKey")
+                        .IsUnique();
+
+                    b.ToTable("DeckFolders");
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.ForumComment", b =>
@@ -1019,6 +1059,16 @@ namespace MtgEngine.Api.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("MtgEngine.Domain.Models.Collection", b =>
+                {
+                    b.HasOne("MtgEngine.Domain.Models.DeckFolder", "Folder")
+                        .WithMany()
+                        .HasForeignKey("FolderId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Folder");
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.CollectionCard", b =>

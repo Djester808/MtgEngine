@@ -66,7 +66,7 @@ public sealed class DeckOwnershipEndpointTests : IDisposable
         }
     }
 
-    private sealed class Catalogue : StubScryfallService
+    private sealed class Catalogue : StubScryfallService, ICardLookup
     {
         private readonly Dictionary<string, CardDefinition> _entries = [];
         public List<string> Requests { get; } = [];
@@ -92,6 +92,8 @@ public sealed class DeckOwnershipEndpointTests : IDisposable
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) => Find(oracleId);
         public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) => Find(scryfallId);
+        Task<CardDefinition?> ICardLookup.GetLocalByOracleIdAsync(string oracleId, CancellationToken ct) => Find(oracleId);
+        Task<CardDefinition?> ICardLookup.GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct) => Find(scryfallId);
     }
 
     private async Task<Collection> DeckAsync()
@@ -134,6 +136,22 @@ public sealed class DeckOwnershipEndpointTests : IDisposable
 
     private static object Missing(string? pin, string finish, int copies, decimal? price, string? set = "abc", string? number = "7") =>
         new { scryfallId = pin, setCode = set, collectorNumber = number, finish, copies, priceUsd = price };
+
+    [Fact]
+    public async Task List_and_ownership_price_a_missing_pin_at_the_default_printings_finish_prices()
+    {
+        var deck = await DeckAsync();
+        _cards.Add(A, "Bolt", 1.25m, foil: 3);
+        // Only Main so ownership (Main plus Side) and the list total the same copies.
+        Add(deck, A, 2, foil: 1, pin: P);
+        await SaveAsync(deck);
+
+        var listed = Assert.Single((await _http.GetFromJsonAsync<JsonElement>("/api/decks")).EnumerateArray());
+        var totals = (await ReadAsync(deck)).GetProperty("totals");
+        Assert.Equal(deck.Id, listed.GetProperty("id").GetGuid());
+        Assert.Equal(5.50m, totals.GetProperty("priceUsd").GetDecimal());
+        Assert.Equal(totals.GetProperty("priceUsd").GetDecimal(), listed.GetProperty("priceUsd").GetDecimal());
+    }
 
     [Fact]
     public async Task Four_pinned_copies_and_three_owned_leave_one_at_the_deck_printings_price()

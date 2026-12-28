@@ -12,6 +12,7 @@ public sealed class MtgEngineDbContext : DbContext
     public DbSet<User> Users => Set<User>();
     public DbSet<UserAvatar> UserAvatars => Set<UserAvatar>();
     public DbSet<CollectionUndo> CollectionUndos => Set<CollectionUndo>();
+    public DbSet<DeckFolder> DeckFolders => Set<DeckFolder>();
     public DbSet<Collection> Collections => Set<Collection>();
     public DbSet<CollectionCard> CollectionCards => Set<CollectionCard>();
     public DbSet<StorageLocation> StorageLocations => Set<StorageLocation>();
@@ -152,6 +153,14 @@ public sealed class MtgEngineDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<DeckFolder>(entity =>
+        {
+            entity.Property(f => f.UserId).HasMaxLength(256);
+            entity.Property(f => f.Name).HasMaxLength(DeckFolder.NameLimit);
+            entity.Property(f => f.NameKey).HasMaxLength(DeckFolder.NameLimit);
+            entity.HasIndex(f => new { f.UserId, f.NameKey }).IsUnique();
+        });
+
         // Collection
         modelBuilder.Entity<Collection>(entity =>
         {
@@ -177,6 +186,7 @@ public sealed class MtgEngineDbContext : DbContext
             entity.Property(e => e.UpdatedAt).IsRequired();
 
             // Relationships
+            entity.HasOne(d => d.Folder).WithMany().HasForeignKey(d => d.FolderId).OnDelete(DeleteBehavior.SetNull);
             entity.HasMany(e => e.Cards)
                 .WithOne(c => c.Collection)
                 .HasForeignKey(c => c.CollectionId)

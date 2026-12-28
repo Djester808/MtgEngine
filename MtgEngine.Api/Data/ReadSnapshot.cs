@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace MtgEngine.Api.Data;
 
@@ -14,15 +15,17 @@ internal static class ReadSnapshot
     {
         await database.OpenConnectionAsync(ct);
         var transaction = ((SqliteConnection)database.GetDbConnection()).BeginTransaction(deferred: true);
-        await database.UseTransactionAsync(transaction, ct);
-        return new Scope(database, transaction);
+        var enlisted = await database.UseTransactionAsync(transaction, ct);
+        return new Scope(database, enlisted!, transaction);
     }
 
-    private sealed class Scope(DatabaseFacade database, SqliteTransaction transaction) : IAsyncDisposable
+    private sealed class Scope(DatabaseFacade database, IDbContextTransaction enlisted, SqliteTransaction transaction) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync()
         {
-            await database.UseTransactionAsync(null);
+            // UseTransaction opens the connection once more, and only disposing EF's wrapper gives that
+            // open back; UseTransaction(null) leaves the connection open for the life of the context.
+            await enlisted.DisposeAsync();
             await transaction.DisposeAsync();
             await database.CloseConnectionAsync();
         }

@@ -43,7 +43,7 @@ public sealed class StorageLocationOwnerScopeTests : IDisposable
     [Fact]
     public async Task ExportNamesTheOwnersLocationsAndNeverAnotherUsers()
     {
-        var export = await new CollectionExportService(_collections, _db).ExportAsync(_mine.Id, Owner, "csv", default);
+        var export = await new CollectionExportService(new Lookup(), _db).ExportAsync(_mine.Id, Owner, "csv", default);
 
         var rows = export.Content.Split("\r\n", StringSplitOptions.RemoveEmptyEntries).Skip(1).ToDictionary(l => l.Split(',')[3].Trim('"'), l => l[(l.LastIndexOf(',') + 1)..]);
         Assert.Equal("\"Box B\"", rows["o1"]);
