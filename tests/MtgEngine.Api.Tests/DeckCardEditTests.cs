@@ -552,7 +552,7 @@ public sealed partial class DeckCardEditTests : IDisposable
         [
             "language", "condition", "tags", "id", "oracleId", "scryfallId", "quantity", "quantityFoil",
             "quantityEtched", "finishData", "notes", "board", "storageLocationId", "addedAt",
-            "priceUsdAtAdd", "priceUsdFoilAtAdd", "priceUsdEtchedAtAdd", "cardDetails", extraField
+            "priceUsdAtAdd", "priceUsdFoilAtAdd", "priceUsdEtchedAtAdd", "cardDetails", "categoryIds", "suggestedCategory", extraField
         ];
         Assert.Equal(expected.Order(StringComparer.Ordinal), row.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
     }

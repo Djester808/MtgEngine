@@ -512,7 +512,8 @@ come back without a category deleted in the meantime.
 **Suggestions.** Deck detail includes `suggestedCategories` even on an empty deck.
 The starter names are Ramp, Card draw, Removal, Board wipe, Protection, Recursion,
 Win condition and Lands. For each unassigned row `suggestedCategory` is one name or
-null. Assigned rows return null. Suggestions save nothing. To accept one, use an
+null. Assigned rows return null, and so does every card response other than deck
+detail (add, edit, move, bulk). Suggestions save nothing. To accept one, use an
 existing category or create it, then assign the id. `DeckCategoryRules` uses the
 already resolved types and rules text and the local `CardRoleClassifier`. It makes
 no requests. Lands take priority, then explicit wins, mass removal, protection,
