@@ -44,30 +44,18 @@ public sealed partial class CollectionMetadataService
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
-    // Until the client drops its "Notes for this finish" box (#121 PR 3), text sent there joins the
-    // card's one note under the finish's name, as the MergeFinishNotes migration does.
-    private static void FoldFinishNote(CollectionCard card, CollectionMetadataRequest request)
-    {
-        var label = request.Finish is null ? null : CollectionFinishData.Normalize(request.Finish) switch { "foil" => "Foil", "etched" => "Etched", _ => "Nonfoil" };
-        var merged = MergeNote(card.Notes, request.Notes, label);
-        if (merged is not null && merged.Length > CardRowLimits.Notes && !string.Equals(merged, card.Notes, StringComparison.Ordinal))
-            throw new InvalidRequestException("The card's note would pass 4,000 characters. Shorten it first.");
-        card.Notes = merged;
-    }
-
     // Adds text to a card note on its own line. The text is skipped only when it is the whole note or
     // one whole line of it (so a retry adds nothing); never on a substring, which would drop "NM"
     // next to "Bought NM copy". The CSV import (#338) joins a file's notes the same way.
-    internal static string? MergeNote(string? note, string? addition, string? label = null)
+    internal static string? MergeNote(string? note, string? addition)
     {
+        // Ignore edge spaces when comparing notes, but keep the original text when adding one.
         var text = addition?.Trim();
         if (string.IsNullOrEmpty(text))
             return note;
-        // A note without a label is kept as typed, edge spaces included; they never decide a match.
-        var line = label is null ? addition! : label + ": " + text;
         if (string.IsNullOrWhiteSpace(note))
-            return line;
+            return addition;
         var lines = note.Split('\n').Select(l => l.Trim()).ToArray();
-        return note.Trim() == text || lines.Contains(text) || lines.Contains(line) ? note : note + "\n" + line;
+        return note.Trim() == text || lines.Contains(text) ? note : note + "\n" + addition;
     }
 }
