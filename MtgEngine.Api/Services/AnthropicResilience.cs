@@ -27,13 +27,14 @@ internal static class AnthropicResilience
     private static readonly TimeSpan AttemptTimeout = TimeSpan.FromSeconds(300);
 
     /// <summary>
-    /// Wall-clock ceiling across all attempts, so a caller can never hang indefinitely.
+    /// Wall-clock ceiling across attempts and retry delays through the response headers.
+    /// <see cref="AnthropicClient"/> limits idle time while reading the body.
     /// </summary>
     /// <remarks>
     /// Raised from 360s after a measured build blew through it: the model produced nothing
     /// for 161 seconds, wrote the deck in 8, and the assessment pass took another 118 — and
     /// that is one healthy run, before a single retry. At 360 the pipeline was timing out on
-    /// success. This bounds a hung call, not a slow one.
+    /// success.
     /// </remarks>
     private static readonly TimeSpan TotalTimeout = TimeSpan.FromSeconds(900);
 

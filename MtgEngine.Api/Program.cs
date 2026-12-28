@@ -116,8 +116,8 @@ var anthropicBaseUrl = AnthropicEndpoint.BaseUrl(builder.Configuration);
 builder.Services.AddHttpClient("AnthropicApi", client =>
 {
     client.BaseAddress = anthropicBaseUrl;
-    // The resilience pipeline owns all timeouts (per-attempt and total). A finite
-    // HttpClient.Timeout here would cancel the whole pipeline mid-retry.
+    // The pipeline limits attempts and retries through the headers. AnthropicClient
+    // limits idle body reads. A finite HttpClient.Timeout could cancel a retry.
     client.Timeout = Timeout.InfiniteTimeSpan;
 })
 .AddAnthropicResilience();

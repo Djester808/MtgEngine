@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MtgEngine.Api.Services;
+using Polly.Timeout;
 
 namespace MtgEngine.Api.Tests;
 
@@ -50,7 +51,11 @@ public sealed class AnthropicStopReasonTests
     private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) =>
-            new(handler, disposeHandler: false) { BaseAddress = new Uri("https://example.invalid/") };
+            new(handler, disposeHandler: false)
+            {
+                BaseAddress = new Uri("https://example.invalid/"),
+                Timeout = Timeout.InfiniteTimeSpan,
+            };
     }
 
     private sealed class ListLogger : ILogger<AnthropicClient>
@@ -78,12 +83,14 @@ public sealed class AnthropicStopReasonTests
         return (Client(http, log), log, http);
     }
 
-    private static AnthropicClient Client(HttpMessageHandler http, ILogger<AnthropicClient> log)
+    private static AnthropicClient Client(HttpMessageHandler http, ILogger<AnthropicClient> log, TimeProvider? clock = null)
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Anthropic:ApiKey"] = "test-key" })
             .Build();
-        return new AnthropicClient(new Factory(http), config, log);
+        // Resolve the clock through DI so the regression tests also run against the old constructor.
+        using var services = new ServiceCollection().AddSingleton(clock ?? TimeProvider.System).BuildServiceProvider();
+        return ActivatorUtilities.CreateInstance<AnthropicClient>(services, new Factory(http), config, log);
     }
 
     private static AnthropicRequest Request() =>
@@ -99,9 +106,11 @@ public sealed class AnthropicStopReasonTests
             Task.FromResult(respond());
     }
 
+    private const string FirstDelta =
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\n\n";
+
     private sealed class BrokenStream(Exception failure, CancellationTokenSource? cancel = null)
-        : MemoryStream(Encoding.UTF8.GetBytes(
-            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\n\n"))
+        : MemoryStream(Encoding.UTF8.GetBytes(FirstDelta))
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
@@ -110,6 +119,183 @@ public sealed class AnthropicStopReasonTests
             cancel?.Cancel();
             throw failure;
         }
+    }
+
+    // Each chunk takes 200 seconds. An explicit empty chunk is EOF. Otherwise the
+    // connection stays open after the last chunk until the client cancels the read.
+    private sealed class SlowBody(ManualClock clock, params string[] chunks) : MemoryStream
+    {
+        private readonly TaskCompletionSource<CancellationToken> _stalled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _next;
+        public override bool CanSeek => false;
+        public Action? OnReadCancelled { get; init; }
+
+        public Task<CancellationToken> WaitForStallAsync() => _stalled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_next < chunks.Length)
+            {
+                clock.Advance(TimeSpan.FromSeconds(200));
+                cancellationToken.ThrowIfCancellationRequested();
+                return Encoding.UTF8.GetBytes(chunks[_next++], buffer.Span);
+            }
+
+            _stalled.SetResult(cancellationToken);
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return 0;
+            }
+            catch (OperationCanceledException)
+            {
+                OnReadCancelled?.Invoke();
+                throw;
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(FirstDelta, 299)]
+    [InlineData(null, 299)]
+    [InlineData("data: ", 99)] // 200 seconds spent receiving part of the same line.
+    public async Task Five_minutes_without_a_complete_line_ends_the_stream_with_one_safe_504(string? chunk, int waitSeconds)
+    {
+        var clock = new ManualClock();
+        using var input = chunk is null ? new SlowBody(clock) : new SlowBody(clock, chunk);
+        using var provider = new Provider(() => new HttpResponseMessage { Content = new StreamContent(input) });
+        using var log = new LogCapture();
+        var client = Client(provider, log.For<AnthropicClient>(), clock);
+        var http = new DefaultHttpContext();
+        using var output = new MemoryStream();
+        http.Response.Body = output;
+        var stream = new SseStream(log.For<SseStream>(), clock).RunAsync(http.Response,
+            emit => client.StreamTextAsync(Request(), text => emit("text", text)),
+            "Failed to build the deck.", CancellationToken.None);
+
+        var pending = await input.WaitForStallAsync();
+        clock.Advance(TimeSpan.FromSeconds(waitSeconds));
+        Assert.False(pending.IsCancellationRequested);
+        Assert.False(stream.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(pending.IsCancellationRequested);
+        await stream.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var frames = Encoding.UTF8.GetString(output.ToArray()).Replace(SseStream.KeepAliveFrame, "", StringComparison.Ordinal);
+        Assert.Equal((chunk == FirstDelta ? "event: text\ndata: \"first\"\n\n" : "")
+            + "event: error\ndata: {\"status\":504,\"title\":\"AI provider timed out\","
+            + "\"detail\":\"The AI provider did not respond in time. Please retry.\"}\n\n", frames);
+        Assert.IsType<TimeoutException>(Assert.Single(log.Entries, e => e.Level == LogLevel.Error).Exception);
+        Assert.False(clock.HasTimers);
+    }
+
+    [Fact]
+    public async Task Pings_and_ignored_lines_each_restart_the_wait_for_text()
+    {
+        var clock = new ManualClock();
+        using var input = new SlowBody(clock, "data: {\"type\":\"ping\"}\n", "data: {\"type\":\"ping\"}\n",
+            "\n", "event: content_block_delta\n", FirstDelta, "");
+        using var provider = new Provider(() => new HttpResponseMessage { Content = new StreamContent(input) });
+        var client = Client(provider, new ListLogger(), clock);
+        var seen = new List<string>();
+        var answer = await client.StreamTextAsync(Request(), text =>
+        {
+            seen.Add(text);
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(["first"], seen);
+        Assert.Equal("first", AnthropicResponse.ExtractText(answer));
+        Assert.False(clock.HasTimers);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Caller_cancellation_during_silence_wins_even_as_the_idle_read_is_cancelled(bool atLimit)
+    {
+        var clock = new ManualClock();
+        using var cancel = new CancellationTokenSource();
+        using var input = new SlowBody(clock) { OnReadCancelled = atLimit ? cancel.Cancel : null };
+        using var provider = new Provider(() => new HttpResponseMessage { Content = new StreamContent(input) });
+        var client = Client(provider, new ListLogger(), clock);
+        var read = client.StreamTextAsync(Request(), _ => Task.CompletedTask, ct: cancel.Token);
+        var pending = await input.WaitForStallAsync();
+        Assert.False(read.IsCompleted);
+        if (atLimit)
+            clock.Advance(TimeSpan.FromSeconds(300));
+        else
+            cancel.Cancel();
+
+        Assert.True(pending.IsCancellationRequested);
+        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(cancel.Token, failure.CancellationToken);
+        Assert.False(clock.HasTimers);
+    }
+
+    [Fact]
+    public async Task A_stalled_buffered_build_releases_the_deck_lock_and_returns_a_safe_504()
+    {
+        var clock = new ManualClock();
+        using var input = new SlowBody(clock, "{");
+        using var provider = new Provider(() => new HttpResponseMessage { Content = new StreamContent(input) });
+        using var log = new LogCapture();
+        var client = Client(provider, log.For<AnthropicClient>(), clock);
+        var deck = Guid.NewGuid();
+        var build = AiBuildService.WithDeckLockAsync(deck, () => client.SendAsync(Request()), CancellationToken.None);
+        var pending = await input.WaitForStallAsync();
+        var next = AiBuildService.WithDeckLockAsync(deck, () => Task.FromResult("reacquired"), CancellationToken.None);
+        Assert.False(next.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(299));
+        Assert.False(pending.IsCancellationRequested);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(pending.IsCancellationRequested);
+        var failure = await Assert.ThrowsAsync<TimeoutException>(() => build).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("reacquired", await next.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(clock.HasTimers);
+
+        var problem = await ProblemAsync(log, failure, 504);
+        Assert.Equal(504, problem.GetProperty("status").GetInt32());
+        Assert.Equal("AI provider timed out", problem.GetProperty("title").GetString());
+        Assert.Equal("The AI provider did not respond in time. Please retry.", problem.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task A_buffered_body_can_take_longer_than_the_idle_limit_while_bytes_arrive()
+    {
+        var clock = new ManualClock();
+        using var input = new SlowBody(clock, "{\r\n", "\"content\":", "[]}", "");
+        using var provider = new Provider(() => new HttpResponseMessage { Content = new StreamContent(input) });
+        var client = Client(provider, new ListLogger(), clock);
+        Assert.Equal("{\r\n\"content\":[]}", await client.SendAsync(Request()));
+        Assert.False(clock.HasTimers);
+    }
+
+    [Fact]
+    public async Task A_stalled_error_body_on_the_streaming_path_also_times_out()
+    {
+        var clock = new ManualClock();
+        using var input = new SlowBody(clock);
+        using var provider = new Provider(() => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StreamContent(input),
+        });
+        var client = Client(provider, new ListLogger(), clock);
+        var read = client.StreamTextAsync(Request(), _ => Task.CompletedTask);
+        var pending = await input.WaitForStallAsync();
+        clock.Advance(TimeSpan.FromSeconds(300));
+        Assert.True(pending.IsCancellationRequested);
+        await Assert.ThrowsAsync<TimeoutException>(() => read).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task An_io_failure_writing_text_to_the_caller_escapes_unchanged()
+    {
+        var (client, _, _) = Client(FirstDelta);
+        var cause = new IOException("client left");
+        var failure = await Assert.ThrowsAsync<IOException>(() =>
+            client.StreamTextAsync(Request(), _ => throw cause));
+        Assert.Same(cause, failure);
     }
 
     private static void AssertOutage(JsonElement error, LogCapture log, Exception cause)
@@ -135,6 +321,11 @@ public sealed class AnthropicStopReasonTests
         var client = Client(provider, log.For<AnthropicClient>());
         var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => client.SendAsync(Request()));
 
+        AssertOutage(await ProblemAsync(log, failure, 502), log, cause);
+    }
+
+    private static async Task<JsonElement> ProblemAsync(LogCapture log, Exception failure, int expectedStatus)
+    {
         using var services = new ServiceCollection().AddLogging().AddProblemDetails().BuildServiceProvider();
         var http = new DefaultHttpContext { RequestServices = services };
         using var body = new MemoryStream();
@@ -142,9 +333,8 @@ public sealed class AnthropicStopReasonTests
         var handler = new AiExceptionHandler(
             log.For<AiExceptionHandler>(), services.GetRequiredService<IProblemDetailsService>());
         Assert.True(await handler.TryHandleAsync(http, failure, CancellationToken.None));
-        Assert.Equal(502, http.Response.StatusCode);
-        using var problem = JsonDocument.Parse(body.ToArray());
-        AssertOutage(problem.RootElement, log, cause);
+        Assert.Equal(expectedStatus, http.Response.StatusCode);
+        return JsonSerializer.Deserialize<JsonElement>(body.ToArray());
     }
 
     [Theory]
@@ -195,9 +385,9 @@ public sealed class AnthropicStopReasonTests
     [Fact]
     public async Task A_provider_timeout_still_maps_to_504()
     {
-        using var provider = new Provider(() => throw new TimeoutException());
+        using var provider = new Provider(() => throw new TimeoutRejectedException());
         var client = Client(provider, new ListLogger());
-        var failure = await Assert.ThrowsAsync<TimeoutException>(() => client.SendAsync(Request()));
+        var failure = await Assert.ThrowsAsync<TimeoutRejectedException>(() => client.SendAsync(Request()));
         Assert.Equal((504, "AI provider timed out", "The AI provider did not respond in time. Please retry."),
             AiExceptionHandler.Describe(failure));
     }
