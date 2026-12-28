@@ -25,6 +25,14 @@ public sealed class CardsController : ControllerBase
             throw new InvalidRequestException($"Use at most {MaxQueryLength} characters for card search.");
     }
 
+    private static readonly string[] SearchSorts = ["name", "cmc", "popular"];
+
+    private static void ValidateSort(string sortBy)
+    {
+        if (!SearchSorts.Contains(sortBy, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidRequestException("Sort cards by name, cmc or popular.");
+    }
+
     private readonly IScryfallService _scryfall;
     private readonly IPriceHistoryService _priceHistory;
     private readonly ICardHistoryService _cardHistory;
@@ -41,6 +49,10 @@ public sealed class CardsController : ControllerBase
         _cardHistory = cardHistory;
     }
 
+    /// <param name="sortBy">
+    /// "name" (default), "cmc", or "popular": the card data's play rank, most played first,
+    /// cards without a rank last, then by name.
+    /// </param>
     [HttpGet("search")]
     public async Task<ActionResult<CardDto[]>> Search(
         [FromQuery] string q,
@@ -55,6 +67,7 @@ public sealed class CardsController : ControllerBase
         CancellationToken ct = default)
     {
         ValidateQuery(q);
+        ValidateSort(sortBy);
         if (string.IsNullOrWhiteSpace(q))
             return Ok(Array.Empty<CardDto>());
 

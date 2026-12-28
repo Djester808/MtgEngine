@@ -1037,6 +1037,13 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 ? filtered.OrderByDescending(d => d.Cmc).ThenBy(d => d.Name)
                 : filtered.OrderBy(d => d.Cmc).ThenBy(d => d.Name);
         }
+        else if (sortBy.Equals("popular", StringComparison.OrdinalIgnoreCase))
+        {
+            // Scryfall's card data carries the rank; 1 is the most played. Only the rank reverses.
+            var ranked = filtered.OrderBy(d => d.EdhrecRank is null);
+            sorted = (descending ? ranked.ThenByDescending(d => d.EdhrecRank) : ranked.ThenBy(d => d.EdhrecRank))
+                .ThenBy(d => d.Name, StringComparer.InvariantCultureIgnoreCase);
+        }
         else
         {
             var text = !useRegex && sortBy.Equals("name", StringComparison.OrdinalIgnoreCase) ? nameFilter : null;
