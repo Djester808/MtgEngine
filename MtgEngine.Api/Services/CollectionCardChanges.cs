@@ -5,8 +5,8 @@ namespace MtgEngine.Api.Services;
 /// <summary>
 /// Card changes on a collection page (#115). Each runs the undoable change, then answers with
 /// what the page needs to update in place: the changed rows, the removed row ids and the new
-/// whole-collection summary. The client then sends one request per change instead of the
-/// change plus a refetch of the page. Decks keep <see cref="UndoableCollectionChanges"/> alone.
+/// whole-collection summary. An edit that removes a row omits the summary so the client
+/// refetches the page. Decks keep <see cref="UndoableCollectionChanges"/> alone.
 /// </summary>
 public sealed class CollectionCardChanges(UndoableCollectionChanges changes, CollectionMetadataService metadata, CollectionReadService reads)
 {
@@ -19,12 +19,16 @@ public sealed class CollectionCardChanges(UndoableCollectionChanges changes, Col
         return Rebind(offer, (new CollectionCardChangedDto(card, await SummaryAsync(collectionId, owner, ct)), created));
     }
 
-    /// <summary>Edits one row; the row comes back with the collection's new totals.</summary>
-    public async Task<UndoOffer<CollectionCardChangedDto>> UpdateAsync(
+    /// <summary>Returns the edited row with new totals, or the survivor with the removed ids after a fold.</summary>
+    public async Task<UndoOffer<CollectionCardDto>> UpdateAsync(
         Guid collectionId, Guid cardId, string owner, UpdateCollectionCardRequest request, CancellationToken ct)
     {
         var offer = await changes.UpdateAsync(collectionId, cardId, owner, request, ct);
-        return Rebind(offer, new CollectionCardChangedDto(offer.Change.Value, await SummaryAsync(collectionId, owner, ct)));
+        var edit = offer.Change.Value;
+        CollectionCardDto result = edit.RemovedIds.Length > 0
+            ? new CollectionCardFoldedDto(edit)
+            : new CollectionCardChangedDto(edit, await SummaryAsync(collectionId, owner, ct));
+        return Rebind(offer, result);
     }
 
     /// <summary>Removes one row; 404 when the row or the collection is not the owner's.</summary>
