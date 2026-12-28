@@ -81,13 +81,13 @@ public sealed class CommanderSuggestionTests
         }
 
         public async Task<string> StreamTextAsync(
-            AnthropicRequest request, Func<string, string, Task> onText,
+            AnthropicRequest request, Func<string, Task> onText,
             Func<int, Task>? onThinking = null, CancellationToken ct = default)
         {
             var envelope = await SendAsync(request, ct);
             var text = System.Text.Json.JsonDocument.Parse(envelope)
                 .RootElement.GetProperty("content")[0].GetProperty("text").GetString() ?? string.Empty;
-            await onText(text, text);
+            await onText(text);
             return envelope;
         }
     }

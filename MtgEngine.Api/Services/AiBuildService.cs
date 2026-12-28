@@ -1539,7 +1539,7 @@ public sealed class AiBuildService : IAiBuildService
     // ---- LLM call ---------------------------------------------------
 
     /// <summary>
-    /// How many card names the answer has produced so far, read off the partial JSON.
+    /// Counts card names as the JSON arrives, retaining only the state needed for the next delta.
     /// </summary>
     /// <remarks>
     /// Counts completed quoted strings inside the <c>"main"</c> array. Deliberately
@@ -1553,36 +1553,50 @@ public sealed class AiBuildService : IAiBuildService
     /// reads as broken, which is the one job it has.
     /// </para>
     /// </remarks>
-    internal static int CountNamedCards(string partial)
+    internal sealed class NamedCardCounter
     {
-        int key = partial.IndexOf("\"main\"", StringComparison.Ordinal);
-        if (key < 0)
-            return 0;
+        private const string Key = "\"main\"";
+        private int _matched;
+        private bool _inMain;
+        private bool _inString;
+        private bool _escaped;
+        private bool _done;
+        private int _count;
 
-        int open = partial.IndexOf('[', key + 6);
-        if (open < 0)
-            return 0;
-
-        int quotes = 0;
-        bool inString = false;
-
-        for (int i = open + 1; i < partial.Length; i++)
+        public int Append(string delta)
         {
-            char c = partial[i];
-
-            if (c == '"' && partial[i - 1] != '\\')
+            foreach (char c in delta)
             {
-                inString = !inString;
-                quotes++;
-                continue;
+                if (_done)
+                    break;
+                if (_matched < Key.Length)
+                {
+                    // A mismatch can itself be the opening quote of the key.
+                    _matched = c == Key[_matched] ? _matched + 1 : c == '"' ? 1 : 0;
+                    continue;
+                }
+                if (!_inMain)
+                {
+                    _inMain = c == '[';
+                    continue;
+                }
+
+                // A bracket inside a string is part of a card name, not the end of the array.
+                if (_escaped)
+                    _escaped = false;
+                else if (_inString && c == '\\')
+                    _escaped = true;
+                else if (c == '"')
+                {
+                    _inString = !_inString;
+                    if (!_inString)
+                        _count++;
+                }
+                else if (!_inString && c == ']')
+                    _done = true;
             }
-
-            // A bracket inside a string is part of a card name, not the end of the array.
-            if (!inString && c == ']')
-                break;
+            return _count;
         }
-
-        return quotes / 2;
     }
 
     private sealed record LlmDeckResponse(string[] Main, string[] Side, string[] Maybe, string[] Substitutes);
@@ -1829,12 +1843,13 @@ public sealed class AiBuildService : IAiBuildService
             // so completed quotes after the "main" key is a fair reading of how far along
             // the model is. It is a progress signal, never the parsed result — the real
             // parse still happens once on the assembled response.
+            var counter = new NamedCardCounter();
             int lastReported = -1;
             respJson = await _anthropic.StreamTextAsync(
                 buildRequest,
-                async (_, whole) =>
+                async delta =>
                 {
-                    int named = CountNamedCards(whole);
+                    int named = counter.Append(delta);
                     if (named == lastReported)
                         return;
                     lastReported = named;

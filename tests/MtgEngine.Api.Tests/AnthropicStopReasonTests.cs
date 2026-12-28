@@ -1,6 +1,9 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MtgEngine.Api.Services;
 
@@ -70,12 +73,17 @@ public sealed class AnthropicStopReasonTests
     private static (AnthropicClient Client, ListLogger Log, StubHandler Http) Client(
         string body, HttpStatusCode status = HttpStatusCode.OK)
     {
+        var http = new StubHandler(body, status);
+        var log = new ListLogger();
+        return (Client(http, log), log, http);
+    }
+
+    private static AnthropicClient Client(HttpMessageHandler http, ILogger<AnthropicClient> log)
+    {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Anthropic:ApiKey"] = "test-key" })
             .Build();
-        var http = new StubHandler(body, status);
-        var log = new ListLogger();
-        return (new AnthropicClient(new Factory(http), config, log), log, http);
+        return new AnthropicClient(new Factory(http), config, log);
     }
 
     private static AnthropicRequest Request() =>
@@ -84,6 +92,115 @@ public sealed class AnthropicStopReasonTests
             Effort = "low",
             Operation = "probe",
         };
+
+    private sealed class Provider(Func<HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(respond());
+    }
+
+    private sealed class BrokenStream(Exception failure, CancellationTokenSource? cancel = null)
+        : MemoryStream(Encoding.UTF8.GetBytes(
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\n\n"))
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position < Length)
+                return base.ReadAsync(buffer, cancellationToken);
+            cancel?.Cancel();
+            throw failure;
+        }
+    }
+
+    private static void AssertOutage(JsonElement error, LogCapture log, Exception cause)
+    {
+        Assert.Equal(502, error.GetProperty("status").GetInt32());
+        Assert.Equal("AI provider unavailable", error.GetProperty("title").GetString());
+        Assert.Equal("The AI provider could not be reached or returned an error. Please retry.",
+            error.GetProperty("detail").GetString());
+        Assert.DoesNotContain(cause.Message, error.GetRawText(), StringComparison.Ordinal);
+        var entry = Assert.Single(log.Entries, e => e.Level == LogLevel.Error);
+        var logged = Assert.IsType<AiUpstreamException>(entry.Exception);
+        Assert.Same(cause, logged.InnerException);
+        Assert.Equal(0, (int)logged.UpstreamStatus);
+        Assert.Empty(logged.UpstreamBody);
+    }
+
+    [Fact]
+    public async Task A_buffered_connection_failure_returns_a_safe_502_and_logs_the_cause()
+    {
+        var cause = new HttpRequestException("private host refused");
+        using var provider = new Provider(() => throw cause);
+        using var log = new LogCapture();
+        var client = Client(provider, log.For<AnthropicClient>());
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => client.SendAsync(Request()));
+
+        using var services = new ServiceCollection().AddLogging().AddProblemDetails().BuildServiceProvider();
+        var http = new DefaultHttpContext { RequestServices = services };
+        using var body = new MemoryStream();
+        http.Response.Body = body;
+        var handler = new AiExceptionHandler(
+            log.For<AiExceptionHandler>(), services.GetRequiredService<IProblemDetailsService>());
+        Assert.True(await handler.TryHandleAsync(http, failure, CancellationToken.None));
+        Assert.Equal(502, http.Response.StatusCode);
+        using var problem = JsonDocument.Parse(body.ToArray());
+        AssertOutage(problem.RootElement, log, cause);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_broken_connection_ends_the_stream_with_a_safe_502_and_logs_the_cause(bool midStream, bool io)
+    {
+        Exception cause = io ? new IOException("private reset") : new HttpRequestException("private host");
+        using var provider = new Provider(() => midStream
+            ? new HttpResponseMessage { Content = new StreamContent(new BrokenStream(cause)) }
+            : throw cause);
+        using var log = new LogCapture();
+        var client = Client(provider, log.For<AnthropicClient>());
+        var http = new DefaultHttpContext();
+        using var body = new MemoryStream();
+        http.Response.Body = body;
+        var seen = new List<string>();
+        await new SseStream(log.For<SseStream>(), TimeProvider.System).RunAsync(http.Response,
+            _ => client.StreamTextAsync(Request(), delta =>
+            {
+                seen.Add(delta);
+                return Task.CompletedTask;
+            }), "Failed to build the deck.", CancellationToken.None);
+
+        Assert.Equal(midStream ? new[] { "first" } : Array.Empty<string>(), seen);
+        var frame = Encoding.UTF8.GetString(body.ToArray());
+        const string prefix = "event: error\ndata: ";
+        Assert.StartsWith(prefix, frame, StringComparison.Ordinal);
+        using var error = JsonDocument.Parse(frame[prefix.Length..]);
+        AssertOutage(error.RootElement, log, cause);
+    }
+
+    [Fact]
+    public async Task A_read_broken_by_caller_cancellation_stays_cancelled()
+    {
+        using var cancel = new CancellationTokenSource();
+        using var provider = new Provider(() => new HttpResponseMessage
+        {
+            Content = new StreamContent(new BrokenStream(new IOException("aborted"), cancel)),
+        });
+        var client = Client(provider, new ListLogger());
+        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.StreamTextAsync(Request(), _ => Task.CompletedTask, ct: cancel.Token));
+        Assert.Equal(cancel.Token, failure.CancellationToken);
+    }
+
+    [Fact]
+    public async Task A_provider_timeout_still_maps_to_504()
+    {
+        using var provider = new Provider(() => throw new TimeoutException());
+        var client = Client(provider, new ListLogger());
+        var failure = await Assert.ThrowsAsync<TimeoutException>(() => client.SendAsync(Request()));
+        Assert.Equal((504, "AI provider timed out", "The AI provider did not respond in time. Please retry."),
+            AiExceptionHandler.Describe(failure));
+    }
 
     [Fact]
     public async Task A_buffered_refusal_is_logged_as_a_warning_with_its_category()
@@ -109,7 +226,7 @@ public sealed class AnthropicStopReasonTests
             "");
         var (client, log, _) = Client(sse);
 
-        await client.StreamTextAsync(Request(), (_, _) => Task.CompletedTask);
+        await client.StreamTextAsync(Request(), _ => Task.CompletedTask);
 
         var warning = Assert.Single(log.Warnings);
         Assert.Contains("refus", warning, StringComparison.OrdinalIgnoreCase);
@@ -140,6 +257,26 @@ public sealed class AnthropicStopReasonTests
     }
 
     [Fact]
+    public async Task Only_new_text_reaches_the_callback_and_the_final_envelope_contains_the_whole_answer()
+    {
+        var (client, _, _) = Client("""
+            data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"ma"}}
+            data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"private"}}
+            data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"in\":[\"Sol Ring\""}}
+            data: {"type":"content_block_delta","delta":{"type":"text_delta","text":",\"Arcane Signet\"]}"}}
+            """);
+        var seen = new List<string>();
+        var result = await client.StreamTextAsync(Request(), delta =>
+        {
+            seen.Add(delta);
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(["{\"ma", "in\":[\"Sol Ring\"", ",\"Arcane Signet\"]}"], seen);
+        Assert.Equal("""{"main":["Sol Ring","Arcane Signet"]}""", AnthropicResponse.ExtractText(result));
+    }
+
+    [Fact]
     public async Task A_stream_that_ends_in_an_error_frame_throws_instead_of_returning_the_partial_answer()
     {
         // Issue #75: the provider can fail after its 200. The text before the failure is half
@@ -156,7 +293,7 @@ public sealed class AnthropicStopReasonTests
         var seen = new List<string>();
 
         var thrown = await Assert.ThrowsAsync<AiUpstreamException>(() =>
-            client.StreamTextAsync(Request(), (delta, _) =>
+            client.StreamTextAsync(Request(), delta =>
             {
                 seen.Add(delta);
                 return Task.CompletedTask;
@@ -185,7 +322,7 @@ public sealed class AnthropicStopReasonTests
         var (client, log, _) = Client("""{"type":"error","error":{"type":"api_error"}}""", HttpStatusCode.InternalServerError);
 
         await Assert.ThrowsAsync<AiUpstreamException>(() =>
-            client.StreamTextAsync(Request(), (_, _) => Task.CompletedTask));
+            client.StreamTextAsync(Request(), _ => Task.CompletedTask));
 
         Assert.Equal(LogLevel.Error, Assert.Single(log.Entries).Level);
     }

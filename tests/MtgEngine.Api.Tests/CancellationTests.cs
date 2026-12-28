@@ -87,7 +87,7 @@ public sealed class CancellationTests : IDisposable
         }
 
         public Task<string> StreamTextAsync(
-            AnthropicRequest request, Func<string, string, Task> onText,
+            AnthropicRequest request, Func<string, Task> onText,
             Func<int, Task>? onThinking = null, CancellationToken ct = default) =>
             SendAsync(request, ct);
     }
