@@ -2,11 +2,13 @@ using System.Text;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Errors;
 using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Security;
@@ -27,6 +29,32 @@ builder.Services.AddControllers(o =>
         // JSON under another name; CspReportsController binds it like any other body.
         o.InputFormatters.OfType<SystemTextJsonInputFormatter>().First()
             .SupportedMediaTypes.Add(CspReportsController.MediaType))
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        // Preserve MVC's indexed field errors while giving these writes the same
+        // safe detail for malformed ids as for ids missing from the catalogue.
+        var validationResponse = options.InvalidModelStateResponseFactory;
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var response = validationResponse(context);
+            if (response is ObjectResult { Value: ValidationProblemDetails problem })
+            {
+                var errors = problem.Errors;
+                if (context.ActionDescriptor.Parameters.Any(p => p.ParameterType == typeof(AiApplyPlanRequest)))
+                {
+                    if (errors.ContainsKey(nameof(AiApplyPlanRequest.CommanderOracleId)))
+                        problem.Detail = "That commander could not be found.";
+                    else if (errors.Keys.Any(k => k.EndsWith(".OracleId", StringComparison.Ordinal)))
+                        problem.Detail = "Invalid plan card OracleId.";
+                    else if (errors.Keys.Any(k => k.EndsWith(".ScryfallId", StringComparison.Ordinal)))
+                        problem.Detail = "Invalid plan card ScryfallId.";
+                }
+                else if (errors.ContainsKey(nameof(UpdateProfileRequest.FavoriteCommanderOracleId)))
+                    problem.Detail = "That commander could not be found.";
+            }
+            return response;
+        };
+    })
     .AddJsonOptions(o =>
         o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services.AddEndpointsApiExplorer();

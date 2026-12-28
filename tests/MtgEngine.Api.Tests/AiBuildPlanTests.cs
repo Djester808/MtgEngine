@@ -42,11 +42,17 @@ public sealed class AiBuildPlanTests
         Legalities = new Dictionary<string, string> { ["commander"] = "legal" },
     };
 
-    private sealed class Cards : StubScryfallService
+    private sealed class Cards : StubScryfallService, ICardLookup
     {
         public List<CardDefinition> Known { get; init; } = [];
         public decimal? PrintingPrice { get; init; }
         public CardDefinition Primary { get; init; } = CommanderCard();
+
+        Task<CardDefinition?> ICardLookup.GetLocalByOracleIdAsync(string oracleId, CancellationToken ct) =>
+            GetByOracleIdAsync(oracleId);
+
+        Task<CardDefinition?> ICardLookup.GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct) =>
+            Task.FromResult(Known.FirstOrDefault(c => "print-" + c.OracleId == scryfallId));
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             Task.FromResult(Known.Concat([Primary])
@@ -316,7 +322,19 @@ public sealed class AiBuildPlanTests
         // The plan travels through the client and back, so it is a request like any other.
         // A card outside the commander's colours must be refused on the way in, whatever
         // the payload claims was previously approved.
-        var (sut, deck, _) = Build("Forest Friend");
+        var green = Card("Forest Friend", ManaColor.Green);
+        var red = Card("Mountain Friend", ManaColor.Red);
+        var cards = new Cards { Known = [green, red] };
+        var deck = new ReadOnlyDeck();
+        var sut = new AiBuildService(
+            cards,
+            deck,
+            new NoEdhrec(),
+            new ScriptedModel(),
+            TestModels.Options,
+            new Doctrine(),
+            new NoAnalysis(),
+            NullLogger<AiBuildService>.Instance);
 
         var result = await sut.ApplyPlanAsync(DeckId, UserId, new AiApplyPlanRequest
         {
@@ -324,8 +342,8 @@ public sealed class AiBuildPlanTests
             Bracket = 3,
             Cards =
             [
-                new PlannedCardDto { Name = "Forest Friend", Board = "main" },
-                new PlannedCardDto { Name = "Definitely Not A Real Card", Board = "main" },
+                new PlannedCardDto { OracleId = green.OracleId, Name = green.Name, Board = "main" },
+                new PlannedCardDto { OracleId = red.OracleId, Name = red.Name, Board = "main" },
             ],
         });
 
@@ -333,6 +351,29 @@ public sealed class AiBuildPlanTests
         Assert.Equal(2, deck.Writes);
         Assert.Equal(1, result.CardsAdded);
         Assert.Equal(1, result.CardsSkipped);
+        Assert.Contains(green.OracleId, deck.WrittenOracleIds);
+        Assert.DoesNotContain(red.OracleId, deck.WrittenOracleIds);
+    }
+
+    [Fact]
+    public async Task UnknownPlanCardsAreRejectedBeforeWaitingForTheDeckLock()
+    {
+        var (sut, deck, _) = Build("Forest Friend");
+        var request = new AiApplyPlanRequest
+        {
+            CommanderOracleId = CommanderOracleId,
+            Cards = [new PlannedCardDto { OracleId = "11111111-1111-4111-8111-111111111111", Name = "Forest Friend" }],
+        };
+
+        await AiBuildService.WithDeckLockAsync(DeckId, async () =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var error = await Assert.ThrowsAsync<InvalidRequestException>(
+                () => sut.ApplyPlanAsync(DeckId, UserId, request, timeout.Token));
+            Assert.Equal("Invalid plan card OracleId.", error.Message);
+            return true;
+        }, CancellationToken.None);
+        Assert.Empty(deck.WrittenOracleIds);
     }
 
     [Fact]

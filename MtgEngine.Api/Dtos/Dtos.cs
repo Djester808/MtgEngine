@@ -172,7 +172,8 @@ public sealed record CollectionDetailDto
 public sealed record CreateCollectionRequest(
     [Required, StringLength(200, MinimumLength = 1)] string Name,
     [StringLength(4000)] string? Description = null,
-    [StringLength(16), RegularExpression(CollectionKinds.Pattern)] string? Kind = null);
+    [StringLength(16), RegularExpression(CollectionKinds.Pattern)] string? Kind = null,
+    [StringLength(2048), HttpUrl] string? CoverUri = null);
 public sealed record UpdateCollectionRequest(
     [Required, StringLength(200, MinimumLength = 1)] string Name,
     [StringLength(4000)] string? Description = null,

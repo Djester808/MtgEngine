@@ -47,9 +47,12 @@ public sealed class ProfileServiceTests : IDisposable
     }
 
     /// <summary>Cards the tests register by oracle id; anything else resolves to a plain spell.</summary>
-    private sealed class Lookup : StubScryfallService
+    private sealed class Lookup : StubScryfallService, ICardLookup
     {
         public Dictionary<string, CardDefinition> Cards { get; } = [];
+
+        Task<CardDefinition?> ICardLookup.GetLocalByOracleIdAsync(string oracleId, CancellationToken ct) =>
+            Task.FromResult(Cards.GetValueOrDefault(oracleId));
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             Task.FromResult<CardDefinition?>(
@@ -460,38 +463,28 @@ public sealed class ProfileServiceTests : IDisposable
     [Fact]
     public async Task A_pinned_commander_the_card_data_does_not_know_is_refused()
     {
-        _cards.Cards.Clear();
-        var unknown = new Lookup();
-        var sut = new ProfileService(
-            _db, new MissingCardLookup(), new ForumService(_db, unknown));
-
         await Assert.ThrowsAsync<InvalidRequestException>(() =>
-            sut.UpdateMyProfileAsync(_user.Id, new UpdateProfileRequest
+            _sut.UpdateMyProfileAsync(_user.Id, new UpdateProfileRequest
             {
-                FavoriteCommanderOracleId = "not-a-card",
+                FavoriteCommanderOracleId = "11111111-1111-4111-8111-111111111111",
             }));
-    }
-
-    private sealed class MissingCardLookup : StubScryfallService
-    {
-        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
-            Task.FromResult<CardDefinition?>(null);
     }
 
     [Fact]
     public async Task A_pinned_commander_is_returned_with_the_decks_it_leads()
     {
-        _cards.Cards["atraxa"] = new CardDefinition
+        const string atraxa = "00037840-6089-42ec-8c5c-281f9f474504";
+        _cards.Cards[atraxa] = new CardDefinition
         {
-            OracleId = "atraxa",
+            OracleId = atraxa,
             Name = "Atraxa",
             ColorIdentity = [ManaColor.White, ManaColor.Blue, ManaColor.Black, ManaColor.Green],
         };
-        AddDeck("Superfriends", commanderOracleId: "atraxa");
+        AddDeck("Superfriends", commanderOracleId: atraxa);
 
         await _sut.UpdateMyProfileAsync(_user.Id, new UpdateProfileRequest
         {
-            FavoriteCommanderOracleId = "atraxa",
+            FavoriteCommanderOracleId = atraxa,
         });
 
         var profile = await _sut.GetPublicProfileAsync("Nissa");

@@ -90,12 +90,12 @@ public sealed record CommanderSuggestionsDto
 public sealed record PlannedCardDto
 {
     // A plan comes back from the client in AiApplyPlanRequest, so every field is bounded (#67).
-    // Apply reads only Name and Board; the rest are display fields echoed from the plan.
-    [StringLength(64)]
+    // Apply resolves the ids locally. The echoed name and other display fields are not trusted.
+    [StringLength(64), CardId]
     public string OracleId { get; init; } = string.Empty;
     [StringLength(AiRequestLimits.CardName)]
     public string Name { get; init; } = string.Empty;
-    [StringLength(64)]
+    [StringLength(64), CardId]
     public string? ScryfallId { get; init; }
     [StringLength(200)]
     public string? ManaCost { get; init; }

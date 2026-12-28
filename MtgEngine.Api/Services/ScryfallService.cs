@@ -210,9 +210,31 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         if (TryGetFresh(_byOracleId, key, out var mem))
             return mem;
 
-        var (json, transient) = await LoadOrFetchAsync(OraclePath(id), $"cards/{key}", ct);
+        // Search returns a list. The disk format shared with name and printing lookups
+        // is one card. A 200 with no usable match is a failed refresh, never a 404.
+        CardDefinition? def = null;
+        JsonElement? FirstCard(JsonElement result)
+        {
+            if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("data", out var data)
+                || data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0)
+                return null;
 
-        var def = json is null ? null : CardParser.Parse(json.Value, _finishes);
+            var card = data[0];
+            var parsed = CardParser.Parse(card, _finishes);
+            if (parsed?.OracleId != key)
+                return null;
+            def = parsed;
+            return card;
+        }
+
+        var search = Uri.EscapeDataString($"oracleid:{key}");
+        var (json, transient) = await LoadOrFetchAsync(OraclePath(id), $"cards/search?q={search}", FirstCard, ct);
+        if (json.HasValue)
+        {
+            def ??= CardParser.Parse(json.Value, _finishes);
+            if (def?.OracleId != key)
+                return null;
+        }
         if (!transient)
             _byOracleId[key] = new CachedDef(def, DateTime.UtcNow); // a real card, or a definite 404
         return def; // on transient this may be a stale disk copy — served, but retried next call
@@ -453,8 +475,12 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     /// unknown-card and the importer listed as unresolved. The disk cache also had no
     /// expiry, which pinned first-fetch prices for the life of the file.
     /// </remarks>
+    private Task<(JsonElement? Json, bool Transient)> LoadOrFetchAsync(
+        string cachePath, string apiPath, CancellationToken ct) =>
+        LoadOrFetchAsync(cachePath, apiPath, null, ct);
+
     private async Task<(JsonElement? Json, bool Transient)> LoadOrFetchAsync(
-        string cachePath, string apiPath, CancellationToken ct)
+        string cachePath, string apiPath, Func<JsonElement, JsonElement?>? select, CancellationToken ct)
     {
         var age = CacheFileAge(cachePath);
         if (age is not null && age < CacheTtl)
@@ -465,9 +491,11 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         }
 
         var (outcome, json) = await FetchResultAsync(apiPath, ct);
-        if (outcome == FetchOutcome.Ok)
+        if (outcome == FetchOutcome.Ok && select is not null)
+            json = select(json!.Value);
+        if (json.HasValue)
         {
-            await SaveDiskAsync(cachePath, json!.Value, ct);
+            await SaveDiskAsync(cachePath, json.Value, ct);
             return (json, false);
         }
         if (outcome == FetchOutcome.NotFound)

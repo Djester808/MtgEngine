@@ -2055,12 +2055,12 @@ caps this issue added, beside the ones above and the AI caps of #74:
 | Add and update card | quantities | `quantity + quantityFoil + quantityEtched` at least 1 (`IValidatableObject`). An update that leaves out `quantityEtched` keeps the row's etched count, so the service makes that check against the counts the update leaves: a notes save on an etched-only row is a 200, and zeroing a row's last copy is still a 400 (#234) |
 | Update card | `notes` | at most 4000 characters |
 | Create/update collection, create deck | `name` | required and not blank |
-| Update collection, create/update deck | `coverUri` | null, or an absolute http(s) URL with no quote, bracket, backslash or whitespace (`[HttpUrl]`), because it is rendered into `background-image: url(...)` |
+| Create/update collection or deck | `coverUri` | null, or an HTTPS URL on `Scryfall:ImageHost` (default `cards.scryfall.io`) without user info or an explicit port, with no quote, bracket, backslash or whitespace (`[HttpUrl]`), because it is rendered into `background-image: url(...)` |
 | Update deck | `tags` | each at most 200 characters (the service keeps the first 60; the client's tag box has no cap) |
 | Card metadata | `tags` | each at most 64 characters |
 | `POST /api/collections/{id}/rows` | body | at most 100 card ids, each a Guid |
 | Identify card | `imageBase64` | required; the frame itself is checked by `CardScanImage` (see "Card scanner cost" below) |
-| Apply build plan | each card | `board` main/side/maybe; ids at most 64, mana cost and type line 200, art URI 2048 characters |
+| Apply build plan | each card | `board` main/side/maybe; local oracle id and optional matching printing id (Guids up to 64 characters), mana cost and type line 200, art URI 2048 characters |
 | Mana fine-tune | `activeColors` | each one character |
 
 The controllers' own checks for blank names, blank comments, missing oracle ids, quantities and

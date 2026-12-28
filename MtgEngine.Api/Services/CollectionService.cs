@@ -164,7 +164,7 @@ public sealed class CollectionService : ICollectionService
 
     public async Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request, CancellationToken ct = default)
     {
-        var collection = new Collection(userId, request.Name, request.Description, isDeck: false)
+        var collection = new Collection(userId, request.Name, request.Description, isDeck: false, coverUri: request.CoverUri)
         {
             Kind = request.Kind ?? CollectionKinds.Collection
         };

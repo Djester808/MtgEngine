@@ -176,7 +176,13 @@ public sealed class PrintingFinishesTests : IAsyncLifetime, IDisposable
     private sealed class ServesOmo : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(OmoLine, System.Text.Encoding.UTF8, "application/json") });
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    request.RequestUri!.AbsolutePath == "/cards/search" ? $$"""{"data":[{{OmoLine}}]}""" : OmoLine,
+                    System.Text.Encoding.UTF8,
+                    "application/json"),
+            });
     }
 
     // A card the bulk catalogue lacks is fetched live, by id or by name, and carries its finishes too.

@@ -6,6 +6,7 @@ using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
+using MtgEngine.Domain.ValueObjects;
 using static MtgEngine.Api.Services.CardGrounding;
 
 namespace MtgEngine.Api.Services;
@@ -266,8 +267,41 @@ public sealed class AiBuildService : IAiBuildService
     public Task<AiBuildPlanDto> PlanDeckAsync(Guid deckId, string userId, AiBuildRequest request, CancellationToken ct = default) =>
         PlanDeckCoreAsync(deckId, userId, request, ct);
 
-    public Task<AiBuildResultDto> ApplyPlanAsync(Guid deckId, string userId, AiApplyPlanRequest request, CancellationToken ct = default) =>
-        WithDeckLockAsync(deckId, () => ApplyPlanCoreAsync(deckId, userId, request, ct), ct);
+    public async Task<AiBuildResultDto> ApplyPlanAsync(Guid deckId, string userId, AiApplyPlanRequest request, CancellationToken ct = default)
+    {
+        // Resolve the whole request before the deck gate, even rows that might later
+        // be skipped as duplicates or over the slot limit. Only probe the bulk indexes.
+        ct.ThrowIfCancellationRequested();
+        await _scryfall.WaitReadyAsync(ct);
+        var commander = await _scryfall.GetLocalByOracleIdAsync(CardId.Normalize(request.CommanderOracleId), ct)
+            ?? throw new InvalidRequestException("That commander could not be found.");
+        var definitions = new Dictionary<string, CardDefinition> { [commander.OracleId] = commander };
+        var pins = new Dictionary<string, CardDefinition>();
+        var cards = new List<PlannedCard>();
+        foreach (var card in request.Cards)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (card is null)
+                throw new InvalidRequestException("Invalid plan card OracleId.");
+            var oracle = CardId.Normalize(card.OracleId);
+            if (!definitions.TryGetValue(oracle, out var def))
+                definitions[oracle] = def = await _scryfall.GetLocalByOracleIdAsync(oracle, ct)
+                    ?? throw new InvalidRequestException("Invalid plan card OracleId.");
+
+            var pin = CardId.Normalize(card.ScryfallId);
+            if (pin is not null)
+            {
+                if (!pins.TryGetValue(pin, out def))
+                    pins[pin] = def = await _scryfall.GetLocalByScryfallIdAsync(pin, ct)
+                        ?? throw new InvalidRequestException("Invalid plan card ScryfallId.");
+                if (def.OracleId != oracle)
+                    throw new InvalidRequestException("Invalid plan card ScryfallId.");
+            }
+            cards.Add(new PlannedCard(def, pin, card.Board));
+        }
+
+        return await WithDeckLockAsync(deckId, () => ApplyPlanCoreAsync(deckId, userId, request, commander, cards, ct), ct);
+    }
 
     public async Task<AiBuildPlanDto> PlanDeckStreamAsync(
         Guid deckId, string userId, AiBuildRequest request,
@@ -487,24 +521,26 @@ public sealed class AiBuildService : IAiBuildService
     /// Writes a plan the caller accepted.
     /// </summary>
     /// <remarks>
-    /// Re-resolves and re-validates every card rather than trusting the payload. The plan
+    /// Re-validates the locally resolved cards against the current deck. The plan
     /// travels out through the client and back, so it is a request like any other — and the
     /// deck may have changed since it was computed, which the slot and duplicate checks
     /// catch here rather than letting a stale plan overfill the deck.
     /// </remarks>
     private async Task<AiBuildResultDto> ApplyPlanCoreAsync(
-        Guid deckId, string userId, AiApplyPlanRequest request, CancellationToken ct = default)
+        Guid deckId,
+        string userId,
+        AiApplyPlanRequest request,
+        CardDefinition cmdDef,
+        IReadOnlyList<PlannedCard> cards,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var cmdDef = await _scryfall.GetByOracleIdAsync(request.CommanderOracleId, ct)
-            ?? throw new ResourceNotFoundException($"Commander not found: {request.CommanderOracleId}");
-
         var deck = await _collection.GetDeckAsync(deckId, userId, ct)
             ?? throw new ResourceNotFoundException($"Deck not found: {deckId}");
 
         var cmdColors = await CommanderColorsAsync(cmdDef, deck, ct);
         var addedOracleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { request.CommanderOracleId };
+            { cmdDef.OracleId };
 
         if (!string.IsNullOrEmpty(deck.SecondaryCommanderOracleId))
             addedOracleIds.Add(deck.SecondaryCommanderOracleId);
@@ -513,7 +549,7 @@ public sealed class AiBuildService : IAiBuildService
         {
             if ((c.Board ?? "main") != "main")
                 continue;
-            if (string.Equals(c.OracleId, request.CommanderOracleId, StringComparison.OrdinalIgnoreCase) || IsCommander(c.OracleId, deck))
+            if (string.Equals(c.OracleId, cmdDef.OracleId, StringComparison.OrdinalIgnoreCase) || IsCommander(c.OracleId, deck))
                 continue;
             existingMainCount += Copies(c);
             addedOracleIds.Add(c.OracleId);
@@ -527,15 +563,22 @@ public sealed class AiBuildService : IAiBuildService
 
         foreach (var (board, ceiling) in new[] { ("main", mainSlotsLeft), ("side", 10), ("maybe", 10) })
         {
-            var names = request.Cards
+            var candidates = cards
                 .Where(c => string.Equals(c.Board, board, StringComparison.OrdinalIgnoreCase))
-                .Select(c => c.Name)
+                .Select(c => (c.Def.Name, (PlannedCard?)c))
                 .ToArray();
-            if (names.Length == 0)
+            if (candidates.Length == 0)
                 continue;
 
             var selection = await SelectCards(
-                names, board, cmdColors, addedOracleIds, ceiling, request.Bracket, PriceCeiling(request.PriceRange), ct);
+                candidates,
+                board,
+                cmdColors,
+                addedOracleIds,
+                ceiling,
+                request.Bracket,
+                PriceCeiling(request.PriceRange),
+                ct);
 
             accepted.AddRange(selection.Cards);
             skipped += selection.Skipped;
@@ -1474,8 +1517,13 @@ public sealed class AiBuildService : IAiBuildService
     /// legality, bracket and duplicate rules that differed between preview and commit would
     /// show the player a deck they cannot have.
     /// </remarks>
-    private async Task<Selection> SelectCards(
+    private Task<Selection> SelectCards(
         string[] names, string board,
+        HashSet<ManaColor> cmdColors, HashSet<string> addedOracleIds, int maxCards, int bracket, decimal? maxUsd, CancellationToken ct) =>
+        SelectCards(names.Select(name => (name, (PlannedCard?)null)), board, cmdColors, addedOracleIds, maxCards, bracket, maxUsd, ct);
+
+    private async Task<Selection> SelectCards(
+        IEnumerable<(string Name, PlannedCard? Resolved)> candidates, string board,
         HashSet<ManaColor> cmdColors, HashSet<string> addedOracleIds, int maxCards, int bracket, decimal? maxUsd, CancellationToken ct)
     {
         var picked = new List<PlannedCard>();
@@ -1487,7 +1535,7 @@ public sealed class AiBuildService : IAiBuildService
             reasons[reason] = reasons.GetValueOrDefault(reason) + 1;
         }
 
-        foreach (var name in names)
+        foreach (var (name, resolved) in candidates)
         {
             ct.ThrowIfCancellationRequested();
             if (picked.Count >= maxCards)
@@ -1496,7 +1544,7 @@ public sealed class AiBuildService : IAiBuildService
                 continue;
             try
             {
-                var def = await _scryfall.GetByNameAsync(name, ct);
+                var def = resolved?.Def ?? await _scryfall.GetByNameAsync(name, ct);
                 if (def is null)
                 { Reject(Rejection.UnknownCard); continue; }
 
@@ -1519,13 +1567,19 @@ public sealed class AiBuildService : IAiBuildService
                 if (!isBasic && addedOracleIds.Contains(def.OracleId))
                 { Reject(Rejection.Duplicate); continue; }
 
-                var printings = await _scryfall.GetPrintingsAsync(def.OracleId, ct);
-                var printing = maxUsd is null ? printings.FirstOrDefault() : printings
-                    .Where(p => p.Prices?.Usd is > 0 && p.Prices.Usd <= maxUsd)
-                    .OrderBy(p => p.Prices!.Usd).FirstOrDefault();
-                if (maxUsd is not null && printing is null && !isBasic)
+                var scryfallId = resolved?.ScryfallId;
+                if (resolved is null)
+                {
+                    var printings = await _scryfall.GetPrintingsAsync(def.OracleId, ct);
+                    var printing = maxUsd is null ? printings.FirstOrDefault() : printings
+                        .Where(p => p.Prices?.Usd is > 0 && p.Prices.Usd <= maxUsd)
+                        .OrderBy(p => p.Prices!.Usd).FirstOrDefault();
+                    scryfallId = printing?.ScryfallId;
+                }
+                else if (maxUsd is not null && (def.Prices.Usd is not > 0 || def.Prices.Usd > maxUsd))
+                    scryfallId = null;
+                if (maxUsd is not null && scryfallId is null && !isBasic)
                 { Reject("above-price-ceiling"); continue; }
-                var scryfallId = printing?.ScryfallId;
 
                 picked.Add(new PlannedCard(def, scryfallId, board));
                 addedOracleIds.Add(def.OracleId);

@@ -149,13 +149,45 @@ public sealed class RequestBoundsEndpointTests : IDisposable
             $"Expected a model-validation error for {field}; got {problem.RootElement}");
     }
 
+    [Theory]
+    [InlineData("collections")]
+    [InlineData("decks")]
+    public async Task Only_Scryfall_covers_can_be_created_and_updated(string resource)
+    {
+        const string normal = "https://cards.scryfall.io/normal/back/0/0/00037840-6089-42ec-8c5c-281f9f474504.jpg?1562";
+        var path = $"/api/{resource}";
+        static string Body(string coverUri) => JsonSerializer.Serialize(new { name = "Covered", coverUri });
+
+        var created = await SendAsync("POST", path, Body(Cover));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var first = await created.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(Cover, first.GetProperty("coverUri").GetString());
+        var item = $"{path}/{first.GetProperty("id").GetGuid()}";
+
+        foreach (var invalid in new[] { "https://example.test/a.jpg", "http://cards.scryfall.io/a.jpg" })
+        {
+            foreach (var (method, target) in new[] { ("POST", path), ("PUT", item) })
+            {
+                var refused = await SendAsync(method, target, Body(invalid));
+                Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+                var problem = await refused.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(
+                    "CoverUri must be an HTTPS URL on the Scryfall image host.",
+                    problem.GetProperty("errors").GetProperty("CoverUri")[0].GetString());
+            }
+        }
+
+        var updated = await SendAsync("PUT", item, Body(normal));
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        Assert.Equal(normal, (await updated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("coverUri").GetString());
+    }
+
     public static TheoryData<string, string, string> RequestsAtTheCap()
     {
         var data = new TheoryData<string, string, string>();
         void Add(string method, string path, object body) => data.Add(method, path, JsonSerializer.Serialize(body));
 
         Add("PUT", $"/api/collections/{Any}", new { name = "c", coverUri = Cover });
-        Add("PUT", $"/api/collections/{Any}", new { name = "c", coverUri = "http://e.test/a.jpg" });
         Add("PUT", $"/api/collections/{Any}", new { name = "c", coverUri = (string?)null });
         Add("PUT", $"/api/decks/{Any}", new { coverUri = Cover, tags = new[] { Long(200) } });
 
@@ -196,7 +228,7 @@ public sealed class RequestBoundsEndpointTests : IDisposable
             commanderOracleId = RealId,
             cards = new[]
             {
-                new { name = "Sol Ring", oracleId = Long(64), scryfallId = Long(64), manaCost = Long(200), typeLine = Long(200), imageUriArtCrop = Long(2048), board = "main" },
+                new { name = "Sol Ring", oracleId = RealId.PadRight(64), scryfallId = RealId.PadLeft(64), manaCost = Long(200), typeLine = Long(200), imageUriArtCrop = Long(2048), board = "main" },
                 new { name = "Arcane Signet", oracleId = RealId, scryfallId = RealId, manaCost = "{2}", typeLine = "Artifact", imageUriArtCrop = Cover, board = "maybe" },
             },
         });

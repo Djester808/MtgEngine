@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Models;
+using MtgEngine.Domain.ValueObjects;
 
 namespace MtgEngine.Api.Services;
 
@@ -693,11 +694,12 @@ public sealed class ProfileService : IProfileService
 
         ct.ThrowIfCancellationRequested();
 
-        var card = await _cards.GetByOracleIdAsync(oracleId, ct);
-        if (card is null)
+        if (!CardId.TryParse(oracleId, out var id)
+            || !await _cards.WaitReadyAsync(ct)
+            || await _cards.GetLocalByOracleIdAsync(CardId.Canonical(id), ct) is null)
             throw new InvalidRequestException("That commander could not be found.");
 
-        return oracleId;
+        return CardId.Canonical(id);
     }
 
     private static string? Clean(string? value) =>
