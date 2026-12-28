@@ -173,11 +173,12 @@ public sealed record CollectionDetailDto
 public sealed record CreateCollectionRequest(
     [Required, StringLength(200, MinimumLength = 1)] string Name,
     [StringLength(4000)] string? Description = null,
-    [StringLength(16), RegularExpression(CollectionKinds.Pattern)] string? Kind = null);
+    [StringLength(16), RegularExpression(CollectionKinds.Pattern)] string? Kind = null,
+    [StringLength(2048), HttpUrl] string? CoverUri = null);
 public sealed record UpdateCollectionRequest(
     [Required, StringLength(200, MinimumLength = 1)] string Name,
     [StringLength(4000)] string? Description = null,
-    [StringLength(2048), HttpUrl] string? CoverUri = null);
+    [StringLength(2048), HttpUrl(ShapeOnly = true)] string? CoverUri = null);
 
 /// <summary>Caps shared by the card-row requests (#67).</summary>
 public static class CardRowLimits
@@ -456,7 +457,7 @@ public sealed class UpdateDeckRequest
     [StringLength(Collection.DeckNameLimit, MinimumLength = 1)]
     public string? Name { get; init { field = value; HasName = true; } }
 
-    [StringLength(2048), HttpUrl]
+    [StringLength(2048), HttpUrl(ShapeOnly = true)]
     public string? CoverUri { get; init { field = value; HasCoverUri = true; } }
 
     [StringLength(40)]

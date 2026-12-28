@@ -1180,6 +1180,20 @@ export limits (`tcgplayer-mass-entry` entry) warn before the file is made, and t
 finish was not given. Tests: `CollectionTextImportTests`,
 `DeckListParserTests` (the line grammar).
 
+### AI build plan and the catalogue (#195)
+
+A plan holds only what applying it accepts, so both read the local catalogue.
+
+- Planning: the commander must be in the catalogue. A card or printing that only the live API
+  knows counts as `unknown-card` in `skippedByReason`, and a substitute fills the slot.
+- Applying: every card resolves by its ids before anything is written. One that does not is a
+  400, `Card N of the plan is not in the catalogue.` (N counts from 1), and nothing changes.
+- Printing: a pinned printing stays while it fits the price limit. Otherwise, and without a
+  pin, the cheapest catalogue printing that fits is stored (the newest with `any`). If none
+  fits, the card is skipped as `above-price-ceiling`; basic lands are kept without a printing.
+- While the catalogue loads, planning, applying and building answer 503
+  `Card data is still loading. Try again in a minute.`
+
 ### Not found and undo across the collection and deck endpoints (#66)
 
 `CollectionService` and `CollectionReadService` throw `ResourceNotFoundException` for an unknown or
@@ -2168,12 +2182,12 @@ caps this issue added, beside the ones above and the AI caps of #74:
 | Add and update card | quantities | `quantity + quantityFoil + quantityEtched` at least 1 (`IValidatableObject`). An update that leaves out `quantityEtched` keeps the row's etched count, so the service makes that check against the counts the update leaves: a notes save on an etched-only row is a 200, and zeroing a row's last copy is still a 400 (#234) |
 | Update card | `notes` | at most 4000 characters |
 | Create/update collection, create deck | `name` | required and not blank |
-| Update collection, create/update deck | `coverUri` | null, or an absolute http(s) URL with no quote, bracket, backslash or whitespace (`[HttpUrl]`), because it is rendered into `background-image: url(...)` |
+| Create/update collection or deck | `coverUri` | null, or an HTTPS URL on `Scryfall:ImageHost` (default `cards.scryfall.io`) without user info or an explicit port, with no quote, bracket, backslash or whitespace (`[HttpUrl]`), because it is rendered into `background-image: url(...)`. An update may send the stored cover back unchanged, whatever its host (saved before this rule; the client sends it with every rename). A changed cover must pass. An empty or invalid `Scryfall:ImageHost` stops the start. |
 | Update deck | `tags` | each at most 200 characters (the service keeps the first 60; the client's tag box has no cap) |
 | Card metadata | `tags` | each at most 64 characters |
 | `POST /api/collections/{id}/rows` | body | at most 100 card ids, each a Guid |
 | Identify card | `imageBase64` | required; the frame itself is checked by `CardScanImage` (see "Card scanner cost" below) |
-| Apply build plan | each card | `board` main/side/maybe; ids at most 64, mana cost and type line 200, art URI 2048 characters |
+| Apply build plan | each card | `board` main/side/maybe; local oracle id and optional matching printing id (Guids up to 64 characters), mana cost and type line 200, art URI 2048 characters. See "AI build plan and the catalogue" below |
 | Mana fine-tune | `activeColors` | each one character |
 
 The controllers' own checks for blank names, blank comments, missing oracle ids, quantities and

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
@@ -86,13 +87,28 @@ public sealed class CollectionService : ICollectionService
     private readonly MtgEngineDbContext _context;
     private readonly ICardLookup _scryfallService;
     private readonly ICardHistoryService _history;
+    private readonly string _imageHost;
 
     public CollectionService(
-        MtgEngineDbContext context, ICardLookup scryfallService, ICardHistoryService history)
+        MtgEngineDbContext context,
+        ICardLookup scryfallService,
+        ICardHistoryService history,
+        IOptions<ScryfallImageOptions>? images = null)
     {
+        _imageHost = images?.Value.ImageHost ?? ScryfallImageOptions.DefaultHost;
         _context = context;
         _scryfallService = scryfallService;
         _history = history;
+    }
+
+    /// <summary>
+    /// The client sends the stored cover back with a rename, and it may predate the host rule,
+    /// so only a changed address has to be on the image host.
+    /// </summary>
+    private void RequireCover(string? requested, string? stored)
+    {
+        if (requested != stored && !HttpUrlAttribute.IsCover(requested, _imageHost))
+            throw new InvalidRequestException("CoverUri must be an HTTPS URL on the Scryfall image host.");
     }
 
     // ---- Collections ----
@@ -165,7 +181,7 @@ public sealed class CollectionService : ICollectionService
 
     public async Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request, CancellationToken ct = default)
     {
-        var collection = new Collection(userId, request.Name, request.Description, isDeck: false)
+        var collection = new Collection(userId, request.Name, request.Description, isDeck: false, coverUri: request.CoverUri)
         {
             Kind = request.Kind ?? CollectionKinds.Collection
         };
@@ -205,6 +221,7 @@ public sealed class CollectionService : ICollectionService
 
         collection.Name = request.Name;
         collection.Description = request.Description;
+        RequireCover(request.CoverUri, collection.CoverUri);
         collection.CoverUri = request.CoverUri;
         collection.UpdatedAt = DateTime.UtcNow;
 
@@ -1430,7 +1447,10 @@ public sealed class CollectionService : ICollectionService
         if (request.HasName)
             deck.Name = request.Name!;
         if (request.HasCoverUri)
+        {
+            RequireCover(request.CoverUri, deck.CoverUri);
             deck.CoverUri = request.CoverUri;
+        }
         if (request.HasFormat)
             deck.Format = request.Format;
         if (request.HasCommanderOracleId)

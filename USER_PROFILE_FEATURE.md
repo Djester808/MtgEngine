@@ -63,9 +63,12 @@ is one request; the paged endpoint serves the rest.
 | `PUT /api/profile/me/avatar` | multipart, field name **`file`** (binds to `IFormFile file`). |
 | `DELETE /api/profile/me/avatar` | Falls the profile back to initials. |
 
-A pinned commander that the card lookup cannot resolve is **rejected** (400), not stored:
-the profile projection skips oracle ids it cannot resolve, so saving it unchecked would
-"succeed" and then render nothing.
+A pinned commander must be a card of the local catalogue, and is stored in its standard form
+(lower-case, hyphenated). Anything else is **rejected** (400, `That commander could not be
+found.`), not stored: the profile projection skips oracle ids it cannot resolve, so saving it
+unchecked would "succeed" and then render nothing. While the catalogue loads, a new commander
+is a 503 (`Card data is still loading. Try again in a minute.`). A save that keeps or clears
+the stored commander does not need the catalogue.
 
 ## Avatars
 

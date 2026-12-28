@@ -81,8 +81,9 @@ public sealed class ScryfallCacheTtlTests : IDisposable
     private static HttpResponseMessage Card(string usd) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(
-            $$$"""{"oracle_id":"0c0a0000-0000-4000-8000-000000000001","name":"Sol Ring","type_line":"Artifact","prices":{"usd":"{{{usd}}}"}}""",
-            Encoding.UTF8, "application/json"),
+            $$$"""{"data":[{"oracle_id":"0c0a0000-0000-4000-8000-000000000001","name":"Sol Ring","type_line":"Artifact","prices":{"usd":"{{{usd}}}"}}]}""",
+            Encoding.UTF8,
+            "application/json"),
     };
 
     private string CachePath => Path.Combine(_dir, "by-oracle", OracleId + ".json");
@@ -127,6 +128,27 @@ public sealed class ScryfallCacheTtlTests : IDisposable
     }
 
     [Fact]
+    public async Task A_card_found_by_oracle_id_is_read_once()
+    {
+        var log = new LogCapture();
+        var handler = new StubHandler
+        {
+            Respond = () => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"data":[{"oracle_id":"0c0a0000-0000-4000-8000-000000000001","name":"Sol Ring","type_line":"Artifact","finishes":[]}]}"""),
+            },
+        };
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ScryfallCache:Directory"] = _dir }).Build();
+        using var sut = new ScryfallService(new StubFactory(handler), log.For<ScryfallService>(), config);
+
+        Assert.NotNull(await sut.GetByOracleIdAsync(OracleId));
+
+        // Reading a card with no known finish warns, so a second read of the same answer would warn twice.
+        Assert.Single(log.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+    }
+
+    [Fact]
     public async Task FreshDiskEntry_IsServedWithoutHittingTheApi()
     {
         await SeedDiskAsync("1.00");
@@ -155,15 +177,17 @@ public sealed class ScryfallCacheTtlTests : IDisposable
         Assert.True(DateTime.UtcNow - File.GetLastWriteTimeUtc(CachePath) < TimeSpan.FromMinutes(5));
     }
 
-    [Fact]
-    public async Task ExpiredDiskEntry_RefreshFailsTransiently_ServesTheStaleCopyAndRetries()
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.OK)]
+    public async Task ExpiredDiskEntry_RefreshFailsTransiently_ServesTheStaleCopyAndRetries(HttpStatusCode status)
     {
         await SeedDiskAsync("1.00");
         File.SetLastWriteTimeUtc(CachePath, DateTime.UtcNow.AddHours(-25));
 
         var handler = new StubHandler
         {
-            Respond = () => new HttpResponseMessage(HttpStatusCode.InternalServerError),
+            Respond = () => new HttpResponseMessage(status) { Content = new StringContent("""{"data":[]}""") },
         };
         using var sut = Service(handler);
 
@@ -171,7 +195,8 @@ public sealed class ScryfallCacheTtlTests : IDisposable
         Assert.Equal(1.00m, def!.Prices.Usd); // day-old prices beat "card not found"
 
         // A transient failure must not be cached as fresh — the next call retries.
-        await sut.GetByOracleIdAsync(OracleId);
+        handler.Respond = () => Card("2.00");
+        Assert.Equal(2.00m, (await sut.GetByOracleIdAsync(OracleId))!.Prices.Usd);
         Assert.Equal(2, handler.Calls);
     }
 

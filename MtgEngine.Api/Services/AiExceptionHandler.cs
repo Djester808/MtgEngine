@@ -113,6 +113,10 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
             ContentTooLargeException e =>
                 (StatusCodes.Status413PayloadTooLarge, "Request too large", e.Message),
 
+            // Our own fixed words (see the type).
+            CardDataNotReadyException e =>
+                (StatusCodes.Status503ServiceUnavailable, "Service unavailable", e.Message),
+
             // Misconfiguration (e.g. missing API key) -- the service genuinely is
             // unavailable. The exception message holds setup instructions and config
             // paths, so a fixed detail goes to the client and the message to the log.
