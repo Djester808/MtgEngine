@@ -345,7 +345,10 @@ public sealed class CollectionImportService(
     {
         await OwnCollectionAsync(collectionId, owner, ct).ConfigureAwait(false);
         var groups = new Dictionary<(string, string, string), Group>();
-        foreach (var line in request.Lines)
+        var refused = new List<RefusedImportLine>();
+        var refusedCount = 0;
+        string? firstRefusal = null;
+        foreach (var (index, line) in request.Lines.Index())
         {
             ct.ThrowIfCancellationRequested();
             var scryfallId = CardId.Normalize(line.ScryfallId)!;
@@ -356,10 +359,16 @@ public sealed class CollectionImportService(
                     ?? throw new InvalidRequestException("A card in the import is not in the catalogue. Preview the file again.");
                 groups[(scryfallId, language, line.Board)] = group = new Group(scryfallId, language, line.Board, card, []);
             }
-            // A commit covers many cards, so the refusal names this one, from the catalogue.
+            // Every line is checked before the refusal, so one answer names them all (#1023).
             if (CollectionService.PrintingFinishError(group.Card.Finishes, line.Finish) is not null)
-                throw new InvalidRequestException(
-                    $"{group.Card.Name} ({group.Card.SetCode?.ToUpperInvariant()} {group.Card.CollectorNumber}) doesn't come in {line.Finish}.");
+            {
+                // A commit covers many cards, so the refusal names this one, from the catalogue.
+                firstRefusal ??= $"{group.Card.Name} ({group.Card.SetCode?.ToUpperInvariant()} {group.Card.CollectorNumber}) doesn't come in {line.Finish}.";
+                refusedCount++;
+                if (refused.Count < CollectionImportLimits.MaxRefusedLines)
+                    refused.Add(new(index, scryfallId, line.Finish, group.Card.Finishes!));
+                continue;
+            }
             if (line.Seen is { } seen)
                 group.Seen.Add(new(line.Board, seen.Nonfoil, seen.Foil, seen.Etched));
             var finish = group.Finishes.GetValueOrDefault(line.Finish) ?? new Finish(0, null, null, null, null);
@@ -373,6 +382,11 @@ public sealed class CollectionImportService(
             group.Notes = JoinNote(group.Notes, line.Notes, group.Card);
             group.Location ??= string.IsNullOrWhiteSpace(line.Location) ? null : line.Location.Trim();
         }
+        // One line keeps the sentence the client already reads.
+        if (firstRefusal is not null)
+            throw new RefusedImportLinesException(
+                refusedCount == 1 ? firstRefusal : $"{refusedCount} lines can't be imported. First: {firstRefusal}",
+                refused, refusedCount);
         if (groups.Values.Any(g => g.Seen.Count != 0))
             CollectionService.ForgetStoredRows(db, collectionId);
         return new Plan(collectionId, [.. groups.Values]);

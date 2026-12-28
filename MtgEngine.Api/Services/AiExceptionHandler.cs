@@ -43,6 +43,12 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
         // Which seat to send back through the sign-in; the client reads it, not the wording.
         if (exception is SeatSignInException seat)
             problem.Extensions["seat"] = seat.Seat;
+        // Every import line to fix or leave out; the client reads these, not the sentence.
+        if (exception is RefusedImportLinesException refused)
+        {
+            problem.Extensions["refusedLines"] = refused.Lines;
+            problem.Extensions["refusedLineCount"] = refused.Total;
+        }
         // The exception is deliberately not passed on: a writer that renders it would put
         // the message this handler exists to keep back into the response.
         return await problems.TryWriteAsync(new ProblemDetailsContext { HttpContext = http, ProblemDetails = problem });
@@ -83,6 +89,9 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
                 (StatusCodes.Status400BadRequest, "Seat sign-in no longer valid", e.Message),
 
             InvalidRequestException e =>
+                (StatusCodes.Status400BadRequest, "Invalid request", e.Message),
+
+            RefusedImportLinesException e =>
                 (StatusCodes.Status400BadRequest, "Invalid request", e.Message),
 
             // Upstream detail is logged, not returned: it can echo request content.

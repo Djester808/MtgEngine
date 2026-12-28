@@ -520,6 +520,82 @@ public sealed class CollectionImportEndpointTests : IDisposable
         Assert.Equal(1, await CardCountAsync(token));
     }
 
+    // #1023: a program reads which request lines were refused, and why, from one answer.
+    private async Task<JsonElement> RefusedAsync(params CollectionImportLine[] lines)
+    {
+        AddFinishFixtures();
+        var token = await SignInAsync("refusals");
+        var collection = await CreateCollectionAsync(token);
+        using var response = await CommitAsync(token, collection, lines);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.False(response.Headers.Contains("X-Compleat-Undo"));
+        Assert.Equal((0, 0, 0), await _api.WithDbAsync(async db =>
+            (await db.CollectionCards.CountAsync(), await db.StorageLocations.CountAsync(), await db.CollectionUndos.CountAsync())));
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("Invalid request", body.RootElement.GetProperty("title").GetString());
+        return body.RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task One_refused_line_keeps_the_sentence_and_lists_that_line()
+    {
+        var problem = await RefusedAsync(
+            new(ImportCatalog.Bolt, "en", "foil", 4, Location: "Drawer"),
+            new(SolRingPfdn.ToUpperInvariant(), "en", "nonfoil", 2));
+
+        Assert.Equal("Sol Ring (PFDN 1) doesn't come in nonfoil.", problem.GetProperty("detail").GetString());
+        Assert.Equal(1, problem.GetProperty("refusedLineCount").GetInt32());
+        Assert.Equal(
+            $$"""[{"index":1,"scryfallId":"{{SolRingPfdn}}","finish":"nonfoil","finishes":["foil"]}]""",
+            problem.GetProperty("refusedLines").GetRawText());
+    }
+
+    [Fact]
+    public async Task Every_refused_line_is_listed_in_request_order_and_the_detail_counts_them()
+    {
+        var problem = await RefusedAsync(
+            new(WastesCmm, "en", "etched", 1),
+            new(ImportCatalog.Bolt, "en", "foil", 4, Location: "Drawer"),
+            new(SolRingPfdn, "en", "nonfoil", 2));
+
+        Assert.Equal("2 lines can't be imported. First: Wastes (CMM 1056) doesn't come in etched.", problem.GetProperty("detail").GetString());
+        Assert.Equal(2, problem.GetProperty("refusedLineCount").GetInt32());
+        Assert.Equal(
+            $$"""[{"index":0,"scryfallId":"{{WastesCmm}}","finish":"etched","finishes":["nonfoil"]},{"index":2,"scryfallId":"{{SolRingPfdn}}","finish":"nonfoil","finishes":["foil"]}]""",
+            problem.GetProperty("refusedLines").GetRawText());
+    }
+
+    [Fact]
+    public async Task The_same_printing_refused_twice_is_listed_once_per_line()
+    {
+        var problem = await RefusedAsync(
+            new(SolRingPfdn, "en", "nonfoil", 2),
+            new(SolRingPfdn, "en", "foil", 1),
+            new(SolRingPfdn, "de", "etched", 1),
+            new(SolRingPfdn, "en", "nonfoil", 3));
+
+        Assert.Equal("3 lines can't be imported. First: Sol Ring (PFDN 1) doesn't come in nonfoil.", problem.GetProperty("detail").GetString());
+        Assert.Equal(
+            ["0 nonfoil", "2 etched", "3 nonfoil"],
+            problem.GetProperty("refusedLines").EnumerateArray()
+                .Select(l => $"{l.GetProperty("index").GetInt32()} {l.GetProperty("finish").GetString()}"));
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(501)]
+    public async Task The_list_stops_at_500_lines_and_the_count_says_them_all(int refused)
+    {
+        var problem = await RefusedAsync([.. Enumerable.Repeat(new CollectionImportLine(SolRingPfdn, "en", "nonfoil", 1), refused)]);
+
+        Assert.Equal($"{refused} lines can't be imported. First: Sol Ring (PFDN 1) doesn't come in nonfoil.", problem.GetProperty("detail").GetString());
+        Assert.Equal(refused, problem.GetProperty("refusedLineCount").GetInt32());
+        var listed = problem.GetProperty("refusedLines");
+        Assert.Equal(500, listed.GetArrayLength());
+        Assert.Equal(499, listed[499].GetProperty("index").GetInt32());
+    }
+
     private async Task<int> CardCountAsync(string token)
     {
         var list = await SendAsync(HttpMethod.Get, "/api/collections", token);
