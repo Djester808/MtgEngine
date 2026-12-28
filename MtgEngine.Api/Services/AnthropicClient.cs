@@ -78,7 +78,7 @@ public interface IAnthropicClient
     /// Returns the unparsed body on purpose: callers each want a different shape out of
     /// it and already share <see cref="AnthropicResponse"/> for the parsing.
     /// </remarks>
-    /// <exception cref="AiUpstreamException">The API returned a non-success status.</exception>
+    /// <exception cref="AiUpstreamException">The connection failed or the API returned a non-success status.</exception>
     Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default);
 
     /// <summary>
@@ -89,7 +89,7 @@ public interface IAnthropicClient
     /// nothing to report until it finishes, which on a deck build is minutes of a progress
     /// bar sitting on one step while the user wonders whether it has died.
     /// <para>
-    /// <paramref name="onText"/> receives each text delta and the running total. It must be
+    /// <paramref name="onText"/> receives only the new text in each delta. It must be
     /// cheap and must not throw — it is called from inside the read loop.
     /// </para>
     /// </remarks>
@@ -100,9 +100,10 @@ public interface IAnthropicClient
     /// minutes of a progress bar with nothing to report — so a caller that wants to show
     /// liveness from the first second has to watch this instead.
     /// </param>
+    /// <exception cref="AiUpstreamException">The connection failed or the API reported an error.</exception>
     Task<string> StreamTextAsync(
         AnthropicRequest request,
-        Func<string, string, Task> onText,
+        Func<string, Task> onText,
         Func<int, Task>? onThinking = null,
         CancellationToken ct = default);
 }
@@ -123,6 +124,20 @@ public sealed class AnthropicClient : IAnthropicClient
         _apiKey = SecretConfig.AnthropicApiKey(config);
     }
 
+    // Wrap only provider I/O. A progress callback can itself fail writing to the caller.
+    private static async Task<T> FromProviderAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct)
+    {
+        try
+        {
+            return await operation(ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw new AiUpstreamException("Anthropic", ex);
+        }
+    }
+
     public async Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
     {
         var callWatch = System.Diagnostics.Stopwatch.StartNew();
@@ -139,8 +154,8 @@ public sealed class AnthropicClient : IAnthropicClient
         if (request.MaxRetries is { } maxRetries)
             httpReq.Options.Set(AnthropicResilience.MaxRetriesKey, maxRetries);
 
-        using var resp = await http.SendAsync(httpReq, ct);
-        var body = await resp.Content.ReadAsStringAsync(ct);
+        using var resp = await FromProviderAsync(token => http.SendAsync(httpReq, token), ct);
+        var body = await FromProviderAsync(resp.Content.ReadAsStringAsync, ct);
 
         if (!resp.IsSuccessStatusCode)
         {
@@ -221,7 +236,7 @@ public sealed class AnthropicClient : IAnthropicClient
 
     public async Task<string> StreamTextAsync(
         AnthropicRequest request,
-        Func<string, string, Task> onText,
+        Func<string, Task> onText,
         Func<int, Task>? onThinking = null,
         CancellationToken ct = default)
     {
@@ -240,11 +255,12 @@ public sealed class AnthropicClient : IAnthropicClient
         httpReq.Headers.Add("anthropic-version", ApiVersion);
 
         // Headers-read, or HttpClient buffers the whole body and the point is lost.
-        using var resp = await http.SendAsync(httpReq, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var resp = await FromProviderAsync(
+            token => http.SendAsync(httpReq, HttpCompletionOption.ResponseHeadersRead, token), ct);
 
         if (!resp.IsSuccessStatusCode)
         {
-            var error = await resp.Content.ReadAsStringAsync(ct);
+            var error = await FromProviderAsync(resp.Content.ReadAsStringAsync, ct);
             LogFailedStatus(request, resp.StatusCode, error);
             throw new AiUpstreamException("Anthropic", resp.StatusCode, error);
         }
@@ -259,10 +275,10 @@ public sealed class AnthropicClient : IAnthropicClient
         string stopReason = "(none)";
         string? refusalCategory = null;
         int outputTokens = 0;
-        using var stream = await resp.Content.ReadAsStreamAsync(ct);
+        using var stream = await FromProviderAsync(resp.Content.ReadAsStreamAsync, ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
-        while (await reader.ReadLineAsync(ct) is { } line)
+        while (await FromProviderAsync(token => reader.ReadLineAsync(token).AsTask(), ct) is { } line)
         {
             // Anthropic's stream is SSE. Only the data lines carry anything; the event
             // lines and the blank separators are skipped.
@@ -348,7 +364,7 @@ public sealed class AnthropicClient : IAnthropicClient
                 continue;
 
             assembled.Append(delta);
-            await onText(delta, assembled.ToString());
+            await onText(delta);
         }
 
         var full = assembled.ToString();

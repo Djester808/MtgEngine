@@ -16,24 +16,24 @@ public sealed class NamedCardProgressTests
     [Fact]
     public void Nothing_is_named_before_the_answer_starts()
     {
-        Assert.Equal(0, AiBuildService.CountNamedCards(""));
-        Assert.Equal(0, AiBuildService.CountNamedCards("""{"thinking":"..."}"""));
+        Assert.Equal(0, new AiBuildService.NamedCardCounter().Append(""));
+        Assert.Equal(0, new AiBuildService.NamedCardCounter().Append("""{"thinking":"..."}"""));
         // The key has arrived but the array has not.
-        Assert.Equal(0, AiBuildService.CountNamedCards("""{"main"""));
+        Assert.Equal(0, new AiBuildService.NamedCardCounter().Append("""{"main"""));
     }
 
     [Fact]
     public void Names_are_counted_as_they_complete()
     {
         // Ends on the comma, so both names are closed and both count.
-        Assert.Equal(2, AiBuildService.CountNamedCards("""{"main":["Sol Ring","Forest","""));
+        Assert.Equal(2, new AiBuildService.NamedCardCounter().Append("""{"main":["Sol Ring","Forest","""));
     }
 
     [Fact]
     public void A_half_written_name_is_not_counted_yet()
     {
         // Its closing quote has not arrived, so it is not a name the model has committed to.
-        Assert.Equal(1, AiBuildService.CountNamedCards("""{"main":["Sol Ring","For"""));
+        Assert.Equal(1, new AiBuildService.NamedCardCounter().Append("""{"main":["Sol Ring","For"""));
     }
 
     [Fact]
@@ -48,7 +48,29 @@ public sealed class NamedCardProgressTests
              "substitutes":["Rampant Growth"]}
             """;
 
-        Assert.Equal(3, AiBuildService.CountNamedCards(answer));
+        AssertEverySplit(answer, 19, 28, 45);
+    }
+
+    [Fact]
+    public void Escaped_quotes_and_non_Latin_names_survive_every_split()
+    {
+        const string answer = """{"metadata":"mainland","main" : ["山","Жук \"英雄\" [青]","Árvore"],"side":["余"]}""";
+        AssertEverySplit(answer, 36, 53, 62);
+    }
+
+    // Prefix lengths where the original whole-answer count changed, including the closing quote.
+    private static void AssertEverySplit(string answer, params int[] completedAt)
+    {
+        var singleChars = new AiBuildService.NamedCardCounter();
+        for (int cut = 0; cut <= answer.Length; cut++)
+        {
+            var counter = new AiBuildService.NamedCardCounter();
+            int expected = completedAt.Count(end => end <= cut);
+            Assert.Equal(expected, counter.Append(answer[..cut]));
+            Assert.Equal(completedAt.Length, counter.Append(answer[cut..]));
+            if (cut > 0)
+                Assert.Equal(expected, singleChars.Append(answer[(cut - 1)..cut]));
+        }
     }
 
     [Fact]
@@ -58,7 +80,7 @@ public sealed class NamedCardProgressTests
         // would stop counting partway through a legitimate list.
         const string answer = """{"main":["Erase [Not the Urza's Legacy One]","Forest"],"side":[]}""";
 
-        Assert.Equal(2, AiBuildService.CountNamedCards(answer));
+        Assert.Equal(2, new AiBuildService.NamedCardCounter().Append(answer));
     }
 
     [Fact]
@@ -67,6 +89,6 @@ public sealed class NamedCardProgressTests
         var main = string.Join(",", Enumerable.Range(0, 99).Select(i => $"\"Card {i}\""));
         var answer = $$"""{"main":[{{main}}],"side":["Extra One","Extra Two"]}""";
 
-        Assert.Equal(99, AiBuildService.CountNamedCards(answer));
+        Assert.Equal(99, new AiBuildService.NamedCardCounter().Append(answer));
     }
 }

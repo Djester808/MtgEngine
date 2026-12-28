@@ -7,7 +7,8 @@ namespace MtgEngine.Api.Services;
 /// a dependency was not.
 /// </summary>
 /// <remarks>
-/// Carries the provider's response body for logging only. It is never returned to the
+/// Carries the provider's response body or the transport exception for logging only.
+/// The status is zero when no failure status was received. Neither is returned to the
 /// caller -- upstream error payloads can echo request content and reveal provider
 /// internals, and the caller can do nothing with them.
 /// </remarks>
@@ -15,6 +16,12 @@ public sealed class AiUpstreamException : Exception
 {
     public HttpStatusCode UpstreamStatus { get; }
     public string UpstreamBody { get; }
+
+    public AiUpstreamException(string provider, Exception inner)
+        : base($"{provider} connection failed.", inner)
+    {
+        UpstreamBody = string.Empty;
+    }
 
     public AiUpstreamException(string provider, HttpStatusCode status, string body)
         : base($"{provider} returned {(int)status} {status}.")
