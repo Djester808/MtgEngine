@@ -379,6 +379,10 @@ public sealed record DeckDto
     public int UnpricedCount { get; init; }
     /// <summary>Deck and card violations combined. Null when the format has no verdict.</summary>
     public int? BrokenRuleCount { get; init; }
+    /// <summary>True only for a complete verdict, even if it reports violations.</summary>
+    public bool LegalityComplete { get; init; }
+    /// <summary>Unread copies on the boards judged by the format. Zero when there is no verdict.</summary>
+    public int UnreadCopies { get; init; }
     public Guid Id { get; init; }
     public string Name { get; init; } = string.Empty;
     public string? CoverUri { get; init; }
