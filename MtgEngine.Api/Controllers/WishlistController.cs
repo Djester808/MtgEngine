@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
 
@@ -19,10 +20,11 @@ public sealed class WishlistController(WishlistService wishlist) : ControllerBas
     public Task<WishlistAddResultDto> Add([FromBody] AddToWishlistRequest request, CancellationToken ct) =>
         wishlist.AddAsync(UserId, request, ct);
 
-    /// <summary>Want every card the deck needs more copies of than the caller owns, in one call.</summary>
+    /// <summary>Want the missing copies reported by deck ownership, assuming basic lands unless requested.</summary>
     [HttpPost("from-deck/{deckId:guid}")]
-    public Task<WishlistAddResultDto> AddMissingFromDeck(Guid deckId, CancellationToken ct) =>
-        wishlist.AddMissingFromDeckAsync(UserId, deckId, ct);
+    public Task<WishlistAddResultDto> AddMissingFromDeck(Guid deckId,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] AddMissingFromDeckRequest? request, CancellationToken ct) =>
+        wishlist.AddMissingFromDeckAsync(UserId, deckId, request?.IncludeBasicLands ?? false, ct);
 
     /// <summary>Cards the caller's decks need more copies of than the caller owns.</summary>
     [HttpGet("wanted-by-decks")]

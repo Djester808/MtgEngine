@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -50,7 +51,7 @@ public sealed class DeckOwnershipEndpointTests : IDisposable
     private sealed class Commands : DbCommandInterceptor
     {
         public int Count { get; set; }
-        public List<(DbTransaction Transaction, int Reads)> SnapshotReads { get; } = [];
+        public List<(DbTransaction Transaction, int Reads, bool Insert)> SnapshotReads { get; } = [];
 
         public override InterceptionResult<DbCommand> CommandCreating(CommandCorrelatedEventData eventData, InterceptionResult<DbCommand> result)
         {
@@ -61,7 +62,7 @@ public sealed class DeckOwnershipEndpointTests : IDisposable
         public override InterceptionResult DataReaderDisposing(DbCommand command, DataReaderDisposingEventData eventData, InterceptionResult result)
         {
             if (command.Transaction is { } transaction)
-                SnapshotReads.Add((transaction, eventData.ReadCount));
+                SnapshotReads.Add((transaction, eventData.ReadCount, command.CommandText.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)));
             return result;
         }
     }
@@ -591,6 +592,58 @@ public sealed class DeckOwnershipEndpointTests : IDisposable
         var card = await CardAsync(deck);
         Assert.Equal(exact, card.GetProperty("exactPrintingOwned").GetBoolean());
         Assert.Equal(0, card.GetProperty("missing").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("{}", false)]
+    [InlineData("{\"includeBasicLands\":false}", false)]
+    [InlineData("{\"includeBasicLands\":true}", true)]
+    public async Task Wishlist_from_deck_matches_ownership_by_card_and_count_on_add_and_retry(string? body, bool includeLands)
+    {
+        var deck = await DeckAsync();
+        var trade = new Collection(deck.UserId, "Trade") { Kind = CollectionKinds.Trade };
+        _cards.Add(A, "Forest", pin: P, land: true, basic: true);
+        _cards.Add(B, "Commander", pin: Q);
+        _cards.Add(C, "Spell");
+        Add(deck, A, 6, pin: P);
+        Add(deck, B, 0, 0, 1, pin: Q, board: "commander");
+        Add(deck, C, 1, 2);
+        Add(deck, C, 0, 0, 2, board: "side", language: "ja");
+        Add(deck, C, 9, board: "maybe");
+        Add(trade, C, 0, 1, 1, pin: R);
+        await SaveAsync(deck, trade);
+
+        var ownership = await ReadAsync(deck, includeLands ? "?includeBasicLands=true" : "");
+        var missing = ownership.GetProperty("cards").EnumerateArray()
+            .Where(c => c.GetProperty("missing").GetInt32() > 0)
+            .ToDictionary(c => c.GetProperty("oracleId").GetString()!, c => c.GetProperty("missing").GetInt32());
+        var expected = new Dictionary<string, int> { [B] = 1, [C] = 3 };
+        if (includeLands)
+            expected[A] = 6;
+        Assert.Equal(expected, missing);
+
+        async Task<JsonElement> PostAsync()
+        {
+            using var content = body is null ? null : new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+            using var response = await _http.PostAsync($"/api/wishlist/from-deck/{deck.Id}", content);
+            return await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        _commands.SnapshotReads.Clear();
+        var first = await PostAsync();
+        var commands = _commands.SnapshotReads.ToArray();
+        var wishlistId = first.GetProperty("wishlistId").GetGuid();
+        EqualJson(new { wishlistId, cardsAdded = missing.Count, cardsUnchanged = 0 }, first);
+        EqualJson(new { wishlistId, cardsAdded = 0, cardsUnchanged = missing.Count }, await PostAsync());
+        var stored = await _api.WithDbAsync(db => db.CollectionCards.Where(c => c.CollectionId == wishlistId)
+            .ToDictionaryAsync(c => c.OracleId, c => c.Quantity + c.QuantityFoil + c.QuantityEtched));
+        Assert.Equal(missing, stored);
+
+        // Three ownership reads, then the wishlist and its rows, all under the insert's write lock.
+        var insert = Array.FindIndex(commands, c => c.Insert);
+        Assert.Equal(5, insert);
+        Assert.All(commands, c => Assert.Same(commands[insert].Transaction, c.Transaction));
     }
 
     [Theory]

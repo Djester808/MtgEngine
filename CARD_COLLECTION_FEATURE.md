@@ -202,8 +202,8 @@ are owned and count everywhere owned cards count.
 | Route | What it does |
 |---|---|
 | `POST /api/wishlist/cards` `{ oracleId, quantity }` | Want at least `quantity` (1–99) copies of a card. Creates the user's wishlist ("Wishlist") on first use; otherwise uses their oldest wishlist. |
-| `POST /api/wishlist/from-deck/{deckId}` | Want every card the deck's main board and sideboard need more copies of than the user owns, in one save. The maybeboard is not part of the deck. Another user's deck or a collection id is 404 ProblemDetails. |
-| `GET /api/wishlist/wanted-by-decks` | `WantedCardDto[]` `{ oracleId, name, missing, decks }`: each card some deck needs more copies of than are owned. `missing` is the largest single deck's need less owned copies (one set of copies serves one deck at a time); `decks` names the decks that are short. Sorted by name. |
+| `POST /api/wishlist/from-deck/{deckId}` | Raise each wanted count to at least the positive `missing` count from deck ownership (#880). The optional JSON body `{ "includeBasicLands": true }` counts basic lands. No body, `{}` and `false` for the field all assume them. Another user's deck or a collection id is 404 ProblemDetails. |
+| `GET /api/wishlist/wanted-by-decks` | Returns `WantedCardDto[]` sorted by name. Counts every board except `maybe`, including `commander`, and assumes basic lands are owned. Each row gives `oracleId`, `name`, `missing` (the largest single deck's need less owned copies) and `decks` (names of the decks that are short). |
 | `GET /api/public-collections/{username}/trade` | Anonymous, `no-store`, `public-read` rate limit. `PublicTradeList` `{ username, cards: [{ oracleId, name, count }], total }`: every trade-kind collection summed by card over all finishes. At most `MaxTradeCards` (500) cards, the first 500 by oracle id so the cut is stable, then sorted by name; `total` is how many cards the list holds in all. |
 
 **Adds are idempotent.** A wanted count is *raised* to the requested one, never added to and never
@@ -213,9 +213,14 @@ A card's wanted count is its copies on **every** row of the wishlist, in any pri
 finish, so pinned or foil rows put there by a text or CSV import or by the generic add-card route
 count too. An add puts only the shortfall on the card's unpinned main-board nonfoil row, creating
 that row if it is missing. Adds for one user run one at a
-time (a keyed `SemaphoreSlim`), so two first adds cannot create two wishlists; each add is one
-`SaveChangesAsync`, with its history events (`Added`, `QuantityChanged`) in the same save. The lock
-does not cover the generic `POST /api/collections/{wishlistId}/cards`: when that route writes the
+time (a keyed `SemaphoreSlim`), so two first adds cannot create two wishlists. Each add is one
+`SaveChangesAsync`, with its history events (`Added`, `QuantityChanged`) in the same save.
+The from-deck action resolves printings before taking the SQLite write lock, then reads the
+deck, inventory and wishlist and saves in one write transaction. If a deck edit introduced a new
+selection during lookup, it releases the lock, resolves that selection and reads again.
+If all three attempts find a new selection, the action returns 409 without saving a wishlist.
+
+The user lock does not cover the generic `POST /api/collections/{wishlistId}/cards`. When that route writes the
 same row between a wishlist add's read and its save, the save fails on the unpinned unique index
 (or the row's concurrency check), and the add clears its tracked changes and runs once more from
 what is stored, so it folds into the other write. A second collision is a 409 ProblemDetails
@@ -582,8 +587,8 @@ The 200 response is `DeckOwnershipDto` with `deckId`, `cards[]` and `totals`. Ea
 - A land with the Basic supertype gets `assumed = max(0, needed - owned)` unless
   `includeBasicLands=true`. Otherwise `assumed` is zero. Always report
   `missing = max(0, needed - owned - assumed)`.
-  `POST /api/wishlist/from-deck/{deckId}` does not use this rule yet: it counts main and side only
-  and wants basic lands the user does not own.
+  `POST /api/wishlist/from-deck/{deckId}` uses this same comparison, including commander rows
+  and excluding the maybeboard. Pass the same `includeBasicLands` choice in its JSON body.
 - `exactPrintingOwned` is null when no needed row pins a printing. Otherwise it is true only
   when every pinned printing has at least its needed quantity in real inventory, counting
   all finishes together for that printing.
@@ -613,7 +618,7 @@ these four fields and `needed`, `maybe`, `owned`, `assumed`, `missing` across al
 `DeckOwnershipService` reads the deck, inventory with locations and other decks in three
 untracked queries in one transaction. Queries are owner-scoped and EF filters deleted
 collections. Both related reads restrict oracle ids in SQL. Catalogue resolution follows
-the transaction. `DeckOwnershipEndpointTests` covers the HTTP contract, access, validation,
+the read transaction. `DeckOwnershipEndpointTests` covers the HTTP contract, wishlist parity, access, validation,
 ordering, allocation, prices and a command count comparison between
 one card and 100 cards with 10,000 inventory rows. `PublicDtoPrivacyTests` keeps the
 response off anonymous endpoints.
