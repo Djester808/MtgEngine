@@ -28,9 +28,11 @@ public sealed partial class CollectionMetadataService
                 target = new CollectionCard(card.CollectionId, card.OracleId, card.ScryfallId, 0, 0, card.Notes, card.Board) { Language = language, StorageLocationId = card.StorageLocationId, AddedAt = previous.AddedAt ?? card.AddedAt, PriceUsdAtAdd = card.PriceUsdAtAdd, PriceUsdFoilAtAdd = card.PriceUsdFoilAtAdd, PriceUsdEtchedAtAdd = card.PriceUsdEtchedAtAdd };
                 db.CollectionCards.Add(target);
             }
+            // A card keeps one note (#121): the moved copies bring theirs along rather than lose it.
+            else if (TryMergeNote(target.Notes, card.Notes, out var notes))
+                target.Notes = notes;
             else
-                // A card keeps one note (#121): the moved copies bring theirs along rather than lose it.
-                target.Notes = MergeNote(target.Notes, card.Notes);
+                throw NoteTooLong((await cards.GetLocalByOracleIdAsync(card.OracleId, ct).ConfigureAwait(false))?.Name);
             CollectionFinishData.PreserveOwned(target);
             CollectionFinishData.SetQuantity(target, finish, quantity);
             CollectionFinishData.Write(target, finish, updated);
@@ -44,23 +46,58 @@ public sealed partial class CollectionMetadataService
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
-    // Adds text to a card note on its own line. The text is skipped only when it is the whole note or
-    // one whole line of it (so a retry adds nothing); never on a substring, which would drop "NM"
-    // next to "Bought NM copy". Imports and row transfers use the same rule. Only a join is
-    // checked against the limit: a single note moves as it is, even one a migration left over it (#972).
-    internal static string? MergeNote(string? note, string? addition)
+    // Appends the lines of a second note that the card note does not already have, so a retry or a
+    // row moved back and forth adds nothing. Whole lines are compared, never substrings, which would
+    // drop "NM" next to "Bought NM copy". Imports and row transfers use the same rule. False when the
+    // join would pass the limit; only a join is checked, so a single note moves as it is, even one a
+    // migration left over it (#972).
+    internal static bool TryMergeNote(string? note, string? addition, out string? merged)
     {
+        merged = note;
         if (string.IsNullOrWhiteSpace(addition))
-            return note;
+            return true;
         if (string.IsNullOrWhiteSpace(note))
-            return addition;
-        // Ignore edge spaces when comparing notes, but keep the original text when adding one.
-        var text = addition.Trim();
-        if (note.Trim() == text || note.Split('\n').Any(line => line.Trim() == text))
-            return note;
-        var merged = note + "\n" + addition;
-        if (merged.Length > CardRowLimits.Notes)
-            throw new InvalidRequestException("A card's note would pass 4,000 characters. Shorten it first.");
-        return merged;
+        {
+            merged = addition;
+            return true;
+        }
+        var lines = NewLines(note, addition);
+        if (lines.Length == 0)
+            return true;
+        merged = note + "\n" + lines;
+        return merged.Length <= CardRowLimits.Notes;
     }
+
+    // Edge spaces are ignored when comparing, but an added line keeps its text. Blank lines stay only
+    // between two added lines that had nothing but blank lines between them.
+    private static string NewLines(string note, string addition)
+    {
+        var held = note.Split('\n').Select(line => line.Trim()).ToHashSet(StringComparer.Ordinal);
+        var added = new List<string>();
+        var blanks = new List<string>();
+        var follows = false;
+        foreach (var line in addition.Split('\n'))
+        {
+            var text = line.Trim();
+            if (text.Length == 0)
+            {
+                blanks.Add(line);
+                continue;
+            }
+            var isNew = !held.Contains(text);
+            if (isNew)
+            {
+                if (follows)
+                    added.AddRange(blanks);
+                added.Add(line);
+            }
+            follows = isNew;
+            blanks.Clear();
+        }
+        // A line cut from a CRLF note must not leave its carriage return at the end.
+        return string.Join('\n', added).TrimEnd('\r');
+    }
+
+    internal static InvalidRequestException NoteTooLong(string? card) =>
+        new($"The joined note of {card ?? "this card"} is longer than 4,000 characters. Shorten one of them.");
 }

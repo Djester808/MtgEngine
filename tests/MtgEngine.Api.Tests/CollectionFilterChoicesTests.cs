@@ -390,7 +390,7 @@ public sealed class CollectionFilterChoicesTests : IDisposable
         Assert.True(edited.GetProperty("duplicatesOnly").GetBoolean());
         Assert.False(edited.GetProperty("hasNoLocation").GetBoolean());
         Assert.Equal(_box.Id, Assert.Single(edited.GetProperty("location").EnumerateArray()).GetProperty("id").GetGuid());
-        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db));
+        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db), new ImportCatalog());
         await metadata.UpdateAsync(_binder.Id, card.Id, Owner, new("ja", "LP", null, null, ["Trade"], "foil", UpdateLocation: true), default);
         var split = await ChoicesAsync("tr");
         Assert.Equal(["Trade"], Values(split, "tags"));

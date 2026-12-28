@@ -8,7 +8,7 @@ using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
 
-public sealed partial class CollectionMetadataService(MtgEngineDbContext db, TimeProvider clock, ICardHistoryService history)
+public sealed partial class CollectionMetadataService(MtgEngineDbContext db, TimeProvider clock, ICardHistoryService history, ICardLookup cards)
 {
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
     /// <summary>Every language a card can be in, for the client's picker (#121): the import's codes, named as the export names them.</summary>

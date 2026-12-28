@@ -160,7 +160,7 @@ public sealed class CardHistoryTests : IDisposable
         var main = AddCard(c, "scry-1", qty: 2);
         var side = AddCard(c, "scry-2", qty: 1, board: "side");
         await _db.SaveChangesAsync();
-        var bulk = new CollectionMetadataService(_db, TimeProvider.System, _history);
+        var bulk = new CollectionMetadataService(_db, TimeProvider.System, _history, new ImportCatalog());
 
         await bulk.BulkAsync(c.Id, UserId, new CollectionBulkRequest([main.Id, side.Id], "remove"), default);
 

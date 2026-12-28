@@ -27,9 +27,15 @@ public sealed partial class DeckCardEditTests : IDisposable
     private const string AllFinishesA = "55555555-5555-5555-5555-555555555555";
     private const string AllFinishesB = "66666666-6666-6666-6666-666666666666";
 
-    private sealed class Catalogue : StubScryfallService
+    private sealed class Catalogue : StubScryfallService, ICardLookup
     {
         public CardDefinition? Example { get; set; }
+
+        /// <summary>What the local catalogue calls a card; null when it does not have it.</summary>
+        public Func<string, string?> LocalName { get; set; } = oracleId => oracleId == Ring ? "Sol Ring" : "Lightning Bolt";
+
+        public Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId, CancellationToken ct = default) =>
+            Task.FromResult(LocalName(oracleId) is { } name ? new CardDefinition { OracleId = oracleId, Name = name } : null);
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             GetByScryfallIdAsync(oracleId == Bolt ? First : Other);
@@ -548,7 +554,9 @@ public sealed partial class DeckCardEditTests : IDisposable
         return _api.WithDbAsync(db => db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == id).ToArrayAsync());
     }
 
-    private async Task AssertNoteOverflowAsync(Func<Task<HttpResponseMessage>> send)
+    private static string TooLong(string name) => $"The joined note of {name} is longer than 4,000 characters. Shorten one of them.";
+
+    private async Task AssertNoteOverflowAsync(Func<Task<HttpResponseMessage>> send, string name = "Lightning Bolt")
     {
         Task<object> StateAsync() => _api.WithDbAsync<object>(async db => new
         {
@@ -561,7 +569,7 @@ public sealed partial class DeckCardEditTests : IDisposable
 
         var before = await StateAsync();
         using var response = await send();
-        await ErrorAsync(response, HttpStatusCode.BadRequest, "A card's note would pass 4,000 characters. Shorten it first.");
+        await ErrorAsync(response, HttpStatusCode.BadRequest, TooLong(name));
         Assert.Equivalent(before, await StateAsync(), strict: true);
     }
 
@@ -631,17 +639,95 @@ public sealed partial class DeckCardEditTests : IDisposable
     {
         var source = await BinderAsync();
         var targetCollectionId = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
+        // The card before the refused one is a different card, so the answer has to name the second.
         var first = Id(await AddAsync(source, printing: Second));
-        var conflict = Id(await AddAsync(source, notes: "source"));
+        var conflict = Id(await AddAsync(source, printing: Other, oracleId: Ring, notes: "source"));
         var target = $"/api/collections/{targetCollectionId}";
-        await AddAsync(target, notes: new string('d', 4000));
+        await AddAsync(target, printing: Other, oracleId: Ring, notes: new string('d', 4000));
 
         await AssertNoteOverflowAsync(() => route switch
         {
             "single" => _http.PostAsJsonAsync($"{source}/cards/{conflict}/move", new { targetCollectionId }),
             "merge" => _http.PostAsJsonAsync($"{target}/merge", new { sourceCollectionId = Guid.Parse(source.Split('/')[^1]) }),
             _ => _http.PostAsJsonAsync($"{source}/cards/move", new { targetCollectionId, cardIds = new[] { first, conflict } }),
-        });
+        }, "Sol Ring");
+    }
+
+    [Theory]
+    [InlineData("Asmoranomardicadaistinaculdacar, the Underworld Cookbook Keeper of the Very Long and Winding Name That Is Never Cut")]
+    [InlineData(null)]
+    public async Task The_overflow_answer_gives_the_whole_name_or_this_card_when_the_catalogue_lacks_it(string? name)
+    {
+        var source = await BinderAsync();
+        var targetCollectionId = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
+        var card = Id(await AddAsync(source, notes: "source"));
+        await AddAsync($"/api/collections/{targetCollectionId}", notes: new string('d', 4000));
+        _catalogue.LocalName = _ => name;
+
+        await AssertNoteOverflowAsync(() => _http.PostAsJsonAsync($"{source}/cards/{card}/move", new { targetCollectionId }), name ?? "this card");
+    }
+
+    private async Task<(string Source, string Target, Guid TargetId)> TwoBindersAsync()
+    {
+        var source = await BinderAsync();
+        var targetId = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
+        return (source, $"/api/collections/{targetId}", targetId);
+    }
+
+    private async Task MoveOneAsync(string source, Guid card, string target) =>
+        (await _http.PostAsJsonAsync($"{source}/cards/{card}/move",
+            new { targetCollectionId = Guid.Parse(target.Split('/')[^1]), quantity = 1, quantityFoil = 0 })).EnsureSuccessStatusCode();
+
+    [Fact]
+    public async Task A_two_line_note_moved_one_copy_at_a_time_is_appended_once()
+    {
+        var (source, target, _) = await TwoBindersAsync();
+        var card = Id(await AddAsync(source, 4, notes: "signed\nfrom a trade"));
+        await AddAsync(target, notes: "shelf");
+
+        for (var move = 1; move <= 3; move++)
+        {
+            await MoveOneAsync(source, card, target);
+            Assert.Equal("shelf\nsigned\nfrom a trade", Assert.Single(await StoredRowsAsync(target)).Notes);
+        }
+    }
+
+    [Fact]
+    public async Task Notes_moved_there_and_back_stop_changing_after_the_first_round_trip()
+    {
+        var (first, second, _) = await TwoBindersAsync();
+        var there = Id(await AddAsync(first, 2, notes: "alpha"));
+        var back = Id(await AddAsync(second, notes: "beta"));
+
+        for (var trip = 1; trip <= 10; trip++)
+        {
+            await MoveOneAsync(first, there, second);
+            await MoveOneAsync(second, back, first);
+            Assert.Equal("alpha\nbeta", Assert.Single(await StoredRowsAsync(first)).Notes);
+            Assert.Equal("beta\nalpha", Assert.Single(await StoredRowsAsync(second)).Notes);
+        }
+    }
+
+    [Theory]
+    [InlineData("a\nb", "b\nc", "a\nb\nc")]
+    [InlineData("old", "new\n\nmore", "old\nnew\n\nmore")]
+    [InlineData("old", "new\n\n\nmore", "old\nnew\n\n\nmore")]
+    [InlineData("old", "a\n\nb\nc", "old\na\n\nb\nc")]
+    [InlineData("old", "\nnew\n", "old\nnew")]
+    [InlineData("old", "new\n\nold", "old\nnew")]
+    [InlineData("b", "a\n\nb\nc", "b\na\nc")]
+    [InlineData("old", "x\nx", "old\nx\nx")]
+    [InlineData("x\r\ny", "y\r\n x ", "x\r\ny")]
+    [InlineData("keep", "new\r\nkeep", "keep\nnew")]
+    public async Task A_move_appends_only_the_lines_the_note_does_not_have(string kept, string moved, string expected)
+    {
+        var (source, target, _) = await TwoBindersAsync();
+        var card = Id(await AddAsync(source, 2, notes: moved));
+        await AddAsync(target, notes: kept);
+
+        await MoveOneAsync(source, card, target);
+
+        Assert.Equal(expected, Assert.Single(await StoredRowsAsync(target)).Notes);
     }
 
     [Fact]

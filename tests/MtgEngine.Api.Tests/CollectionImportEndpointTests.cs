@@ -211,9 +211,9 @@ public sealed class CollectionImportEndpointTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Import_rejects_an_overflow_between_file_lines_or_with_a_stored_note_without_saving_any_line(bool stored)
+    [InlineData(false, "Sol Ring")]
+    [InlineData(true, "Lightning Bolt")]
+    public async Task Import_rejects_an_overflow_between_file_lines_or_with_a_stored_note_without_saving_any_line(bool stored, string name)
     {
         var token = await SignInAsync("liliana");
         var collection = await CreateCollectionAsync(token);
@@ -225,7 +225,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
         var response = await SendAsync(HttpMethod.Post, $"/api/collections/{collection}/import", token, body);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal("A card's note would pass 4,000 characters. Shorten it first.", await DetailAsync(response));
+        Assert.Equal($"The joined note of {name} is longer than 4,000 characters. Shorten one of them.", await DetailAsync(response));
         Assert.False(response.Headers.Contains("X-Compleat-Undo"));
         Assert.Equivalent(row, await _api.WithDbAsync(db => db.CollectionCards.SingleAsync()), strict: true);
         Assert.False(await _api.WithDbAsync(db => db.CollectionUndos.AnyAsync()));

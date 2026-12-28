@@ -32,7 +32,7 @@ public sealed class StorageLocationBulkTests : IDisposable
         _db.StorageLocations.AddRange(_box, _binder, _theirs);
         _db.CollectionCards.AddRange(_first, _second, _untouched);
         _db.SaveChanges();
-        _metadata = new(_db, new ManualClock(), new CardHistoryService(_db));
+        _metadata = new(_db, new ManualClock(), new CardHistoryService(_db), new ImportCatalog());
     }
 
     private async Task<Dictionary<Guid, Guid?>> LocationsAsync() =>

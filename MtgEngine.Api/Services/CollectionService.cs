@@ -1039,7 +1039,11 @@ public sealed class CollectionService : ICollectionService
 
             // An explicit edit replaces or clears the survivor's note, so there is no join to validate.
             if (!replaceNotes)
-                existing.Notes = CollectionMetadataService.MergeNote(existing.Notes, source.Notes);
+            {
+                if (!CollectionMetadataService.TryMergeNote(existing.Notes, source.Notes, out var notes))
+                    throw CollectionMetadataService.NoteTooLong((await _scryfallService.GetLocalByOracleIdAsync(source.OracleId, ct))?.Name);
+                existing.Notes = notes;
+            }
             CollectionFinishData.CopyInto(source, existing, quantity, quantityFoil, quantityEtched);
             existing.Quantity += quantity;
             existing.QuantityFoil += quantityFoil;

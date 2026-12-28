@@ -349,7 +349,7 @@ public sealed class StorageLocationReviewTests : IDisposable
         var row = new CollectionCard(_collection.Id, "o1", "p1") { StorageLocationId = binder.Location.Id };
         _db.CollectionCards.Add(row);
         await _db.SaveChangesAsync();
-        var metadata = new CollectionMetadataService(_db, new ManualClock(), new CardHistoryService(_db));
+        var metadata = new CollectionMetadataService(_db, new ManualClock(), new CardHistoryService(_db), new ImportCatalog());
         var moved = await metadata.BulkAsync(_collection.Id, Owner, new([row.Id], "location", LocationId: box.Location.Id), default);
         if (deleteOriginal)
             await _locations.DeleteAsync(Owner, binder.Location.Id, default);
@@ -423,7 +423,7 @@ public sealed class StorageLocationReviewTests : IDisposable
         var row = new CollectionCard(_collection.Id, "o1", "p1", quantity: 2) { StorageLocationId = box.Location.Id };
         _db.CollectionCards.Add(row);
         await _db.SaveChangesAsync();
-        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db));
+        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db), new ImportCatalog());
 
         await metadata.UpdateAsync(_collection.Id, row.Id, Owner, new("ja", null, null, null, [], "nonfoil"), default);
 
@@ -446,7 +446,7 @@ public sealed class StorageLocationReviewTests : IDisposable
     {
         var (wishlist, wanted) = await WishlistAsync();
         var box = await _locations.CreateAsync(Owner, new("Box"), default);
-        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db));
+        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db), new ImportCatalog());
 
         var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => metadata.BulkAsync(wishlist.Id, Owner, new([wanted.Id], "location", LocationId: box.Location.Id), default));
 

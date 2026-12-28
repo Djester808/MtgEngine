@@ -314,15 +314,18 @@ public sealed class CollectionImportService(
             // The first row that states a detail decides it; a row holds one of each per finish.
             group.Finishes[line.Finish] = new Finish(finish.Quantity + line.Quantity, finish.Condition ?? line.Condition,
                 finish.PurchasePrice ?? line.PurchasePrice, finish.Currency ?? line.Currency, finish.Tags ?? FileTags(line.Tags));
-            // The full CSV writes the card's one note on every finish line; the whole-note rule (#121)
-            // keeps it once, and a different note on another line joins it as a line of its own.
-            group.Notes = CollectionMetadataService.MergeNote(group.Notes, line.Notes);
+            // The full CSV writes the card's one note on every finish line; the line rule (#972)
+            // keeps it once, and the new lines of a different note join it.
+            group.Notes = JoinNote(group.Notes, line.Notes, group.Card);
             group.Location ??= string.IsNullOrWhiteSpace(line.Location) ? null : line.Location.Trim();
         }
         if (groups.Values.Any(g => g.Seen.Count != 0))
             CollectionService.ForgetStoredRows(db, collectionId);
         return new Plan(collectionId, [.. groups.Values]);
     }
+
+    private static string? JoinNote(string? note, string? addition, CardDefinition card) =>
+        CollectionMetadataService.TryMergeNote(note, addition, out var merged) ? merged : throw CollectionMetadataService.NoteTooLong(card.Name);
 
     // The owner's location for each name the plan states, matched without case. A name that is new
     // is added to the context here and saved with the rows, so a failed import leaves no location.
@@ -350,7 +353,7 @@ public sealed class CollectionImportService(
     /// Writes a plan in one save. Each printing, language and finish the plan names is set to the
     /// plan's count, which makes the import idempotent; finishes and cards the file does not name
     /// are left alone. Rows are created on the line's board (main unless the full CSV names one).
-    /// The plan's note joins the row's note by the whole-note rule (#121), so a retry adds nothing.
+    /// The plan's note joins the row's note by the line rule (#972), so a retry adds nothing.
     /// </summary>
     public async Task<CollectionImportResultDto> ApplyAsync(Plan plan, string owner, CancellationToken ct)
     {
@@ -429,7 +432,7 @@ public sealed class CollectionImportService(
                 if (stated != stored)
                     CollectionFinishData.Write(row, finish, stated);
             }
-            row.Notes = CollectionMetadataService.MergeNote(row.Notes, group.Notes);
+            row.Notes = JoinNote(row.Notes, group.Notes, group.Card);
 
             int Delta(string finish) => CollectionFinishData.Quantity(row, finish) - before[finish];
             if (isNew)
