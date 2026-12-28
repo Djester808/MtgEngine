@@ -77,6 +77,8 @@ public sealed record CardPricesDto
 /// <remarks>Unsealed for <see cref="CollectionCardChangedDto"/> (#115) and <see cref="CardUpdateDto"/> (#849).</remarks>
 public record CollectionCardDto
 {
+    public Guid[] CategoryIds { get; init; } = [];
+    public string? SuggestedCategory { get; init; }
     public string Language { get; init; } = "en";
     public string? Condition { get; init; }
     public string[] Tags { get; init; } = [];
@@ -324,6 +326,28 @@ public sealed record DeckBulkRequest(
 
 public sealed record DeckBulkResultDto(CollectionCardDto[] Rows, Guid[] RemovedIds, string[] ClearedCommanders);
 
+public sealed record DeckCategoryDto(Guid Id, string Name);
+
+public sealed record DeckCategoryRequest(
+    [Required(ErrorMessage = "Enter a category name of 1 to 40 characters.")]
+    [StringLength(DeckCategory.NameLimit, MinimumLength = 1, ErrorMessage = "Enter a category name of 1 to 40 characters.")] string Name)
+{
+    public string Name { get; init; } = Name?.Trim() ?? "";
+}
+
+public sealed record CategoryOrderRequest(
+    [Required(ErrorMessage = "Send the category ids.")]
+    [MaxLength(DeckCategory.MaxPerDeck, ErrorMessage = "Send at most 40 category ids.")] Guid[] CategoryIds);
+
+public sealed record CardCategoriesRequest(
+    [Required(ErrorMessage = "Choose 1 to 500 cards.")]
+    [MinLength(1, ErrorMessage = "Choose 1 to 500 cards.")]
+    [MaxLength(500, ErrorMessage = "Choose 1 to 500 cards.")] Guid[] CardIds,
+    [Required(ErrorMessage = "Send the category ids.")]
+    [MaxLength(DeckCategory.MaxPerCard, ErrorMessage = "Send at most 10 category ids.")] Guid[] CategoryIds,
+    [Required(ErrorMessage = "Choose set, add or remove.")]
+    [AllowedValues("set", "add", "remove", ErrorMessage = "Choose set, add or remove.")] string Action = "set");
+
 public sealed record DeckFolderDto(Guid Id, string Name);
 public sealed record DuplicateDeckDto(Guid Id, string Name, Guid? FolderId);
 
@@ -373,6 +397,8 @@ public sealed record DeckDto
 
 public sealed record DeckDetailDto
 {
+    public string[] SuggestedCategories { get; init; } = [];
+    public DeckCategoryDto[] Categories { get; init; } = [];
     public Guid? FolderId { get; init; }
     public Guid Id { get; init; }
     public string Name { get; init; } = string.Empty;
@@ -832,6 +858,7 @@ public sealed record ForumPostSummaryDto
 /// </summary>
 public sealed record ForumPostDetailDto
 {
+    public DeckCategoryDto[] Categories { get; init; } = [];
     public Guid Id { get; init; }
     public Guid DeckId { get; init; }
     public string AuthorUsername { get; init; } = string.Empty;
@@ -855,13 +882,14 @@ public sealed record ForumPostDetailDto
 
 /// <summary>
 /// One card row of a published deck: which card, which printing, how many of each finish,
-/// and on which board. Deliberately not <see cref="CollectionCardDto"/> — that is the
+/// its board and its ordered category ids. The separate <see cref="CollectionCardDto"/> is the
 /// owner's row, with notes, tags, condition, language, acquisition date and price at add
 /// (per row and per finish). Counts are public, money is not, and this record has no
 /// property that could carry either the money or the owner's private annotations.
 /// </summary>
 public sealed record PublicDeckCardDto
 {
+    public Guid[] CategoryIds { get; init; } = [];
     /// <summary>The deck row's id; opaque, and only useful as a stable list key.</summary>
     public Guid Id { get; init; }
     public string OracleId { get; init; } = string.Empty;

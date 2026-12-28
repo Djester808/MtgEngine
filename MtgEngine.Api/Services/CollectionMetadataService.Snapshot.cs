@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
@@ -8,8 +9,15 @@ public sealed partial class CollectionMetadataService
         string? Notes, string Board, DateTime AddedAt, decimal? PriceUsdAtAdd, decimal? PriceUsdFoilAtAdd,
         string Language, string? Condition, decimal? PurchasePrice, string? PurchaseCurrency, string TagsJson, int QuantityEtched = 0, decimal? PriceUsdEtchedAtAdd = null, string FinishMetadataJson = "{}", Guid? StorageLocationId = null)
     {
+        // Preserve the exact fingerprint of pre-category Undo records.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Guid[]? CategoryIds { get; init; }
+
         public static Snapshot From(CollectionCard c) => new(c.Id, c.CollectionId, c.OracleId, c.ScryfallId, c.Quantity, c.QuantityFoil,
-            c.Notes, c.Board, c.AddedAt, c.PriceUsdAtAdd, c.PriceUsdFoilAtAdd, c.Language, c.Condition, c.PurchasePrice, c.PurchaseCurrency, c.TagsJson, c.QuantityEtched, c.PriceUsdEtchedAtAdd, c.FinishMetadataJson, c.StorageLocationId);
+            c.Notes, c.Board, c.AddedAt, c.PriceUsdAtAdd, c.PriceUsdFoilAtAdd, c.Language, c.Condition, c.PurchasePrice, c.PurchaseCurrency, c.TagsJson, c.QuantityEtched, c.PriceUsdEtchedAtAdd, c.FinishMetadataJson, c.StorageLocationId)
+        {
+            CategoryIds = c.CategoryIds.Length == 0 ? null : c.CategoryIds,
+        };
         public CollectionCard ToCard() => new()
         {
             Id = Id,
@@ -32,6 +40,7 @@ public sealed partial class CollectionMetadataService
             PurchaseCurrency = PurchaseCurrency,
             TagsJson = TagsJson,
             StorageLocationId = StorageLocationId,
+            CategoryIds = CategoryIds ?? [],
         };
     }
 }

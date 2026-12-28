@@ -464,6 +464,65 @@ All three routes offer one five-second Undo through the `X-Compleat-Undo` header
 `POST /api/collections/undo/{token}` restores the rows and any changed commander pair. A newer
 edit to those rows or that pair returns 409.
 
+#### Deck card categories (#863)
+
+Deck detail returns `categories` in deck order, including empty categories. Every card
+row carries `categoryIds` in its own order. Group by the **first** id only and count an
+empty array as uncategorized. Main and Maybe can assign the same printing differently.
+The order of the deck's categories does not change which one is main on a row.
+Existing decks and rows start with empty lists. Ordinary deck and card edits leave
+the lists alone.
+
+Owner routes under `/api/decks/{deckId}/categories` use these contracts.
+
+| Method and suffix | Request and result |
+|---|---|
+| GET | Ordered array of `{ id, name }`. |
+| POST | `{ name }` appends a category and returns it with 201. |
+| PUT `/{categoryId}` | `{ name }` renames in place and returns the same id and new name with 200. |
+| PUT `/order` | `{ categoryIds }` includes every current category once in the new order. Returns 204. |
+| DELETE `/{categoryId}` | Removes the category and its assignments. Cards stay in the deck. The next id becomes main if needed. Returns 204. |
+| PUT `/cards` | `{ cardIds, categoryIds, action }` edits 1–500 row ids in this deck. Repeated row ids count once after checking the input size. Returns 204. |
+
+For example, `{"cardIds":["<row id>"],"categoryIds":["<first id>","<second id>"]}`
+sets a row's full list. The default action is `set`, with an empty list to clear.
+`add` appends only missing ids in request order. `remove` drops only the supplied ids.
+Writes check ownership and membership in one SQLite write transaction, including the
+whole batch. Category changes advance the deck's `updatedAt`.
+
+| Status | Fixed messages |
+|---|---|
+| 400 validation | `Enter a category name of 1 to 40 characters.` (trimmed UTF-16 length), `Send the category ids.`, `Send at most 40 category ids.` (deck order), `Choose 1 to 500 cards.`, `Send at most 10 category ids.` (per card), `Choose set, add or remove.` |
+| 400 | `Choose each category only once.` |
+| 404 | `Deck not found` (also hidden, foreign or binder), `Category not found`, `One or more cards no longer exist.` |
+| 409 | `A category already has that name.` (invariant uppercase within the deck), `You can keep up to 40 deck categories.`, `The categories changed. Reload the deck.` (wrong order membership), `A card can have up to 10 categories.` |
+
+Moving or splitting a row between boards keeps its ids. A fold keeps the destination's
+order and appends missing source ids. A union over ten rejects the move. Category ids
+never transfer between different decks. Duplicating a deck creates independent copies
+of its categories and maps every row to the new ids. Existing Undo offers include the
+ordered ids in their fingerprint. A newer assignment blocks Undo. A removed row can
+come back without a category deleted in the meantime.
+
+**Suggestions.** Deck detail includes `suggestedCategories` even on an empty deck.
+The starter names are Ramp, Card draw, Removal, Board wipe, Protection, Recursion,
+Win condition and Lands. For each unassigned row `suggestedCategory` is one name or
+null. Assigned rows return null. Suggestions save nothing. To accept one, use an
+existing category or create it, then assign the id. `DeckCategoryRules` uses the
+already resolved types and rules text and the local `CardRoleClassifier`. It makes
+no requests. Lands take priority, then explicit wins, mass removal, protection,
+recursion and damage to any target, then the classifier's mana, draw or removal role.
+The real-card table in `DeckCardEditTests.Categories.cs` includes known misses.
+Exsanguinate and Craterhoof Behemoth can win a game without saying “you win the game”,
+so neither gets a suggestion. These rules cannot infer a deck's combos.
+
+Published forum detail carries the same category names, order and per-row category ids for grouping.
+The deck CSV includes the assigned names in row order. A literal pipe inside a name is
+doubled so readers can split on ` | ` before decoding the names. Other deck list formats are unchanged.
+`DeckLibraryTests` covers the category routes, limits, ownership and generated Swagger.
+`DeckCardEditTests.Categories.cs` covers row changes, copies, Undo, publication and CSV.
+`DeckLibraryLockTests` races an assignment against a deletion on separate connections.
+
 #### Private deck list, folders and copying (#869)
 
 `GET /api/decks` still returns a flat array for the signed-in account. Unfiled decks
@@ -750,7 +809,7 @@ no Commander line.
 | `arena` | `<name>-arena.txt` | `About` / `Name <deck name>`, then `Commander`, `Deck` (always written), `Sideboard`; `N Name`, front face only for a multi-face card | `Commander` section | Wizards, [MTG Arena announcements, 19 Feb 2024](https://magic.wizards.com/en/news/mtg-arena/mtg-arena-announcements-february-19-2024) (About/Name, Deck); [Arena companion article](https://mtgarena-support.wizards.com/hc/en-us/articles/360042359531-MTG-Arena-Mechanic-Spotlight-Companion) (sideboard); real Arena exports name DFCs, adventures and split cards by their front face (`Fable of the Mirror-Breaker (NEO) 141`, `Bonecrusher Giant (ELD) 115`, `Discovery (GRN) 223`) |
 | `moxfield` | `<name>-moxfield.txt` | `N Name (SET) number`, one line per finish, `*F*` foil, `*E*` etched; an unpinned row by name only; the same section headers as `text` | `Commander` section | Moxfield publishes no format spec. This is the printing line most deck sites read (`N Name (SET) number`, e.g. ManaBox's import guide) with the `*F*`/`*E*` finish markers deck importers document |
 | `mtgo` | `<name>.dek` | MTGO's XML: `<Deck>` with `NetDeckID`/`PreconstructedDeckID` 0 and one `<Cards CatID Quantity Sideboard Name />` per row, CRLF; a split card (and a Room) as `Refuse/Cooperate`, a double-faced, adventure or flip card by its front face; the catalog keeps no layout, so a one-image card whose first half is a permanent other than a Room counts as adventure or flip | `Sideboard="true"` | Real MTGO `.dek` files (CatID, Quantity, Sideboard, Name; `Refuse/Cooperate`, `Dead/Gone`, `Murderous Rider`, `Nezumi Shortfang`, `Kessig Prowler` in magefree/mage `testdeck.dek`); no real export with a Room was found, so its spelling follows the split rule; CatID is Scryfall's `mtgo_id`, "also known as the Catalog ID", 0 when the printing has none; MTGO keeps a Commander deck's commander in the sideboard |
-| `csv` | `<name>.csv` | `quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId`, one row per row and finish, board `commander`/`main`/`side`/`maybe`, set and number blank when unpinned | `board` = `commander` | RFC 4180; every field goes through `CsvCell`, the same quoting and formula guard (`=`, `+`, `-`, `@`, and a leading `'` so the guard reverses) as the collection export |
+| `csv` | `<name>.csv` | `quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId,categories`, one row per row and finish, board `commander`/`main`/`side`/`maybe`, set and number blank when unpinned. Category names are separated by ` \| ` with the main one first, blank for none. | `board` = `commander` | RFC 4180. Every field goes through `CsvCell`, the same quoting and formula guard (`=`, `+`, `-`, `@`, and a leading `'` so the guard reverses) as the collection export |
 
 **Re-import.** `DeckListParser` reads `text`, `arena` and `moxfield` back to the same names,
 copies and commander: it skips Arena's `About` section (taking its `Name` as the new deck's name
@@ -1236,6 +1295,7 @@ published their notes, tags, condition, language, `addedAt`, `priceUsd*AtAdd` an
 | `oracleId`, `scryfallId` | Which card, and which printing the deck shows |
 | `quantity`, `quantityFoil`, `quantityEtched` | Copies per finish — counts are public |
 | `board` | main / side / maybe |
+| `categoryIds` | Ordered category ids for this row. The post's `categories` gives the public names in deck order. |
 | `cardDetails` | Catalog `CardDto` (art, text, current Scryfall prices) — the same for every reader |
 
 Notes, tags, condition, language, acquisition date and every price-at-add (row and finish)

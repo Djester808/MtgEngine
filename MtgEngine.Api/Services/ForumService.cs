@@ -143,11 +143,8 @@ public sealed class ForumService : IForumService
             .Take(Math.Clamp(commentLimit, 1, 200))
             .ToListAsync(ct);
 
-        var deck = await _context.Collections
-            .AsNoTracking()
-            .Where(c => c.Id == post.DeckId && c.IsDeck)
-            .Include(c => c.Cards)
-            .FirstOrDefaultAsync(ct);
+        var deck = await DeckCategoryService.ReadWithCardsAsync(_context,
+            _context.Collections.Where(c => c.Id == post.DeckId && c.IsDeck), ct);
 
         // Anonymous endpoint: the public projection only. The owner's notes, tags, condition,
         // language, acquisition date and price at add stay on the owner's deck endpoints (#24).
@@ -190,6 +187,7 @@ public sealed class ForumService : IForumService
             PublishedAt = post.PublishedAt,
             UpdatedAt = post.UpdatedAt,
             Cards = cardDtos,
+            Categories = deck is null ? [] : DeckCategoryService.Ordered(deck),
             Comments = comments
                 .Select(c => new ForumCommentDto
                 {

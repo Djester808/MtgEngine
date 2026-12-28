@@ -16,7 +16,7 @@ using MtgEngine.Domain.ValueObjects;
 namespace MtgEngine.Api.Tests;
 
 /// <summary>Deck edits through CollectionService and CollectionMutationUndoService, observed over HTTP.</summary>
-public sealed class DeckCardEditTests : IDisposable
+public sealed partial class DeckCardEditTests : IDisposable
 {
     private const string Bolt = "00037840-6089-42ec-8c5c-281f9f474504";
     private const string Ring = "6ad8011d-3471-4369-9d68-b264cc027487";
@@ -29,20 +29,23 @@ public sealed class DeckCardEditTests : IDisposable
 
     private sealed class Catalogue : StubScryfallService
     {
+        public CardDefinition? Example { get; set; }
+
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             GetByScryfallIdAsync(oracleId == Bolt ? First : Other);
 
         public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId)
         {
             ArgumentNullException.ThrowIfNull(scryfallId);
-            return Task.FromResult<CardDefinition?>(scryfallId == Unknown ? null : new CardDefinition
+            return Task.FromResult<CardDefinition?>(Example ?? (scryfallId == Unknown ? null : new CardDefinition
             {
                 OracleId = scryfallId == Other ? Ring : Bolt.ToUpperInvariant(),
                 Name = scryfallId == Other ? "Sol Ring" : "Lightning Bolt",
+                OracleText = scryfallId == Other ? "{T}: Add {C}{C}." : "Lightning Bolt deals 3 damage to any target.",
                 SetCode = scryfallId == First ? "lea" : "leb",
                 Prices = new CardPrices { Usd = scryfallId == First ? 2m : 7m, UsdFoil = 9m, UsdEtched = 12m },
                 Finishes = scryfallId is AllFinishesA or AllFinishesB ? ["nonfoil", "foil", "etched"] : ["nonfoil"],
-            });
+            }));
         }
     }
 
@@ -52,6 +55,7 @@ public sealed class DeckCardEditTests : IDisposable
     }
 
     private readonly ApiFactory _api = new();
+    private readonly Catalogue _catalogue = new();
     private readonly WebApplicationFactory<Program> _host;
     private readonly HttpClient _http;
 
@@ -60,7 +64,7 @@ public sealed class DeckCardEditTests : IDisposable
         _host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
         {
             services.RemoveAll<ICardLookup>();
-            services.AddSingleton<ICardLookup>(new Catalogue());
+            services.AddSingleton<ICardLookup>(_catalogue);
             services.AddSingleton<IAccountEmailSender>(new NoMail());
         }));
         _http = Client(_host);

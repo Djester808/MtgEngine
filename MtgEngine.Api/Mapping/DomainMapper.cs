@@ -107,6 +107,7 @@ public static class DomainMapper
         Notes = card.Notes,
         Board = NormalizeBoard(card.Board),
         StorageLocationId = card.StorageLocationId,
+        CategoryIds = card.CategoryIds,
         AddedAt = card.AddedAt,
         PriceUsdAtAdd = card.PriceUsdAtAdd,
         PriceUsdFoilAtAdd = card.PriceUsdFoilAtAdd,
@@ -126,6 +127,7 @@ public static class DomainMapper
     /// </remarks>
     public static PublicDeckCardDto ToPublicDto(CollectionCard card, CardDefinition? def) => new()
     {
+        CategoryIds = card.CategoryIds,
         Id = card.Id,
         OracleId = card.OracleId,
         ScryfallId = card.ScryfallId,

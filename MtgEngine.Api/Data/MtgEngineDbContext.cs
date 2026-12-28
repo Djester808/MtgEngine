@@ -13,6 +13,7 @@ public sealed class MtgEngineDbContext : DbContext
     public DbSet<UserAvatar> UserAvatars => Set<UserAvatar>();
     public DbSet<CollectionUndo> CollectionUndos => Set<CollectionUndo>();
     public DbSet<DeckFolder> DeckFolders => Set<DeckFolder>();
+    public DbSet<DeckCategory> DeckCategories => Set<DeckCategory>();
     public DbSet<Collection> Collections => Set<Collection>();
     public DbSet<CollectionCard> CollectionCards => Set<CollectionCard>();
     public DbSet<StorageLocation> StorageLocations => Set<StorageLocation>();
@@ -153,6 +154,15 @@ public sealed class MtgEngineDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<DeckCategory>(entity =>
+        {
+            entity.HasQueryFilter(c => Collections.Any(d => d.Id == c.DeckId));
+            entity.HasOne<Collection>().WithMany(d => d.Categories).HasForeignKey(c => c.DeckId).OnDelete(DeleteBehavior.Cascade);
+            entity.Property(c => c.Name).HasMaxLength(DeckCategory.NameLimit);
+            entity.Property(c => c.NameKey).HasMaxLength(DeckCategory.NameLimit);
+            entity.HasIndex(c => new { c.DeckId, c.NameKey }).IsUnique();
+        });
+
         modelBuilder.Entity<DeckFolder>(entity =>
         {
             entity.Property(f => f.UserId).HasMaxLength(256);
@@ -210,6 +220,7 @@ public sealed class MtgEngineDbContext : DbContext
             entity.Property(e => e.FinishMetadataJson).HasDefaultValue("{}");
             entity.Property(e => e.Notes).HasMaxLength(1000);
             entity.Property(e => e.TagsJson).HasDefaultValue("[]");
+            entity.Property(e => e.CategoryIds).HasDefaultValueSql("'[]'");
             entity.Property(e => e.Language).HasDefaultValue("en").HasMaxLength(8);
             entity.Property(e => e.Board).IsRequired().HasDefaultValue("main");
             entity.Property(e => e.AddedAt).IsRequired();

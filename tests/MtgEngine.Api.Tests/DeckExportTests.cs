@@ -199,12 +199,12 @@ public sealed class DeckExportTests
         var csv = Export(deck, "csv").Split("\r\n");
         var atraxa = deck.Cards[1];
 
-        Assert.Equal("quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId", csv[0]);
-        Assert.Equal($"\"1\",\"Atraxa, Praetors' Voice\",\"commander\",\"2x2\",\"190\",\"nonfoil\",\"p-atraxa\",\"{atraxa.OracleId}\"", csv[1]);
-        Assert.Equal($"\"1\",\"Atraxa, Praetors' Voice\",\"main\",\"2x2\",\"190\",\"nonfoil\",\"p-atraxa\",\"{atraxa.OracleId}\"", csv[2]);
-        Assert.Equal($"\"1\",\"Sol Ring\",\"main\",\"c21\",\"263\",\"foil\",\"p-sol\",\"{deck.Cards[0].OracleId}\"", csv[6]);
-        Assert.Equal($"\"1\",\"Negate\",\"side\",\"m21\",\"A-59\",\"etched\",\"p-negate\",\"{deck.Cards[4].OracleId}\"", csv[8]);
-        Assert.Equal($"\"7\",\"Forest\",\"maybe\",\"\",\"\",\"nonfoil\",\"\",\"{deck.Cards[5].OracleId}\"", csv[9]);
+        Assert.Equal("quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId,categories", csv[0]);
+        Assert.Equal($"\"1\",\"Atraxa, Praetors' Voice\",\"commander\",\"2x2\",\"190\",\"nonfoil\",\"p-atraxa\",\"{atraxa.OracleId}\",\"\"", csv[1]);
+        Assert.Equal($"\"1\",\"Atraxa, Praetors' Voice\",\"main\",\"2x2\",\"190\",\"nonfoil\",\"p-atraxa\",\"{atraxa.OracleId}\",\"\"", csv[2]);
+        Assert.Equal($"\"1\",\"Sol Ring\",\"main\",\"c21\",\"263\",\"foil\",\"p-sol\",\"{deck.Cards[0].OracleId}\",\"\"", csv[6]);
+        Assert.Equal($"\"1\",\"Negate\",\"side\",\"m21\",\"A-59\",\"etched\",\"p-negate\",\"{deck.Cards[4].OracleId}\",\"\"", csv[8]);
+        Assert.Equal($"\"7\",\"Forest\",\"maybe\",\"\",\"\",\"nonfoil\",\"\",\"{deck.Cards[5].OracleId}\",\"\"", csv[9]);
         Assert.Equal("", csv[10]);
         Assert.Equal(11, csv.Length);
     }

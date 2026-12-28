@@ -1,5 +1,19 @@
 namespace MtgEngine.Domain.Models;
 
+/// <summary>One named category in a deck's display order. Cards reference its stable id.</summary>
+public sealed class DeckCategory
+{
+    public const int MaxPerDeck = 40;
+    public const int NameLimit = 40;
+    public const int MaxPerCard = 10;
+
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid DeckId { get; set; }
+    public required string Name { get; set; }
+    public required string NameKey { get; set; }
+    public int Position { get; set; }
+}
+
 /// <summary>A private, ordered group of decks. NameKey is the invariant uppercase of the trimmed name.</summary>
 public sealed class DeckFolder
 {
@@ -31,6 +45,7 @@ public sealed class Collection
     public bool IsDeck { get; set; }
     public Guid? FolderId { get; set; }
     public DeckFolder? Folder { get; set; }
+    public ICollection<DeckCategory> Categories { get; set; } = [];
 
     /// <summary>Within a folder, unranked decks come first, newest first.</summary>
     public int? DeckOrder { get; set; }
@@ -114,6 +129,8 @@ public sealed class CollectionCard
     public decimal? PurchasePrice { get; set; }
     public string? PurchaseCurrency { get; set; }
     public string TagsJson { get; set; } = "[]";
+    /// <summary>Only the first id counts for grouping. Different boards can have different choices.</summary>
+    public Guid[] CategoryIds { get; set; } = [];
     public string Board { get; set; } = "main";
 
     /// <summary>Where the owner keeps these copies (#122); null when no location is set.</summary>
