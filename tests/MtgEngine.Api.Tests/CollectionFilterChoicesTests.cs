@@ -48,7 +48,11 @@ public sealed class CollectionFilterChoicesTests : IDisposable
             Task.FromResult<CardDefinition?>(oracleId switch
             {
                 "pair" => new() { OracleId = oracleId, CardTypes = CardType.Creature, Cmc = 7, ColorIdentity = [ManaColor.Green, ManaColor.Blue], Rarity = "rare", SetCode = "ABC" },
-                "six" => new() { OracleId = oracleId, CardTypes = CardType.Land, Cmc = 6, SetCode = "abc", Rarity = "common" },
+                "six" or "twin" => new() { OracleId = oracleId, CardTypes = CardType.Land, Cmc = 6, SetCode = "abc", Rarity = "common" },
+                "other-set" => new() { OracleId = oracleId, CardTypes = CardType.Land, Cmc = 6, SetCode = "xyz", Rarity = "common" },
+                "both" => new() { OracleId = oracleId, CardTypes = CardType.Artifact | CardType.Creature, Cmc = 6, SetCode = "abc", Rarity = "common" },
+                "unmapped" => new() { OracleId = oracleId, CardTypes = CardType.Land, Cmc = 6, SetCode = "abc", Rarity = "common", ColorIdentity = [ManaColor.Colorless] },
+                "partial" => new() { OracleId = oracleId, Cmc = 6, SetCode = " ", Rarity = "" },
                 "high" => new() { OracleId = oracleId, CardTypes = CardType.Creature, Cmc = 12, ColorIdentity = [ManaColor.White], SetCode = " ", Rarity = "" },
                 _ => null
             });
@@ -80,6 +84,171 @@ public sealed class CollectionFilterChoicesTests : IDisposable
 
     private static string[] Values(JsonElement choices, string field) => choices.GetProperty(field).Deserialize<string[]>()!;
 
+    private CollectionCard Filed(string oracleId) => new(_binder.Id, oracleId)
+    {
+        StorageLocationId = _box.Id,
+        Condition = "NM",
+        TagsJson = "[\"Keep\"]"
+    };
+
+    private static void AssertUniform(JsonElement choices, params string[] fields) =>
+        Assert.Equal(fields.Order(StringComparer.Ordinal), Values(choices, "uniform").Order(StringComparer.Ordinal));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Every_uniform_choice_preserves_rows_and_copies_for_one_card_or_two_alike(bool two)
+    {
+        _db.CollectionCards.Add(Filed("six"));
+        // A row with no copies takes no part, though it differs in every field.
+        _db.CollectionCards.Add(new CollectionCard(_binder.Id, "missing") { Quantity = 0, Language = "ja" });
+        if (two)
+        {
+            var twin = Filed("twin");
+            twin.Quantity = 3;
+            twin.TagsJson = "[\"KEEP\"]";
+            _db.CollectionCards.Add(twin);
+        }
+        await _db.SaveChangesAsync();
+
+        var choices = await ChoicesAsync("ke");
+        AssertUniform(choices, "types", "colors", "cmc", "rarities", "finish", "condition", "language", "set", "location", "tags");
+        string Only(string field) => Assert.Single(Values(choices, field));
+        async Task<(int Rows, int Copies)> CountsAsync(CollectionPageQuery query)
+        {
+            var page = (await _reads.PageAsync(_binder.Id, Owner, query, default))!.PageData!;
+            return (page.Total, page.MatchingCopies);
+        }
+
+        var baseline = await CountsAsync(new());
+        Assert.Equal(two ? (2, 4) : (1, 1), baseline);
+        foreach (var field in Values(choices, "uniform"))
+        {
+            CollectionPageQuery filter = field switch
+            {
+                "types" => new() { Types = [Only(field)] },
+                "colors" => new() { Colors = [Only(field)], ColorMode = "includes" },
+                "cmc" => new() { Cmc = Only(field) },
+                "rarities" => new() { Rarities = [Only(field)] },
+                "finish" => new() { Finish = Only(field) },
+                "condition" => new() { Condition = Only(field) },
+                "language" => new() { Language = Only(field) },
+                "set" => new() { Set = Assert.Single(choices.GetProperty(field).EnumerateArray()).GetProperty("code").GetString() },
+                "location" => new() { Location = Assert.Single(choices.GetProperty(field).EnumerateArray()).GetProperty("id").GetString() },
+                "tags" => new() { Tag = Only(field) },
+                _ => throw new InvalidOperationException(field)
+            };
+            Assert.Equal(baseline, await CountsAsync(filter));
+        }
+        AssertUniform(await ChoicesAsync("absent"), "types", "colors", "cmc", "rarities", "finish", "condition", "language", "set", "location");
+    }
+
+    [Fact]
+    public async Task Missing_metadata_on_another_row_keeps_single_choices_selective()
+    {
+        _db.CollectionCards.AddRange(Filed("six"), new CollectionCard(_binder.Id, "other-set") { Language = " " });
+        await _db.SaveChangesAsync();
+
+        var choices = await ChoicesAsync();
+        Assert.Equal(["NM"], Values(choices, "condition"));
+        Assert.Equal(["Keep"], Values(choices, "tags"));
+        Assert.Equal(["en"], Values(choices, "language"));
+        Assert.True(choices.GetProperty("hasNoLocation").GetBoolean());
+        AssertUniform(choices, "types", "colors", "cmc", "rarities", "finish");
+    }
+
+    [Theory]
+    [InlineData("NM", true, 3, "condition", "tags")]
+    [InlineData("NM", false, 1, "condition")]
+    [InlineData(null, true, 1, "tags")]
+    public async Task Mixed_finishes_require_condition_and_tag_on_every_copy(
+        string? condition, bool tagged, int copies, params string[] shared)
+    {
+        var row = Filed("six");
+        row.QuantityFoil = 2;
+        CollectionFinishData.Write(row, "foil", CollectionFinishData.Read(row, "foil") with
+        {
+            Condition = condition,
+            Tags = tagged ? ["Keep"] : []
+        });
+        _db.CollectionCards.Add(row);
+        await _db.SaveChangesAsync();
+
+        var choices = await ChoicesAsync();
+        Assert.Equal(["nonfoil", "foil"], Values(choices, "finish"));
+        Assert.Equal(["NM"], Values(choices, "condition"));
+        Assert.Equal(["Keep"], Values(choices, "tags"));
+        AssertUniform(choices, [.. shared, "types", "colors", "cmc", "rarities", "language", "set", "location"]);
+        var page = await _reads.PageAsync(_binder.Id, Owner, new() { Condition = "NM", Tag = "Keep" }, default);
+        Assert.Equal(copies, page!.PageData!.MatchingCopies);
+    }
+
+    [Theory]
+    [InlineData("both", "colors", "cmc", "rarities", "set")]
+    [InlineData("pair", "types", "cmc", "rarities", "set")]
+    public async Task A_single_card_can_offer_multiple_types_or_colors(string oracleId, params string[] single)
+    {
+        _db.CollectionCards.Add(Filed(oracleId));
+        await _db.SaveChangesAsync();
+
+        AssertUniform(await ChoicesAsync(), [.. single, "finish", "condition", "language", "location", "tags"]);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("unmapped", "types", "cmc", "rarities", "set")]
+    [InlineData("partial", "colors", "cmc")]
+    public async Task Unknown_catalog_values_cannot_be_uniform(string oracleId, params string[] known)
+    {
+        _db.CollectionCards.AddRange(Filed("six"), Filed(oracleId));
+        await _db.SaveChangesAsync();
+
+        var choices = await ChoicesAsync();
+        Assert.Equal(["C"], Values(choices, "colors"));
+        AssertUniform(choices, [.. known, "finish", "condition", "language", "location", "tags"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_unavailable_location_rules_out_uniform_location_even_with_one_visible_choice(bool includeVisible)
+    {
+        var other = new StorageLocation { UserId = "other", Name = "Private" };
+        var row = Filed("six");
+        row.StorageLocationId = other.Id;
+        _db.StorageLocations.Add(other);
+        _db.CollectionCards.Add(row);
+        if (includeVisible)
+            _db.CollectionCards.Add(Filed("twin"));
+        await _db.SaveChangesAsync();
+
+        var choices = await ChoicesAsync();
+        var locations = choices.GetProperty("location").EnumerateArray();
+        if (includeVisible)
+            Assert.Equal(_box.Id, Assert.Single(locations).GetProperty("id").GetGuid());
+        else
+            Assert.Empty(locations);
+        Assert.False(choices.GetProperty("hasNoLocation").GetBoolean());
+        AssertUniform(choices, "types", "colors", "cmc", "rarities", "finish", "condition", "language", "set", "tags");
+    }
+
+    [Fact]
+    public async Task Active_page_filters_and_one_prefix_match_do_not_hide_other_binder_values()
+    {
+        var other = Filed("pair");
+        other.TagsJson = "[\"Keep\",\"Trade\"]";
+        other.Language = "ja";
+        other.Condition = "LP";
+        _db.CollectionCards.AddRange(Filed("six"), other);
+        await _db.SaveChangesAsync();
+
+        var page = await _reads.PageAsync(_binder.Id, Owner, new() { Tag = "Trade", Types = ["Creature"] }, default);
+        Assert.Equal("pair", Assert.Single(page!.Cards).OracleId);
+        var choices = await ChoicesAsync("Ke");
+        Assert.Equal(["Keep"], Values(choices, "tags"));
+        AssertUniform(choices, "finish", "set", "location");
+    }
+
     [Fact]
     public async Task Choices_match_the_nonempty_page_filters()
     {
@@ -101,6 +270,7 @@ public sealed class CollectionFilterChoicesTests : IDisposable
             Assert.All(absent, value => Assert.Equal(0, Hits(filter(value))));
         }
 
+        AssertUniform(choices);
         Check("colors", ["W", "U", "G", "C", "M"], ["B", "R"], v => new() { Colors = [v], ColorMode = "includes" });
         Check("cmc", ["6", "7+"], ["0", "1", "2", "3", "4", "5"], v => new() { Cmc = v });
         Check("types", ["Creature", "Land"], [.. Enum.GetNames<CardTypeDto>().Except(["Creature", "Land"])], v => new() { Types = [v] });
@@ -211,6 +381,7 @@ public sealed class CollectionFilterChoicesTests : IDisposable
         var added = await ChoicesAsync();
         Assert.Equal(["nonfoil"], Values(added, "finish"));
         Assert.True(added.GetProperty("hasNoLocation").GetBoolean());
+        AssertUniform(added, "finish", "language");
         Assert.False(added.GetProperty("duplicatesOnly").GetBoolean());
         _db.ChangeTracker.Clear();
         await _cards.UpdateCollectionCardAsync(_binder.Id, card.Id, Owner, new(1, 1, StorageLocationId: _box.Id), default);
@@ -226,6 +397,7 @@ public sealed class CollectionFilterChoicesTests : IDisposable
         Assert.Equal(["LP"], Values(split, "condition"));
         Assert.Equal(["en", "ja"], Values(split, "language"));
         Assert.False(split.GetProperty("duplicatesOnly").GetBoolean());
+        AssertUniform(split);
         Assert.True(split.GetProperty("hasNoLocation").GetBoolean());
         var foil = await _db.CollectionCards.SingleAsync(c => c.Language == "ja");
         Assert.True(await _cards.RemoveCardFromCollectionAsync(_binder.Id, foil.Id, Owner, default));
