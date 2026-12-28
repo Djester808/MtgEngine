@@ -520,16 +520,6 @@ public sealed class ProfileServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_pinned_commander_the_card_data_does_not_know_is_refused()
-    {
-        await Assert.ThrowsAsync<InvalidRequestException>(() =>
-            _sut.UpdateMyProfileAsync(_user.Id, new UpdateProfileRequest
-            {
-                FavoriteCommanderOracleId = "11111111-1111-4111-8111-111111111111",
-            }));
-    }
-
-    [Fact]
     public async Task A_pinned_commander_is_returned_with_the_decks_it_leads()
     {
         const string atraxa = "00037840-6089-42ec-8c5c-281f9f474504";

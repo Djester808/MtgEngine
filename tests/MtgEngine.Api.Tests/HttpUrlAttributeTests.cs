@@ -51,6 +51,7 @@ public sealed class HttpUrlAttributeTests
     [InlineData("https://cards.scryfall.io/a b.jpg")]
     [InlineData("https://cards.scryfall.io/a\t.jpg")]
     [InlineData("https://cards.scryfall.io/a\u0001.jpg")]
+    [InlineData("https:/xcards.scryfall.io/a.jpg")]
     public void Anything_else_fails(string url) => Assert.False(Rule.IsValid(url));
 
     [Fact]

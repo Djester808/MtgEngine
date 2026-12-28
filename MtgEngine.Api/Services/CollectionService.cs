@@ -322,7 +322,8 @@ public sealed class CollectionService : ICollectionService
             ?? throw new ResourceNotFoundException("Collection not found");
         await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
         var add = await PrepareAddAsync(request, ct);
-        await using var addTx = isDeck && _context.Database.CurrentTransaction is null
+        // A note that does not fit is refused after the counts are written, so it needs a transaction too.
+        await using var addTx = (isDeck || !string.IsNullOrWhiteSpace(request.Notes)) && _context.Database.CurrentTransaction is null
             ? await _context.Database.BeginTransactionAsync(ct) : null;
         using var step = addTx is null ? null : new DeckHistory.BatchStep(_context);
         var result = await AddPreparedCardAsync(collectionId, userId, add, ct);
@@ -470,9 +471,17 @@ public sealed class CollectionService : ICollectionService
                            && cc.ScryfallId == request.ScryfallId
                            && cc.Board == board && cc.Language == language, ct);
 
+        // Copies that join a row bring their note with them, by the rule a move uses.
+        if (!created)
+        {
+            if (!CollectionMetadataService.TryMergeNote(cardRecord.Notes, request.Notes, out var notes))
+                throw CollectionMetadataService.NoteTooLong(cardDef?.Name);
+            cardRecord.Notes = notes;
+        }
         CollectionFinishData.Initialize(cardRecord, request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0, cardDef, DateTime.UtcNow);
         cardRecord.StorageLocationId = request.StorageLocationId ?? cardRecord.StorageLocationId;
         await _context.CollectionCards.Where(c => c.Id == cardRecord.Id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(c => c.Notes, cardRecord.Notes)
             .SetProperty(c => c.FinishMetadataJson, cardRecord.FinishMetadataJson)
             .SetProperty(c => c.StorageLocationId, cardRecord.StorageLocationId), ct);
 
@@ -1020,6 +1029,22 @@ public sealed class CollectionService : ICollectionService
     }
 
     /// <summary>
+    /// What a refused note join calls the card: its name, with the printing when the two collections
+    /// hold more than one printing of it, so the reader knows which note to shorten.
+    /// </summary>
+    private async Task<string?> NoteSubjectAsync(CollectionCard source, Guid targetId, string? printing, CancellationToken ct)
+    {
+        var name = (await _scryfallService.GetLocalByOracleIdAsync(source.OracleId, ct))?.Name;
+        var printings = await _context.CollectionCards
+            .Where(c => c.OracleId == source.OracleId && (c.CollectionId == source.CollectionId || c.CollectionId == targetId))
+            .Select(c => c.ScryfallId).Distinct().CountAsync(ct);
+        if (printings < 2 || printing is null)
+            return name;
+        var card = await _scryfallService.GetLocalByScryfallIdAsync(printing, ct);
+        return card is null ? name : $"{card.Name} ({card.SetCode?.ToUpperInvariant()} {card.CollectorNumber})";
+    }
+
+    /// <summary>
     /// Folds copies into <paramref name="targetCollection"/>, reusing the row for the
     /// same printing, board and language when one exists. Acquisition data rides with the copies: a moved
     /// row keeps its original <see cref="CollectionCard.AddedAt"/> and price-at-add,
@@ -1059,7 +1084,7 @@ public sealed class CollectionService : ICollectionService
             if (!replaceNotes)
             {
                 if (!CollectionMetadataService.TryMergeNote(existing.Notes, source.Notes, out var notes))
-                    throw CollectionMetadataService.NoteTooLong((await _scryfallService.GetLocalByOracleIdAsync(source.OracleId, ct))?.Name);
+                    throw CollectionMetadataService.NoteTooLong(await NoteSubjectAsync(source, targetCollection.Id, printing, ct));
                 existing.Notes = notes;
             }
             CollectionFinishData.CopyInto(source, existing, quantity, quantityFoil, quantityEtched);

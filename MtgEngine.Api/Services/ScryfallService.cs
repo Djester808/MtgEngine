@@ -26,6 +26,8 @@ public interface ICardLookup
     (string? Name, DateOnly? ReleasedAt) GetLocalSet(string code) => default;
 
     Task<bool> WaitReadyAsync(CancellationToken ct) => Task.FromResult(true);
+    /// <summary>Whether the local catalogue holds printings as well as cards.</summary>
+    bool IsComplete => true;
     Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
     Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
 
@@ -49,6 +51,14 @@ public static class CardLookupExtensions
     public static async Task RequireReadyAsync(this ICardLookup lookup, CancellationToken ct)
     {
         if (!await lookup.WaitReadyAsync(ct).ConfigureAwait(false))
+            throw new CardDataNotReadyException();
+    }
+
+    /// <summary>For work that chooses or checks printings: 503 until cards and printings are both loaded.</summary>
+    public static async Task RequireCompleteAsync(this ICardLookup lookup, CancellationToken ct)
+    {
+        await lookup.RequireReadyAsync(ct).ConfigureAwait(false);
+        if (!lookup.IsComplete)
             throw new CardDataNotReadyException();
     }
 

@@ -589,7 +589,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
         var response = await SendAsync(HttpMethod.Post, $"/api/collections/{collection}/import", token, body);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal($"The joined note of {name} is longer than 4,000 characters. Shorten one of them.", await DetailAsync(response));
+        Assert.Equal($"The joined note of {name} is longer than 4,000 characters. Shorten one of the two notes.", await DetailAsync(response));
         Assert.False(response.Headers.Contains("X-Compleat-Undo"));
         Assert.Equivalent(row, await _api.WithDbAsync(db => db.CollectionCards.SingleAsync()), strict: true);
         Assert.False(await _api.WithDbAsync(db => db.CollectionUndos.AnyAsync()));

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
@@ -34,11 +35,13 @@ public sealed class ForumService : IForumService
 {
     private readonly MtgEngineDbContext _context;
     private readonly ICardLookup _scryfall;
+    private readonly string _imageHost;
 
-    public ForumService(MtgEngineDbContext context, ICardLookup scryfall)
+    public ForumService(MtgEngineDbContext context, ICardLookup scryfall, IOptions<ScryfallImageOptions>? images = null)
     {
         _context = context;
         _scryfall = scryfall;
+        _imageHost = images?.Value.ImageHost ?? ScryfallImageOptions.DefaultHost;
     }
 
     public async Task<ForumPostSummaryDto[]> GetAllPostsAsync(int offset = 0, int limit = 50, string? viewerId = null, CancellationToken ct = default)
@@ -174,7 +177,8 @@ public sealed class ForumService : IForumService
             DeckId = post.DeckId,
             AuthorUsername = post.AuthorUsername,
             DeckName = deck?.Name ?? "Unknown Deck",
-            DeckCoverUri = deck?.CoverUri,
+            // A copy stores this cover, so an address saved before the host rule is left out.
+            DeckCoverUri = HttpUrlAttribute.IsCover(deck?.CoverUri, _imageHost) ? deck?.CoverUri : null,
             DeckFormat = deck?.Format,
             CommanderOracleId = deck?.CommanderOracleId,
             SecondaryCommanderOracleId = deck?.SecondaryCommanderOracleId,

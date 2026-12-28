@@ -76,8 +76,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     private readonly SemaphoreSlim _loadLock = new(1, 1);
     private volatile bool _ready = false;
+    private volatile bool _complete;
+    private volatile bool _loadedCleanly;
 
-    /// <summary>Completed once, when the first index build finishes.</summary>
+    /// <summary>Completed once, when the first index build with cards in it finishes.</summary>
     private readonly TaskCompletionSource _readySignal =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1103,10 +1105,16 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         if (meta?.DefaultCards is not null)
             changed |= await DownloadIfStaleAsync(meta.DefaultCards, "default_cards.json", ct);
 
-        // Load on first run regardless of whether we downloaded
-        if (changed || !_ready)
+        // Load on first run regardless of whether we downloaded, and again after a load that failed
+        if (changed || NeedsRetry)
             await RebuildIndexesAsync();
     }
+
+    /// <summary>True until the last load read both bulk files in full.</summary>
+    internal bool NeedsRetry => !_loadedCleanly;
+
+    /// <summary>True when the loaded catalogue holds both cards and printings.</summary>
+    public bool IsComplete => _complete;
 
     // ---- Internal --------------------------------------------------------
 
@@ -1140,18 +1148,21 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var defaultPath = Path.Combine(_bulkDir, "default_cards.json");
 
             var sw = Stopwatch.StartNew();
+            _loadedCleanly = false;
 
-            // Parsing is CPU-bound and takes seconds; keep it off the caller's thread.
-            if (File.Exists(oraclePath))
-                await Task.Run(() => LoadOracleCards(oraclePath, catalog));
-            else
-                _logger.LogWarning("oracle_cards.json not found — card lookups will use live API");
-
-            if (File.Exists(defaultPath))
-                await Task.Run(() => LoadDefaultCards(defaultPath, catalog));
-            else
-                _logger.LogWarning("default_cards.json not found — printings will use live API");
+            var hasCards = await LoadFileAsync(oraclePath, () => LoadOracleCards(oraclePath, catalog),
+                () => catalog._byOracleId.Count + catalog._digitalOnlyByOracleId.Count);
+            var hasPrintings = await LoadFileAsync(defaultPath, () => LoadDefaultCards(defaultPath, catalog),
+                () => catalog._byScryfallId.Count);
             SettleDigitalCards(catalog);
+
+            // A bad or vanished file never takes away what an earlier load could answer.
+            var complete = hasCards && hasPrintings;
+            if ((_complete && !complete) || (_ready && !hasCards))
+            {
+                _logger.LogWarning("Card data is incomplete; keeping the catalogue already loaded");
+                return;
+            }
 
             sw.Stop();
             _logger.LogInformation(
@@ -1165,13 +1176,50 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
             Volatile.Write(ref _catalog, catalog);
             Interlocked.Increment(ref _catalogVersion);
-            _ready = true;
-            _readySignal.TrySetResult();
+            _complete = complete;
+            _loadedCleanly = complete;
+            // A catalogue with no cards is never ready: every lookup would answer "not found".
+            if (hasCards)
+            {
+                _ready = true;
+                _readySignal.TrySetResult();
+            }
         }
         finally
         {
             _loadLock.Release();
         }
+    }
+
+    /// <summary>
+    /// Parses one bulk file and says whether it held anything. A damaged or empty file loses its
+    /// <c>.meta</c>, so the next refresh downloads it again. A file that cannot be opened is left
+    /// as it is: the next load reads it.
+    /// </summary>
+    private async Task<bool> LoadFileAsync(string path, Action load, Func<int> count)
+    {
+        if (!File.Exists(path))
+        {
+            _logger.LogWarning("{File} not found — using the live API", Path.GetFileName(path));
+            return false;
+        }
+
+        try
+        {
+            // Parsing is CPU-bound and takes seconds; keep it off the caller's thread.
+            await Task.Run(load);
+        }
+        catch (Exception ex) when (ex is not (IOException or UnauthorizedAccessException))
+        {
+            File.Delete(path + ".meta");
+            throw;
+        }
+
+        if (count() > 0)
+            return true;
+        _logger.LogWarning("{File} holds no cards; it will be downloaded again", Path.GetFileName(path));
+        File.Delete(path + ".meta");
+        return false;
     }
 
     /// <summary>

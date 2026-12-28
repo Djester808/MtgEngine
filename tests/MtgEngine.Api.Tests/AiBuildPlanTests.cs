@@ -690,7 +690,7 @@ public sealed class AiBuildPlanTests
 
     // ---- A plan holds only what applying accepts ----------------------------
 
-    private static AiBuildService Service(Cards cards, ReadOnlyDeck deck, IAnthropicClient model) =>
+    private static AiBuildService Service(IScryfallService cards, ReadOnlyDeck deck, IAnthropicClient model) =>
         new(cards, deck, new NoEdhrec(), model, TestModels.Options, new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
 
     private static AiApplyPlanRequest Apply(IReadOnlyList<PlannedCardDto> cards, string priceRange = "any") => new()
@@ -776,6 +776,94 @@ public sealed class AiBuildPlanTests
         Assert.Null(model.LastBuild);
         Assert.Empty(cards.LocalLookups);
         Assert.Equal(0, deck.Writes);
+    }
+
+    [Fact]
+    public async Task Planning_and_applying_stop_when_the_printing_file_is_missing()
+    {
+        var model = new ScriptedModel("Bear");
+        using var files = new BulkDataRecoveryTests.BulkFiles();
+        files.Network.Down = true;
+        files.Write("oracle_cards.json",
+            """{"oracle_id":"oracle-commander","name":"Test Commander","lang":"en","type_line":"Legendary Creature","cmc":2,"color_identity":["G"],"legalities":{"commander":"legal"}}""");
+        await files.Service.RefreshAsync();
+        var deck = new ReadOnlyDeck();
+        var sut = Service(files.Service, deck, model);
+
+        var planning = await Assert.ThrowsAsync<CardDataNotReadyException>(() => sut.PlanDeckAsync(DeckId, UserId, Request()));
+        var applying = await Assert.ThrowsAsync<CardDataNotReadyException>(() => sut.ApplyPlanAsync(DeckId, UserId, Apply([])));
+
+        Assert.Equal(503, AiExceptionHandler.Describe(planning).Status);
+        Assert.Equal(503, AiExceptionHandler.Describe(applying).Status);
+        Assert.Null(model.LastBuild);
+        Assert.Equal(0, deck.Writes);
+    }
+
+    [Fact]
+    public async Task A_braced_commander_id_keeps_the_commander_out_of_its_own_ninety_nine()
+    {
+        const string id = "33333333-3333-4333-8333-333333333333";
+        var commander = new CardDefinition
+        {
+            OracleId = id,
+            Name = "Braced Commander",
+            ColorIdentity = [ManaColor.Green],
+            CardTypes = CardType.Creature,
+            Supertypes = ["Legendary"],
+            Legalities = new Dictionary<string, string> { ["commander"] = "legal" },
+        };
+        var cards = new Cards { Primary = commander, Known = [commander, Card("Forest Friend", ManaColor.Green)] };
+        var sut = Service(cards, new ReadOnlyDeck(), new ScriptedModel("Braced Commander", "Forest Friend"));
+
+        var plan = await sut.PlanDeckAsync(DeckId, UserId,
+            new AiBuildRequest { CommanderOracleId = "{" + id.ToUpperInvariant() + "}", Bracket = 3 });
+
+        Assert.Equal("Forest Friend", Assert.Single(plan.Cards).Name);
+    }
+
+    [Fact]
+    public async Task A_plan_made_with_a_price_limit_applies_the_printings_it_chose()
+    {
+        var card = Card("Forest Friend", ManaColor.Green);
+        var cards = new Cards { Known = [card], Printings = new() { [card.OracleId] = Shelf() } };
+        var deck = new ReadOnlyDeck();
+        var sut = Service(cards, deck, new ScriptedModel("Forest Friend"));
+
+        var plan = await sut.PlanDeckAsync(DeckId, UserId,
+            new AiBuildRequest { CommanderOracleId = CommanderOracleId, Bracket = 3, PriceRange = "budget" });
+        cards.Pins["cheapest"] = new CardDefinition
+        {
+            OracleId = card.OracleId,
+            Name = card.Name,
+            ColorIdentity = card.ColorIdentity,
+            CardTypes = card.CardTypes,
+            Legalities = card.Legalities,
+            Prices = new MtgEngine.Domain.ValueObjects.CardPrices { Usd = 2.00m },
+        };
+        var result = await sut.ApplyPlanAsync(DeckId, UserId, Apply(plan.Cards, plan.PriceRange));
+
+        Assert.Equal("cheapest", Assert.Single(plan.Cards).ScryfallId);
+        Assert.Equal("budget", plan.PriceRange);
+        Assert.Equal(1, result.CardsAdded);
+        Assert.Equal("cheapest", deck.WrittenPrintings[card.OracleId]);
+    }
+
+    [Fact]
+    public async Task A_one_shot_build_does_not_add_a_card_that_exists_only_online()
+    {
+        var cards = new Cards
+        {
+            Known = [Card("Forest Friend", ManaColor.Green)],
+            LiveOnly = [Card("Live Friend", ManaColor.Green)],
+        };
+        var deck = new ReadOnlyDeck();
+        var sut = Service(cards, deck, new ScriptedModel("Live Friend", "Forest Friend"));
+
+        var result = await sut.BuildDeckAsync(DeckId, UserId, Request());
+
+        Assert.Equal(1, result.SkippedByReason[CardGrounding.Rejection.UnknownCard]);
+        Assert.Contains("oracle-forest-friend", deck.WrittenOracleIds);
+        Assert.DoesNotContain("oracle-live-friend", deck.WrittenOracleIds);
     }
 
     // ---- Which printing is stored -------------------------------------------
