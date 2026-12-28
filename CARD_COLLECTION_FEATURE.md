@@ -293,18 +293,34 @@ GET /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/guid
 **Response**: `CollectionCardDto` (200 OK)
 
 #### PUT /api/collections/{collectionId}/cards/{cardId}
-Update a card's quantity, foil status, or notes.
+Update a card's finish counts, printing, notes or location.
 ```http
 PUT /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/guid
 Content-Type: application/json
 
 {
   "quantity": 3,
-  "isFoil": true,
+  "quantityFoil": 1,
   "notes": "Updated notes"
 }
 ```
-**Response**: `CollectionCardChangedDto` (200 OK): the row plus `summary`.
+**Response** (200 OK). Without a fold, `CollectionCardChangedDto` contains the edited row
+and `summary` (null for a deck), with no `removedIds` property.
+
+Changing `scryfallId` to a printing already held on the same board in the same language
+folds the edited copies into that row (#882). The survivor keeps its notes, condition and
+location, taking each missing value from the source. Wishlists have no location. Explicit
+notes and location edits win, including clears. `CollectionCardFoldedDto` contains the
+surviving row and `removedIds: [cardId]`. The server skips the summary calculation and
+omits `summary` so the client reloads the page and owned counts. Undo restores both
+rows with their original finish counts and metadata.
+
+On both collection and deck edits, a known printing of another card returns 400
+(`That printing belongs to a different card.`). An unknown printing is allowed unless
+another card already holds it on that board in that language, which returns 409
+(`That printing is already saved under a different card.`).
+Single-card moves, bulk moves and collection merges return the same 409 with no changes
+and no Undo, even when two selected cards would cause the conflict.
 
 The same finish check as the add applies (#633), with the same 400 and nothing written. On the
 row's own printing only a finish whose count the edit raises is checked, so a count saved before
@@ -324,12 +340,13 @@ Until #115 this was 204 No Content.
 
 #### Card changes answer with the page's totals (#115)
 The collection page used to refetch its page (`POST .../query`) after every card change, to
-update the header count, the value line, Insights and the set filter. Each change now answers
-with those totals, so one change is one request:
+update the header count, the value line, Insights and the set filter. Most changes now
+return those totals in the same request.
 
 | Change | Response | Where the totals are |
 |---|---|---|
-| Add, edit (`POST .../cards`, `PUT .../cards/{id}`) | `CollectionCardChangedDto` | `summary` |
+| Add, edit without removal (`POST .../cards`, `PUT .../cards/{id}`) | `CollectionCardChangedDto` | `summary` |
+| Edit that removes a row (`PUT .../cards/{id}`) | `CollectionCardFoldedDto` | `summary` omitted, refetch the page |
 | Remove (`DELETE .../cards/{id}`) | `CollectionCardsChangedDto` | `summary` |
 | Move one, move many (`POST .../cards/{id}/move`, `POST .../cards/move`) | `MoveCardResultDto`, `MoveCardsResultDto` | `summary`, of the **source** collection |
 | Bulk (`POST .../cards/bulk`) | `CollectionBulkResponse` | `changes`: a `CollectionCardsChangedDto` with the edited rows (tag, untag, condition) or the removed ids (remove) |
@@ -383,10 +400,11 @@ A merge returns the Undo headers (`X-Compleat-Undo-Kind: merge`, five seconds, b
 collection ids). Undo puts every row back where it was and, when `deleteSource` was
 true, un-hides the source. It is refused with 409 if either collection changed since.
 
-**Transfer semantics (both endpoints)**
+**Transfer semantics for moves and merges**
 - Copies fold into the destination row for the same **(OracleId, ScryfallId, Board, Language)**.
-  Tags combine, ignoring case. The destination keeps its location and
-  metadata for finishes it already holds. A missing note or condition takes the source value.
+  Tags combine, ignoring case. The destination keeps metadata for finishes it already holds.
+  It takes the source's notes, condition and location only where its own are missing.
+  A wishlist never takes a location.
 - **Acquisition data travels with the copies**: the moved row keeps its original
   `AddedAt` and price-at-add, because it is the same physical card. When two rows fold
   together the *earlier* acquisition wins, so the surviving row still describes the
@@ -425,7 +443,8 @@ DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/by-oracle/e95
 - The printing applies to the edited copies. A known printing of another card returns 400.
   Whole moves keep the row id, date and prices unless the destination exists. Moves and
   printing changes use the transfer rule above, including the earlier acquisition's prices.
-  Explicit notes and location override the merge defaults on the surviving row and also
+  On a fold the destination keeps its notes, condition and location, taking each missing
+  value from the source. Explicit notes and location override those defaults and also
   apply to any remainder. To clear either field, send null with `updateNotes` or
   `updateLocation` set to true, respectively. The 200 response is the resulting flat card
   plus `remainder` (source row or null), `removedIds` and `clearedCommanders` (oracle ids).
@@ -1530,7 +1549,7 @@ Creation checks for an existing name and enforces the 200-location limit inside 
 - Edit (`PUT .../cards/{id}`): `storageLocationId` sets it; `updateLocation: true` with no id clears it; neither keeps it.
 - Bulk (`POST .../cards/bulk`): action `location` with `locationId` (absent clears), one `ExecuteUpdate` over the selected rows inside the bulk transaction. The Undo snapshot records `StorageLocationId`, so Undo after any bulk edit, edit, move or remove puts the earlier location back. If that location was deleted in the meantime, the row comes back with **no location**; Undo still succeeds (the other cards-changed check still answers 409).
 - Metadata (`GET .../cards/{id}/metadata`) returns the current `storageLocationId` with or without a finish selection. The matching PUT accepts the same optional `storageLocationId` and `updateLocation` fields as Edit. Saving details and filing the card use one transaction without resending quantities. The location applies to all finishes on the resulting row. Changing a finish's language leaves any copies remaining on the source row in place. If no location change is requested, a new destination inherits the source location and an existing destination keeps its own. A foreign or unknown location returns 404 without saving details.
-- Moving a card keeps its location unless the destination is a wishlist.
+- Moving a card keeps its location unless the destination already has one or is a wishlist.
 - **A wishlist (#119) has no locations**: its cards are wanted, not owned. Adding, editing or bulk-setting a location on a wishlist row, and importing a `location` into a wishlist, are 400 `A wishlist holds cards you want, so they have no storage location.` (clearing is allowed; the import preview marks such rows `invalid`). A row moved or copied into a wishlist arrives with no location. So no location filter, group or total ever counts a wishlist card.
 
 **Collection page.** `CollectionPageQuery.location` is a location id or `none` (rows with no location); anything else is 400. `group: "location"` orders by location name (A to Z letters folded, as above), with rows that have no location last; the names are read fresh per request, not from the snapshot cache.
