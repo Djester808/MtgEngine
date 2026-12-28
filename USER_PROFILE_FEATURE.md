@@ -211,8 +211,35 @@ Filtered in the queries, before paging, so a page stays full. `GET /api/forum` a
 - Commenting on a deck whose author blocked you is a 409.
 - An anonymous reader sees everything the global filters allow.
 
-Profiles, comment history and the directory are not per-viewer: a block hides a member's
-forum content, not their profile.
+### Visibility beyond the forum (MtgEngine#279)
+
+Send the bearer token on public reads to apply the viewer's choices. Anonymous requests
+see the globally visible rows. A personal hide affects only the viewer who set it. A block
+works in one direction, so the blocked member can still read the blocker's content.
+
+- `GET /api/commanders/{oracleId}/decks` applies `ContentVisibility` before `limit`.
+  It returns an array with no separate total. Commander popularity, rank, `deckCount`,
+  history, card inclusion and similar-commander statistics remain community-wide.
+- `GET /api/users/{username}` still returns the profile. The boolean `blockedByViewer` is
+  true only when this viewer blocked the profile owner. In that case `publishedDecks`,
+  `topDecks`, `recentlyActive` and `recentComments` are empty. The comments endpoint
+  returns `items: []` and `total: 0`. Unblocking restores content subject to any
+  remaining hides and the owner's deck privacy setting.
+- The public deck rails use visible posts before ranking or taking six. `deckCount` and
+  `stats.decksPublished` count all visible published decks. Each post's `commentCount`
+  counts visible replies, and `stats.commentsReceived` excludes the owner's own replies
+  on those posts. `stats.decksBuilt` and the format, colour and card statistics describe
+  the library and keep their existing privacy rules.
+- History includes a comment only when both it and the post it links to are visible.
+  The first ten `recentComments`, `commentCount`, `stats.commentsPosted` and the pages
+  and `total` at `GET /api/users/{username}/comments` use that same query. The owner
+  projection at `/api/profile/me` also respects the owner's choices for forum content.
+  Private deck and collection reads are unchanged.
+- The player directory still lists accounts with public activity counts. Explore uses
+  external card and EDHREC data. Safety lists and moderator tools retain their own
+  access rules so members can undo a hide or block and moderators can review reports.
+
+SQLite endpoint coverage lives in `ViewerVisibilityEndpointTests`.
 
 ### Moderators — `ModerationController`, policy `Moderator`, `api/moderation`
 
