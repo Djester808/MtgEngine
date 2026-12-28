@@ -79,6 +79,7 @@ public interface IAnthropicClient
     /// it and already share <see cref="AnthropicResponse"/> for the parsing.
     /// </remarks>
     /// <exception cref="AiUpstreamException">The connection failed or the API returned a non-success status.</exception>
+    /// <exception cref="TimeoutException">The provider stopped sending response bytes.</exception>
     Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default);
 
     /// <summary>
@@ -101,6 +102,7 @@ public interface IAnthropicClient
     /// liveness from the first second has to watch this instead.
     /// </param>
     /// <exception cref="AiUpstreamException">The connection failed or the API reported an error.</exception>
+    /// <exception cref="TimeoutException">The provider stopped sending complete lines.</exception>
     Task<string> StreamTextAsync(
         AnthropicRequest request,
         Func<string, Task> onText,
@@ -112,15 +114,21 @@ public sealed class AnthropicClient : IAnthropicClient
 {
     private readonly IHttpClientFactory _httpFactory;
     private readonly ILogger<AnthropicClient> _logger;
+    private readonly TimeProvider _clock;
     private readonly string _apiKey;
 
     private const string ApiVersion = "2023-06-01";
 
+    // A healthy build took 161 seconds to produce text. Allow a full five minutes
+    // of thinking even if the provider sends no pings during that time.
+    private static readonly TimeSpan BodyIdleTimeout = TimeSpan.FromMinutes(5);
+
     public AnthropicClient(
-        IHttpClientFactory httpFactory, IConfiguration config, ILogger<AnthropicClient> logger)
+        IHttpClientFactory httpFactory, IConfiguration config, ILogger<AnthropicClient> logger, TimeProvider clock)
     {
         _httpFactory = httpFactory;
         _logger = logger;
+        _clock = clock;
         _apiKey = SecretConfig.AnthropicApiKey(config);
     }
 
@@ -136,6 +144,45 @@ public sealed class AnthropicClient : IAnthropicClient
             ct.ThrowIfCancellationRequested();
             throw new AiUpstreamException("Anthropic", ex);
         }
+    }
+
+    // The handler pipeline has finished by the time we read the body. Give each
+    // line (including pings and separators) or buffered chunk its own deadline.
+    private async Task<T> ReadWithIdleTimeoutAsync<T>(Func<CancellationToken, Task<T>> read, CancellationToken ct)
+    {
+        using var idle = new CancellationTokenSource(BodyIdleTimeout, _clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, idle.Token);
+        try
+        {
+            return await FromProviderAsync(read, linked.Token);
+        }
+        catch (OperationCanceledException ex)
+        {
+            // A disconnect wins even if the timer also fired. Preserve the caller's token.
+            ct.ThrowIfCancellationRequested();
+            if (idle.IsCancellationRequested)
+                throw new TimeoutException("Anthropic response body stalled.", ex);
+            throw;
+        }
+    }
+
+    private async Task<string> ReadBodyAsync(HttpContent content, CancellationToken ct)
+    {
+        using var stream = await ReadWithIdleTimeoutAsync(content.ReadAsStreamAsync, ct);
+        using var body = new MemoryStream();
+        var buffer = new byte[8192];
+        while (true)
+        {
+            int count = await ReadWithIdleTimeoutAsync(token => stream.ReadAsync(buffer.AsMemory(), token).AsTask(), ct);
+            if (count == 0)
+                break;
+            body.Write(buffer, 0, count);
+        }
+
+        // Keep HttpContent's charset and BOM handling, including for error bodies.
+        using var buffered = new ByteArrayContent(body.GetBuffer(), 0, (int)body.Length);
+        buffered.Headers.ContentType = content.Headers.ContentType;
+        return await buffered.ReadAsStringAsync(ct);
     }
 
     public async Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
@@ -154,8 +201,10 @@ public sealed class AnthropicClient : IAnthropicClient
         if (request.MaxRetries is { } maxRetries)
             httpReq.Options.Set(AnthropicResilience.MaxRetriesKey, maxRetries);
 
-        using var resp = await FromProviderAsync(token => http.SendAsync(httpReq, token), ct);
-        var body = await FromProviderAsync(resp.Content.ReadAsStringAsync, ct);
+        // Default ResponseContentRead would buffer outside the handler's timeouts.
+        using var resp = await FromProviderAsync(
+            token => http.SendAsync(httpReq, HttpCompletionOption.ResponseHeadersRead, token), ct);
+        var body = await ReadBodyAsync(resp.Content, ct);
 
         if (!resp.IsSuccessStatusCode)
         {
@@ -260,7 +309,7 @@ public sealed class AnthropicClient : IAnthropicClient
 
         if (!resp.IsSuccessStatusCode)
         {
-            var error = await FromProviderAsync(resp.Content.ReadAsStringAsync, ct);
+            var error = await ReadBodyAsync(resp.Content, ct);
             LogFailedStatus(request, resp.StatusCode, error);
             throw new AiUpstreamException("Anthropic", resp.StatusCode, error);
         }
@@ -275,10 +324,10 @@ public sealed class AnthropicClient : IAnthropicClient
         string stopReason = "(none)";
         string? refusalCategory = null;
         int outputTokens = 0;
-        using var stream = await FromProviderAsync(resp.Content.ReadAsStreamAsync, ct);
+        using var stream = await ReadWithIdleTimeoutAsync(resp.Content.ReadAsStreamAsync, ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
-        while (await FromProviderAsync(token => reader.ReadLineAsync(token).AsTask(), ct) is { } line)
+        while (await ReadWithIdleTimeoutAsync(token => reader.ReadLineAsync(token).AsTask(), ct) is { } line)
         {
             // Anthropic's stream is SSE. Only the data lines carry anything; the event
             // lines and the blank separators are skipped.

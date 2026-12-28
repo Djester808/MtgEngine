@@ -38,6 +38,7 @@ public sealed class CardVisionCostTests : IDisposable
         services.AddHttpClient("AnthropicApi", c => c.BaseAddress = new Uri("https://anthropic.invalid/"))
             .ConfigurePrimaryHttpMessageHandler(() => _provider)
             .AddAnthropicResilience();
+        services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IAnthropicClient, AnthropicClient>();
         _services = services.BuildServiceProvider();
     }

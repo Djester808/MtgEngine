@@ -23,6 +23,12 @@ public sealed class NamedCardProgressTests
     }
 
     [Fact]
+    public void A_mismatched_quote_can_start_the_main_key()
+    {
+        AssertEverySplit("\"\"main\":[\"Forest\"]", 17);
+    }
+
+    [Fact]
     public void Names_are_counted_as_they_complete()
     {
         // Ends on the comma, so both names are closed and both count.
