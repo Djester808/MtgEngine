@@ -229,6 +229,22 @@ public sealed class PrintingFinishesTests : IAsyncLifetime, IDisposable
         Assert.Empty(await Rows());
     }
 
+    // The app's add runs through the undo wrapper, which looks the printing up before its write lock.
+    [Fact]
+    public async Task An_undoable_add_of_a_finish_the_printing_lacks_is_refused_with_no_row_and_no_undo()
+    {
+        var history = new CardHistoryService(_db);
+        var changes = new UndoableCollectionChanges(Service(),
+            new CollectionMutationUndoService(_db, TimeProvider.System, history), null!);
+
+        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => changes.AddAsync(_collection.Id, Owner,
+            new AddCardToCollectionRequest(SolRingOracle, SolRingPfdn), default));
+
+        Assert.Equal("This printing doesn't come in nonfoil.", refused.Message);
+        Assert.Empty(await Rows());
+        Assert.False(await _db.CollectionUndos.AnyAsync());
+    }
+
     [Fact]
     public async Task Adding_a_finish_the_printing_has_is_saved()
     {

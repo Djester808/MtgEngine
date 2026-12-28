@@ -8,9 +8,12 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Mono.Cecil;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.Models;
 using Xunit.Abstractions;
@@ -129,6 +132,39 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             Assert.Equal("one", saved.GetProperty("Tags")[0].GetString());
             Assert.Equal("second", saved.GetProperty("SecondaryCommanderOracleId").GetString());
             Assert.Equal(["one"], (await db.Collections.AsNoTracking().SingleAsync()).Tags);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task Restoring_the_oldest_of_200_reads_its_state_before_trimming_it_for_restore()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Original", isDeck: true);
+            var row = new CollectionCard(deck.Id, "ring", quantity: 3);
+            db.AddRange(deck, row);
+            await db.SaveChangesAsync();
+            await db.DeckHistory.ExecuteDeleteAsync();
+            deck.Name = "Changed";
+            row.Quantity = 1;
+            await db.SaveChangesAsync();
+            var oldest = await db.DeckHistory.Select(h => h.Id).SingleAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 199)
+                INSERT INTO DeckHistory(DeckId, CreatedAt, Kind, Count, Before)
+                SELECT {deck.Id}, {DateTime.UtcNow}, 'Bulk', x, X'01' FROM n
+                """);
+            var seen = await db.DeckHistory.MaxAsync(h => h.Id);
+            db.ChangeTracker.Clear();
+            await new DeckHistoryService(db, new Lookup()).RestoreAsync("owner", deck.Id, oldest, seen, default);
+
+            Assert.Equal("Original", await db.Collections.Select(d => d.Name).SingleAsync());
+            var restored = await db.CollectionCards.AsNoTracking().SingleAsync();
+            Assert.Equal((row.Id, 3), (restored.Id, restored.Quantity));
+            Assert.Equal(Enumerable.Repeat("Bulk", 199).Append("Restore"), await Kinds(db, deck.Id));
+            Assert.Equal("Changed", (await Before(db, deck.Id)).GetProperty("Name").GetString());
             return true;
         });
     }
@@ -283,24 +319,240 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
         });
     }
 
-    private sealed class TransactionLookup(MtgEngineDbContext db) : StubScryfallService
+    internal class TransactionLookup(MtgEngineDbContext db) : StubScryfallService
     {
         public List<string> Calls { get; } = [];
+        public List<string> LockedCalls { get; } = [];
+        public Func<Task>? DuringLookup { get; init; }
+
+        protected void Record(string id)
+        {
+            Calls.Add(id);
+            if (db.Database.CurrentTransaction is not null)
+                LockedCalls.Add(id);
+        }
 
         public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId)
         {
-            Assert.Null(db.Database.CurrentTransaction);
-            Calls.Add(scryfallId);
+            Record(scryfallId);
             return Task.FromResult<CardDefinition?>(scryfallId == "missing" ? null :
                 new() { OracleId = "ring", Name = "Pinned", Prices = new() { Usd = 4.50m } });
         }
 
-        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId)
+        public override async Task<CardDefinition?> GetByOracleIdAsync(string oracleId)
         {
-            Assert.Null(db.Database.CurrentTransaction);
-            Calls.Add(oracleId);
-            return Task.FromResult<CardDefinition?>(new() { OracleId = oracleId, Name = "Default", Prices = new() { Usd = 1.25m } });
+            Record(oracleId);
+            if (DuringLookup is not null)
+                await DuringLookup();
+            return new() { OracleId = oracleId, Name = "Default", Prices = new() { Usd = 1.25m } };
         }
+
+        public override Task<CardDefinition?> GetByNameAsync(string name) =>
+            Task.FromResult<CardDefinition?>(new() { OracleId = "ring", Name = name });
+
+        public override Task<PrintingDto[]> GetPrintingsAsync(string oracleId) =>
+            Task.FromResult(Array.Empty<PrintingDto>());
+    }
+
+    [Fact]
+    public async Task Another_writer_can_save_during_an_add_lookup_and_undo_preserves_its_copies()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"add-lookup-{Guid.NewGuid():N}.db");
+        var options = new DbContextOptionsBuilder<MtgEngineDbContext>()
+            .UseSqlite($"Data Source={path};Pooling=False;Default Timeout=2").Options;
+        try
+        {
+            await using var db = new MtgEngineDbContext(options);
+            await db.Database.EnsureCreatedAsync();
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            db.AddRange(deck, new CollectionCard(deck.Id, "ring", "missing"));
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lookup = new TransactionLookup(db)
+            {
+                DuringLookup = () =>
+                {
+                    entered.SetResult();
+                    return release.Task;
+                },
+            };
+            var history = new CardHistoryService(db);
+            var undo = new CollectionMutationUndoService(db, TimeProvider.System, history);
+            var changes = new UndoableCollectionChanges(new CollectionService(db, lookup, history), undo, null!);
+            var add = changes.AddAsync(deck.Id, "owner", new("ring", "missing"), default);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await using var writer = new MtgEngineDbContext(options);
+                (await writer.CollectionCards.SingleAsync()).Quantity = 3;
+                await writer.SaveChangesAsync();
+                Assert.False(add.IsCompleted);
+            }
+            finally
+            {
+                release.SetResult();
+                await add;
+            }
+            var offer = await add;
+            Assert.Equal(["missing", "ring"], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            Assert.Equal("add", offer.Kind);
+            Assert.False(offer.Change.Value.Created);
+            Assert.Equal(4, offer.Change.Value.Card.Quantity);
+            Assert.Equal("Default", offer.Change.Value.Card.CardDetails!.Name);
+            Assert.True(await undo.TryUndoAsync(offer.Change.Token, "owner", default));
+            Assert.Equal(3, await db.CollectionCards.Select(c => c.Quantity).SingleAsync());
+            Assert.Equal(["Create", "Edit", "Add", "Undo"], await Kinds(db, deck.Id));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Binder_add_checks_ownership_before_lookup_and_undo_uses_the_stored_oracle_id()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var binder = new Collection("owner", "Binder");
+            db.Add(binder);
+            await db.SaveChangesAsync();
+            var lookup = new TransactionLookup(db);
+            var history = new CardHistoryService(db);
+            var undo = new CollectionMutationUndoService(db, TimeProvider.System, history);
+            var changes = new UndoableCollectionChanges(new CollectionService(db, lookup, history), undo, null!);
+            var oracle = Guid.NewGuid();
+            var request = new AddCardToCollectionRequest(oracle.ToString("B"));
+            var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => changes.AddAsync(binder.Id, "other", request, default));
+            Assert.Equal("Collection not found.", error.Message);
+            Assert.Empty(lookup.Calls);
+
+            var offer = await changes.AddAsync(binder.Id, "owner", request, default);
+            Assert.Equal([oracle.ToString("D")], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            Assert.True(offer.Change.Value.Created);
+            Assert.Equal(oracle.ToString("D"), await db.CollectionCards.Select(c => c.OracleId).SingleAsync());
+            Assert.True(await undo.TryUndoAsync(offer.Change.Token, "owner", default));
+            Assert.False(await db.CollectionCards.AnyAsync());
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task Swap_resolves_the_printing_and_fallback_before_either_write()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            db.AddRange(deck, new CollectionCard(deck.Id, "out"));
+            await db.SaveChangesAsync();
+            var lookup = new TransactionLookup(db)
+            {
+                DuringLookup = () => db.CollectionCards.ExecuteUpdateAsync(s => s.SetProperty(c => c.Quantity, 3)),
+            };
+            var service = new CollectionService(db, lookup, new CardHistoryService(db));
+            Assert.True(await service.ReplaceCardCopiesAsync(deck.Id, "owner", "out", new("ring", "missing")));
+            Assert.Equal(["missing", "ring"], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            var rows = await db.CollectionCards.AsNoTracking().ToDictionaryAsync(c => c.OracleId);
+            Assert.Equal(2, rows["out"].Quantity);
+            Assert.Equal("missing", rows["ring"].ScryfallId);
+            Assert.Null(rows["ring"].PriceUsdAtAdd);
+            Assert.Equal(["Create", "Swaps"], await Kinds(db, deck.Id));
+            var before = Assert.Single((await Before(db, deck.Id)).GetProperty("Rows").EnumerateArray());
+            Assert.Equal("out", before.GetProperty("OracleId").GetString());
+            Assert.Equal(3, before.GetProperty("Quantity").GetInt32());
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Swap_rechecks_the_outgoing_row_and_commander_after_lookup(bool promoted)
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            db.AddRange(deck, new CollectionCard(deck.Id, "out"));
+            await db.SaveChangesAsync();
+            var lookup = new TransactionLookup(db)
+            {
+                DuringLookup = () => promoted
+                    ? db.Collections.ExecuteUpdateAsync(s => s.SetProperty(c => c.SecondaryCommanderOracleId, "out"))
+                    : db.CollectionCards.ExecuteUpdateAsync(s => s.SetProperty(c => c.Board, "side")),
+            };
+            var service = new CollectionService(db, lookup, new CardHistoryService(db));
+            Task<bool> Swap() => service.ReplaceCardCopiesAsync(deck.Id, "owner", "out", new("ring"));
+            if (promoted)
+                Assert.Equal("A swap cannot remove a commander.", (await Assert.ThrowsAsync<InvalidRequestException>(Swap)).Message);
+            else
+                Assert.False(await Swap());
+            Assert.Equal(["ring"], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            var row = await db.CollectionCards.AsNoTracking().SingleAsync();
+            Assert.Equal(("out", promoted ? "main" : "side"), (row.OracleId, row.Board));
+            Assert.Equal(["Create"], await Kinds(db, deck.Id));
+            Assert.False(await db.CollectionCardEvents.AnyAsync());
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task A_single_add_to_a_deck_deleted_during_the_lookup_is_not_found_and_writes_nothing()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            db.Add(deck);
+            await db.SaveChangesAsync();
+            var lookup = new TransactionLookup(db)
+            {
+                DuringLookup = () => db.Collections.ExecuteUpdateAsync(s => s.SetProperty(d => d.DeletedAt, DateTime.UtcNow)),
+            };
+            var history = new CardHistoryService(db);
+            var undo = new CollectionMutationUndoService(db, TimeProvider.System, history);
+            var changes = new UndoableCollectionChanges(new CollectionService(db, lookup, history), undo, null!);
+            var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => changes.AddAsync(deck.Id, "owner", new("ring"), default));
+            Assert.Equal("Collection not found.", error.Message);
+            Assert.False(await db.CollectionCards.IgnoreQueryFilters().AnyAsync());
+            Assert.False(await db.CollectionUndos.AnyAsync());
+            Assert.False(await db.CollectionCardEvents.AnyAsync());
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task Import_reports_a_deleted_deck_as_not_found_without_adding_a_hidden_row()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var lookup = new TransactionLookup(db)
+            {
+                DuringLookup = () => db.Collections.ExecuteUpdateAsync(s => s.SetProperty(d => d.DeletedAt, DateTime.UtcNow)),
+            };
+            var service = new CollectionService(db, lookup, new CardHistoryService(db));
+            using var budget = new DeckImportLookupBudget(Options.Create(new DeckImportOptions()));
+            var importer = new DeckImportService(lookup, service, null!, budget, NullLogger<DeckImportService>.Instance);
+            var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
+                importer.ImportAsync("owner", new("Imported", "1 Sol Ring"), default));
+            Assert.Equal("Collection not found", error.Message);
+            Assert.Equal(["ring"], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            Assert.NotNull(await db.Collections.IgnoreQueryFilters().Select(c => c.DeletedAt).SingleAsync());
+            Assert.False(await db.CollectionCards.IgnoreQueryFilters().AnyAsync());
+            Assert.False(await db.CollectionCardEvents.AnyAsync());
+            Assert.Equal(DeckChange.Import, await db.DeckHistory.Select(h => h.Kind).SingleAsync());
+            return true;
+        });
     }
 
     [Theory]
@@ -326,10 +578,31 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
                 Assert.Equal(printing == "pin" ? "Pinned" : "Default", result.Card.CardDetails!.Name);
                 string[] expected = printing == "missing" ? ["missing", "ring"] : [printing ?? "ring"];
                 Assert.Equal(expected, lookup.Calls);
+                Assert.Empty(lookup.LockedCalls);
             }
             decimal? price = printing switch { "pin" => 4.50m, null => 1.25m, _ => null };
             Assert.Equal(price, await db.CollectionCards.Select(c => c.PriceUsdAtAdd).SingleAsync());
             Assert.Equal(["Create", kind.ToString()], await Kinds(db, deck.Id));
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task A_quick_move_back_keeps_both_directions_and_their_before_states()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var service = new CollectionService(db, new Lookup(), new CardHistoryService(db));
+            var deck = new Collection("owner", "Cards", isDeck: true);
+            var row = new CollectionCard(deck.Id, "ring");
+            db.AddRange(deck, row);
+            await db.SaveChangesAsync();
+            await service.UpdateCollectionCardAsync(deck.Id, row.Id, "owner", new(1, 0, Board: "side", Seen: new("main", 1, 0, 0)));
+            await service.UpdateCollectionCardAsync(deck.Id, row.Id, "owner", new(1, 0, Board: "main", Seen: new("side", 1, 0, 0)));
+            var moves = await db.DeckHistory.Where(h => h.Kind == DeckChange.Move).OrderBy(h => h.Id).ToArrayAsync();
+            Assert.Equal(["main-side", "side-main"], moves.Select(m => $"{m.From}-{m.To}"));
+            Assert.Equal(["main", "side"], moves.Select(m => Assert.Single(DeckHistory.Read(m.Before).Rows).Board));
             return true;
         });
     }
@@ -1042,7 +1315,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
                     .Any(s => site.Contains(s, StringComparison.Ordinal)))
                     continue;
                 // The add's two SQL helpers are local functions under the same capture.
-                if (site.Contains("<AddCardToCollectionAsync>g__", StringComparison.Ordinal))
+                if (site.Contains("<AddPreparedCardAsync>g__", StringComparison.Ordinal))
                     continue;
                 var capture = Array.FindIndex(calls, c => c.DeclaringType.Name == "DeckHistory" && c.Name == "CaptureAsync");
                 var write = Array.FindIndex(calls, c => Writes(c) || c.Name.StartsWith("ExecuteSql", StringComparison.Ordinal));
@@ -1050,7 +1323,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
                 guarded.Add(site);
             }
         }
-        Assert.Contains(guarded, s => s.Contains("AddCardToCollectionAsync", StringComparison.Ordinal));
+        Assert.Contains(guarded, s => s.Contains("AddPreparedCardAsync", StringComparison.Ordinal));
         Assert.Contains(guarded, s => s.Contains("AssignAsync", StringComparison.Ordinal));
     }
 }

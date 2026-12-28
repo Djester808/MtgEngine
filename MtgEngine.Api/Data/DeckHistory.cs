@@ -146,7 +146,7 @@ internal sealed class DeckHistory : IDisposable
             .OrderByDescending(h => h.Id).Select(h => new { h.Id, h.Kind, h.RowId, h.CreatedAt, h.From, h.To, h.Count })
             .FirstOrDefaultAsync(ct);
         if (last is null || last.Kind != change.Kind || last.RowId != change.RowId ||
-            (change.Kind == DeckChange.Move && last.To != change.From) ||
+            (change.Kind == DeckChange.Move && (last.To != change.From || last.From == change.To)) ||
             last.CreatedAt < change.CreatedAt.AddSeconds(-60))
             return false;
         var previous = db.DeckHistory.Where(h => h.Id == last.Id);
