@@ -313,8 +313,8 @@ Content-Type: application/json
 and `summary` (null for a deck), with no `removedIds` property.
 
 Changing `scryfallId` to a printing already held on the same board in the same language
-folds the edited copies into that row (#882). The survivor keeps its notes, condition and
-location, taking each missing value from the source. Wishlists have no location. Explicit
+folds the edited copies into that row (#882). The survivor joins the notes by the transfer
+rule below and takes missing condition and location from the source. Wishlists have no location. Explicit
 notes and location edits win, including clears. `CollectionCardFoldedDto` contains the
 surviving row and `removedIds: [cardId]`. The server skips the summary calculation and
 omits `summary` so the client reloads the page and owned counts. Undo restores both
@@ -408,8 +408,13 @@ true, un-hides the source. It is refused with 409 if either collection changed s
 **Transfer semantics for moves and merges**
 - Copies fold into the destination row for the same **(OracleId, ScryfallId, Board, Language)**.
   Tags combine, ignoring case. The destination keeps metadata for finishes it already holds.
-  It takes the source's notes, condition and location only where its own are missing.
+  It takes the source's condition and location only where its own are missing.
   A wishlist never takes a location.
+- **Card notes (#972).** The destination keeps its note and appends the source note on a
+  new line unless it is blank or already present as the whole note or a whole line.
+  The same rule applies to language moves and imports. If the result would exceed 4,000
+  characters including the line break, the entire request returns 400 and writes nothing.
+  An unchanged note from an earlier migration can still exceed the limit.
 - **Acquisition data travels with the copies**: the moved row keeps its original
   `AddedAt` and price-at-add, because it is the same physical card. When two rows fold
   together the *earlier* acquisition wins, so the surviving row still describes the
@@ -533,8 +538,8 @@ A hidden deck retains its history subject to this policy until physical deletion
 - The printing applies to the edited copies. A known printing of another card returns 400.
   Whole moves keep the row id, date and prices unless the destination exists. Moves and
   printing changes use the transfer rule above, including the earlier acquisition's prices.
-  On a fold the destination keeps its notes, condition and location, taking each missing
-  value from the source. Explicit notes and location override those defaults and also
+  On a fold the destination joins the notes and takes missing condition and location
+  from the source. Explicit notes and location override those defaults and also
   apply to any remainder. To clear either field, send null with `updateNotes` or
   `updateLocation` set to true, respectively. The 200 response is the resulting flat card
   plus `remainder` (source row or null), `removedIds` and `clearedCommanders` (oracle ids).

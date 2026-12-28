@@ -355,7 +355,8 @@ public sealed partial class DeckCardEditTests : IDisposable
     }
 
     [Theory]
-    [InlineData("destination", "destination")]
+    [InlineData("destination", "destination\nsource")]
+    [InlineData("first\n source \nlast", "first\n source \nlast")]
     [InlineData(null, "source")]
     public async Task Fold_keeps_destination_finish_data_and_unions_tags_with_the_earlier_prices(string? note, string expected)
     {
@@ -401,7 +402,8 @@ public sealed partial class DeckCardEditTests : IDisposable
         string board, int quantity, bool clear)
     {
         var deck = await DeckAsync();
-        var source = Id(await AddAsync(deck, 2, notes: "source"));
+        // An explicit replacement or clear never needs room for the two old notes.
+        var source = Id(await AddAsync(deck, 2, notes: new string('s', 4000)));
         var oldBox = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/storage-locations", new { name = "Old" })));
         var printing = board == "main" ? Second : First;
         var target = Id(await JsonAsync(await _http.PostAsJsonAsync($"{deck}/cards",
@@ -546,6 +548,102 @@ public sealed partial class DeckCardEditTests : IDisposable
         return _api.WithDbAsync(db => db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == id).ToArrayAsync());
     }
 
+    private async Task AssertNoteOverflowAsync(Func<Task<HttpResponseMessage>> send)
+    {
+        Task<object> StateAsync() => _api.WithDbAsync<object>(async db => new
+        {
+            Rows = await db.CollectionCards.AsNoTracking().ToArrayAsync(),
+            Collections = await db.Collections.Select(c => new { c.Id, c.UpdatedAt }).ToArrayAsync(),
+            Undos = await db.CollectionUndos.CountAsync(),
+            Events = await db.CollectionCardEvents.CountAsync(),
+            History = await db.DeckHistory.CountAsync(),
+        });
+
+        var before = await StateAsync();
+        using var response = await send();
+        await ErrorAsync(response, HttpStatusCode.BadRequest, "A card's note would pass 4,000 characters. Shorten it first.");
+        Assert.Equivalent(before, await StateAsync(), strict: true);
+    }
+
+    [Fact]
+    public async Task A_language_move_rejects_4001_characters_including_the_line_break_without_changing_either_row()
+    {
+        var binder = await BinderAsync();
+        var source = Id(await AddAsync(binder, 0, 1, printing: AllFinishesA, notes: new string('s', 2000)));
+        await AddAsync(binder, printing: AllFinishesA, notes: new string('d', 2000), language: "ja");
+
+        var edit = new { language = "ja", finish = "foil", tags = new[] { "trade" } };
+        await AssertNoteOverflowAsync(() => _http.PutAsJsonAsync($"{binder}/cards/{source}/metadata", edit));
+    }
+
+    [Fact]
+    public async Task A_language_move_saves_both_notes_at_exactly_4000_characters()
+    {
+        var binder = await BinderAsync();
+        var from = new string('s', 1999);
+        var to = new string('d', 2000);
+        var source = Id(await AddAsync(binder, 0, 1, printing: AllFinishesA, notes: from));
+        var target = Id(await AddAsync(binder, printing: AllFinishesA, notes: to, language: "ja"));
+
+        var edit = new { language = "ja", finish = "foil", tags = Array.Empty<string>() };
+        var response = await _http.PutAsJsonAsync($"{binder}/cards/{source}/metadata", edit);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var row = Assert.Single(await StoredRowsAsync(binder));
+        Assert.Equal(target, row.Id);
+        Assert.Equal((1, 1), (row.Quantity, row.QuantityFoil));
+        Assert.Equal(to + "\n" + from, row.Notes);
+    }
+
+    [Fact]
+    public async Task A_printing_change_rejects_a_note_overflow_before_saving_the_new_count()
+    {
+        var binder = await BinderAsync();
+        var source = Id(await AddAsync(binder, notes: "source"));
+        await AddAsync(binder, printing: Second, notes: new string('d', 4000));
+
+        var edit = new { quantity = 3, scryfallId = Second };
+        await AssertNoteOverflowAsync(() => _http.PutAsJsonAsync($"{binder}/cards/{source}", edit));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_board_move_rejects_the_whole_edit_on_note_overflow(bool bulk)
+    {
+        var deck = await DeckAsync();
+        var first = Id(await AddAsync(deck, printing: Second));
+        var source = Id(await AddAsync(deck, notes: new string('s', 4000)));
+        await AddAsync(deck, board: "side", notes: "sideboard");
+
+        var batch = new { action = "move", board = "side", cardIds = new[] { first, source } };
+        var edit = new { board = "side", seen = Seen(), quantity = 1 };
+        await AssertNoteOverflowAsync(() => bulk
+            ? _http.PostAsJsonAsync($"{deck}/cards/bulk", batch)
+            : _http.PutAsJsonAsync($"{deck}/cards/{source}", edit));
+    }
+
+    [Theory]
+    [InlineData("single")]
+    [InlineData("bulk")]
+    [InlineData("merge")]
+    public async Task A_transfer_rejects_the_whole_change_on_note_overflow(string route)
+    {
+        var source = await BinderAsync();
+        var targetCollectionId = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
+        var first = Id(await AddAsync(source, printing: Second));
+        var conflict = Id(await AddAsync(source, notes: "source"));
+        var target = $"/api/collections/{targetCollectionId}";
+        await AddAsync(target, notes: new string('d', 4000));
+
+        await AssertNoteOverflowAsync(() => route switch
+        {
+            "single" => _http.PostAsJsonAsync($"{source}/cards/{conflict}/move", new { targetCollectionId }),
+            "merge" => _http.PostAsJsonAsync($"{target}/merge", new { sourceCollectionId = Guid.Parse(source.Split('/')[^1]) }),
+            _ => _http.PostAsJsonAsync($"{source}/cards/move", new { targetCollectionId, cardIds = new[] { first, conflict } }),
+        });
+    }
+
     private static void AssertCollectionEditFields(JsonElement row, string extraField)
     {
         string[] expected =
@@ -576,7 +674,7 @@ public sealed partial class DeckCardEditTests : IDisposable
         Assert.Equal(target, saved.Id);
         Assert.Equal(AllFinishesA, saved.ScryfallId);
         Assert.Equal((7, 10, 13), (saved.Quantity, saved.QuantityFoil, saved.QuantityEtched));
-        Assert.Equal("destination", saved.Notes);
+        Assert.Equal("destination\nsource", saved.Notes);
 
         Assert.Equal(HttpStatusCode.NoContent, (await _http.PostAsync(UndoPath(response, binder, "edit"), null)).StatusCode);
         var restored = await StoredRowsAsync(binder);

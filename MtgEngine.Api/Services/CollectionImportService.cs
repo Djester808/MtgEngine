@@ -411,8 +411,6 @@ public sealed class CollectionImportService(
                     CollectionFinishData.Write(row, finish, stated);
             }
             row.Notes = CollectionMetadataService.MergeNote(row.Notes, group.Notes);
-            if (row.Notes?.Length > CardRowLimits.Notes && row.Notes != notesBefore)
-                throw new InvalidRequestException("A card's note would pass 4,000 characters. Shorten it first.");
 
             int Delta(string finish) => CollectionFinishData.Quantity(row, finish) - before[finish];
             if (isNew)

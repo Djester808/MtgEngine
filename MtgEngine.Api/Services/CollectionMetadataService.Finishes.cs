@@ -46,16 +46,23 @@ public sealed partial class CollectionMetadataService
 
     // Adds text to a card note on its own line. The text is skipped only when it is the whole note or
     // one whole line of it (so a retry adds nothing); never on a substring, which would drop "NM"
-    // next to "Bought NM copy". The CSV import (#338) joins a file's notes the same way.
+    // next to "Bought NM copy". Imports and row transfers use the same rule. An unchanged
+    // note can already exceed the limit after migration, so check only new text (#972).
     internal static string? MergeNote(string? note, string? addition)
     {
-        // Ignore edge spaces when comparing notes, but keep the original text when adding one.
-        var text = addition?.Trim();
-        if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrWhiteSpace(addition))
             return note;
-        if (string.IsNullOrWhiteSpace(note))
-            return addition;
-        var lines = note.Split('\n').Select(l => l.Trim()).ToArray();
-        return note.Trim() == text || lines.Contains(text) ? note : note + "\n" + addition;
+        var merged = addition;
+        if (!string.IsNullOrWhiteSpace(note))
+        {
+            // Ignore edge spaces when comparing notes, but keep the original text when adding one.
+            var text = addition.Trim();
+            if (note.Trim() == text || note.Split('\n').Any(line => line.Trim() == text))
+                return note;
+            merged = note + "\n" + addition;
+        }
+        if (merged.Length > CardRowLimits.Notes)
+            throw new InvalidRequestException("A card's note would pass 4,000 characters. Shorten it first.");
+        return merged;
     }
 }
