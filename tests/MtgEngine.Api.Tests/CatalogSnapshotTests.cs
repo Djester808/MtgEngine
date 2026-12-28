@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -235,6 +236,8 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("t:creature OR goblin", "elf,goblin,blue")]
     [InlineData("goblin t:creature", "goblin")]
     [InlineData("(goblin t:creature)", "goblin")]
+    [InlineData("(goblin) t:creature", "goblin")]
+    [InlineData("( goblin ) t:creature", "goblin")]
     [InlineData("goblin AND t:creature", "goblin")]
     [InlineData("t:creature cmc>3 mv<=3 -t:land", "elf,goblin,blue")]
     [InlineData("cmc>3", "elf,land,spell,goblin,blue")]
@@ -442,7 +445,7 @@ public sealed class CatalogSnapshotTests : IDisposable
     {
         await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
             {"id":"1","oracle_id":"both","set":"abc","image_uris":{"normal":"https://img.invalid/1"}}
-            {"id":"2","oracle_id":"named","set":"def","image_uris":{"normal":"https://img.invalid/2"}}
+            {"id":"2","oracle_id":"named","set":"def","set_name":"Second","image_uris":{"normal":"https://img.invalid/2"}}
             {"id":"3","oracle_id":"ruled","set":"ghi","image_uris":{"normal":"https://img.invalid/3"}}
             """);
         await LoadSearchCardsAsync("""
@@ -453,6 +456,127 @@ public sealed class CatalogSnapshotTests : IDisposable
 
         Assert.Equal(["ABC", "DEF"], (await _catalog.GetSetsAsync("jotun")).Select(s => s.Code).Order());
         Assert.Equal("ABC", Assert.Single(await _catalog.GetSetsAsync("jotun o:flying")).Code);
+        Assert.Empty(await _catalog.GetSetsAsync("name:\"\""));
+        Assert.Equal(["ABC", "GHI"], (await _catalog.GetSetsAsync("(name:\"\" or o:\"flying\")")).Select(s => s.Code).Order());
+    }
+
+    private static async Task<string?> SignInAsync(ApiFactory api, HttpClient client)
+    {
+        await api.AddUserAsync("searcher");
+        var login = await client.SendAsync(ApiFactory.Post("/api/auth/login", new { username = "searcher", password = ApiFactory.Password }));
+        return (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
+    }
+
+    [Fact]
+    public async Task AwkwardNamesFindOnlyTheirOwnRowBareFilteredAndInTheClientForm()
+    {
+        string[] names =
+        [
+            "Henzie \"Toolbox\" Torre",
+            "Kongming, \"Sleeping Dragon\"",
+            "\"Brims\" Barone, Midway Mobster",
+            "Miles \"Tails\" Prower",
+            "Dr. Leonard \"Bones\" McCoy",
+            "Erase (Not the Urza's Legacy One)",
+            "B.F.M. (Big Furry Monster)",
+            "Fact or Fiction",
+            "Rise and Shine",
+            "And They Shall Know No Fear",
+            "Fire // Ice",
+            "Circle of Protection: Red",
+            "+2 Mace",
+            "_____",
+            "\"Rumors of My Death . . .\""
+        ];
+        // Give every row the same type so the type alone cannot select the right name.
+        await LoadSearchCardsAsync(string.Join('\n', names.Select((name, i) =>
+            JsonSerializer.Serialize(new { oracle_id = i.ToString(), name, type_line = "Creature" }))));
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        foreach (var name in names)
+        {
+            foreach (var query in new[] { name, $"{name} t:creature", $"t:creature {name}", $"(name:\"{name}\" or o:\"{name}\")" })
+                Assert.Equal([name], await SearchNamesAsync(client, token, query));
+        }
+    }
+
+    private static async Task<string[]> SearchNamesAsync(HttpClient client, string? token, string query)
+    {
+        using var response = await client.SendAsync(ApiFactory.Get($"/api/cards/search?q={Uri.EscapeDataString(query)}", token));
+        response.EnsureSuccessStatusCode();
+        var rows = await response.Content.ReadFromJsonAsync<JsonElement>();
+        return [.. rows.EnumerateArray().Select(row => row.GetProperty("name").GetString()!)];
+    }
+
+    [Fact]
+    public async Task ClientTextKeepsLiteralQuotesInBothHalvesAndAppliesTrailingFilters()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"light","name":"\"Light\" Mage","type_line":"Creature"}
+            {"oracle_id":"doctor","name":"Dr. Leonard \"Bones\" McCoy","type_line":"Creature"}
+            {"oracle_id":"other","name":"Dr. Leonard Smith","type_line":"Creature","oracle_text":"Light"}
+            {"oracle_id":"rules","name":"Scribe","type_line":"Creature","oracle_text":"\"Light\" and Dr. Leonard \"Bones\""}
+            {"oracle_id":"spell","name":"Flash","type_line":"Instant","oracle_text":"\"Light\""}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        Task<string[]> Search(string q) => SearchNamesAsync(client, token, q);
+
+        const string light = "(name:\"\"light\" or o:\"\"light\")";
+        Assert.Equal(["\"Light\" Mage", "Flash", "Scribe"], await Search(light));
+        Assert.Equal(["\"Light\" Mage", "Scribe"], await Search($"{light} t:creature"));
+        Assert.Equal(["\"Light\" Mage"], await Search("name:\"\"light\""));
+        Assert.Equal(["Dr. Leonard \"Bones\" McCoy", "Scribe"], await Search("(name:\"Dr. Leonard \"Bo\" or o:\"Dr. Leonard \"Bo\")"));
+        Assert.Equal(["Scribe"], await Search("(name:\"\" or o:\"Bones\")"));
+        Assert.Equal(["Scribe"], await Search("(name:\"Scribe\" or o:\"\")"));
+    }
+
+    [Theory]
+    [InlineData("(((")]
+    [InlineData("x>y")]
+    [InlineData("name:")]
+    [InlineData("name:\"\"")]
+    [InlineData("name:\"open")]
+    [InlineData("o:")]
+    [InlineData("o:\"\"")]
+    [InlineData("o:\"open")]
+    [InlineData("(name:\"\" or o:\"\")")]
+    public async Task LiteralMissesAndUnreadableTextNeverReturnTheCatalogue(string query)
+    {
+        await LoadAsync("Lightning");
+        Assert.Empty(await _catalog.SearchAsync(query));
+        Assert.Empty(await _catalog.SearchAsync(query, useRegex: true));
+    }
+
+    [Fact]
+    public async Task ByNameFallbackSearchesLiteralNamesAndEnforcesTheSearchLimit()
+    {
+        var longest = new string('a', 1024);
+        await LoadSearchCardsAsync($$"""
+            {"oracle_id":"other","name":"Alpha","type_line":"Creature — Goblin"}
+            {"oracle_id":"match","name":"Note t:land","type_line":"Instant"}
+            {"oracle_id":"long","name":"{{longest}}","type_line":"Land"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var host = api.WithWebHostBuilder(b => b.ConfigureTestServices(services => services.AddSingleton<IScryfallService>(_catalog)));
+        using var client = host.CreateClient(new() { BaseAddress = new Uri("https://localhost") });
+        var token = await SignInAsync(api, client);
+        Task<HttpResponseMessage> Lookup(string name) =>
+            client.SendAsync(ApiFactory.Get($"/api/cards/by-name?name={Uri.EscapeDataString(name)}", token));
+
+        foreach (var miss in new[] { "a=b", "cmc>3", "t:creature", "Goblin", "name:\"Alpha\"" })
+            Assert.Equal(HttpStatusCode.NotFound, (await Lookup(miss)).StatusCode);
+        var match = await Lookup("t:land");
+        Assert.Equal("Note t:land", (await match.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("name").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await Lookup(longest)).StatusCode);
+        var bad = await Lookup(longest + "a");
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        var problem = await bad.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Use at most 1024 characters for card search.", problem.GetProperty("detail").GetString());
     }
 
     [Theory]
@@ -463,9 +587,7 @@ public sealed class CatalogSnapshotTests : IDisposable
         using var api = new ApiFactory(("BulkData:Directory", _dir));
         using var client = api.Client();
         await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
-        await api.AddUserAsync("searcher");
-        var login = await client.SendAsync(ApiFactory.Post("/api/auth/login", new { username = "searcher", password = ApiFactory.Password }));
-        var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
+        var token = await SignInAsync(api, client);
         Task<HttpResponseMessage> Search(string query) =>
             client.SendAsync(ApiFactory.Get($"/api/cards/{route}?q={Uri.EscapeDataString(query)}", token));
 

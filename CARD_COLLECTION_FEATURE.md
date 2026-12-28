@@ -1860,25 +1860,32 @@ ends selection. On phones the View sheet has Reset in the header and Done at the
 `GET /api/cards/search` defaults to `sortBy=name`. A bare name, a quoted phrase or
 the name part of `(name:"Forest" or o:"Forest")` sets the order, including alongside
 filters such as `t:land`. The search ranks matches before applying `offset` and `limit`.
-Name matching ignores accents unless Match case is on. A bare word beside `o:` narrows it (both must match);
-`name:"x"` beside `o:"x"` keeps either. `GET /api/cards/sets` matches the same way.
+Plain name matching ignores accents unless Match case is on. A bare word beside `o:`
+requires both to match. `name:"x"` beside `o:"x"` keeps either. An empty or unreadable
+text filter cannot match on its own. `GET /api/cards/sets` uses these text rules for
+cards and can also find a set by its own name or code.
 
-Both routes accept up to 1,024 characters in `q`. Longer queries return 400.
-Add Cards sends the text twice, in `name:` and `o:`. With 200 characters of text,
-all the chips, a three-letter set code and the commander filter, that takes 650
-characters. Explore keeps its separate 200-character limit.
+Search and sets accept up to 1,024 characters in `q`. Add Cards sends the text twice,
+in `name:` and `o:`, before appending filters. Quotes inside that pair are part of the
+text, even while typing `Dr. Leonard "Bo`. Explore keeps its 200-character limit.
+`GET /api/cards/by-name` accepts up to 1,024 characters in `name`. Longer inputs
+return 400. After exact and live fuzzy lookups miss, the fallback ranks literal
+name matches. It ignores query syntax and does not expand creature subtypes.
 
-Brackets can group filters, with or without spaces. `and` and `or` next to a
-filter ignore case. `(goblin t:creature)` and `goblin AND t:creature` both narrow
+Brackets can group the name or the filters. `(goblin) t:creature`,
+`(goblin t:creature)` and `goblin AND t:creature` all narrow
 the creature search to goblins. For compatibility, `goblin or t:creature` keeps all
 creatures. A bare name joined to a filter by `or` adds no name requirement or
 extra results outside the filter. Names such as `Fact or Fiction`, `Rise and Shine`
 and `Erase (Not the Urza's Legacy One)` keep their words and parentheses.
+After a filter, a leading `And` can start a name. Quotes around a single phrase
+are optional. Quotes within a name such as `Henzie "Toolbox" Torre` stay in place.
 
 Filter values can be quoted. The supported mana value comparisons are `cmc=`,
 `cmc<=` and `cmc>=`. Words with unsupported operators such as `cmc>3`, `mv<=3`
-and `-t:land` are ignored, even alongside other filters. An unknown colon word
-such as `foo:bar` remains name text.
+and `-t:land` are ignored, even alongside other filters. On its own `cmc>3` leaves
+the search unrestricted. Unknown fields such as `foo:bar` and `x>y` remain name
+text, as do bare brackets such as `(((`.
 
 ### Name ranking
 
@@ -1893,8 +1900,7 @@ Within each group, names beginning with a space or punctuation follow letters an
 digits. `sortDir=desc` reverses the names within those sections. Group priority and
 the final ascending Oracle ID tie-breaker stay fixed. Regex and filter-only queries
 use the same name order without groups. `sortBy=cmc` still orders by mana value.
-Explore card searches and the by-name fallback share the catalogue search. Binder
-queries have their own ordering.
+Explore card searches share the catalogue search. Binder queries have their own ordering.
 
 ### Format legality in catalogue searches
 

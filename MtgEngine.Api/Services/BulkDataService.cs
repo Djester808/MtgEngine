@@ -253,7 +253,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             // Matching only card text meant "hobbit" listed the Lord of the Rings sets
             // (they contain cards with Hobbit in the name) and not The Hobbit itself.
             // With a format filter even a named set needs an eligible printing.
-            var namedSets = MatchSetCodes(catalog, nameFilter ?? q).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var namedSets = nameFilter == "" ? [] : MatchSetCodes(catalog, nameFilter ?? q).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var relevantSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (formats.Length == 0)
                 relevantSets.UnionWith(namedSets);
@@ -969,15 +969,16 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return [.. names];
     }
 
-    public async Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, string? colorMode = null, CancellationToken ct = default)
+    public async Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, string? colorMode = null, bool literalName = false, CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
-        var q = query.Trim();
-        if (q.Length < 2)
+        query = query.Trim();
+        if (query.Length < 2)
             return [];
 
-        var nameFilter = ParseName(q, useRegex);
+        var q = literalName ? "" : query;
+        var nameFilter = literalName ? query : ParseName(q, useRegex);
         var oracleFilter = ParseOracleText(q);
         var either = EitherText(q);
         var formats = ParseFormats(q);
@@ -994,9 +995,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             ? CardQuery.CompileNameRegex(nameFilter, matchCase)
             : null;
 
-        // "wolves" should find Wolves, not just cards with Wolf in the title. Only a bare
-        // word is treated this way -- an explicit t:/o: query already says what it means.
-        var subtype = useRegex || matchWord ? null : ResolveSubtype(catalog, nameFilter);
+        // "wolves" can match the Wolf subtype in search. By-name only matches titles.
+        var subtype = literalName || useRegex || matchWord ? null : ResolveSubtype(catalog, nameFilter);
 
         IEnumerable<CardDefinition> cards = catalog._byOracleId.Values;
         if (setFilter is not null)

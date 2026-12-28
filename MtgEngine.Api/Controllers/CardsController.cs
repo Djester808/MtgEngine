@@ -63,7 +63,7 @@ public sealed class CardsController : ControllerBase
         limit = Math.Clamp(limit, 1, 200);
         offset = Math.Max(0, offset);
 
-        var results = await _scryfall.SearchAsync(q, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex, colorMode, ct);
+        var results = await _scryfall.SearchAsync(q, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex, colorMode, ct: ct);
         return Ok(results.Select(MapToDto).ToArray());
     }
 
@@ -113,6 +113,7 @@ public sealed class CardsController : ControllerBase
     [HttpGet("by-name")]
     public async Task<ActionResult<CardDto>> GetByName([FromQuery] string name, CancellationToken ct = default)
     {
+        ValidateQuery(name);
         if (string.IsNullOrWhiteSpace(name))
             return Problem(detail: "name is required", statusCode: StatusCodes.Status400BadRequest);
 
@@ -121,8 +122,8 @@ public sealed class CardsController : ControllerBase
         if (card is not null)
             return Ok(MapToDto(card));
 
-        // Fallback: bulk search with the name as-is (handles cases where fuzzy live lookup fails)
-        var results = await _scryfall.SearchAsync(trimmed, 1, ct: ct);
+        // After a fuzzy lookup miss, rank literal name matches only.
+        var results = await _scryfall.SearchAsync(trimmed, 1, literalName: true, ct: ct);
         if (results.Length > 0)
             return Ok(MapToDto(results[0]));
 

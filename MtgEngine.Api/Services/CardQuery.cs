@@ -13,7 +13,7 @@ namespace MtgEngine.Api.Services;
 /// <remarks>
 /// Understands a subset of Scryfall's syntax -- <c>name:"..."</c>, <c>o:</c>, <c>t:</c>,
 /// <c>s:</c>, <c>r:</c>, <c>c:</c>, <c>f:</c> or <c>format:</c> (negate with <c>-</c>)
-/// and <c>cmc</c> comparisons. Unsupported operators are ignored. Remaining free text
+/// and <c>cmc</c> comparisons. Unsupported comparisons on known fields are ignored. Remaining free text
 /// is a name filter.
 /// <para>
 /// Lives apart from <see cref="BulkDataService"/> because none of it needs the card index:
@@ -65,7 +65,7 @@ internal static class CardQuery
     /// into a match of the entire corpus.
     /// </summary>
     /// <remarks>
-    /// The bracket cases are not cosmetic. The client sends every text search as
+    /// The bracket cases are not cosmetic. Add Cards and Home send text searches as
     /// <c>(name:"x" or o:"x")</c>; with only whitespace counting as a boundary the
     /// leading <c>name:</c> was invisible, so the name filter silently dropped out and
     /// the search degraded to oracle text alone. That looked like it worked — most
@@ -74,15 +74,46 @@ internal static class CardQuery
     /// </remarks>
     private static int IndexOfToken(string q, string token, int startIndex = 0)
     {
-        var idx = q.IndexOf(token, startIndex, StringComparison.OrdinalIgnoreCase);
-        while (idx >= 0)
+        for (var i = startIndex; i < q.Length; i++)
         {
-            if ((idx == 0 || char.IsWhiteSpace(q[idx - 1]) || q[idx - 1] is '(' or '[')
-                && q.AsSpan(startIndex, idx - startIndex).Count('"') % 2 == 0)
-                return idx;
-            idx = q.IndexOf(token, idx + 1, StringComparison.OrdinalIgnoreCase);
+            if (q[i] == '"')
+                i = QuoteEnd(q, i);
+            else if ((i == 0 || char.IsWhiteSpace(q[i - 1]) || q[i - 1] is '(' or '[')
+                && q.AsSpan(i).StartsWith(token, StringComparison.OrdinalIgnoreCase))
+                return i;
         }
         return -1;
+    }
+
+    // The client wraps the text without escaping quotes inside it. Use the clause
+    // boundaries for those two values. Elsewhere an unmatched quote is literal.
+    private static int QuoteEnd(string q, int start)
+    {
+        const string prefix = "(name:\"";
+        const string separator = "\" or o:\"";
+        if (q.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var split = q.IndexOf(separator, prefix.Length, StringComparison.OrdinalIgnoreCase);
+            if (split >= 0)
+            {
+                if (start == prefix.Length - 1)
+                    return split;
+                if (start == split + separator.Length - 1)
+                {
+                    var close = q.IndexOf("\")", start + 1, StringComparison.Ordinal);
+                    if (close >= 0)
+                        return close;
+                }
+            }
+        }
+        var end = q.IndexOf('"', start + 1);
+        if (end < 0)
+            return start;
+        if (end + 1 == q.Length || char.IsWhiteSpace(q[end + 1]) || q[end + 1] is ')' or ']')
+            return end;
+        // A second opening quote (e.g. t:"creature") cannot close a stray one.
+        // The cover picker can also send a literal leading quote in name:""light".
+        return end == start + 1 ? Math.Max(start, q.IndexOf('"', end + 1)) : start;
     }
 
     /// <summary>
@@ -97,10 +128,10 @@ internal static class CardQuery
         if (QueryTokens.Any(t => token.StartsWith(t, StringComparison.OrdinalIgnoreCase)))
             return true;
 
-        var op = 0;
-        while (op < token.Length && char.IsAsciiLetter(token[op]))
-            op++;
-        return op > 0 && op < token.Length && token[op] is '<' or '>' or '=';
+        var op = token.AsSpan().IndexOfAny('<', '>', '=');
+        return op > 0 && token[..op].ToLowerInvariant() is
+            "cmc" or "mv" or "pow" or "tou" or "loy" or "usd" or "eur" or "year"
+            or "t" or "r" or "c" or "o" or "s" or "f" or "format" or "name";
     }
 
     private static string Unquote(string text) =>
@@ -108,7 +139,7 @@ internal static class CardQuery
 
     // Removing a filter can leave one side of its group on the name. Preserve
     // paired brackets in the name itself, as in "Erase (Not the Urza's Legacy One)".
-    private static string TrimGrouping(string name, char open, char close)
+    private static string TrimGrouping(string name, char open, char close, bool useRegex)
     {
         var balance = name.AsSpan().Count(open) - name.AsSpan().Count(close);
         while (balance > 0 && name.StartsWith(open))
@@ -121,20 +152,16 @@ internal static class CardQuery
             name = name[..^1];
             balance++;
         }
+        if (!useRegex && name.StartsWith(open) && name.EndsWith(close))
+            return name[1..^1].Trim();
         return name;
     }
 
     internal static string? ParseName(string q, bool useRegex = false)
     {
-        // name:"some text"
-        var idx = IndexOfToken(q, "name:\"");
-        if (idx >= 0)
-        {
-            var start = idx + 6;
-            var end = q.IndexOf('"', start);
-            if (end > start)
-                return q[start..end];
-        }
+        var explicitName = ReadText(q, "name:", allowWord: false);
+        if (explicitName is not null)
+            return explicitName;
         // In a raw regex, brackets, quotes and comparisons belong to the pattern.
         if (useRegex && !QueryTokens.Any(t => IndexOfToken(q, t) >= 0) && ParseCmc(q).Op is null)
             return q.Trim();
@@ -143,6 +170,8 @@ internal static class CardQuery
         // filter value such as o:"draw a card" belongs entirely to that filter.
         var words = QueryWords(q).Where(w => useRegex || w.Trim('(', '[', ')', ']').Length > 0).ToArray();
         var filters = Array.ConvertAll(words, IsFilter);
+        if (!filters.Contains(true))
+            return Unquote(q.Trim());
         var text = new List<string>();
         for (var i = 0; i < words.Length; i++)
         {
@@ -153,7 +182,8 @@ internal static class CardQuery
             var right = i + 1 < words.Length && filters[i + 1];
             if (left || right)
             {
-                if (word.Equals("and", StringComparison.OrdinalIgnoreCase))
+                // A leading "And" after filters can start a title (And They Shall Know No Fear).
+                if (right && word.Equals("and", StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (word.Equals("or", StringComparison.OrdinalIgnoreCase))
                 {
@@ -168,12 +198,9 @@ internal static class CardQuery
         }
         if (text.Count == 0)
             return null;
-        if (useRegex)
-            return string.Join(' ', text);
-        var name = text.Count == 1 ? text[0] : string.Join(' ', text.Select(Unquote));
-        if (filters.Contains(true))
-            name = TrimGrouping(TrimGrouping(name, '(', ')'), '[', ']');
-        return Unquote(name);
+        var name = TrimGrouping(string.Join(' ', text), '(', ')', useRegex);
+        name = TrimGrouping(name, '[', ']', useRegex);
+        return !useRegex && name.AsSpan().Count('"') == 2 ? Unquote(name) : name;
     }
 
     private static IEnumerable<string> QueryWords(string q)
@@ -183,11 +210,10 @@ internal static class CardQuery
             if (char.IsWhiteSpace(q[start]))
                 continue;
             var end = start;
-            bool quoted = false;
-            while (end < q.Length && (quoted || !char.IsWhiteSpace(q[end])))
+            while (end < q.Length && !char.IsWhiteSpace(q[end]))
             {
                 if (q[end] == '"')
-                    quoted = !quoted;
+                    end = QuoteEnd(q, end);
                 end++;
             }
             yield return q[start..end];
@@ -244,35 +270,32 @@ internal static class CardQuery
         : either ? named.Value || ruled.Value
         : named.Value && ruled.Value;
 
-    internal static string? ParseOracleText(string q)
+    internal static string? ParseOracleText(string q) => ReadText(q, "o:", allowWord: true);
+
+    // Null means absent. An empty value is a requested filter that cannot match.
+    private static string? ReadText(string q, string token, bool allowWord)
     {
-        // o:"some text"
-        var idx = IndexOfToken(q, "o:\"");
-        if (idx >= 0)
+        var idx = IndexOfToken(q, token);
+        if (idx < 0)
+            return null;
+        var start = idx + token.Length;
+        if (start < q.Length && q[start] == '"')
         {
-            var start = idx + 3;
-            var end = q.IndexOf('"', start);
-            if (end > start)
-                return q[start..end];
+            var close = QuoteEnd(q, start);
+            return close > start ? q[(start + 1)..close] : "";
         }
-        // o:word (unquoted single token)
-        idx = IndexOfToken(q, "o:");
-        if (idx >= 0)
-        {
-            var start = idx + 2;
-            var end = start;
-            while (end < q.Length && !char.IsWhiteSpace(q[end]))
-                end++;
-            if (end > start)
-                return q[start..end].TrimEnd(')', ']');
-        }
-        return null;
+        if (!allowWord)
+            return "";
+        var end = start;
+        while (end < q.Length && !char.IsWhiteSpace(q[end]))
+            end++;
+        return q[start..end].TrimEnd(')', ']');
     }
 
     internal static bool MatchesOracleText(CardDefinition d, string filter, bool matchCase)
     {
         var comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-        return d.OracleText.Contains(filter, comparison);
+        return filter.Length > 0 && d.OracleText.Contains(filter, comparison);
     }
 
     // Quoted values end at the closing quote. Unquoted values keep the
@@ -428,6 +451,8 @@ internal static class CardQuery
     internal static bool MatchesName(
         string name, string filter, bool matchCase, bool matchWord, bool useRegex, Regex? compiled)
     {
+        if (filter.Length == 0)
+            return false;
         if (useRegex)
         {
             if (compiled is null)
@@ -470,6 +495,8 @@ internal static class CardQuery
     /// <summary>Best name match. The whole name beats one exact face of a split name.</summary>
     internal static NameMatch RankName(string name, string text)
     {
+        if (text.Length == 0)
+            return NameMatch.Other;
         var span = name.AsSpan();
         var best = NameMatch.Other;
         for (var start = 0; start < span.Length; start++)

@@ -93,7 +93,7 @@ public abstract class StubScryfallService : IScryfallService
         Honour(() => GetSetsAsync(filterQuery), ct);
 
     Task<CardDefinition[]> IScryfallService.SearchAsync(string query, int limit, int offset, string sortBy,
-        string sortDir, bool matchCase, bool matchWord, bool useRegex, string? colorMode, CancellationToken ct) =>
+        string sortDir, bool matchCase, bool matchWord, bool useRegex, string? colorMode, bool literalName, CancellationToken ct) =>
         Honour(() => SearchAsync(query, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex), ct);
 
     Task<IReadOnlySet<string>> IScryfallService.GetRecentSetCodesAsync(int monthsBack, int? maxSets, CancellationToken ct) =>
