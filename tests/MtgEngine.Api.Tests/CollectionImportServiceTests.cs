@@ -128,14 +128,14 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     public async Task Csv_suggestions_can_span_more_printings_than_one_commit()
     {
         var catalog = new ImportCatalog();
-        var csv = new StringBuilder("Count,Name\n");
+        var csv = new StringBuilder("Count,Name,Foil\n");
         const int choices = CollectionImportLimits.MaxCandidates;
         const int cards = CollectionImportLimits.MaxRows / choices + 1;
         for (var i = 0; i < cards; i++)
         {
             catalog.Add($"Card {i}", ImportCatalog.Oracle(i),
                 [.. Enumerable.Range(1, choices).Select(n => ImportCatalog.P(ImportCatalog.Id(i * choices + n), "set", "Set", $"{n}"))]);
-            csv.AppendLine($"1,Card {i}");
+            csv.AppendLine($"1,Card {i},");
         }
         _importer = new CollectionImportService(_db, catalog, new CardHistoryService(_db), TimeProvider.System, NullLogger<CollectionImportService>.Instance);
         _db.CollectionCards.Add(new CollectionCard(_collection, ImportCatalog.Oracle(cards - 1), ImportCatalog.Id(cards * choices), 4));
@@ -243,7 +243,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     [Fact]
     public async Task A_set_without_the_collector_number_offers_that_sets_printings()
     {
-        var preview = await PreviewAsync("Count,Name,Edition,Collector Number\n1,Lightning Bolt,clb,999\n1,Lightning Bolt,m11,\n1,Lightning Bolt,zzz,\n1,Lightning Bolt,,\n");
+        var preview = await PreviewAsync("Count,Name,Edition,Collector Number,Foil\n1,Lightning Bolt,clb,999,\n1,Lightning Bolt,m11,,\n1,Lightning Bolt,zzz,,\n1,Lightning Bolt,,,\n");
 
         Assert.Equal(("ambiguous", "No printing in that set has this collector number. Choose one."), (preview.Rows[0].Status, preview.Rows[0].Reason));
         Assert.Equal(["187", "401"], preview.Rows[0].Candidates.Select(c => c.CollectorNumber));
@@ -508,7 +508,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
             ImportCatalog.P(ImportCatalog.Id(203), "sld", "Secret Lair Drop", "2"));
         _importer = new CollectionImportService(_db, catalog, new CardHistoryService(_db), TimeProvider.System, NullLogger<CollectionImportService>.Instance);
 
-        var row = Assert.Single((await PreviewAsync("Count,Name,Edition,Collector Number\n1,Twin,sld,1\n")).Rows);
+        var row = Assert.Single((await PreviewAsync("Count,Name,Edition,Collector Number,Foil\n1,Twin,sld,1,\n")).Rows);
 
         Assert.Equal(("ambiguous", "Choose which printing."), (row.Status, row.Reason));
         Assert.Equal([ImportCatalog.Id(201), ImportCatalog.Id(202)], row.Candidates.Select(c => c.ScryfallId));

@@ -19,13 +19,13 @@ public static class CollectionTextList
 
     /// <summary>
     /// One line: its cells, or why it cannot be imported. <paramref name="FinishGiven"/> is false when the
-    /// line has no finish marker or field, so its copies are counted as nonfoil.
+    /// line has no finish marker or field. Preview can then choose a finish the printing supports.
     /// </summary>
     public sealed record Row(int Line, CollectionImportCells? Cells, string? Error, string Name, bool FinishGiven = true);
 
     /// <summary>
-    /// The preview's note on a line that names no finish, as a Mass Entry line never does. It says
-    /// "regular", the client's word for the nonfoil finish since #634 (#633).
+    /// The preview's note when a line names no finish and the preview assumes nonfoil.
+    /// "Regular" is the client's word for the nonfoil finish since #634 (#633).
     /// </summary>
     public const string NoFinish = "Finish not given; counted as regular.";
 

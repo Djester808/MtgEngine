@@ -207,8 +207,8 @@ public static class CollectionExportPresets
         var warnings = new List<string>();
         var lost = LostFinishes(lines);
         Warn(warnings, lines, l => l.Line.Finish != "nonfoil",
-            _ => $"{lost} cards will be written without their finish. Imported back here, they count as nonfoil.",
-            $"{lost} card will be written without its finish. Imported back here, it counts as nonfoil.");
+            _ => $"{lost} cards will be written without their finish. Imported back here, they count as nonfoil when the printing has it.",
+            $"{lost} card will be written without its finish. Imported back here, it counts as nonfoil when the printing has it.");
         WarnOwned(warnings, lines);
         return new(MassEntry, warnings, [AddedLimit, NoScryfallIdLimit, "Language, condition and board are not included."]);
     }
@@ -258,10 +258,10 @@ public static class CollectionExportPresets
 
     /// <summary>
     /// Writes <paramref name="lines"/> as TCGplayer Mass Entry. A line carries the count and the printing
-    /// only: Mass Entry picks the finish in its own menu, so foil and etched copies read back as
-    /// nonfoil, and language and condition are left out. The finishes and boards of one printing are
-    /// summed into one line, so a reader never sees the same printing twice. A row with no printing is
-    /// written by name alone, summed by name.
+    /// only. Mass Entry picks the finish in its own menu. Our import assumes the first available
+    /// finish in collection order. Language and condition are left out. The finishes and boards of
+    /// one printing are summed into one line, so a reader never sees the same printing twice. A row
+    /// with no printing is written by name alone, summed by name.
     /// </summary>
     public static string WriteMassEntry(IEnumerable<CollectionExportLine> lines)
     {

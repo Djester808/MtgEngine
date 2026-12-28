@@ -186,7 +186,7 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
         var row = Assert.Single((await PreviewAsync(file.Content)).Rows);
 
         Assert.Equal("6 Lightning Bolt [M11] 149\r\n", file.Content);
-        Assert.Equal(["2 foil cards will be written without their finish. Imported back here, they count as nonfoil."], limits.Warnings);
+        Assert.Equal(["2 foil cards will be written without their finish. Imported back here, they count as nonfoil when the printing has it."], limits.Warnings);
         // The reason is spelled out: it says "regular", the client's word for nonfoil (#633).
         Assert.Equal(("matched", "nonfoil", 6, "Finish not given; counted as regular."), (row.Status, row.Finish, row.Quantity, row.Reason));
 
@@ -283,7 +283,7 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
-    public async Task Mass_entry_export_imports_back_to_the_same_printing_and_summed_quantity_as_nonfoil()
+    public async Task Mass_entry_export_sums_copies_as_nonfoil_when_the_printings_support_it()
     {
         var (collection, metadata) = Sample();
         var file = CollectionExportService.Format(collection, metadata, CollectionExportPresets.MassEntry);
@@ -303,7 +303,11 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
             $"{ImportCatalog.Bolt} nonfoil x3 en ",
             $"{ImportCatalog.Id(91)} nonfoil x4 en ",
         ], Actual(preview));
-        Assert.All(preview.Rows, r => Assert.Equal(CollectionTextList.NoFinish, r.Reason));
+        Assert.All(preview.Rows, r =>
+        {
+            Assert.True(r.FinishAssumed);
+            Assert.Equal("Finish not given; counted as regular.", r.Reason);
+        });
     }
 
     [Fact]

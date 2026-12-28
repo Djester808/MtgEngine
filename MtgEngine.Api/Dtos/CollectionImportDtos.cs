@@ -43,8 +43,12 @@ public sealed record CollectionImportPrintingDto(
 /// One row of the file as the preview read it. <c>Status</c> is <c>matched</c> (one printing),
 /// <c>ambiguous</c> (the card is known but the row names no single printing; pick one of
 /// <c>Candidates</c>), <c>unmatched</c> (no card by that name) or <c>invalid</c> (the row cannot be
-/// read; <c>Reason</c> says why). A text-list row that names no finish also carries
-/// <c>Finish not given; counted as regular.</c> in <c>Reason</c>, whatever its status (#322, #633).
+/// imported, including a finish unavailable on the matched printing; <c>Reason</c> says why).
+/// A parsed text line without a finish, or a row of a CSV without a finish column, sets
+/// <c>FinishAssumed</c>. <c>Finish</c> defaults to nonfoil, then foil or etched if the matched
+/// printing, or every candidate, lacks the one before. Candidates all have the row's finish.
+/// <c>Reason</c> names the assumed finish unless the row is invalid, when it gives the error
+/// instead (#322, #633, #651).
 /// The cell values are the row's own, trimmed and capped.
 /// </summary>
 public sealed record CollectionImportRowDto(

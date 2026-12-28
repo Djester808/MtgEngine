@@ -331,9 +331,9 @@ The same finish check as the add applies (#633), with the same 400 and nothing w
 row's own printing only a finish whose count the edit raises is checked, so a count saved before
 the rule (an etched copy of a printing with no etched finish) stays as it is while other counts
 change. A `scryfallId` that moves the row to another printing is checked against every finish
-the row will hold. Deck rows are not checked (see the add). The CSV/text import (#651) and the
-move/merge routes are not checked: a move or a language split keeps the row's printing and only
-carries copies that already exist.
+the row will hold. Deck rows are not checked (see the add). The CSV/text import checks each
+line (#651). Move/merge routes skip the check because a move or language split keeps the row's
+printing and only carries copies that already exist.
 
 #### DELETE /api/collections/{collectionId}/cards/{cardId}
 Remove a card from a collection.
@@ -1028,11 +1028,46 @@ The server reads the uploaded file only. It never calls those services. There ar
    (`nonfoil`, `foil`, `etched`) for that printing, language and board in this collection (#371).
    Missing rows count as zero. Invalid and unmatched rows have no counts. The counts describe the
    collection at preview time, before applying any lines. Sum kept lines by finish to replace
-   the stated quantities and leave other finishes alone. A parsed text line that omits the finish
-   has `finishAssumed: true` even if a location error replaces its reason.
+   the stated quantities and leave other finishes alone. A row whose finish is not given (see "Finishes
+   per printing") has `finishAssumed: true` even if a location error replaces its reason.
 2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes?, location?, seen? }] }` is the
    rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
    and unmatched rows). Lines for one printing and language are summed per finish.
+
+**Finishes per printing (#651).** Once a Scryfall id or a name lookup resolves one printing,
+preview checks any finish the file names against that printing. An unsupported finish makes
+the row `invalid` with the add route's reason
+(`This printing doesn't come in nonfoil.`, `This printing doesn't come in foil.` or
+`This printing doesn't come in etched.`). It contributes no match, copies or new location.
+
+A finish is **not given** by a text line without a marker or `finish=` field, and by every row
+of a CSV that has no finish column at all (`finish` in the full CSV, `Foil` for ManaBox and
+Moxfield, `Finish` for Archidekt, `Printing` for TCGplayer). Preview then sets
+`finishAssumed: true` and picks the first finish the matched printing supports in this order —
+`nonfoil`, `foil`, `etched`. A blank cell in a column that is there is not "not given": it is
+`nonfoil` (the full CSV refuses it, as its export always writes one). The row's `finish`
+applies to the whole quantity. The match's `owned` still shows all three counts before import.
+
+On an ambiguous row the candidates are only printings that have the row's finish, filtered
+before the 12-candidate cap. A finish that was not given is the first of `nonfoil`, `foil`,
+`etched` that any of those printings has. A named finish none of them has makes the row
+`invalid` with the reason above. An unmatched row keeps `nonfoil`. As on add, null `Finishes`
+is not checked (such a candidate is kept, and the default stays `nonfoil`). An empty list
+allows no finish. The Scryfall reader supplies `["nonfoil"]` when the source lists no known
+finish.
+
+Commit checks every submitted finish, including manual choices (the client's "Fix name"
+builds its own candidates) and lines without `seen`. A mismatch returns 400 ProblemDetails
+naming the card from the catalogue (`Sol Ring (PFDN 1) doesn't come in nonfoil.`) before
+writing any cards, locations or Undo entry. Commit never substitutes a different finish.
+
+**Exports that do not round-trip.** Any export, not only one of counts saved before #633, can
+hold a finish the printing does not come in (a deck's cards moved into a collection are not
+checked, for example), and full CSV and text write every owned finish. The TCGplayer export
+also writes etched copies as `Foil`, so an etched-only printing comes back `invalid`. Skip
+such a row to keep the existing copies untouched, or correct the printing or finish before
+importing. The server cannot distinguish an exported count from a new request to set that
+finish.
 
 **Checking the preview (#962).** Copy the chosen match or candidate's `owned` into each kept
 line as `"seen":{"nonfoil":4,"foil":2,"etched":1}`. Include all three counts, even for a new
@@ -1070,7 +1105,7 @@ test (it did: every `nonfoil` row came back invalid). Its source is `csv`. It re
 `name`, `setCode`, `collectorNumber`, `quantity`, `finish` (only `nonfoil`, `foil` or `etched`, the
 app's own spellings), `language` (Scryfall codes, through the same language table as the other sources) and `condition` (the
 app's own NM/LP/MP/HP/DMG). An unpinned row has no `scryfallId`, set or number, so its name finds it.
-It also reads what the owner recorded, so an export imports back without loss: `board`
+For supported finishes it also reads what the owner recorded, including `board`
 (main/side/maybe), `purchasePrice` and `currency`, `tags` (split on `;`) and `notes`. The preview row
 carries them (`board`, `purchasePrice`, `currency`, `tags`, `notes`) and a commit line sends them
 back. Each has the add and edit cap (price 0–21,474,836.47, a three-letter currency, 20 tags of 64
@@ -1137,7 +1172,7 @@ on Find out from the file for automatic detection, or choose Text list (TXT) for
 or TCGplayer Mass Entry file. Preview import shows the detected format and explains that each
 listed finish replaces its current count. Other finishes stay unchanged. Ready to import shows
 each displayed match's reason, including a missing finish. When the API supplies `finishAssumed`,
-the summary counts ready rows that default to nonfoil, including those beyond the first 100.
+the summary counts ready rows with an assumed finish, including those beyond the first 100.
 Choosing or skipping a printing updates that count. Invalid rows never contribute.
 
 **Copy counts (#371, proposed).** Expand Copy counts to compare Now with After for each
@@ -1170,22 +1205,25 @@ A hand-written line that puts `tags=` before `notes=` is invalid (`The line has 
 by `CollectionImportFormat`, so a text line has exactly the CSV rules: quantity 1–9,999, finish,
 language through the one language table (#121), board, price, tags and note. A line it cannot use —
 an unknown ` | key=` field, a bad count, finish or language — is an `invalid` row in the preview with
-the reason, beside the rows it can use, so nothing fails only at commit. A line that names no finish (no
-`*F*`/`*E*` marker and no `finish=` field, as every Mass Entry line) is counted as nonfoil, and its preview
-row says so in `reason`, whatever its status: `Finish not given; counted as regular.` ("regular" is
-the client's word for nonfoil since #634; #633) (after the
-ambiguous row's own reason). The file is decoded as UTF-8 unless a byte order mark names another
+the reason, beside the rows it can use. A line without a `*F*`/`*E*` marker or `finish=` field
+(including every Mass Entry line) uses the finish rule above. Its `reason` says
+`Finish not given; counted as regular.` for nonfoil (#633, #634),
+`Finish not given; counted as foil.` or `Finish not given; counted as etched.`.
+An ambiguous or unmatched row appends the regular note to its own reason. An invalid row
+shows only its error. The file is decoded as UTF-8 unless a byte order mark names another
 encoding, so a UTF-16 list (Notepad's "Unicode") reads too; the read buffer is sized to the file. A line with no printing is
 matched by name: one printing matches, more than one is `ambiguous`. The 2 MB and 5,000-row caps are
 the CSV's (a body longer than its declared length is refused too), and an empty list is a 400
 `The list has no card lines.` The fixed line grammar uses non-backtracking patterns with no wall-clock
 deadline. A line with no card name is an `invalid` row with `The line names no card.`
-Round trip: the `text` export reads back to the same printing, finish, quantity,
+For supported finishes the `text` export reads back to the same printing, finish, quantity,
 language, condition and owned fields (its note is one line, as it was written); the
 `tcgplayer-mass-entry` export (`N Name [SET] number`, `text/plain`, `collection-tcgplayer-mass-entry.txt`,
 an unpinned row by name alone) writes one line per printing, summing its finishes and boards, and reads
-back to the same printing and total, as nonfoil and English, since a Mass Entry line carries no finish,
-language or condition. **Known limit, warned:** 4 nonfoil and 2 foil export as `6 Name [SET] n`;
+back to the same printing and total when the printing resolves and has a supported finish.
+The import assumes English and the first available finish because a Mass Entry line carries
+no finish, language or condition.
+**Known limit, warned:** 4 nonfoil and 2 foil export as `6 Name [SET] n`;
 imported back into the same collection that sets nonfoil to 6 and leaves foil at 2, so 8 copies. The
 export limits (`tcgplayer-mass-entry` entry) warn before the file is made, and the preview row says the
 finish was not given. Tests: `CollectionTextImportTests`,
@@ -1278,7 +1316,8 @@ order (`CollectionFinishData.Finishes`), never empty.
   wholesale with the pinned printing's, as it does prices. It is null for a definition that was
   not read from a Scryfall printing; such a card maps to `["nonfoil"]` and no write is checked
   against it.
-- **Writes.** The add and update routes refuse a finish the printing does not have (see
+- **Writes.** Collection import checks each line (#651). The add and update routes refuse
+  a finish the printing does not have (see
   `POST /api/collections/{collectionId}/cards` and `PUT .../cards/{cardId}` above), except in a
   deck.
 - **Caches.** The deck suggestions cache stores `CardDto`s, so its version moved to
@@ -1287,9 +1326,9 @@ order (`CollectionFinishData.Finishes`), never empty.
 Tests: `PrintingFinishesTests` (three real printings: Wastes CMM 1056 nonfoil, Sol Ring PFDN 1
 foil, Omo M3C 149 etched; the order, an unknown value, missing and null data, the live fallback,
 the 400 on add and update, legacy counts left alone, re-pins, adds with no known printing, a deck
-add left unchecked). The import preview's no-finish reason is asserted word for word in
-`CollectionTextImportTests`.
-The CSV/text import is not checked yet: #651.
+add left unchecked). `CollectionTextImportTests` covers Mass Entry round trips.
+`CollectionImportEndpointTests` checks all three assumed finish messages, commits the previewed
+counts and covers explicit finishes and an older export.
 
 ### 6. Price Tracking
 Scryfall publishes prices daily (USD from TCGplayer, EUR from Cardmarket, tix from
@@ -1871,9 +1910,10 @@ that it could not check for losses and suggests Full CSV.
   about unspecified printings, notes, tags, purchase prices and storage locations when
   present. The CSV presets also warn about unsupported languages and lost board details.
   TCGplayer CSV warns when etched copies become foil. Mass Entry warns when foil or
-  etched copies lose their finish and would count as nonfoil on import. It names only
-  the finishes the collection holds, each with its count: `2 foil cards…`,
-  `1 etched card…` or `2 foil and 1 etched cards…` (#412).
+  etched copies lose their finish, and says that imported back here they count as nonfoil
+  when the printing has it (otherwise foil, then etched). The warning names only the
+  finishes held, each with its count, e.g. `2 foil cards…`, `1 etched card…` or
+  `2 foil and 1 etched cards…` (#412).
 - `fixed` lists limits that apply even when there are no warnings. All five omit added
   dates and prices at add. Moxfield and both TCGplayer formats omit the Scryfall ID.
   TCGplayer CSV uses the Name column, whose acceptance by that app is unverified.
