@@ -332,6 +332,33 @@ public sealed class BulkDataRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task A_refused_smaller_file_is_not_fetched_again_and_a_later_larger_one_is_taken()
+    {
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 100));
+        await _files.Service.RefreshAsync();
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 94));
+        await _files.Service.RefreshAsync();
+        var downloads = _files.Network.Downloads;
+        var version = _files.Service.CatalogVersion;
+
+        await _files.Service.RefreshAsync();
+        await _files.Service.RefreshAsync();
+
+        Assert.Equal(downloads, _files.Network.Downloads);
+        Assert.Equal(version, _files.Service.CatalogVersion);
+        Assert.True(_files.Service.NeedsRetry);
+
+        _files.Network.Stamp = "2026-01-03T00:00:00.0000000+00:00";
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 96));
+        await _files.Service.RefreshAsync();
+
+        Assert.Null(await _files.Service.GetLocalByOracleIdAsync(Filler(99)));
+        Assert.NotNull(await _files.Service.GetLocalByOracleIdAsync(Filler(95)));
+        Assert.False(_files.Service.NeedsRetry);
+    }
+
+    [Fact]
     public async Task A_start_with_no_catalogue_takes_what_it_can_read()
     {
         var log = new LogCapture();

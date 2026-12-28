@@ -910,14 +910,16 @@ public sealed class AnthropicStopReasonTests
             AiExceptionHandler.Describe(failure));
     }
 
-    [Fact]
-    public async Task A_caller_who_leaves_during_an_AI_call_is_not_an_AI_timeout()
+    [Theory]
+    [InlineData(typeof(TaskCanceledException))]
+    [InlineData(typeof(TimeoutRejectedException))] // the pipeline times out as the caller leaves
+    public async Task A_caller_who_leaves_during_an_AI_call_is_not_an_AI_timeout(Type thrown)
     {
         using var cancel = new CancellationTokenSource();
         using var provider = new Provider(() =>
         {
             cancel.Cancel();
-            throw new TaskCanceledException();
+            throw (Exception)Activator.CreateInstance(thrown)!;
         });
         var client = Client(provider, new ListLogger());
 

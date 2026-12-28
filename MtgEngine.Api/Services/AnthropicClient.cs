@@ -160,8 +160,9 @@ public sealed class AnthropicClient : IAnthropicClient
             throw new AiUpstreamException("Anthropic", ex);
         }
         // The pipeline's timeout, or the client's own. A caller who left stays a cancellation.
-        catch (Exception ex) when (ex is TimeoutRejectedException or TaskCanceledException && !ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is TimeoutRejectedException or TaskCanceledException)
         {
+            ct.ThrowIfCancellationRequested();
             throw new AiTimeoutException("Anthropic did not answer in time.", ex);
         }
     }
