@@ -27,8 +27,9 @@ public sealed class ManaFineTuneService : IManaFineTuneService
     //     ceiling sized for thinking.
     // Only the ManaTune role shapes the answer: the prompt carries the deck, the doctrine
     // and the request, and no commander analysis or synergy output.
+    // v6: older empty advice may be an unreadable answer.
     private static string CacheVersionFor(AnthropicModels models) =>
-        ModelCacheVersion.For("manatune-v5", models.ManaTune);
+        ModelCacheVersion.For("manatune-v6", models.ManaTune);
 
     public ManaFineTuneService(
         IAnthropicClient anthropic,
@@ -160,7 +161,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
             Operation = "mana-tune",
         }, ct);
 
-        var raw = AnthropicResponse.DeserializeJson<RawFineTune>(respJson) ?? new RawFineTune();
+        var raw = AnthropicResponse.RequireJson<RawFineTune>(respJson);
 
         // `= []` initializers only cover absent properties — an explicit "landSuggestions":
         // null in the reply overwrites them with null and would NRE in grounding.
@@ -215,7 +216,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
             grounded.Add(new ManaLandSuggestion
             {
                 Name = def.Name,
-                Reason = l.Reason,
+                Reason = l.Reason ?? string.Empty,
                 ScryfallId = printings.FirstOrDefault()?.ScryfallId,
                 Card = DomainMapper.ToDto(def),
             });

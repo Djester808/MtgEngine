@@ -8,9 +8,9 @@ namespace MtgEngine.Api.Services;
 /// Outcome of identifying a card from a photo.
 /// </summary>
 /// <remarks>
-/// <see cref="Error"/> covers only recoverable, request-level outcomes -- the image was
-/// processed but no card could be read from it. Provider failures throw
-/// <see cref="AiUpstreamException"/> and surface as 502, matching the other AI endpoints.
+/// An empty result means the image was processed but no card could be read from it.
+/// Provider failures and unreadable answers throw <see cref="AiUpstreamException"/> and
+/// surface as 502, matching the other AI endpoints.
 /// </remarks>
 /// <remarks>
 /// <see cref="SetName"/> and <see cref="SetCode"/> are only ever populated from
@@ -33,8 +33,6 @@ public sealed record CardVisionResult
 
     /// <summary>True when the card name resolved against Scryfall.</summary>
     public bool Verified { get; init; }
-
-    public string? Error { get; init; }
 }
 
 public sealed class CardVisionService
@@ -129,41 +127,21 @@ public sealed class CardVisionService
 
         // A provider failure throws out of SendAsync and surfaces as a 502, same as every
         // other AI endpoint. Only "the image was fine but no card was readable" gets past
-        // here, and that stays a 200 with Error set.
+        // here, and that stays a 200.
         var rawBody = await _anthropic.SendAsync(request, ct);
 
-        var text = AnthropicResponse.ExtractText(rawBody).Trim();
-
-        _logger.LogInformation("Claude vision response: {Text}", text);
-
-        if (string.IsNullOrEmpty(text))
-            return new CardVisionResult();
-
-        // Salvage the JSON object from markdown fences or surrounding prose.
-        var json = AnthropicResponse.ExtractJsonObject(text);
-
-        string? rawName, rawCollector, rawSet;
-        try
+        var root = AnthropicResponse.RequireJson<ScanJson>(rawBody, allowThinkingOnly: true);
+        var rawName = NullIfBlank(root.CardName?.Trim());
+        var rawCollector = root.CollectorNumber.ValueKind switch
         {
-            using var parsed = JsonDocument.Parse(json);
-            var root = parsed.RootElement;
+            JsonValueKind.Number => root.CollectorNumber.GetRawText(),
+            JsonValueKind.String => NullIfBlank(root.CollectorNumber.GetString()?.Trim()),
+            _ => null,
+        };
+        if (rawCollector is not null)
+            rawCollector = NullIfBlank(Regex.Match(rawCollector, @"^\d+").Value);
 
-            rawName = ReadString(root, "cardName");
-
-            rawCollector = ReadString(root, "collectorNumber");
-            if (rawCollector is not null)
-                rawCollector = Regex.Match(rawCollector, @"^\d+").Value;
-            if (string.IsNullOrEmpty(rawCollector))
-                rawCollector = null;
-
-            rawSet = ReadString(root, "setName");
-        }
-        catch (JsonException)
-        {
-            _logger.LogWarning("Could not parse JSON from Claude vision: {Text}", text);
-            return new CardVisionResult { Error = "Could not parse Claude response" };
-        }
-
+        var rawSet = NullIfBlank(root.SetName?.Trim());
         return await VerifyAsync(rawName, rawCollector, rawSet, ct);
     }
 
@@ -230,10 +208,7 @@ public sealed class CardVisionService
         };
     }
 
-    private static string? ReadString(JsonElement root, string property) =>
-        root.TryGetProperty(property, out var el) && el.ValueKind == JsonValueKind.String
-            ? NullIfBlank(el.GetString()?.Trim())
-            : null;
+    private sealed record ScanJson(string? CardName, JsonElement CollectorNumber, string? SetName);
 
     private static string? NullIfBlank(string? s) => string.IsNullOrEmpty(s) ? null : s;
 

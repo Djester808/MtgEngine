@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Dtos;
@@ -26,8 +27,12 @@ public static class CollectionImportLimits
     public const int MaxCopies = 9999;
 }
 
-/// <summary>Existing copies on the previewed printing, language and board before any import.</summary>
-public sealed record CollectionImportCounts(int Nonfoil, int Foil, int Etched);
+/// <summary>Existing copies on the previewed printing, language and board before any import.
+/// The per-finish import limit applies to the new total. Echo even larger stored counts intact.</summary>
+public sealed record CollectionImportCounts(
+    [property: JsonRequired][Range(0, int.MaxValue)] int Nonfoil,
+    [property: JsonRequired][Range(0, int.MaxValue)] int Foil,
+    [property: JsonRequired][Range(0, int.MaxValue)] int Etched);
 
 /// <summary>A printing a file row matched, or one it could be. Invalid rows have no counts.</summary>
 public sealed record CollectionImportPrintingDto(
@@ -72,6 +77,7 @@ public sealed record CollectionImportPreviewDto(
 /// <summary>
 /// One file row the user chose to import, pinned to a printing. Board, purchase price, currency,
 /// tags and notes come from this app's own full CSV (#338); the caps are the add and edit caps.
+/// Seen echoes the chosen printing's Owned counts from preview, including zeroes.
 /// </summary>
 public sealed record CollectionImportLine(
     [CardId] string ScryfallId,
@@ -84,7 +90,8 @@ public sealed record CollectionImportLine(
     [StringLength(3, MinimumLength = 3)] string? Currency = null,
     [MaxLength(20), EachStringLength(64)] string[]? Tags = null,
     [StringLength(CardRowLimits.Notes)] string? Notes = null,
-    [StringLength(StorageLocation.NameMaxLength)] string? Location = null);
+    [StringLength(StorageLocation.NameMaxLength)] string? Location = null,
+    CollectionImportCounts? Seen = null);
 
 /// <summary>Body of <c>POST api/collections/{id}/import</c>.</summary>
 public sealed record CollectionImportRequest(
@@ -92,6 +99,7 @@ public sealed record CollectionImportRequest(
 
 /// <summary>
 /// What an import changed. The import is idempotent: each printing, language and finish the
-/// lines name is set to the lines' total, so sending the same lines again changes nothing.
+/// lines name is set to the lines' total, so repeating the import adds no copies. A checked
+/// request needs a fresh preview after counts change.
 /// </summary>
 public sealed record CollectionImportResultDto(int Created, int Updated, int Unchanged, int Copies);

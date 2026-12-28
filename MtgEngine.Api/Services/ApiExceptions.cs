@@ -17,6 +17,12 @@ public sealed class AiUpstreamException : Exception
     public HttpStatusCode UpstreamStatus { get; }
     public string UpstreamBody { get; }
 
+    // A provider error logged at the client already has the operation and stream error type.
+    internal bool Logged { get; init; }
+
+    // The body is our own fixed reason, not the provider's, so the log can keep it.
+    internal bool OwnReason { get; init; }
+
     public AiUpstreamException(string provider, Exception inner)
         : base($"{provider} connection failed.", inner)
     {

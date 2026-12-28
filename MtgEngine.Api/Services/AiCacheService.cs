@@ -26,6 +26,12 @@ public interface IAiCacheService
         CancellationToken ct = default);
 }
 
+/// <summary>A usable fallback may be returned to this caller but must be retried on the next request.</summary>
+internal interface IConditionalCacheEntry
+{
+    bool Cacheable { get; }
+}
+
 public sealed class AiCacheService : IAiCacheService
 {
     private readonly MtgEngineDbContext _db;
@@ -73,6 +79,8 @@ public sealed class AiCacheService : IAiCacheService
         }
 
         var fresh = await factory();
+        if (fresh is IConditionalCacheEntry { Cacheable: false })
+            return fresh;
 
         AiResponseCache? pending = hit;
         try

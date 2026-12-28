@@ -908,6 +908,55 @@ public sealed class ContentSafetyTests : IDisposable
     // ---- Account deletion --------------------------------------------------
 
     [Fact]
+    public async Task Deleted_accounts_are_excluded_before_the_player_directory_is_limited()
+    {
+        Assert.Equal("alice", Assert.Single(await _profiles.GetPlayersAsync(1)).Username);
+        _alice.DeletedAt = _clock.GetUtcNow().UtcDateTime;
+        await _db.SaveChangesAsync();
+
+        Assert.Equal("bob", Assert.Single(await _profiles.GetPlayersAsync(1)).Username);
+    }
+
+    [Fact]
+    public async Task A_deleted_account_cannot_be_looked_up_even_by_its_stored_username()
+    {
+        Assert.Equal("alice", (await _profiles.GetPublicProfileAsync("alice")).Username);
+        // Keep the name intact so the rename during deletion cannot mask a missing filter.
+        _alice.DeletedAt = _clock.GetUtcNow().UtcDateTime;
+        await _db.SaveChangesAsync();
+
+        var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => _profiles.GetPublicProfileAsync("alice"));
+        Assert.Equal("User 'alice' was not found.", error.Message);
+    }
+
+    [Fact]
+    public async Task Account_deletion_removes_the_authors_posts_and_replies_on_other_decks()
+    {
+        var alicePost = await PublishAsync(_alice);
+        var bobPost = await PublishAsync(_bob);
+        await CommentAsync(bobPost, _alice);
+        await CommentAsync(bobPost, _carol);
+        Assert.Equal("alice", (await _forum.GetPostAsync(alicePost))!.AuthorUsername);
+        Assert.Contains((await _forum.GetPostAsync(bobPost))!.Comments, c => c.AuthorUsername == "alice");
+
+        // The forum displays stored author names, so exercise the actual deletion transaction.
+        await DeleteAliceAsync();
+
+        Assert.Null(await _forum.GetPostAsync(alicePost));
+        var post = Assert.Single(await _forum.GetAllPostsAsync());
+        Assert.Equal((bobPost, "bob"), (post.Id, post.AuthorUsername));
+        var remaining = await _forum.GetPostAsync(bobPost);
+        Assert.Equal("carol", Assert.Single(remaining!.Comments).AuthorUsername);
+    }
+
+    private Task DeleteAliceAsync()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Jwt:Secret"] = new('k', 64) }).Build();
+        var accounts = new AccountManagementService(_db, new TokenService(config, new TestHostEnvironment()), new NoMail(), _clock);
+        return accounts.DeleteAsync(_alice.Id, "ValidPassword!123", default);
+    }
+
+    [Fact]
     public async Task Deleting_an_account_removes_its_reports_hides_and_blocks_in_every_direction()
     {
         var alicePost = await PublishAsync(_alice);
@@ -931,9 +980,8 @@ public sealed class ContentSafetyTests : IDisposable
         await ReportAsync(_mod, ContentKind.Post, carolPost.ToString());
         await _safety.BlockAsync(Id(_bob), "carol", default);
         await ActAsync(ModerationActionKind.Dismiss, ContentKind.Profile, Id(_alice));
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Jwt:Secret"] = new('k', 64) }).Build();
 
-        await new AccountManagementService(_db, new TokenService(config, new TestHostEnvironment()), new NoMail(), _clock).DeleteAsync(_alice.Id, "ValidPassword!123", default);
+        await DeleteAliceAsync();
 
         Assert.Equal(
             new[] { (Id(_bob), carolComment.ToString()), (Id(_carol), Id(_bob)), (Id(_mod), carolPost.ToString()) }.Order(),

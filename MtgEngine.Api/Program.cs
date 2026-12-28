@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using MtgEngine.Api;
 using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
@@ -61,6 +62,7 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
     c.SwaggerDoc("v1", new() { Title = "Compleat API", Version = "v1" });
+    c.ParameterFilter<CardQueryParameterFilter>();
 });
 
 // ---- HTTP clients ----------------------------------------

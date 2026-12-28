@@ -461,7 +461,7 @@ public sealed class CommanderSuggestionService : ICommanderSuggestionService
             },
             ct);
 
-        return AnthropicResponse.DeserializeJson<PicksJson>(response)?.Commanders ?? [];
+        return AnthropicResponse.RequireJson<PicksJson>(response, allowThinkingOnly: true).Commanders ?? [];
     }
 
     // ---- Helpers ------------------------------------------------------------

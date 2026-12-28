@@ -401,6 +401,9 @@ Content-Type: application/json
 ```
 **Response**: `MoveCardsResultDto` — `{ cardsMoved, cardsFolded, copiesTransferred, removedCardIds, summary }`.
 
+The body accepts the same optional `seen` array as bulk remove, one displayed row per id in
+`cardIds` order. A changed row refuses the whole move with 409 and moves nothing.
+
 #### POST /api/collections/{collectionId}/merge
 Fold another collection's cards into this one.
 ```http
@@ -510,8 +513,11 @@ Rows and categories return with their original ids and ordered assignments. Miss
 catalogue entries retain their oracle and printing ids. Deleted physical locations
 become null. A card moved to another deck or binder arrived there as a new row, so restoring
 the deck it left brings its row back with the old id and leaves the moved copy where it is:
-the owner then holds both. Restore writes no `CollectionCardEvent`, so the card's own trail
-does not show it. Outstanding Undo tokens keep their expiry and existing row and commander
+the owner then holds both. Restore and its reversal append owner-only `CollectionCardEvent` rows
+in the same transaction. Copies are compared by oracle, printing, board and language. A board
+move records a removal and an addition. A change in regular, foil or etched counts on a
+matching row records one `QuantityChanged`, even at the same total. Unchanged counts and
+metadata-only changes record nothing. Outstanding Undo tokens keep their expiry and existing row and commander
 checks. An incompatible restore makes Undo return 409.
 
 | Status | Detail or validation message |
@@ -560,6 +566,20 @@ A hidden deck retains its history subject to this policy until physical deletion
   and `board` (required for moves). It moves whole rows, skipping those already there, or
   removes them. A missing deck, wrong owner or missing row rejects the batch with 404.
   The 200 response contains `rows` (each changed survivor once), `removedIds` and `clearedCommanders`.
+
+**Bulk remove on decks and binders (#962).** Both the deck route above and
+`POST /api/collections/{collectionId}/cards/bulk` accept an optional `seen` array for `remove`.
+Send one displayed board and all three counts per id, in `cardIds` order, including zeroes.
+
+```json
+{"action":"remove","cardIds":["550e8400-e29b-41d4-a716-446655440000"],"seen":[{"board":"main","quantity":4,"quantityFoil":2,"quantityEtched":1}]}
+```
+
+The limit is 500 entries. With 500 GUIDs, `maybe` and three four-digit counts on every row,
+the compact body is 57,540 bytes of the 2 MiB limit. A different array length or a null entry
+returns 400. A missing row still returns 404. The server checks all rows inside the removal
+transaction. A changed board or count returns one 409 (`Some cards changed. Reload and try again.`)
+and writes no removals, history or Undo. Omitting `seen` keeps the previous behavior.
 
 Single and bulk removals keep commander designations. Only a single or bulk move to
 `side` or `maybe` clears a primary or secondary commander and reports it in
@@ -1000,11 +1020,20 @@ The server reads the uploaded file only. It never calls those services. There ar
    collection at preview time, before applying any lines. Sum kept lines by finish to replace
    the stated quantities and leave other finishes alone. A parsed text line that omits the finish
    has `finishAssumed: true` even if a location error replaces its reason.
-2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes?, location? }] }` is the
+2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes?, location?, seen? }] }` is the
    rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
    and unmatched rows). Lines for one printing and language are summed per finish.
 
-**The import is idempotent, not additive.** Each printing, language and finish the lines name is
+**Checking the preview (#962).** Copy the chosen match or candidate's `owned` into each kept
+line as `"seen":{"nonfoil":4,"foil":2,"etched":1}`. Include all three counts, even for a new
+row (all zeroes). The server checks every supplied snapshot against the same pre-import state
+for that printing, language and board inside the Undo transaction. A change to any finish,
+including one the file omits, rejects the entire file with 409 (`Preview the file again.`).
+Preview again before retrying a checked import that changed counts. Older clients and manually
+resolved lines without `owned` can omit `seen`. A row with no snapshot keeps the previous
+unchecked behavior. The server stores no previews.
+
+**All CSV and text sources set totals.** Each printing, language and finish the lines name is
 **set** to the lines' total on the line's board (main unless the full CSV names one); the finishes and cards the file does not name are
 left alone. Importing the same file again changes nothing (`unchanged` in the result counts those
 rows). A new row gets today's price-at-add; a condition in the file sets that finish's condition.
@@ -1390,7 +1419,8 @@ GET /api/cards/{oracleId}/history?limit=100
   is exactly the question the tab exists to answer. Names are the values as they read at
   the time; renaming a collection later does not rewrite its past events.
 - A notes-only edit records nothing — nothing about the card itself moved.
-- Within a deck, a board change in place records no copy event. A split or fold records
+- An in-place deck edit that only changes the board records no copy event. Restore
+  replaces the rows and records the loss and gain by board (see Deck history). A split or fold records
   the loss and gain on the two rows (`Removed` or `Added` for a row that disappears or
   appears, otherwise `QuantityChanged`). A re-pin records `PrintingChanged` on the survivor.
 - `SetCode`/`PriceUsd` are only populated where the server already had the card definition
@@ -1492,7 +1522,7 @@ Task<bool> DeleteCollectionAsync(Guid collectionId, string userId, CancellationT
 Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(Guid collectionId, string userId, AddCardToCollectionRequest request, CancellationToken ct)
 Task<Func<Task<CardUpdateDto>>> PrepareUpdateAsync(Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct)
 Task<Func<Task<DeckBulkResultDto>>> PrepareDeckEditAsync(Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct)
-Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct)
+Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, SeenCollectionCard? seen, CancellationToken ct)
 Task<bool> ReplaceCardCopiesAsync(Guid deckId, string userId, string outOracleId, AddCardToCollectionRequest incoming, CancellationToken ct)
 Task<Func<Task<MoveCardResultDto>>> PrepareMoveAsync(Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct)
 Task<MoveCardsResultDto> MoveCardsAsync(Guid collectionId, string userId, MoveCardsRequest request, CancellationToken ct)
@@ -1870,6 +1900,73 @@ Zoom runs from 50% to 200% in 25-point steps. **Reset** restores an ungrouped
 Grid with Half cards, ascending name order, 100% zoom and separate printings.
 Reset leaves search and filters intact. **Select** sits outside View. Entering Build
 ends selection. On phones the View sheet has Reset in the header and Done at the bottom.
+
+## Card catalogue search order (#954)
+
+`GET /api/cards/search` defaults to `sortBy=name`. A bare name, a quoted phrase or
+the name part of `(name:"Forest" or o:"Forest")` sets the order, including alongside
+filters such as `t:land`. The search ranks matches before applying `offset` and `limit`.
+Plain name matching ignores accents unless Match case is on. A bare word beside `o:`
+requires both to match. `name:"x"` beside `o:"x"` keeps either. An empty or unreadable
+text filter cannot match on its own. `GET /api/cards/sets` uses these text rules for
+cards and can also find a set by its own name or code.
+
+Search and sets accept up to 1,024 characters in `q`. Add Cards sends the text twice,
+in `name:` and `o:`, before appending filters. Quotes inside that pair, or inside the cover
+picker's single `name:"..."`, are part of the text, even while typing `Dr. Leonard "Bo`. Explore keeps its 200-character limit.
+`GET /api/cards/by-name` accepts up to 1,024 characters in `name`. Longer inputs
+return 400. After exact and live fuzzy lookups miss, the fallback ranks literal
+name matches. It ignores query syntax and does not expand creature subtypes.
+
+Brackets can group the name or the filters. `(goblin) t:creature`,
+`(goblin t:creature)` and `goblin AND t:creature` all narrow
+the creature search to goblins. For compatibility, `goblin or t:creature` keeps all
+creatures. A bare name joined to a filter by `or` adds no name requirement or
+extra results outside the filter. Names such as `Fact or Fiction`, `Rise and Shine`
+and `Erase (Not the Urza's Legacy One)` keep their words and parentheses.
+An `and` beside a filter is a joiner on either side, so `t:creature and goblin` finds goblins. Quotes around a single phrase
+are optional. Quotes within a name such as `Henzie "Toolbox" Torre` stay in place.
+
+Filter values can be quoted. The supported mana value comparisons are `cmc=`,
+`cmc<=` and `cmc>=`. Words with unsupported operators such as `cmc>3`, `mv<=3`
+and `-t:land` are ignored, even alongside other filters. On its own `cmc>3` leaves
+the search unrestricted. Unknown fields such as `foo:bar` and `x>y` remain name
+text, as do bare brackets such as `(((`.
+
+### Name ranking
+
+1. The whole name equals the text, ignoring case and accents.
+2. One face of a split name equals the text.
+3. The name starts with the text.
+4. The text appears between word boundaries in the name.
+5. The text appears elsewhere in the name.
+6. Only rules text or a subtype matched.
+
+Within each group, names beginning with a space or punctuation follow letters and
+digits. `sortDir=desc` reverses the names within those sections. Group priority and
+the final ascending Oracle ID tie-breaker stay fixed. Regex and filter-only queries
+use the same name order without groups. `sortBy=cmc` still orders by mana value.
+Explore card searches share the catalogue search. Binder queries have their own ordering.
+
+### Format legality in catalogue searches
+
+`f:commander` and `format:commander` keep cards marked `legal` or `restricted`.
+`-f:commander` and `-format:commander` keep the rest, including cards with no
+Commander legality data. Unknown format values are ignored, like unknown rarities.
+Search accepts `commander`, `brawl`, `standard`, `modern`, `pioneer`, `legacy`,
+`vintage` and `pauper` in any case. Brawl uses the deck rules' `standardbrawl` pool.
+
+Like repeated types or rarities, positive formats are alternatives.
+`(f:standard or f:modern)` and `f:standard f:modern` both accept cards in
+either pool. Every exclusion applies, regardless of order or joiner.
+`f:standard -f:modern` keeps Standard cards outside Modern.
+`f:"commander"` means the same as `f:commander`.
+
+Combine these filters with card text and color identity in `q`. For example,
+`c:bgc f:commander` finds Commander cards within black and green, including
+colorless cards, before sorting and paging. The filter also applies to
+`GET /api/cards/sets` (even for a set name match) and `GET /api/explore/search`
+with `kind=card`.
 
 ## Color identity filters (#749)
 

@@ -33,6 +33,9 @@ public sealed class CollectionImportService(
     /// </summary>
     public sealed record Group(string ScryfallId, string Language, string Board, CardDefinition Card, Dictionary<string, Finish> Finishes)
     {
+        // Several lines can name this row. Each supplied preview must match before any set.
+        internal List<SeenCollectionCard> Seen { get; } = [];
+
         public string? Notes { get; set; }
 
         /// <summary>The storage location the file names for the row; the first line that states one decides it.</summary>
@@ -303,6 +306,8 @@ public sealed class CollectionImportService(
                     ?? throw new InvalidRequestException("A card in the import is not in the catalogue. Preview the file again.");
                 groups[(scryfallId, language, line.Board)] = group = new Group(scryfallId, language, line.Board, card, []);
             }
+            if (line.Seen is { } seen)
+                group.Seen.Add(new(line.Board, seen.Nonfoil, seen.Foil, seen.Etched));
             var finish = group.Finishes.GetValueOrDefault(line.Finish) ?? new Finish(0, null, null, null, null);
             if (finish.Quantity + line.Quantity > CollectionImportLimits.MaxCopies)
                 throw new InvalidRequestException("One finish of a printing can hold at most 9,999 copies.");
@@ -314,6 +319,8 @@ public sealed class CollectionImportService(
             group.Notes = CollectionMetadataService.MergeNote(group.Notes, line.Notes);
             group.Location ??= string.IsNullOrWhiteSpace(line.Location) ? null : line.Location.Trim();
         }
+        if (groups.Values.Any(g => g.Seen.Count != 0))
+            CollectionService.ForgetStoredRows(db, collectionId);
         return new Plan(collectionId, [.. groups.Values]);
     }
 
@@ -370,6 +377,18 @@ public sealed class CollectionImportService(
                 .Where(c => c.CollectionId == plan.CollectionId && c.ScryfallId != null && ids.Contains(c.ScryfallId))
                 .ToListAsync(ct).ConfigureAwait(false))
             .ToDictionary(c => (c.ScryfallId!, c.Language, c.Board));
+        // Check the entire file inside the Undo transaction before staging even a location.
+        // As in IncludeOwnedAsync, an absent printing on this board has zero of every finish.
+        foreach (var group in plan.Groups)
+        {
+            ct.ThrowIfCancellationRequested();
+            foreach (var seen in group.Seen)
+            {
+                var current = existing.GetValueOrDefault((group.ScryfallId, group.Language, group.Board))
+                    ?? new CollectionCard { Board = group.Board, Quantity = 0 };
+                CollectionService.CheckSeen(current, seen, "Preview the file again.");
+            }
+        }
         var now = clock.GetUtcNow().UtcDateTime;
         var locations = await ResolveLocationsAsync(owner, plan.Groups, now, ct).ConfigureAwait(false);
         int created = 0, updated = 0, unchanged = 0;

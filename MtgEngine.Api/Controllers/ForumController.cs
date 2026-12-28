@@ -30,6 +30,7 @@ public sealed class ForumController : ControllerBase
 
     [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet]
     public async Task<ActionResult<ForumPostSummaryDto[]>> GetPosts([FromQuery] int offset = 0, [FromQuery] int limit = 50, CancellationToken ct = default)
     {
@@ -39,6 +40,7 @@ public sealed class ForumController : ControllerBase
 
     [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("{postId:guid}")]
     public async Task<ActionResult<ForumPostDetailDto>> GetPost(Guid postId, [FromQuery] int commentOffset = 0, [FromQuery] int commentLimit = 50, CancellationToken ct = default)
     {

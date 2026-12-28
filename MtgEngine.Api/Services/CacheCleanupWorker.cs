@@ -16,9 +16,11 @@ namespace MtgEngine.Api.Services;
 public sealed class CacheCleanupWorker : BackgroundService
 {
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly TimeProvider _clock;
     private readonly ILogger<CacheCleanupWorker> _logger;
 
     private static readonly TimeSpan Interval = TimeSpan.FromHours(24);
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(5);
 
     /// <summary>Well past the 14-day read TTL — anything older is expired or version-orphaned.</summary>
     private static readonly TimeSpan AiCacheRetention = TimeSpan.FromDays(30);
@@ -32,9 +34,10 @@ public sealed class CacheCleanupWorker : BackgroundService
     /// </summary>
     private static readonly TimeSpan PriceSnapshotRetention = TimeSpan.FromDays(PriceHistoryService.MaxDays);
 
-    public CacheCleanupWorker(IServiceScopeFactory scopeFactory, ILogger<CacheCleanupWorker> logger)
+    public CacheCleanupWorker(IServiceScopeFactory scopeFactory, TimeProvider clock, ILogger<CacheCleanupWorker> logger)
     {
         _scopeFactory = scopeFactory;
+        _clock = clock;
         _logger = logger;
     }
 
@@ -42,10 +45,10 @@ public sealed class CacheCleanupWorker : BackgroundService
     {
         while (!stoppingToken.IsCancellationRequested)
         {
-            await SweepAsync(stoppingToken);
+            var delay = await SweepAsync(stoppingToken);
             try
             {
-                await Task.Delay(Interval, stoppingToken);
+                await Task.Delay(delay, _clock, stoppingToken);
             }
             catch (OperationCanceledException)
             {
@@ -54,14 +57,14 @@ public sealed class CacheCleanupWorker : BackgroundService
         }
     }
 
-    private async Task SweepAsync(CancellationToken ct)
+    private async Task<TimeSpan> SweepAsync(CancellationToken ct)
     {
         try
         {
             using var scope = _scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
 
-            var now = DateTime.UtcNow;
+            var now = _clock.GetUtcNow().UtcDateTime;
             await PruneAccountsAsync(db, now, ct);
             await PruneDeckHistoryAsync(db, now, ct);
             var aiCutoff = now - AiCacheRetention;
@@ -92,7 +95,9 @@ public sealed class CacheCleanupWorker : BackgroundService
             try
             { _logger.LogError(ex, "CacheCleanupWorker: sweep failed"); }
             catch { /* logger may be disposed during shutdown */ }
+            return RetryInterval;
         }
+        return Interval;
     }
     internal static Task<int> PruneDeckHistoryAsync(MtgEngineDbContext db, DateTime now, CancellationToken ct) =>
         db.Database.ExecuteSqlInterpolatedAsync($"""
