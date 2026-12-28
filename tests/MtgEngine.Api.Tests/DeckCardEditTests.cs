@@ -518,6 +518,17 @@ public sealed class DeckCardEditTests : IDisposable
         return _api.WithDbAsync(db => db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == id).ToArrayAsync());
     }
 
+    private static void AssertCollectionEditFields(JsonElement row, string extraField)
+    {
+        string[] expected =
+        [
+            "language", "condition", "tags", "id", "oracleId", "scryfallId", "quantity", "quantityFoil",
+            "quantityEtched", "finishData", "notes", "board", "storageLocationId", "addedAt",
+            "priceUsdAtAdd", "priceUsdFoilAtAdd", "priceUsdEtchedAtAdd", "cardDetails", extraField
+        ];
+        Assert.Equal(expected.Order(StringComparer.Ordinal), row.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public async Task Binder_repin_folds_every_finish_into_the_existing_row_and_undo_restores_both()
     {
@@ -531,7 +542,8 @@ public sealed class DeckCardEditTests : IDisposable
         var result = await JsonAsync(response);
         Assert.Equal(target, Id(result));
         AssertRow(result, "main", AllFinishesA, 7, 10, 13);
-        Assert.Equal(1, result.GetProperty("summary").GetProperty("totalRows").GetInt32());
+        AssertCollectionEditFields(result, "removedIds");
+        Assert.Equal(source, Assert.Single(result.GetProperty("removedIds").EnumerateArray()).GetGuid());
         var saved = Assert.Single(await StoredRowsAsync(binder));
         Assert.Equal(target, saved.Id);
         Assert.Equal(AllFinishesA, saved.ScryfallId);
@@ -549,6 +561,80 @@ public sealed class DeckCardEditTests : IDisposable
         Assert.Equal(AllFinishesB, second.ScryfallId);
         Assert.Equal((5, 7, 9), (second.Quantity, second.QuantityFoil, second.QuantityEtched));
         Assert.Equal("source", second.Notes);
+    }
+
+    [Fact]
+    public async Task Binder_fold_inherits_missing_location_and_condition_combines_tags_and_restores_both_rows_on_undo()
+    {
+        var binder = await BinderAsync();
+        var box = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/storage-locations", new { name = "Box" })));
+        var target = Id(await AddAsync(binder, 2, printing: First));
+        var source = Id(await AddAsync(binder, 3, printing: Second, notes: "source"));
+        var earlier = new DateTime(2020, 4, 1, 0, 0, 0, DateTimeKind.Utc);
+        await _api.WithDbAsync(async db =>
+        {
+            var from = await db.CollectionCards.SingleAsync(c => c.Id == source);
+            from.AddedAt = earlier;
+            from.StorageLocationId = box;
+            from.Condition = "LP";
+            from.TagsJson = """["Shared","red"]""";
+            (await db.CollectionCards.SingleAsync(c => c.Id == target)).TagsJson = """["blue","shared"]""";
+            return await db.SaveChangesAsync();
+        });
+        var before = await StoredRowsAsync(binder);
+        Assert.Equal(2, before.Length);
+
+        var response = await _http.PutAsJsonAsync($"{binder}/cards/{source}", new { quantity = 3, scryfallId = First });
+        var result = await JsonAsync(response);
+        var saved = Assert.Single(await StoredRowsAsync(binder));
+        Assert.Equal(target, saved.Id);
+        Assert.Equal(5, saved.Quantity);
+        Assert.Equal(box, saved.StorageLocationId);
+        Assert.Equal(box, result.GetProperty("storageLocationId").GetGuid());
+        Assert.Equal("source", saved.Notes);
+        Assert.Equal("LP", saved.Condition);
+        Assert.Equal(new[] { "blue", "shared", "red" }, JsonSerializer.Deserialize<string[]>(saved.TagsJson));
+        Assert.Equal(earlier, saved.AddedAt);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.PostAsync(UndoPath(response, binder, "edit"), null)).StatusCode);
+        Assert.Equivalent(before, await StoredRowsAsync(binder), strict: true);
+    }
+
+    [Theory]
+    [InlineData("collection", false)]
+    [InlineData("collection", true)]
+    [InlineData("wishlist", false)]
+    public async Task Move_into_an_existing_row_fills_only_an_empty_non_wishlist_location(string kind, bool alreadyFiled)
+    {
+        var source = await BinderAsync();
+        var targetCollectionId = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target", kind })));
+        var target = $"/api/collections/{targetCollectionId}";
+        var box = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/storage-locations", new { name = "Box" })));
+        Guid? shelf = alreadyFiled ? Id(await JsonAsync(await _http.PostAsJsonAsync("/api/storage-locations", new { name = "Shelf" }))) : null;
+        var from = Id(await JsonAsync(await _http.PostAsJsonAsync($"{source}/cards",
+            new { oracleId = Bolt, scryfallId = First, quantity = 2, storageLocationId = box })));
+        var to = Id(await JsonAsync(await _http.PostAsJsonAsync($"{target}/cards",
+            new { oracleId = Bolt, scryfallId = First, quantity = 3, storageLocationId = shelf })));
+
+        await JsonAsync(await _http.PostAsJsonAsync($"{source}/cards/{from}/move", new { targetCollectionId }));
+        Assert.Empty(await StoredRowsAsync(source));
+        var saved = Assert.Single(await StoredRowsAsync(target));
+        Assert.Equal(to, saved.Id);
+        Assert.Equal(5, saved.Quantity);
+        Guid? expected = kind == "wishlist" ? null : shelf ?? box;
+        Assert.Equal(expected, saved.StorageLocationId);
+    }
+
+    [Fact]
+    public async Task Collection_edit_of_a_deck_row_without_a_fold_keeps_an_explicit_null_summary()
+    {
+        var deck = await DeckAsync();
+        var row = Id(await AddAsync(deck));
+        var collection = $"/api/collections/{deck.Split('/')[^1]}";
+        var edit = await JsonAsync(await _http.PutAsJsonAsync($"{collection}/cards/{row}", new { quantity = 2 }));
+        AssertCollectionEditFields(edit, "summary");
+        Assert.Equal(JsonValueKind.Null, edit.GetProperty("summary").ValueKind);
+        Assert.Equal(2, Assert.Single(await StoredRowsAsync(deck)).Quantity);
     }
 
     [Theory]
@@ -615,9 +701,7 @@ public sealed class DeckCardEditTests : IDisposable
         Assert.Equal(Second, saved.ScryfallId);
         Assert.Equal(3, saved.Quantity);
         Assert.Equal(1, edit.GetProperty("summary").GetProperty("totalRows").GetInt32());
-        Assert.False(edit.TryGetProperty("remainder", out _));
-        Assert.False(edit.TryGetProperty("removedIds", out _));
-        Assert.False(edit.TryGetProperty("clearedCommanders", out _));
+        AssertCollectionEditFields(edit, "summary");
     }
 
     [Fact]
@@ -664,8 +748,11 @@ public sealed class DeckCardEditTests : IDisposable
         Assert.Equivalent(before, await StoredRowsAsync(deck), strict: true);
     }
 
-    [Fact]
-    public async Task Binder_bulk_move_leaves_both_binders_intact_when_another_card_holds_the_unknown_printing()
+    [Theory]
+    [InlineData("bulk")]
+    [InlineData("single")]
+    [InlineData("merge")]
+    public async Task Binder_transfer_leaves_both_binders_intact_when_another_card_holds_the_unknown_printing(string route)
     {
         var source = await BinderAsync();
         var targetCollectionId = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
@@ -678,9 +765,13 @@ public sealed class DeckCardEditTests : IDisposable
         Assert.Equal(2, sourceBefore.Length);
         Assert.Single(targetBefore);
 
-        await ErrorAsync(await _http.PostAsJsonAsync($"{source}/cards/move",
-            new { targetCollectionId, cardIds = new[] { valid, conflict } }),
-            HttpStatusCode.Conflict, "That printing is already saved under a different card.");
+        var response = route switch
+        {
+            "single" => await _http.PostAsJsonAsync($"{source}/cards/{conflict}/move", new { targetCollectionId }),
+            "merge" => await _http.PostAsJsonAsync($"{target}/merge", new { sourceCollectionId = Guid.Parse(source.Split('/')[^1]) }),
+            _ => await _http.PostAsJsonAsync($"{source}/cards/move", new { targetCollectionId, cardIds = new[] { valid, conflict } }),
+        };
+        await ErrorAsync(response, HttpStatusCode.Conflict, "That printing is already saved under a different card.");
 
         Assert.Equivalent(sourceBefore, await StoredRowsAsync(source), strict: true);
         Assert.Equivalent(targetBefore, await StoredRowsAsync(target), strict: true);

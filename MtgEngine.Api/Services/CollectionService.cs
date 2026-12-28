@@ -574,9 +574,9 @@ public sealed class CollectionService : ICollectionService
 
     private async Task<CollectionCard> TransferCopiesAsync(Collection collection, CollectionCard source,
         string? printing, string board, int normal, int foil, int etched,
-        Dictionary<(string Oracle, string? Printing, string Board, string Language), CollectionCard>? targets, CancellationToken ct)
+        FoldTargets? targets, CancellationToken ct)
     {
-        var (target, created) = await FoldIntoAsync(collection.Id, source, normal, foil, ct, etched, targets, (printing, board));
+        var (target, created) = await FoldIntoAsync(collection, source, normal, foil, ct, etched, targets, (printing, board));
         if (target == source)
             return target;
 
@@ -623,9 +623,8 @@ public sealed class CollectionService : ICollectionService
         else
         {
             var board = request.Board!;
-            var targets = (await _context.CollectionCards
-                .Where(c => c.CollectionId == deckId && c.Board == board).ToListAsync(ct))
-                .ToDictionary(c => (c.OracleId, c.ScryfallId, c.Board, c.Language));
+            var targets = new FoldTargets(await _context.CollectionCards
+                .Where(c => c.CollectionId == deckId && c.Board == board).ToListAsync(ct), ct);
             foreach (var card in cards)
             {
                 ct.ThrowIfCancellationRequested();
@@ -740,8 +739,41 @@ public sealed class CollectionService : ICollectionService
                .FirstOrDefaultAsync(ct)
            ?? throw new ResourceNotFoundException($"{label} collection not found");
 
+    /// <summary>Indexes both stored rows and rows added earlier in the same batch.</summary>
+    private sealed class FoldTargets
+    {
+        private readonly Dictionary<(string Oracle, string? Printing, string Board, string Language), CollectionCard> _rows = [];
+        private readonly HashSet<(string Printing, string Board, string Language)> _pinned = [];
+
+        public FoldTargets(IEnumerable<CollectionCard> rows, CancellationToken ct)
+        {
+            foreach (var row in rows)
+            {
+                ct.ThrowIfCancellationRequested();
+                Add(row);
+            }
+        }
+
+        public void Add(CollectionCard row)
+        {
+            _rows.Add((row.OracleId, row.ScryfallId, row.Board, row.Language), row);
+            if (row.ScryfallId is { } printing)
+                _pinned.Add((printing, row.Board, row.Language));
+        }
+
+        public CollectionCard? Find(string oracle, string? printing, string board, string language)
+        {
+            if (_rows.TryGetValue((oracle, printing, board, language), out var row))
+                return row;
+            // After an exact miss, a matching pinned key belongs to another card.
+            if (printing is not null && _pinned.Contains((printing, board, language)))
+                throw new InvalidResourceStateException(PrintingConflict);
+            return null;
+        }
+    }
+
     /// <summary>
-    /// Folds copies into <paramref name="targetCollectionId"/>, reusing the row for the
+    /// Folds copies into <paramref name="targetCollection"/>, reusing the row for the
     /// same printing, board and language when one exists. Acquisition data rides with the copies: a moved
     /// row keeps its original <see cref="CollectionCard.AddedAt"/> and price-at-add,
     /// because it is the same physical card — resetting them would silently restate when
@@ -752,21 +784,24 @@ public sealed class CollectionService : ICollectionService
     /// </summary>
     /// <returns>The destination row, and whether it had to be created.</returns>
     private async Task<(CollectionCard Row, bool Created)> FoldIntoAsync(
-        Guid targetCollectionId, CollectionCard source, int quantity, int quantityFoil, CancellationToken ct, int quantityEtched = 0,
-        Dictionary<(string Oracle, string? Printing, string Board, string Language), CollectionCard>? targets = null,
+        Collection targetCollection, CollectionCard source, int quantity, int quantityFoil, CancellationToken ct, int quantityEtched = 0,
+        FoldTargets? targets = null,
         (string? Printing, string Board)? destination = null)
     {
         var (printing, board) = destination ?? (source.ScryfallId, source.Board);
-        var key = (source.OracleId, printing, board, source.Language);
+        // The same physical copies stay in their box unless they move to a wishlist (#122).
+        var location = targetCollection.Kind == CollectionKinds.Wishlist ? null : source.StorageLocationId;
         // Only the unpinned unique index includes OracleId. A pinned row can occupy the
         // destination even when the catalogue cannot identify the printing.
-        var existing = targets is not null ? targets.GetValueOrDefault(key) : await _context.CollectionCards
-            .Where(cc => cc.CollectionId == targetCollectionId
-                      && cc.ScryfallId == printing
-                      && cc.Language == source.Language
-                      && (printing != null || cc.OracleId == source.OracleId)
-                      && cc.Board == board)
-            .FirstOrDefaultAsync(ct);
+        var existing = targets is not null
+            ? targets.Find(source.OracleId, printing, board, source.Language)
+            : await _context.CollectionCards
+                .Where(cc => cc.CollectionId == targetCollection.Id
+                          && cc.ScryfallId == printing
+                          && cc.Language == source.Language
+                          && (printing != null || cc.OracleId == source.OracleId)
+                          && cc.Board == board)
+                .FirstOrDefaultAsync(ct);
 
         if (existing is not null)
         {
@@ -788,26 +823,22 @@ public sealed class CollectionService : ICollectionService
             }
             existing.Condition ??= source.Condition;
             existing.Notes ??= source.Notes;
+            existing.StorageLocationId ??= location;
             existing.TagsJson = System.Text.Json.JsonSerializer.Serialize(CollectionMetadataService.Tags(existing.TagsJson).Concat(CollectionMetadataService.Tags(source.TagsJson)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
             return (existing, false);
         }
-
-        // After an exact miss, a matching pinned key belongs to another card, possibly moved earlier in this batch.
-        if (printing is not null && targets is not null
-            && targets.Keys.Any(k => k.Printing == printing && k.Board == board && k.Language == source.Language))
-            throw new InvalidResourceStateException(PrintingConflict);
 
         if (destination is not null && quantity == source.Quantity && quantityFoil == source.QuantityFoil && quantityEtched == source.QuantityEtched)
         {
             source.ScryfallId = printing;
             source.Board = board;
-            targets?.Add(key, source);
+            targets?.Add(source);
             // mutation-gate equivalent `true`: a destination is given only by TransferCopiesAsync, which returns on target == source before reading this
             return (source, false);
         }
 
         var moved = new CollectionCard(
-            targetCollectionId, source.OracleId, printing,
+            targetCollection.Id, source.OracleId, printing,
             quantity, quantityFoil, source.Notes, board)
         {
             QuantityEtched = quantityEtched,
@@ -817,15 +848,14 @@ public sealed class CollectionService : ICollectionService
             PurchasePrice = source.PurchasePrice,
             PurchaseCurrency = source.PurchaseCurrency,
             TagsJson = source.TagsJson,
-            // The copies are the same physical cards, still in the same box (#122).
-            StorageLocationId = source.StorageLocationId is not null && await _context.Collections.AnyAsync(c => c.Id == targetCollectionId && c.Kind == CollectionKinds.Wishlist, ct) ? null : source.StorageLocationId,
+            StorageLocationId = location,
             AddedAt = source.AddedAt,
             PriceUsdAtAdd = source.PriceUsdAtAdd,
             PriceUsdFoilAtAdd = source.PriceUsdFoilAtAdd,
             PriceUsdEtchedAtAdd = source.PriceUsdEtchedAtAdd,
         };
         _context.CollectionCards.Add(moved);
-        targets?.Add(key, moved);
+        targets?.Add(moved);
         return (moved, true);
     }
 
@@ -855,7 +885,7 @@ public sealed class CollectionService : ICollectionService
         if (moveQty <= 0 && moveFoil <= 0 && moveEtched <= 0)
             throw new InvalidResourceStateException("Nothing to move — specify at least one copy.");
 
-        var (targetRow, _) = await FoldIntoAsync(request.TargetCollectionId, card, moveQty, moveFoil, ct, moveEtched);
+        var (targetRow, _) = await FoldIntoAsync(target, card, moveQty, moveFoil, ct, moveEtched);
 
         card.Quantity -= moveQty;
         card.QuantityFoil -= moveFoil;
@@ -907,8 +937,7 @@ public sealed class CollectionService : ICollectionService
         if (cards.Count != ids.Length)
             throw new ResourceNotFoundException("One or more selected cards are no longer in this collection.");
 
-        var targets = (await _context.CollectionCards.Where(c => c.CollectionId == target.Id).ToListAsync(ct))
-            .ToDictionary(c => (c.OracleId, c.ScryfallId, c.Board, c.Language));
+        var targets = new FoldTargets(await _context.CollectionCards.Where(c => c.CollectionId == target.Id).ToListAsync(ct), ct);
         var moved = 0;
         var folded = 0;
         var copies = 0;
@@ -916,7 +945,7 @@ public sealed class CollectionService : ICollectionService
         {
             ct.ThrowIfCancellationRequested();
             var (targetRow, created) = await FoldIntoAsync(
-                request.TargetCollectionId, card, card.Quantity, card.QuantityFoil, ct, card.QuantityEtched, targets);
+                target, card, card.Quantity, card.QuantityFoil, ct, card.QuantityEtched, targets);
             if (created)
                 moved++;
             else
@@ -962,15 +991,14 @@ public sealed class CollectionService : ICollectionService
             .Where(cc => cc.CollectionId == request.SourceCollectionId)
             .ToListAsync(ct);
 
-        var targets = (await _context.CollectionCards.Where(c => c.CollectionId == target.Id).ToListAsync(ct))
-            .ToDictionary(c => (c.OracleId, c.ScryfallId, c.Board, c.Language));
+        var targets = new FoldTargets(await _context.CollectionCards.Where(c => c.CollectionId == target.Id).ToListAsync(ct), ct);
         var moved = 0;
         var folded = 0;
         var copies = 0;
         foreach (var card in sourceCards)
         {
             ct.ThrowIfCancellationRequested();
-            var (targetRow, created) = await FoldIntoAsync(targetCollectionId, card, card.Quantity, card.QuantityFoil, ct, card.QuantityEtched, targets);
+            var (targetRow, created) = await FoldIntoAsync(target, card, card.Quantity, card.QuantityFoil, ct, card.QuantityEtched, targets);
             if (created)
                 moved++;
             else
