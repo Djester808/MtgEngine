@@ -862,7 +862,7 @@ public sealed class AiBuildService : IAiBuildService
                                "finding":"<what, citing a card or a number>","fix":"<what to change, or \"\" if nothing>"}]}
                 """;
 
-            var respJson = await _anthropic.SendAsync(new AnthropicRequest(
+            var respJson = await _anthropic.StreamTextAsync(new AnthropicRequest(
                 _models.Assess,
                 MaxTokens: AssessMaxTokens,
                 Messages: [new { role = "user", content = prompt }])
@@ -1245,7 +1245,7 @@ public sealed class AiBuildService : IAiBuildService
             - Each "why" under 15 words.
             """;
 
-        var respJson = await _anthropic.SendAsync(new AnthropicRequest(
+        var respJson = await _anthropic.StreamTextAsync(new AnthropicRequest(
             _models.Refine,
             MaxTokens: RefineMaxTokens,
             Messages: [new { role = "user", content = prompt }])
@@ -1838,11 +1838,11 @@ public sealed class AiBuildService : IAiBuildService
         string respJson;
         if (onCardsNamed is null)
         {
-            respJson = await _anthropic.SendAsync(buildRequest, ct);
+            respJson = await _anthropic.StreamTextAsync(buildRequest, ct);
         }
         else
         {
-            // Stream it, so the wait can be reported instead of merely endured. The count
+            // This caller also wants progress while the provider streams. The count
             // is derived from the answer text as it arrives: every card is a quoted string,
             // so completed quotes after the "main" key is a fair reading of how far along
             // the model is. It is a progress signal, never the parsed result — the real
