@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -162,6 +163,34 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
     {
         Assert.Equal("Mine Security", (await _catalog.GetLocalByOracleIdAsync(MineSecurityOracle))?.Name);
         Assert.Equal("Mine Security", (await _catalog.GetByOracleIdAsync(MineSecurityOracle))?.Name);
+        Assert.Equal(0, _network.Calls);
+    }
+
+    [Fact]
+    public async Task Filter_choices_name_only_the_held_sets_in_release_order_including_pinned_digital_printings()
+    {
+        var binder = new Collection(Owner, "Binder");
+        var bolt = new CollectionCard(binder.Id, BoltOracle, BoltM11);
+        _db.Collections.Add(binder);
+        _db.CollectionCards.AddRange(new CollectionCard(binder.Id, PalinchronOracle, PalinchronUlg),
+            bolt,
+            new CollectionCard(binder.Id, PalinchronOracle, PalinchronVma),
+            new CollectionCard(binder.Id, MineSecurityOracle, MineSecurity));
+        await _db.SaveChangesAsync();
+        using var cache = new CollectionReadCache();
+        var cards = new CollectionService(_db, _catalog, new CardHistoryService(_db));
+        var reads = new CollectionReadService(_db, cards, _catalog, cache);
+
+        var choices = await reads.FilterChoicesAsync(binder.Id, Owner, "unmatched", default);
+        var sets = JsonSerializer.SerializeToElement(choices, JsonSerializerOptions.Web).GetProperty("set");
+        Assert.Equal(["yeoe", "vma", "m11", "ulg"], sets.EnumerateArray().Select(s => s.GetProperty("code").GetString()));
+        Assert.Equal(["Alchemy: Edge of Eternities", "Vintage Masters", "Magic 2011", "Urza's Legacy"],
+            sets.EnumerateArray().Select(s => s.GetProperty("name").GetString()));
+        // The PRM printing is from 2019, but the set dates to 2012, before VMA.
+        await cards.UpdateCollectionCardAsync(binder.Id, bolt.Id, Owner, new(1, 0, BoltPrm), default);
+        var changed = await reads.FilterChoicesAsync(binder.Id, Owner, null, default);
+        var after = JsonSerializer.SerializeToElement(changed, JsonSerializerOptions.Web).GetProperty("set");
+        Assert.Equal(["yeoe", "vma", "prm", "ulg"], after.EnumerateArray().Select(s => s.GetProperty("code").GetString()));
         Assert.Equal(0, _network.Calls);
     }
 

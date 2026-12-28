@@ -9,7 +9,13 @@ public sealed record CollectionFilterRequest
     [StringLength(64)] public string? TagPrefix { get; init; }
 }
 
-public sealed record CollectionFilterChoices(string[] Types, string[] Tags);
+/// <summary>Whole-binder choices. Each array uses the page query's field name, even for a
+/// single selection. Send a set's code, a location's id or "none" when HasNoLocation is true.</summary>
+public sealed record CollectionFilterChoices(string[] Types, string[] Tags, string[] Colors, string[] Cmc,
+    string[] Rarities, string[] Finish, string[] Condition, string[] Language, CollectionSetChoice[] Set,
+    StorageLocationDto[] Location, bool HasNoLocation, bool DuplicatesOnly);
+
+public sealed record CollectionSetChoice(string Code, string Name);
 
 /// <summary>Body of <c>POST api/collections/{id}/query</c>. Every field is bounded so one request
 /// cannot buy unbounded work: the allow-lists are the values <c>CollectionReadService.Order</c> and
