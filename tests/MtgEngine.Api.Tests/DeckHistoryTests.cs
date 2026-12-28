@@ -198,7 +198,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             var row = new CollectionCard(a.Id, "ring");
             db.AddRange(a, b, row);
             await db.SaveChangesAsync();
-            var undo = new CollectionMutationUndoService(db, TimeProvider.System, history);
+            var undo = new CollectionMutationUndoService(db, new ManualClock(), history);
             var change = await undo.RunAsync("owner", [a.Id, b.Id], ["ring"],
                 () => service.MoveCardAsync(a.Id, row.Id, "owner", new(b.Id)), false, default);
             db.ChangeTracker.Clear();

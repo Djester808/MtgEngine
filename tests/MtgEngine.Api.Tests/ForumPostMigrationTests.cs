@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using MtgEngine.Api.Data;
-using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Tests;
 
@@ -18,20 +17,30 @@ public sealed class ForumPostMigrationTests
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync("20261228043131_AddDeckHistory");
 
-        var deck = new Collection("owner", "Published", isDeck: true);
-        var category = new DeckCategory { DeckId = deck.Id, Name = "Ramp", NameKey = "RAMP", Position = 2 };
-        var card = new CollectionCard(deck.Id, "ring") { CategoryIds = [category.Id] };
-        var post = new ForumPost { DeckId = deck.Id, AuthorId = "owner", AuthorUsername = "Owner", Description = "Primer" };
-        var comment = new ForumComment { ForumPostId = post.Id, AuthorId = "reader", AuthorUsername = "Reader", Content = "Nice!" };
-        db.AddRange(deck, category, card, post, comment);
-        await db.SaveChangesAsync();
-        db.ChangeTracker.Clear();
+        var deckId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        var categoryId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        var cardId = Guid.Parse("33333333-3333-3333-3333-333333333333");
+        var postId = Guid.Parse("44444444-4444-4444-4444-444444444444");
+        var commentId = Guid.Parse("55555555-5555-5555-5555-555555555555");
 
-        // No likes table in this schema. Exercise a second cascading dependent with a test-only like.
-        await db.Database.ExecuteSqlAsync($"""
-            UPDATE ForumPosts SET ColorIdentityJson = '["U"]' WHERE Id = {post.Id};
+        // Raw SQL names the columns of the schema being upgraded, so later model changes cannot break the seed.
+        // No likes table in this schema. A test-only one exercises a second cascading dependent.
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO Collections (Id, UserId, Name, CreatedAt, UpdatedAt, IsDeck, Tags)
+            VALUES ('11111111-1111-1111-1111-111111111111', 'owner', 'Published', '2020-01-01', '2020-01-01', 1, '[]');
+            INSERT INTO DeckCategories (Id, DeckId, Name, NameKey, Position)
+            VALUES ('22222222-2222-2222-2222-222222222222', '11111111-1111-1111-1111-111111111111', 'Ramp', 'RAMP', 2);
+            INSERT INTO CollectionCards (Id, CollectionId, OracleId, Quantity, QuantityFoil, AddedAt, CategoryIds)
+            VALUES ('33333333-3333-3333-3333-333333333333', '11111111-1111-1111-1111-111111111111', 'ring', 1, 0, '2020-01-01',
+                '["22222222-2222-2222-2222-222222222222"]');
+            INSERT INTO ForumPosts (Id, DeckId, AuthorId, AuthorUsername, Description, ColorIdentityJson, PublishedAt, UpdatedAt)
+            VALUES ('44444444-4444-4444-4444-444444444444', '11111111-1111-1111-1111-111111111111', 'owner', 'Owner', 'Primer', '["U"]',
+                '2020-01-01', '2020-01-01');
+            INSERT INTO ForumComments (Id, ForumPostId, AuthorId, AuthorUsername, Content, CreatedAt, UpdatedAt)
+            VALUES ('55555555-5555-5555-5555-555555555555', '44444444-4444-4444-4444-444444444444', 'reader', 'Reader', 'Nice!',
+                '2020-01-01', '2020-01-01');
             CREATE TABLE TestLikes (PostId TEXT REFERENCES ForumPosts(Id) ON DELETE CASCADE, UserId TEXT);
-            INSERT INTO TestLikes VALUES ({post.Id}, 'reader');
+            INSERT INTO TestLikes VALUES ('44444444-4444-4444-4444-444444444444', 'reader');
             """);
 
         await migrator.MigrateAsync();
@@ -41,12 +50,12 @@ public sealed class ForumPostMigrationTests
         Assert.Equal(1, Assert.Single(await db.Database.SqlQueryRaw<int>("PRAGMA foreign_keys").ToListAsync()));
         Assert.Empty(await db.Database.SqlQueryRaw<string>("SELECT \"table\" AS Value FROM pragma_foreign_key_check").ToListAsync());
         var saved = await db.ForumPosts.Include(p => p.Comments).SingleAsync();
-        Assert.Equal((post.Id, deck.Id, "Primer"), (saved.Id, saved.DeckId, saved.Description));
+        Assert.Equal((postId, deckId, "Primer"), (saved.Id, saved.DeckId, saved.Description));
         var reply = Assert.Single(saved.Comments);
-        Assert.Equal((comment.Id, post.Id, "reader", "Nice!"), (reply.Id, reply.ForumPostId, reply.AuthorId, reply.Content));
-        Assert.Equal(post.Id, await db.Database.SqlQueryRaw<Guid>("SELECT PostId AS Value FROM TestLikes WHERE UserId = 'reader'").SingleAsync());
+        Assert.Equal((commentId, postId, "reader", "Nice!"), (reply.Id, reply.ForumPostId, reply.AuthorId, reply.Content));
+        Assert.Equal(postId, await db.Database.SqlQueryRaw<Guid>("SELECT PostId AS Value FROM TestLikes WHERE UserId = 'reader'").SingleAsync());
         var group = await db.DeckCategories.SingleAsync();
-        Assert.Equal((category.Id, deck.Id, "Ramp", "RAMP", 2), (group.Id, group.DeckId, group.Name, group.NameKey, group.Position));
-        Assert.Equal(category.Id, Assert.Single((await db.CollectionCards.SingleAsync(c => c.Id == card.Id)).CategoryIds));
+        Assert.Equal((categoryId, deckId, "Ramp", "RAMP", 2), (group.Id, group.DeckId, group.Name, group.NameKey, group.Position));
+        Assert.Equal(categoryId, Assert.Single((await db.CollectionCards.SingleAsync(c => c.Id == cardId)).CategoryIds));
     }
 }
