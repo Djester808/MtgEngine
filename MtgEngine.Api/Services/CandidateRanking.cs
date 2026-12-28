@@ -60,7 +60,10 @@ public sealed record RankRequest(
 public sealed record RankedPool(
     IReadOnlyList<RankedCard> Cards,
     int Total,
-    int Scored);
+    int Scored)
+{
+    internal bool Cacheable { get; init; } = true;
+}
 
 public sealed record RankedCard(CardDefinition Card, int Score, string Reason);
 
@@ -136,8 +139,7 @@ public sealed class CandidateRanking : ICandidateRanking
             .ToArray();
 
         var first = requests[0];
-        var scores = await _synergy.ScoreCardsAsync(
-            first.Commander.OracleId, union, ScoringMode.Ideal, profile: null, focus: first.Focus, ct: ct);
+        var (scores, cacheable) = await _synergy.ScoreForRankingAsync(first.Commander.OracleId, union, first.Focus, ct);
 
         var byId = scores.ToDictionary(s => s.OracleId, StringComparer.OrdinalIgnoreCase);
 
@@ -146,7 +148,7 @@ public sealed class CandidateRanking : ICandidateRanking
             "({Sum} before de-duplication)",
             requests.Count, first.Commander.Name, union.Length, shortlists.Sum(s => s.Cards.Length));
 
-        return [.. shortlists.Select(s => Rank(s.Req, s.Cards, s.Total, byId))];
+        return [.. shortlists.Select(s => Rank(s.Req, s.Cards, s.Total, byId) with { Cacheable = cacheable })];
     }
 
     private static RankedPool Rank(

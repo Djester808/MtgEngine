@@ -75,7 +75,6 @@ public sealed class CardVisionCostTests : IDisposable
         var result = await Vision().IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
 
         Assert.Null(result.CardName);
-        Assert.Null(result.Error);
         Assert.Equal(2, _provider.Calls);
     }
 

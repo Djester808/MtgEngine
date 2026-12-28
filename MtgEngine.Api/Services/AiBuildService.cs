@@ -895,7 +895,8 @@ public sealed class AiBuildService : IAiBuildService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // The deck is the expensive part and is still usable unassessed.
-            _logger.LogWarning(ex, "AI build: deck assessment failed for {Commander}", commander.Name);
+            if (ex is not AiUpstreamException { Logged: true })
+                _logger.LogWarning(ex, "AI build: deck assessment failed for {Commander}", commander.Name);
             return new DeckAssessmentDto { Facts = facts };
         }
     }
@@ -1255,12 +1256,12 @@ public sealed class AiBuildService : IAiBuildService
             Operation = "AI refine",
         }, ct);
 
-        var parsed = AnthropicResponse.DeserializeJson<RefineJson>(respJson);
+        var parsed = AnthropicResponse.RequireJson<RefineJson>(respJson, allowThinkingOnly: true);
 
-        // Filter null elements too — `[null]` deserializes into the array as-is.
-        return [.. (parsed?.Swaps ?? [])
-            .Where(s => s is not null)
-            .Select(s => new ProposedSwap(s.Out, s.In, s.Why))];
+        // The model array reader filters null elements. Missing names still go
+        // through the normal incomplete-swap rejection path.
+        return [.. (parsed.Swaps ?? [])
+            .Select(s => new ProposedSwap(s.Out ?? string.Empty, s.In ?? string.Empty, s.Why ?? string.Empty))];
     }
 
     private sealed class RefineJson
@@ -1418,7 +1419,8 @@ public sealed class AiBuildService : IAiBuildService
         {
             // A themeless pool still builds a legal deck; failing the build over the hint
             // would trade a good outcome for no outcome.
-            _logger.LogWarning(ex, "Tribe hint unavailable for {Commander}", commanderName);
+            if (ex is not AiUpstreamException { Logged: true })
+                _logger.LogWarning(ex, "Tribe hint unavailable for {Commander}", commanderName);
         }
 
         _logger.LogInformation(
@@ -1602,6 +1604,8 @@ public sealed class AiBuildService : IAiBuildService
             return _count;
         }
     }
+
+    private sealed record DeckJson(JsonElement Main, string[]? Side, string[]? Maybe, string[]? Substitutes);
 
     private sealed record LlmDeckResponse(string[] Main, string[] Side, string[] Maybe, string[] Substitutes);
 
@@ -1862,22 +1866,18 @@ public sealed class AiBuildService : IAiBuildService
                 onThinking, ct);
         }
 
-        var parsed = AnthropicResponse.DeserializeJson<JsonElement>(respJson);
-
-        string[] ParseArray(string key)
-        {
-            // Guard on Object: an unparseable response yields a default JsonElement
-            // (ValueKind.Undefined), on which TryGetProperty would throw.
-            if (parsed.ValueKind == JsonValueKind.Object
-                && parsed.TryGetProperty(key, out var el)
-                && el.ValueKind == JsonValueKind.Array)
-            {
-                return el.Deserialize<string[]>(AnthropicResponse.JsonOptions) ?? [];
-            }
-            return [];
-        }
-
-        if (parsed.ValueKind != JsonValueKind.Object)
+        var parsed = AnthropicResponse.DeserializeJson<DeckJson>(respJson, allowThinkingOnly: true);
+        // Distinguish an empty list from an entire main list of unreadable picks.
+        // Substitutes can still fill the main deck when its primary picks are unusable.
+        var main = parsed?.Main is { ValueKind: JsonValueKind.Array } picks
+            ? picks.EnumerateArray().Where(p => p.ValueKind == JsonValueKind.String).Select(p => p.GetString()!).ToArray()
+            : [];
+        if (parsed is null || (parsed.Main.ValueKind == JsonValueKind.Array
+            && parsed.Main.GetArrayLength() > 0
+            && main.Length == 0
+            && parsed.Substitutes is not { Length: > 0 }
+            && parsed.Side is not { Length: > 0 }
+            && parsed.Maybe is not { Length: > 0 }))
         {
             // The response was not readable JSON — almost always an answer cut off at the
             // token ceiling. Reported rather than returned empty: an unreadable answer used
@@ -1890,11 +1890,15 @@ public sealed class AiBuildService : IAiBuildService
                 respJson.Length);
 
             throw new AiUpstreamException(
-                "Anthropic", System.Net.HttpStatusCode.OK, "Build response was not usable JSON.");
+                "Anthropic", System.Net.HttpStatusCode.OK, "Build response was not usable JSON.")
+            { OwnReason = true };
         }
 
         return new LlmDeckResponse(
-            ParseArray("main"), ParseArray("side"), ParseArray("maybe"), ParseArray("substitutes"));
+            main,
+            parsed.Side ?? [],
+            parsed.Maybe ?? [],
+            parsed.Substitutes ?? []);
     }
 
     // ---- Helpers ---------------------------------------------------
