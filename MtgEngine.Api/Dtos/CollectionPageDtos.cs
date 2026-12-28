@@ -9,11 +9,17 @@ public sealed record CollectionFilterRequest
     [StringLength(64)] public string? TagPrefix { get; init; }
 }
 
-/// <summary>Whole-binder choices. Each array uses the page query's field name, even for a
-/// single selection. Send a set's code, a location's id or "none" when HasNoLocation is true.</summary>
+/// <summary>Whole-binder choices. Send a set's code, a location's id or "none" when HasNoLocation
+/// is true. Send one of the suggested Tags as the page query's Tag.</summary>
 public sealed record CollectionFilterChoices(string[] Types, string[] Tags, string[] Colors, string[] Cmc,
     string[] Rarities, string[] Finish, string[] Condition, string[] Language, CollectionSetChoice[] Set,
-    StorageLocationDto[] Location, bool HasNoLocation, bool DuplicatesOnly);
+    StorageLocationDto[] Location, bool HasNoLocation, bool DuplicatesOnly)
+{
+    /// <summary>Response field names whose sole offered value is known for every owned copy.
+    /// Selecting it preserves all matching rows and copies. A prefix cannot make a second tag
+    /// disappear for this check. Empty for an empty binder.</summary>
+    public string[] Uniform { get; init; } = [];
+}
 
 public sealed record CollectionSetChoice(string Code, string Name);
 

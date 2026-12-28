@@ -659,17 +659,22 @@ edits. The deck id breaks ties. Existing accounts start with all decks unfiled a
 | `commanderName`, `secondaryCommanderName` | Name for the corresponding oracle id, null if absent or unresolved. |
 | `priceUsd` | USD subtotal of priced Main copies, including seeded commanders. Null if there are no priced copies. An absent or unavailable pin uses the default printing. Each finish uses its own price on the selected printing. |
 | `unpricedCount` | Main copies still missing a price after printing selection. A positive count means the subtotal is incomplete. |
-| `brokenRuleCount` | Number of deck issues plus the number of issues on each flagged card in the detail verdict. Null for an unsupported or missing format. Zero covers only the rules checked. See detail for completeness. |
+| `brokenRuleCount` | Number of deck issues plus the number of issues on each flagged card. Null for an unsupported or missing format. Show Legal only when this is zero and `legalityComplete` is true. |
+| `legalityComplete` | The verdict's `isComplete`. False for Oathbreaker, for unread copies on judged boards, or when there is no verdict. A complete check can still report violations. |
+| `unreadCopies` | Copies across all finishes the catalogue could not resolve on judged boards. Includes Side for constructed and Oathbreaker, never Maybe. Zero when there is no verdict. |
 
 The list reads decks, publication and rows in one SQL query. It waits for the local
 catalogue before looking up commanders, oracle ids or pins and never calls live Scryfall.
 If startup takes longer than 30 seconds, the list still returns board counts, leaves
 card data unresolved and retries on the next read.
-Lookups are shared within the batch. Board totals and colours use `DeckTallies`. The process caches
-the count from `DeckLegality` by deck id, `updatedAt`, catalog instance and version, and
-rules version. A count is kept only when every card the rules needed was read, including
-rows with zero copies. Restarting clears the cache because catalog versions restart too. Prices
-are calculated on every read. These fields are private to the owner's list.
+Lookups are shared within the batch. Board totals and colours use `DeckTallies`. The list
+and detail use the same `DeckLegality` verdict (#945). Detail can resolve a local miss
+through Scryfall, so it can have fewer unread copies than the list.
+The process caches all three verdict fields together by deck id, `updatedAt`, catalogue
+instance and version, and rules version. A deck edit or catalogue rebuild changes the key.
+Only decks with every required definition resolved are cached, including Oathbreaker.
+An unread row, even with zero copies, gets another lookup on the next read. Restarting
+clears the cache. Prices are calculated on every read. These fields are private to the owner's list.
 
 | Method and route | Request and result |
 |---|---|
@@ -1853,7 +1858,7 @@ Ownership now distinguishes nonfoil, foil and etched quantities on the printing/
 
 Each owned finish has independent condition, tags, private purchase price/currency, acquisition timestamp and price-at-add snapshot. FinishMetadataJson stores these details without splitting existing rows. Legacy rows fall back to their original metadata. The owner's `CollectionCardDto.FinishData` contains condition, tags, acquisition date and market snapshot; purchase details are returned only by the owner-only metadata endpoint.
 
-**One note per card (#121).** A card row has one note, `CollectionCard.Notes`, edited through `PUT …/cards/{rowId}` (`notes`, `updateNotes`) and returned as `CollectionCardDto.Notes`; finishes no longer carry their own. Migration `MergeFinishNotes` appended every per-finish note to the row note as a `Nonfoil: …` / `Foil: …` / `Etched: …` line, then removed `Notes` from every finish entry. A finish note is skipped only when its trimmed text equals the whole original row note or the whole note of an earlier finish; finishes that share one note share one line (`Nonfoil, Foil: x`). Whole notes are compared, never substrings. Nothing is truncated, so a merged note can be longer than the 4,000-character limit: it is stored and returned in full, a quantity-only update keeps it, and saving it again through `PUT …/cards` returns 400 until it is shortened. Rolling back (`Down`) keeps the row note in the database, but the previous code reads it only for a finish with no stored entry, so after a rollback a finish with stored details shows no note in the old metadata panel and the full export. Until the client drops its "Notes for this finish" box (#121 PR 3), `PUT …/metadata` still accepts `notes` and folds non-blank text into the row note as a line under the selected finish's name (no name without `finish`); the text is skipped when it already is the whole note or one whole line of it, so a retry adds nothing, and a fold that would take the note past 4,000 characters returns 400. The full CSV and text export write the row note on each finish line. A finish moved to another language takes the note along: a new row starts with it, an existing row has it appended unless its note already is that whole note or has it as one whole line. None of it reaches anonymous readers (see "Public deck rows (anonymous readers)" above).
+**One note per card (#121).** A card row has one note, `CollectionCard.Notes`, edited through `PUT …/cards/{rowId}` (`notes`, `updateNotes`) and returned as `CollectionCardDto.Notes`; finishes no longer carry their own. Migration `MergeFinishNotes` appended every per-finish note to the row note as a `Nonfoil: …` / `Foil: …` / `Etched: …` line, then removed `Notes` from every finish entry. A finish note is skipped only when its trimmed text equals the whole original row note or the whole note of an earlier finish; finishes that share one note share one line (`Nonfoil, Foil: x`). Whole notes are compared, never substrings. Nothing is truncated, so a merged note can be longer than the 4,000-character limit: it is stored and returned in full, a quantity-only update keeps it, and saving it again through `PUT …/cards` returns 400 until it is shortened. Rolling back (`Down`) keeps the row note in the database, but the previous code reads it only for a finish with no stored entry, so after a rollback a finish with stored details shows no note in the old metadata panel and the full export. When an older client sends `notes` to `PUT …/metadata`, the server ignores the field without error and leaves the card note unchanged (#376). The full CSV and text export write the row note on each finish line. A finish moved to another language takes the note along: a new row starts with it, an existing row has it appended unless its note already is that whole note or has it as one whole line. None of it reaches anonymous readers (see "Public deck rows (anonymous readers)" above).
 
 **A fixed language list (#121).** A card's `Language` is one of Scryfall's 20 codes (`en ja de fr it es pt ko ru zhs zht he la grc ar sa ph qya dw tlh`). The list and its aliases (`jp`, `Japanese`, `zh_CN`, `kr` …, case and outer spaces ignored) live once, in `CollectionImportFormat`; `CollectionMetadataService.NormalizeLanguage` maps through it for add (`POST …/cards`), metadata edit (`PUT …/metadata`) and import commit, and anything else is a 400 ("Choose one of the listed card languages."). `GET /api/collections/languages` (signed in) returns `[{ code, name }]` in that order for the client's picker; the names are the export's (`CollectionExportPresets.Word`), so `zhs` is "Chinese" and `zht` "Traditional Chinese". Migration `CanonicalCardLanguages` maps every stored value through a snapshot of the alias table; a value it does not know becomes `en` with `Language before cleanup: <old>` appended to the row note (an empty or blank value becomes `en` with no line). Rows that then share a unique key (collection, printing or unpinned card, board, language) are merged before the language is written: the survivor is the row already on the code, else the earliest added, else the lowest id; quantities are summed, notes joined (blank or already-present lines skipped), tags unioned case-insensitively and sorted, and finish metadata is `json_patch`ed with the survivor winning field by field, except that a finish both rows carry gets the union of both rows' tags for it (trimmed, blanks dropped, case-insensitive, sorted). Every condition or purchase price the survivor replaced is appended to the note, one line each, after the joined notes: `Foil condition before merge: LP`, `Foil purchase price before merge: 2.50 USD`. Unreadable finish JSON is left out of the patch. **Merged tags can exceed 20.** The migration does not cap row or finish tags, so it never drops one. Such a row keeps all of them. Until it is cut to 20 or fewer, a metadata save that sends the whole list is a 400 (`[MaxLength(20)]`), and so is a bulk `tag` on it. A bulk `untag` still works. The client (#121 PR 3) shows the count as `n/20` and allows removal while the count is over 20. `Down` keeps the codes. The add and metadata `language` fields take up to 19 characters (`CardRowLimits.Language`, the longest alias, `Portuguese (Brazil)`), so every alias reaches the mapping. Tests: `CollectionLanguageTests` (every code and the aliases, rejects, the snapshot agrees with the live table, the migration's mapping, unknown → en + note, an empty value with no note, both collision merges, per-finish tag union and the condition and purchase-price note lines, and the language cap equal to the longest alias), `CollectionLanguageEndpointTests` (the list, add (including `Portuguese (Brazil)`) and metadata through the pipeline) and the import commit case in `CollectionImportServiceTests`.
 
@@ -1911,7 +1916,7 @@ Send `colorMode` beside `colors` in the collection query body or alongside the e
 `only` for older requests, Home, commanders and the forum. Unknown modes return 400.
 Offline pages are cached by request, so a new combination may need an online visit.
 
-## Binder filter choices (#365, #897)
+## Binder filter choices (#365, #897, #935)
 
 The collection command bar can request `POST /api/collections/{id}/filter-choices` with
 `{}` or a `tagPrefix` up to 64 characters long. The response includes the card type
@@ -1921,8 +1926,9 @@ finishes with copies contribute tags, using the same finish metadata and row fal
 as the exact tag filter in the page query. The prefix lookup leaves that filter unchanged.
 
 All other choices cover the whole collection, whatever the prefix or current page.
-Only rows with copies contribute. Arrays use the field names of `CollectionPageQuery`.
-For a single-choice filter send one value from the array.
+Only rows with copies contribute. Choice arrays use the field names of `CollectionPageQuery`
+except that one suggestion from `tags` is sent as `tag`. For a single-choice filter send
+one value from the array.
 
 | Response field | Values to send to `POST /api/collections/{id}/query` |
 |---|---|
@@ -1933,6 +1939,22 @@ For a single-choice filter send one value from the array.
 | `set` | Objects with `code` and `name`. Send the lower-case code. Newest release first, undated sets last, ties by name then code. A missing name uses the upper-case code. |
 | `location`, `hasNoLocation` | Used locations as `id` and `name`, ordered by name. Send the id or, when the flag is true, `"none"`. Names come from the owner's current list so a rename appears on the next request. |
 | `duplicatesOnly` | True when a single row holds at least two copies across its finishes. Separate printings or languages do not combine. |
+
+The additive `uniform` array names the choice fields whose single offered value is
+known for every owned copy. For example, `"uniform": ["types", "condition"]` means
+selecting the only type or the only condition preserves both `pageData.total` and
+`pageData.matchingCopies`. The possible names are `types`, `colors`, `cmc`, `rarities`,
+`finish`, `condition`, `language`, `set`, `location` and `tags`. Active page filters do
+not narrow this whole-binder check. Clients can ignore the field.
+
+- Two types or two colors on one card rule out that field. Mana values share the
+  same buckets as the choices, so 7 and 8 both count as `7+`.
+- A mixed-finish row rules out `finish`. Every owned finish must carry the same
+  condition for `condition` to qualify, and likewise for `tags`. A prefix must
+  still offer the binder's sole tag. Hiding a second tag cannot make it uniform.
+- `location` requires one owner-visible location on every row. Unfiled rows still
+  set `hasNoLocation`. Neither that flag nor `duplicatesOnly` is a choice array.
+- Missing catalog details rule out `types`, `colors`, `cmc`, `rarities` and `set`.
 
 An unresolved card still contributes its saved details and matches `C`, as on the page.
 It contributes no type, mana value, rarity or set. Empty collections return empty arrays

@@ -69,7 +69,6 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         if (request.PurchasePrice.HasValue && currency is null)
             throw new InvalidRequestException("Choose the purchase currency.");
         await StorageLocationService.EnsureCanFileAsync(db, owner, collectionId, request.StorageLocationId, ct).ConfigureAwait(false);
-        FoldFinishNote(card, request);
         if (request.Finish is not null)
         {
             await UpdateFinishAsync(collection, card, request, language, condition, currency, ct).ConfigureAwait(false);

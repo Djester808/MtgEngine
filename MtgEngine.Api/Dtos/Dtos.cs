@@ -182,7 +182,7 @@ public sealed record UpdateCollectionRequest(
 /// <summary>Caps shared by the card-row requests (#67).</summary>
 public static class CardRowLimits
 {
-    /// <summary>A row's free-text notes; the same cap as <see cref="CollectionMetadataRequest"/>'s.</summary>
+    /// <summary>Maximum length of a card note on add, update and import.</summary>
     public const int Notes = 4000;
 
     /// <summary>A row's language as sent on add and metadata edit: the longest alias the language
@@ -387,6 +387,10 @@ public sealed record DeckDto
     public int UnpricedCount { get; init; }
     /// <summary>Deck and card violations combined. Null when the format has no verdict.</summary>
     public int? BrokenRuleCount { get; init; }
+    /// <summary>True only for a complete verdict, even if it reports violations.</summary>
+    public bool LegalityComplete { get; init; }
+    /// <summary>Unread copies on the boards judged by the format. Zero when there is no verdict.</summary>
+    public int UnreadCopies { get; init; }
     public Guid Id { get; init; }
     public string Name { get; init; } = string.Empty;
     public string? CoverUri { get; init; }
