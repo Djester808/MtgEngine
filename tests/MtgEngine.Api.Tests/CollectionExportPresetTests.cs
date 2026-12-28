@@ -413,7 +413,7 @@ public sealed class CollectionExportPresetTests : IAsyncLifetime, IDisposable
     [Fact]
     public async Task Export_endpoint_service_accepts_each_preset_and_still_refuses_an_unknown_format()
     {
-        var service = new CollectionExportService(new CollectionService(_db, new Lookup(), new CardHistoryService(_db)), _db);
+        var service = new CollectionExportService(new Lookup(), _db);
         foreach (var preset in CollectionExportPresets.Names)
             Assert.Equal($"collection-{preset}.csv", (await service.ExportAsync(_collection, Owner, preset, default)).FileName);
         Assert.Equal("collection-tcgplayer-mass-entry.txt", (await service.ExportAsync(_collection, Owner, CollectionExportPresets.MassEntry, default)).FileName);

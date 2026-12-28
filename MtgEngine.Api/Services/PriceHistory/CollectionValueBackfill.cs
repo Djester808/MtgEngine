@@ -141,7 +141,7 @@ public sealed class CollectionValueBackfill(MtgEngineDbContext db, ICardLookup c
         Collection? collection;
         List<CollectionCard> rows;
         List<CollectionCardEvent> events;
-        await using (await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false))
+        await using (await db.Database.BeginReadSnapshotAsync(ct).ConfigureAwait(false))
         {
             collection = await db.Collections.AsNoTracking().FirstOrDefaultAsync(c => c.Id == collectionId, ct).ConfigureAwait(false);
             if (collection is null)
