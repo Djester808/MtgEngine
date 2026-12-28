@@ -263,14 +263,17 @@ the base because deny-by-default returned the same 401).
     Each of up to three parallel Windows jobs starts Stryker once for one project. The 253-line
     trial gave each job 65–79 mutants, so aim for 85 lines per job. Add jobs above 85 and 170
     lines. If both projects change, reserve one job each and split the larger above 85 lines.
-    Build, initial tests, mutant compilation and coverage take about 14 minutes per start, leaving
-    about 21 of the 35 minutes (`MUTATION_TIMEOUT_MIN`) for mutant tests. The workflow allows
-    40 minutes per job including setup and upload.
+    Build, initial tests, mutant compilation and coverage took 15.0–15.4 minutes per start in
+    the trial, leaving about 20 of the 35 minutes (`MUTATION_TIMEOUT_MIN`) for mutant tests.
+    The workflow allows 40 minutes per shard including setup and upload.
     CI runs only the tests Stryker identifies as covering each mutant. A missed association can
     leave a false survivor or a false `NoCoverage`. For a full-suite check, extract the
     `mutation-report` artifact into `.mutation-gate` at the same revision with Windows line endings
     and run the survivor command from the merge log. This manual check does not change CI's verdict.
-    The merge scores completed reports together. A kill or mutant timeout counts as detected.
+    Each shard must report every planned file, even those with no mutants. The merge scores
+    completed reports together. A kill or mutant timeout counts as detected. If Stryker filters
+    a mutant that starts on a changed line and extends beyond the hunk, the summary lists its
+    span and counts it as known but not run. It stays out of the score.
     The advisory check fails below `MUTATION_THRESHOLD` (80%), on a failed or incomplete run,
     or when known mutants exist but none can be scored. No changed source
     or a complete run with no mutants passes, subject to the comment checks below. The PR summary

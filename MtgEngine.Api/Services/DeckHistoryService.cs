@@ -8,7 +8,7 @@ namespace MtgEngine.Api.Services;
 public sealed record DeckHistoryDto(long Id, DateTime CreatedAt, DeckChange Kind, string? CardName, int Count, string? From, string? To);
 public sealed record RestoreDeckRequest([RangeAttribute(typeof(long), "1", "9223372036854775807", ErrorMessage = "Choose the latest revision.")] long Seen);
 
-public sealed class DeckHistoryService(MtgEngineDbContext db, ICardLookup cards)
+public sealed class DeckHistoryService(MtgEngineDbContext db, ICardLookup cards, ICardHistoryService history)
 {
     private IQueryable<Collection> Owned(string owner, Guid id) =>
         db.Collections.Where(d => d.Id == id && d.UserId == owner && d.IsDeck);
@@ -58,14 +58,20 @@ public sealed class DeckHistoryService(MtgEngineDbContext db, ICardLookup cards)
         if (seen != await entries.MaxAsync(h => h.Id, ct))
             throw new InvalidResourceStateException("The deck changed. Reload its history.");
         var state = DeckHistory.Read(bytes);
+        if (state.Rows.Any(r => r.CollectionId != id) || state.Categories.Any(c => c.DeckId != id))
+            throw new InvalidResourceStateException("The deck could not be restored.");
         var locations = await db.StorageLocations.Where(l => l.UserId == owner).Select(l => l.Id).ToHashSetAsync(ct);
-        await DeckHistory.CaptureAsync(db, new() { DeckId = id, Kind = DeckChange.Restore, Count = state.Rows.Length }, ct);
+        var before = await DeckHistory.LoadContentsAsync(db, deck, ct);
+        await DeckHistory.CaptureAsync(db, new() { DeckId = id, Kind = DeckChange.Restore, Count = state.Rows.Length }, before, ct);
         // Replace both sets under the write lock to allow unique printing and category key swaps.
         await db.CollectionCards.Where(c => c.CollectionId == id).ExecuteDeleteAsync(ct);
         await db.DeckCategories.Where(c => c.DeckId == id).ExecuteDeleteAsync(ct);
         db.Entry(deck).CurrentValues.SetValues(state);
         deck.UpdatedAt = DateTime.UtcNow;
         db.DeckCategories.AddRange(state.Categories);
+        // Match copies by their place in the deck. A row id can survive a board or printing change.
+        static (string, string?, string, string) Key(CollectionCard c) => (c.OracleId, c.ScryfallId, c.Board, c.Language);
+        var remaining = before.Cards.ToDictionary(Key);
         foreach (var snapshot in state.Rows)
         {
             ct.ThrowIfCancellationRequested();
@@ -73,9 +79,40 @@ public sealed class DeckHistoryService(MtgEngineDbContext db, ICardLookup cards)
             if (row.StorageLocationId is { } location && !locations.Contains(location))
                 row.StorageLocationId = null;
             db.CollectionCards.Add(row);
+            remaining.Remove(Key(row), out var previous);
+            RecordChange(deck, previous, row);
+        }
+        foreach (var removed in remaining.Values)
+        {
+            ct.ThrowIfCancellationRequested();
+            RecordChange(deck, removed, null);
         }
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return true;
+    }
+
+    private void RecordChange(Collection deck, CollectionCard? before, CollectionCard? after)
+    {
+        var regular = after?.Quantity ?? 0;
+        var foil = after?.QuantityFoil ?? 0;
+        var etched = after?.QuantityEtched ?? 0;
+        var regularDelta = regular - (before?.Quantity ?? 0);
+        var foilDelta = foil - (before?.QuantityFoil ?? 0);
+        var etchedDelta = etched - (before?.QuantityEtched ?? 0);
+        if (regularDelta == 0 && foilDelta == 0 && etchedDelta == 0)
+            return;
+        var kind = before is null ? CollectionCardEventType.Added
+            : after is null ? CollectionCardEventType.Removed : CollectionCardEventType.QuantityChanged;
+        history.RecordFinishes(
+            deck,
+            after ?? before!,
+            kind,
+            regularDelta,
+            foilDelta,
+            regular,
+            foil,
+            quantityEtchedDelta: etchedDelta,
+            quantityEtchedAfter: etched);
     }
 }

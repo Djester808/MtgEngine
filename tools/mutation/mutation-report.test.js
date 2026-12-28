@@ -153,6 +153,49 @@ describe('two passes', () => {
   });
 });
 
+describe('crossing mutants', () => {
+  const filtered = (start, end, statusReason = 'Removed by mutate filter') => {
+    const m = mutant(start, 'Ignored', { statusReason });
+    m.location.end.line = end;
+    return m;
+  };
+
+  test('lists only mutate-filter removals extending past their starting hunk', () => {
+    const result = run({
+      changed: { ...changed([[2, 3], [5, 5]]), lineCount: 3 },
+      reports: [
+        report([
+          mutant(2, 'Killed'),
+          filtered(1, 4),
+          filtered(2, 3),
+          filtered(2, 5),
+          filtered(3, 4),
+          filtered(3, 5, 'Removed by block already covered filter'),
+          filtered(3, 5, 'Outside the batch (mutate filter)'),
+        ]),
+      ],
+    });
+    assert.equal(result.known, 3);
+    assert.equal(result.counts.notRun, 2);
+    assert.equal(result.counts.ignored, 0);
+    assert.equal(result.scored, 1);
+    assert.equal(result.score, 100);
+    assert.equal(result.pass, true);
+    assert.equal(
+      result.markdown.split('### Crossed a change boundary (not run)\n\n')[1],
+      '- `src/x.ts:2-5`\n- `src/x.ts:3-4`\n',
+    );
+  });
+
+  test('a crossing mutant alone fails with one explanation and no excuse', () => {
+    const result = run({ reports: [report([filtered(3, 4)])] });
+    assert.equal(result.pass, false);
+    assert.deepEqual(result.problems, ['No known mutant was scored, so nothing was measured.']);
+    assert.match(result.markdown, /0 of 1 known mutants tested/);
+    assert.doesNotMatch(result.markdown, /no mutant on the changed lines|Excused mutants/);
+  });
+});
+
 describe('ignores', () => {
   test('lists an ignored mutant with its reason and leaves it out of the score', () => {
     const result = run({
@@ -787,13 +830,13 @@ describe('comment', () => {
   });
 });
 
-// Hash of mtg-client 536a8561:tools/mutation/mutation-report.js from "// The score counts"
-// through EOF (LF). Compare that revision before updating the pin. CI needs no sibling repo.
+// Hash of mtg-client 536a8561 with the MtgEngine#975 patch, from "// The score counts"
+// through EOF (LF) in tools/mutation/mutation-report.js. CI needs no sibling repo.
 test('the shared report reader matches mtg-client#331 outside the API ConfigureAwait hook', () => {
   const source = require('node:fs').readFileSync(require.resolve('./mutation-report'), 'utf8');
   const shared = source.slice(source.indexOf('// The score counts')).replaceAll('\r\n', '\n')
     .replace('  excuseConfigureAwaitFlips(mutants, sources);\n', '')
     .replace(/\/\*\*\n \* `ConfigureAwait[\s\S]*?\n}\n\n/, '');
   assert.equal(require('node:crypto').createHash('sha256').update(shared).digest('hex'),
-    'd2e01308c741221dd947ccdd755d6a60c756f583d0871b36de7c54f8e9c55d00');
+    '6c165f2887f54d080f4fcef7f8d42f39ce93aa9b8993fa4bbf5401042fa555fd');
 });
