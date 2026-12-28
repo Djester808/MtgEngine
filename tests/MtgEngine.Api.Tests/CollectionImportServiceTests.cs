@@ -21,6 +21,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
     private MtgEngineDbContext _db = null!;
     private CollectionImportService _importer = null!;
+    private readonly ManualClock _undoClock = new();
     private Guid _collection;
 
     public async Task InitializeAsync()
@@ -47,7 +48,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
         [.. preview.Rows.Where(r => r.Match is not null).Select(r => new CollectionImportLine(r.Match!.ScryfallId, r.Language, r.Finish, r.Quantity, r.Condition))];
 
     private UndoableCollectionChanges Changes() =>
-        new(null!, new CollectionMutationUndoService(_db, TimeProvider.System, new CardHistoryService(_db)), _importer);
+        new(null!, new CollectionMutationUndoService(_db, _undoClock, new CardHistoryService(_db)), _importer);
 
     private async Task<CollectionImportResultDto> CommitAsync(params CollectionImportLine[] lines) =>
         await _importer.ApplyAsync(await _importer.PlanAsync(_collection, Owner, new CollectionImportRequest(lines), default), Owner, default);
@@ -733,9 +734,9 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
         Assert.Equal("import", offer.Kind);
         Assert.Equal([_collection], offer.Collections);
         Assert.Equal(new CollectionImportResultDto(5, 1, 0, 11), offer.Change.Value);
-        Assert.InRange(offer.Change.ExpiresAt, DateTime.UtcNow.AddMinutes(59), DateTime.UtcNow.AddMinutes(61));
+        Assert.Equal(_undoClock.GetUtcNow().UtcDateTime.AddHours(1), offer.Change.ExpiresAt);
         Assert.Equal(6, (await RowsAsync()).Length);
-        Assert.True(await new CollectionMutationUndoService(_db, TimeProvider.System, new CardHistoryService(_db)).TryUndoAsync(offer.Change.Token, Owner, default));
+        Assert.True(await new CollectionMutationUndoService(_db, _undoClock, new CardHistoryService(_db)).TryUndoAsync(offer.Change.Token, Owner, default));
         var restored = Assert.Single(await RowsAsync());
         Assert.Equal((7, 0, "binder page 3"), (restored.Quantity, restored.QuantityFoil, restored.Notes));
     }

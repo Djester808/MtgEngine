@@ -131,7 +131,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
         Assert.Equal("import", Assert.Single(commit.Headers.GetValues("X-Compleat-Undo-Kind")));
         Assert.Equal(collection.ToString(), Assert.Single(commit.Headers.GetValues("X-Compleat-Undo-Collections")));
         var expires = DateTime.Parse(Assert.Single(commit.Headers.GetValues("X-Compleat-Undo-Expires")), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-        Assert.InRange(expires, DateTime.UtcNow.AddMinutes(59), DateTime.UtcNow.AddMinutes(61));
+        Assert.Equal(_api.UndoClock.GetUtcNow().UtcDateTime.AddHours(1), expires);
         using var result = JsonDocument.Parse(await commit.Content.ReadAsStringAsync());
         Assert.Equal((5, 7), (result.RootElement.GetProperty("created").GetInt32(), result.RootElement.GetProperty("copies").GetInt32()));
         Assert.Equal(7, await CardCountAsync(token));

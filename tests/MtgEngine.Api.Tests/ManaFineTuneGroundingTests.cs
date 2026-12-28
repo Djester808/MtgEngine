@@ -47,7 +47,7 @@ public class ManaFineTuneGroundingTests
             throw new NotSupportedException("Grounding tests must not reach the model.");
 
         public Task<string> StreamTextAsync(
-            AnthropicRequest request, Func<string, string, Task> onText,
+            AnthropicRequest request, Func<string, Task> onText,
             Func<int, Task>? onThinking = null, CancellationToken ct = default) =>
             throw new NotSupportedException("Grounding tests must not reach the model.");
     }

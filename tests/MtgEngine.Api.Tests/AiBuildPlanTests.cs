@@ -171,13 +171,14 @@ public sealed class AiBuildPlanTests
         }
 
         public async Task<string> StreamTextAsync(
-            AnthropicRequest request, Func<string, string, Task> onText,
+            AnthropicRequest request, Func<string, Task> onText,
             Func<int, Task>? onThinking = null, CancellationToken ct = default)
         {
             var envelope = await SendAsync(request, ct);
             var text = System.Text.Json.JsonDocument.Parse(envelope)
                 .RootElement.GetProperty("content")[0].GetProperty("text").GetString() ?? string.Empty;
-            await onText(text, text);
+            foreach (char c in text)
+                await onText(c.ToString());
             return envelope;
         }
     }
@@ -204,6 +205,22 @@ public sealed class AiBuildPlanTests
     };
 
     // ---- The point of the feature -------------------------------------------
+
+    [Fact]
+    public async Task A_streamed_plan_reports_each_completed_count_once_across_single_character_deltas()
+    {
+        var (sut, _, _) = Build("Forest Friend", "Elf Helper");
+        var counts = new List<int>();
+        var plan = await sut.PlanDeckStreamAsync(DeckId, UserId, Request(), (name, payload) =>
+        {
+            if (name == "stage" && JsonSerializer.SerializeToElement(payload).TryGetProperty("named", out var named))
+                counts.Add(named.GetInt32());
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal([0, 1, 2], counts);
+        Assert.Equal(2, plan.Cards.Length);
+    }
 
     [Fact]
     public async Task Planning_a_deck_writes_nothing()
@@ -502,11 +519,11 @@ public sealed class AiBuildPlanTests
             }));
 
         public async Task<string> StreamTextAsync(
-            AnthropicRequest request, Func<string, string, Task> onText,
+            AnthropicRequest request, Func<string, Task> onText,
             Func<int, Task>? onThinking = null, CancellationToken ct = default)
         {
             var envelope = await SendAsync(request, ct);
-            await onText("partial", "partial");
+            await onText("partial");
             return envelope;
         }
     }

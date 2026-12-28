@@ -9,8 +9,8 @@ namespace MtgEngine.Api.Services;
 /// Mass Entry) and an optional finish marker (<c>*F*</c> foil, <c>*E*</c> etched).
 /// </summary>
 /// <remarks>
-/// Every pattern runs over pasted text, so each carries a match timeout; a line that times out reads
-/// as no card rather than stalling the request.
+/// The grammar is fixed. Linear-time matching keeps even hostile lines bounded by their length,
+/// without rejecting a card when the server pauses in the middle of a match.
 /// </remarks>
 public static class DeckListLine
 {
@@ -20,49 +20,43 @@ public static class DeckListLine
     /// </summary>
     public sealed record Parsed(int? Quantity, string Name, string? SetCode, string? CollectorNumber, string Finish, bool IsCommander);
 
-    private static readonly TimeSpan Timeout = TimeSpan.FromMilliseconds(50);
-    private static readonly Regex FinishMarker = new(@"\s+\*([FE])\*$", RegexOptions.CultureInvariant, Timeout);
+    private const RegexOptions Options = RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
+    private static readonly Regex FinishMarker = new(@"\s+\*([FE])\*$", Options, Regex.InfiniteMatchTimeout);
     // " (M21) 148a", " (NEO) A-232", " (SLD) 123★" or " (M21)"
-    private static readonly Regex ParenPrinting = new(@"\s+\(([A-Za-z0-9]+)\)(?:\s+(\S+))?$", RegexOptions.CultureInvariant, Timeout);
+    private static readonly Regex ParenPrinting = new(@"\s+\(([A-Za-z0-9]+)\)(?:\s+(\S+))?$", Options, Regex.InfiniteMatchTimeout);
     // Mass Entry's " [SLD] 84" or " [SLD]". Two to six characters, so "[Commander]" stays a marker.
-    private static readonly Regex BracketPrinting = new(@"\s+\[([A-Za-z0-9]{2,6})\](?:\s+(\S+))?$", RegexOptions.CultureInvariant, Timeout);
-    private static readonly Regex CommanderMarker = new(@"\s*(\*CMDR\*|\[Commander\])\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, Timeout);
-    private static readonly Regex Count = new(@"^(\d+)[xX]?\s+(.+)$", RegexOptions.CultureInvariant, Timeout);
+    private static readonly Regex BracketPrinting = new(@"\s+\[([A-Za-z0-9]{2,6})\](?:\s+(\S+))?$", Options, Regex.InfiniteMatchTimeout);
+    private static readonly Regex CommanderMarker = new(@"\s*(\*CMDR\*|\[Commander\])\s*", Options | RegexOptions.IgnoreCase, Regex.InfiniteMatchTimeout);
+    private static readonly Regex Count = new(@"^(\d+)[xX]?\s+(.+)$", Options, Regex.InfiniteMatchTimeout);
 
     /// <summary>Reads one trimmed, non-empty line; null when it names no card.</summary>
     public static Parsed? Parse(string line)
     {
-        try
+        var f = FinishMarker.Match(line);
+        var finish = f.Success
+            ? f.Groups[1].Value == "F" ? "foil" : "etched"
+            : "nonfoil";
+        var cleaned = f.Success ? line[..f.Index] : line;
+
+        string? setCode = null, number = null;
+        if (ParenPrinting.Match(cleaned) is { Success: true } paren)
+            (setCode, number, cleaned) = Printing(paren, cleaned);
+        else if (BracketPrinting.Match(cleaned) is { Success: true } bracket)
+            (setCode, number, cleaned) = Printing(bracket, cleaned);
+
+        var isCommander = CommanderMarker.IsMatch(cleaned);
+        cleaned = CommanderMarker.Replace(cleaned, " ").Trim();
+
+        int? quantity = null;
+        var name = cleaned;
+        if (Count.Match(cleaned) is { Success: true } m)
         {
-            var finish = FinishMarker.Match(line) is { Success: true } f
-                ? f.Groups[1].Value == "F" ? "foil" : "etched"
-                : "nonfoil";
-            var cleaned = FinishMarker.Replace(line, "");
-
-            string? setCode = null, number = null;
-            if (ParenPrinting.Match(cleaned) is { Success: true } paren)
-                (setCode, number, cleaned) = Printing(paren, cleaned);
-            else if (BracketPrinting.Match(cleaned) is { Success: true } bracket)
-                (setCode, number, cleaned) = Printing(bracket, cleaned);
-
-            var isCommander = CommanderMarker.IsMatch(cleaned);
-            cleaned = CommanderMarker.Replace(cleaned, " ").Trim();
-
-            int? quantity = null;
-            var name = cleaned;
-            if (Count.Match(cleaned) is { Success: true } m)
-            {
-                // A count too large for int still names a real card: report it as the largest
-                // count rather than mistaking the whole line for a card name.
-                quantity = int.TryParse(m.Groups[1].Value, out var parsed) ? parsed : int.MaxValue;
-                name = m.Groups[2].Value.Trim();
-            }
-            return string.IsNullOrWhiteSpace(name) ? null : new Parsed(quantity, name, setCode, number, finish, isCommander);
+            // A count too large for int still names a real card: report it as the largest
+            // count rather than mistaking the whole line for a card name.
+            quantity = int.TryParse(m.Groups[1].Value, out var parsed) ? parsed : int.MaxValue;
+            name = m.Groups[2].Value.Trim();
         }
-        catch (RegexMatchTimeoutException)
-        {
-            return null;
-        }
+        return string.IsNullOrWhiteSpace(name) ? null : new Parsed(quantity, name, setCode, number, finish, isCommander);
     }
 
     private static (string SetCode, string? Number, string Remainder) Printing(Match match, string line) =>

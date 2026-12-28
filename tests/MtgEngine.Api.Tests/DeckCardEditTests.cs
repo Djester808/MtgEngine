@@ -121,14 +121,14 @@ public sealed partial class DeckCardEditTests : IDisposable
         Assert.Equal(etched, row.GetProperty("quantityEtched").GetInt32());
     }
 
-    private static string UndoPath(HttpResponseMessage response, string deck, string kind)
+    private string UndoPath(HttpResponseMessage response, string deck, string kind)
     {
         Assert.Equal(kind, Assert.Single(response.Headers.GetValues("X-Compleat-Undo-Kind")));
         Assert.Equal(deck.Split('/')[^1], Assert.Single(response.Headers.GetValues("X-Compleat-Undo-Collections")));
         // Five seconds, not the hour an addition gets.
         var expires = DateTimeOffset.Parse(Assert.Single(response.Headers.GetValues("X-Compleat-Undo-Expires")),
             System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal);
-        Assert.True(expires < DateTimeOffset.UtcNow.AddMinutes(1), $"Undo stays open until {expires:O}");
+        Assert.Equal(_api.UndoClock.GetUtcNow().AddSeconds(5), expires);
         return "/api/collections/undo/" + Assert.Single(response.Headers.GetValues("X-Compleat-Undo"));
     }
 
@@ -1118,10 +1118,24 @@ public sealed partial class DeckCardEditTests : IDisposable
             return await db.SaveChangesAsync();
         });
         await JsonAsync(await _http.PutAsJsonAsync(deck, new { commanderOracleId = Ring }));
+        _api.UndoClock.Advance(TimeSpan.FromSeconds(5) - TimeSpan.FromTicks(1));
         Assert.Equal(HttpStatusCode.NoContent, (await _http.PostAsync(path, null)).StatusCode);
         var restored = await ReadAsync(deck);
         Assert.Equal(Ring, Text(restored, "commanderOracleId"));
         Assert.Equal(id, Id(Assert.Single(Rows(restored))));
+    }
+
+    [Fact]
+    public async Task A_card_delete_expires_at_exactly_five_seconds()
+    {
+        var deck = await DeckAsync();
+        var id = Id(await AddAsync(deck));
+        var path = UndoPath(await _http.DeleteAsync($"{deck}/cards/{id}"), deck, "remove");
+
+        _api.UndoClock.Advance(TimeSpan.FromSeconds(5));
+
+        await ErrorAsync(await _http.PostAsync(path, null), HttpStatusCode.Conflict, "The undo window has ended.");
+        Assert.Empty(Rows(await ReadAsync(deck)));
     }
 
     private Task<string> StoredFinishesAsync(Guid id) =>

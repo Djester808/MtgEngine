@@ -30,6 +30,9 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
 {
     public const string Password = "ValidPassword!123";
 
+    // Freeze only mutation offers. Authentication and other services keep their normal clocks.
+    public ManualClock UndoClock { get; } = new();
+
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private readonly (string Key, string Value)[] _settings;
 
@@ -50,6 +53,8 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IHostedService>();
+            services.Replace(ServiceDescriptor.Scoped(sp =>
+                ActivatorUtilities.CreateInstance<CollectionMutationUndoService>(sp, UndoClock)));
             services.RemoveAll<DbContextOptions<MtgEngineDbContext>>();
             services.RemoveAll<IDbContextOptionsConfiguration<MtgEngineDbContext>>();
             services.AddDbContext<MtgEngineDbContext>(o => o.UseSqlite(_connection));
