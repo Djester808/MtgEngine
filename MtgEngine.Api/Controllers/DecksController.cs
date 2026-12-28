@@ -220,7 +220,7 @@ public sealed class DecksController : ControllerBase
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult> RemoveCard(Guid deckId, Guid cardId, [FromQuery] RemoveCardQuery query, CancellationToken ct)
     {
-        CollectionUndoHeaders.Apply(Response, await _changes.RemoveAsync(deckId, cardId, UserId, query.Seen, ct));
+        CollectionUndoHeaders.Apply(Response, await _changes.RemoveAsync(deckId, cardId, UserId, query.SeenIn(Request), ct));
         return NoContent();
     }
 
