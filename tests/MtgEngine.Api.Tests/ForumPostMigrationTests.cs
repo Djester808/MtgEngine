@@ -16,7 +16,7 @@ public sealed class ForumPostMigrationTests
         await connection.OpenAsync();
         await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
         var migrator = db.GetService<IMigrator>();
-        await migrator.MigrateAsync("20261228022851_AddDeckCategories");
+        await migrator.MigrateAsync("20261228043131_AddDeckHistory");
 
         var deck = new Collection("owner", "Published", isDeck: true);
         var category = new DeckCategory { DeckId = deck.Id, Name = "Ramp", NameKey = "RAMP", Position = 2 };
@@ -39,6 +39,7 @@ public sealed class ForumPostMigrationTests
         Assert.DoesNotContain("ColorIdentityJson", await db.Database.SqlQueryRaw<string>(
             "SELECT name FROM pragma_table_info('ForumPosts')").ToListAsync());
         Assert.Equal(1, Assert.Single(await db.Database.SqlQueryRaw<int>("PRAGMA foreign_keys").ToListAsync()));
+        Assert.Empty(await db.Database.SqlQueryRaw<string>("SELECT \"table\" AS Value FROM pragma_foreign_key_check").ToListAsync());
         var saved = await db.ForumPosts.Include(p => p.Comments).SingleAsync();
         Assert.Equal((post.Id, deck.Id, "Primer"), (saved.Id, saved.DeckId, saved.Description));
         var reply = Assert.Single(saved.Comments);

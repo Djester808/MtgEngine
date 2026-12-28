@@ -766,12 +766,6 @@ namespace MtgEngine.Api.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("ColorIdentityJson")
-                        .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("TEXT")
-                        .HasDefaultValue("[]");
-
                     b.Property<Guid>("DeckId")
                         .HasColumnType("TEXT");
 
