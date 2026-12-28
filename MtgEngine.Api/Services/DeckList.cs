@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Mapping;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
@@ -75,15 +76,15 @@ internal static class DeckList
             {
                 ct.ThrowIfCancellationRequested();
                 var played = Played(row);
-                var needed = judge && row.Board != "maybe" && rules!.NeedsDefinition(row);
+                var needed = judge && row.Board != DeckTallies.Maybe && rules!.NeedsDefinition(row);
                 CardDefinition? card = null;
                 if (played || needed)
                     card = await batch.PrintingAsync(row, ct);
                 if (played)
                 {
-                    Add(row.Quantity, card?.Prices.Usd);
-                    Add(row.QuantityFoil, card?.Prices.UsdFoil);
-                    Add(row.QuantityEtched, card?.Prices.UsdEtched);
+                    var prices = card is null ? null : DomainMapper.ToDto(card.Prices);
+                    foreach (var finish in CollectionFinishData.Finishes)
+                        Add(CollectionFinishData.Quantity(row, finish), CollectionFinishData.PriceUsd(prices, finish));
                 }
                 // Detail falls back to Oracle for a missing printing. Its price is still unknown.
                 if (resolved is not null)
@@ -94,7 +95,8 @@ internal static class DeckList
                 ct.ThrowIfCancellationRequested();
                 var verdict = rules!.Evaluate(deck, resolved);
                 count = verdict.Issues.Length + verdict.Cards.Sum(c => c.Issues.Length);
-                cache.Set(key, count.Value, new MemoryCacheEntryOptions { Size = 1 });
+                if (verdict.UnreadCopies == 0)
+                    cache.Set(key, count.Value, new MemoryCacheEntryOptions { Size = 1 });
             }
             result.Add(new DeckDto
             {

@@ -465,7 +465,7 @@ card leaves the order alone. Existing accounts start with all decks unfiled and 
 The list reads decks, publication and rows in one SQL query. Oracle and printing lookups
 are shared within the batch. Board totals and colours use `DeckTallies`. The process caches
 the count from `DeckLegality` by deck id, `updatedAt`, catalog instance and version, and
-rules version. Restarting clears the cache because catalog versions restart too. Prices
+rules version. A count is kept only when every card the rules needed was read. Restarting clears the cache because catalog versions restart too. Prices
 are calculated on every read. These fields are private to the owner's list.
 
 | Method and route | Request and result |

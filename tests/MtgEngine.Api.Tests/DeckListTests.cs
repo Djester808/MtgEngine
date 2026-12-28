@@ -24,12 +24,13 @@ public sealed class DeckListTests
     {
         public long CatalogVersion { get; set; }
         public int SideReads { get; set; }
+        public string? UnreadableOracleId { get; set; } = Missing;
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId)
         {
             if (oracleId == Partner)
                 SideReads++;
-            return Task.FromResult<CardDefinition?>(oracleId == Missing ? null : new CardDefinition
+            return Task.FromResult<CardDefinition?>(oracleId == UnreadableOracleId ? null : new CardDefinition
             {
                 Name = oracleId == Lead ? "Captain" : "First mate",
                 OracleId = oracleId,
@@ -105,6 +106,27 @@ public sealed class DeckListTests
         var service = new CollectionService(db, cards, new CardHistoryService(db));
         var rows = await service.GetUserDecksAsync("owner");
         return [.. JsonSerializer.SerializeToElement(rows, JsonSerializerOptions.Web).EnumerateArray()];
+    }
+
+    [Fact]
+    public async Task An_unreadable_sideboard_card_is_rechecked_on_the_next_list_read()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var deck = new Collection("owner", "Modern", isDeck: true) { Format = "modern" };
+        deck.Cards.Add(new CollectionCard(deck.Id, Partner, board: "side"));
+        db.Collections.Add(deck);
+        await db.SaveChangesAsync();
+
+        var cards = new Catalog { UnreadableOracleId = Partner };
+        var first = Assert.Single(await ListAsync(db, cards));
+        Assert.Equal(1, first.GetProperty("brokenRuleCount").GetInt32()); // Deck size only.
+
+        cards.UnreadableOracleId = null;
+        var second = Assert.Single(await ListAsync(db, cards));
+        Assert.Equal(2, second.GetProperty("brokenRuleCount").GetInt32()); // Deck size and banned card.
     }
 
     [Fact]
