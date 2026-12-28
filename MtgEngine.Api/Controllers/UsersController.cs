@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -22,6 +23,8 @@ public sealed class UsersController : ControllerBase
 {
     private readonly IProfileService _profiles;
 
+    private string? ViewerId => User.FindFirstValue(ClaimTypes.NameIdentifier);
+
     public UsersController(IProfileService profiles) => _profiles = profiles;
 
     /// <summary>Lists community members, most active first.</summary>
@@ -36,16 +39,17 @@ public sealed class UsersController : ControllerBase
     [HttpGet("{username}")]
     public async Task<ActionResult<UserProfileDto>> GetProfile(
         string username, CancellationToken ct = default) =>
-        Ok(await _profiles.GetPublicProfileAsync(username, ct));
+        Ok(await _profiles.GetPublicProfileAsync(username, ViewerId, ct));
 
     /// <summary>A page of a user's comment history, newest first.</summary>
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("{username}/comments")]
     public async Task<ActionResult<UserCommentPageDto>> GetComments(
         string username,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = ProfileService.DefaultCommentPageSize,
         CancellationToken ct = default) =>
-        Ok(await _profiles.GetCommentHistoryAsync(username, page, pageSize, ct));
+        Ok(await _profiles.GetCommentHistoryAsync(username, page, pageSize, ViewerId, ct));
 
     /// <summary>Streams a user's avatar.</summary>
     /// <remarks>

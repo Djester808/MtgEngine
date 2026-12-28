@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -122,6 +123,7 @@ public sealed class CommandersController : ControllerBase
     /// <summary>Community decks published for a commander, newest first.</summary>
     [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("{oracleId:guid}/decks")]
     public async Task<ActionResult<CommanderDeckDto[]>> GetCommanderDecks(
         string oracleId,
@@ -129,7 +131,7 @@ public sealed class CommandersController : ControllerBase
         CancellationToken ct = default)
     {
         limit = Math.Clamp(limit, 1, 200);
-        var result = await _stats.GetCommanderDecksAsync(oracleId, limit, ct);
+        var result = await _stats.GetCommanderDecksAsync(oracleId, limit, User.FindFirstValue(ClaimTypes.NameIdentifier), ct);
         return Ok(result);
     }
 
