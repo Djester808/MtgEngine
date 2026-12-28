@@ -62,6 +62,7 @@ public sealed class CollectionReadSnapshotTests : IDisposable
         public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId)
         {
             Assert.Null(db.Database.CurrentTransaction);
+            Assert.Equal(System.Data.ConnectionState.Closed, db.Database.GetDbConnection().State);
             Assert.Equal("printing", scryfallId);
             return Task.FromResult<CardDefinition?>(new CardDefinition { OracleId = "oracle", Name = "Sol Ring" });
         }
