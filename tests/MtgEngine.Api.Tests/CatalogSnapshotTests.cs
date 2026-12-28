@@ -497,7 +497,7 @@ public sealed class CatalogSnapshotTests : IDisposable
         var token = await SignInAsync(api, client);
         foreach (var name in names)
         {
-            foreach (var query in new[] { name, $"{name} t:creature", $"t:creature {name}", $"(name:\"{name}\" or o:\"{name}\")" })
+            foreach (var query in new[] { name, $"{name} t:creature", $"t:creature {name}", $"(name:\"{name}\" or o:\"{name}\")", $"name:\"{name}\"", $"name:\"{name}\" t:creature" })
                 Assert.Equal([name], await SearchNamesAsync(client, token, query));
         }
     }

@@ -1866,8 +1866,8 @@ text filter cannot match on its own. `GET /api/cards/sets` uses these text rules
 cards and can also find a set by its own name or code.
 
 Search and sets accept up to 1,024 characters in `q`. Add Cards sends the text twice,
-in `name:` and `o:`, before appending filters. Quotes inside that pair are part of the
-text, even while typing `Dr. Leonard "Bo`. Explore keeps its 200-character limit.
+in `name:` and `o:`, before appending filters. Quotes inside that pair, or inside the cover
+picker's single `name:"..."`, are part of the text, even while typing `Dr. Leonard "Bo`. Explore keeps its 200-character limit.
 `GET /api/cards/by-name` accepts up to 1,024 characters in `name`. Longer inputs
 return 400. After exact and live fuzzy lookups miss, the fallback ranks literal
 name matches. It ignores query syntax and does not expand creature subtypes.
@@ -1878,7 +1878,7 @@ the creature search to goblins. For compatibility, `goblin or t:creature` keeps 
 creatures. A bare name joined to a filter by `or` adds no name requirement or
 extra results outside the filter. Names such as `Fact or Fiction`, `Rise and Shine`
 and `Erase (Not the Urza's Legacy One)` keep their words and parentheses.
-After a filter, a leading `And` can start a name. Quotes around a single phrase
+An `and` beside a filter is a joiner on either side, so `t:creature and goblin` finds goblins. Quotes around a single phrase
 are optional. Quotes within a name such as `Henzie "Toolbox" Torre` stay in place.
 
 Filter values can be quoted. The supported mana value comparisons are `cmc=`,

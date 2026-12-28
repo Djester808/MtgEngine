@@ -106,6 +106,17 @@ internal static class CardQuery
                 }
             }
         }
+        // The cover picker sends name:"text" alone. A quote inside belongs to the text.
+        const string alone = "name:\"";
+        if (start == alone.Length - 1 && q.StartsWith(alone, StringComparison.OrdinalIgnoreCase))
+        {
+            for (var close = q.IndexOf('"', start + 1); close >= 0; close = q.IndexOf('"', close + 1))
+            {
+                if (close + 1 == q.Length || char.IsWhiteSpace(q[close + 1]))
+                    return close;
+            }
+            return start;
+        }
         var end = q.IndexOf('"', start + 1);
         if (end < 0)
             return start;
@@ -182,8 +193,8 @@ internal static class CardQuery
             var right = i + 1 < words.Length && filters[i + 1];
             if (left || right)
             {
-                // A leading "And" after filters can start a title (And They Shall Know No Fear).
-                if (right && word.Equals("and", StringComparison.OrdinalIgnoreCase))
+                // "And They Shall Know No Fear" is still found by the rest of its name.
+                if (word.Equals("and", StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (word.Equals("or", StringComparison.OrdinalIgnoreCase))
                 {
