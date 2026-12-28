@@ -4,7 +4,7 @@ namespace MtgEngine.Api.Services;
 /// Hosted service that keeps Scryfall bulk-data files fresh.
 /// On startup: downloads files if missing or stale, then builds in-memory indexes.
 /// Daily: re-checks Scryfall for updated files (they publish daily around 09:00 UTC).
-/// A load that did not read both files is tried again after 1, 2, 4, 8, 16 and then every 30 minutes.
+/// After a load that did not read both files in full, Scryfall is checked again after 1, 2, 4, 8, 16 and then every 30 minutes.
 /// </summary>
 public sealed class BulkDataRefreshWorker : BackgroundService
 {

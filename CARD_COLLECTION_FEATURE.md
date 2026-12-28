@@ -1249,9 +1249,14 @@ A plan holds only what applying it accepts, so both read the local catalogue.
 - While the catalogue loads, planning, applying and building answer 503
   `Card data is still loading. Try again in a minute.` They answer the same, before any model
   call, while cards or printings are missing (#1007).
-- A bulk file that is damaged or holds no cards is downloaded again, and a load that did not read
-  both files is retried after 1, 2, 4, 8, 16 and then every 30 minutes. A catalogue with no cards
-  is never ready, and a failed reload keeps the catalogue already loaded.
+- A bulk file is bad when it holds no cards, a line that does not parse or a card of the wrong
+  shape. A bad file never replaces a catalogue already loaded; with none, what could be read is
+  loaded and counts as incomplete. The same `updated_at` is downloaded again only once (kept in
+  `<file>.refetched`, so across a restart too), then a newer version is waited for.
+- After a load that did not read both files in full, Scryfall is checked again after 1, 2, 4, 8,
+  16 and then every 30 minutes. The same files are not parsed twice.
+- A catalogue with no cards is never ready. Once the first load has ended, live lookups stop
+  waiting for it and go to Scryfall; catalogue-only features still answer 503.
 
 ### Not found and undo across the collection and deck endpoints (#66)
 

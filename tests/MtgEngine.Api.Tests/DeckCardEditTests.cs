@@ -696,6 +696,22 @@ public sealed partial class DeckCardEditTests : IDisposable
     }
 
     [Fact]
+    public async Task Undoing_a_noted_add_restores_the_note_the_row_had()
+    {
+        var binder = await BinderAsync();
+        await AddAsync(binder, notes: "signed");
+        var response = await _http.PostAsJsonAsync($"{binder}/cards",
+            new { oracleId = Bolt, scryfallId = First, quantity = 1, notes = "from a trade" });
+        Assert.Equal("signed\nfrom a trade", Assert.Single(await StoredRowsAsync(binder)).Notes);
+
+        var undone = await _http.PostAsync("/api/collections/undo/" + Assert.Single(response.Headers.GetValues("X-Compleat-Undo")), null);
+
+        Assert.Equal(HttpStatusCode.NoContent, undone.StatusCode);
+        var stored = Assert.Single(await StoredRowsAsync(binder));
+        Assert.Equal(("signed", 1), (stored.Notes, stored.Quantity));
+    }
+
+    [Fact]
     public async Task An_add_that_would_overflow_the_note_is_refused_and_writes_nothing()
     {
         var binder = await BinderAsync();

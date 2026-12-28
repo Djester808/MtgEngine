@@ -1,18 +1,27 @@
+using System.IO.Compression;
 using System.Net;
+using System.Text;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Tests;
 
 /// <summary>
-/// A damaged, missing or empty bulk file (#1007): the card data is not ready, and the next
-/// refresh fetches it again instead of keeping the bad file as current.
+/// A damaged, missing or empty bulk file (#1007): a load that did not read every line is not
+/// complete, never replaces a good catalogue, and the file is fetched again once.
 /// </summary>
 public sealed class BulkDataRecoveryTests : IDisposable
 {
     private const string Bear = "11111111-1111-4111-8111-111111111111";
     private const string Print = "22222222-2222-4222-8222-222222222222";
+    private const string Wolf = "33333333-3333-4333-8333-333333333333";
+    private const string WolfPrint = "44444444-4444-4444-8444-444444444444";
+    private const string NewStamp = "2026-01-02T00:00:00.0000000+00:00";
+
+    private static readonly string BothCards = BulkFiles.OracleLine + "\n" + BulkFiles.ForWolf(BulkFiles.OracleLine);
+    private static readonly string BothPrintings = BulkFiles.PrintingLine + "\n" + BulkFiles.ForWolf(BulkFiles.PrintingLine);
 
     private readonly BulkFiles _files = new();
 
@@ -31,7 +40,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
         _files.Write("default_cards.json", BulkFiles.PrintingLine);
         _files.Write(file, content);
 
-        await Record.ExceptionAsync(() => _files.Service.RefreshAsync());
+        await _files.Service.RefreshAsync();
         Assert.Equal(0, _files.Network.Downloads);
         await _files.Service.RefreshAsync();
 
@@ -45,7 +54,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    public async Task A_catalogue_with_no_cards_is_not_ready(string? content)
+    public async Task Once_the_first_load_has_ended_without_cards_nobody_waits_for_them(string? content)
     {
         _files.Network.Down = true;
         if (content is not null)
@@ -53,8 +62,16 @@ public sealed class BulkDataRecoveryTests : IDisposable
 
         await _files.Service.RefreshAsync();
 
-        // Not ready waits, so the caller's own cancellation is what ends this.
+        // False at once: a live lookup goes to Scryfall, and a catalogue-only caller is told to wait.
+        Assert.False(await _files.Service.WaitReadyAsync(default).WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsAsync<CardDataNotReadyException>(() => ((ICardLookup)_files.Service).RequireReadyAsync(default));
+    }
+
+    [Fact]
+    public async Task Before_the_first_load_has_ended_a_caller_waits_for_it()
+    {
         using var gone = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _files.Service.WaitReadyAsync(gone.Token));
     }
 
@@ -74,6 +91,146 @@ public sealed class BulkDataRecoveryTests : IDisposable
         Assert.NotNull(await _files.Service.GetLocalPrintingAsync(Print));
     }
 
+    [Theory]
+    [InlineData("oracle_cards.json")]
+    [InlineData("default_cards.json")]
+    public async Task A_download_cut_off_mid_line_does_not_replace_the_good_catalogue(string file)
+    {
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        _files.Network.Default = Encoding.UTF8.GetBytes(BothPrintings);
+        await _files.Service.RefreshAsync();
+
+        _files.Network.Stamp = NewStamp;
+        Cut(file);
+        await _files.Service.RefreshAsync();
+
+        Assert.Equal("Wolf", (await _files.Service.GetLocalByOracleIdAsync(Wolf))?.Name);
+        Assert.NotNull(await _files.Service.GetLocalPrintingAsync(WolfPrint));
+        Assert.True(_files.Service.IsComplete);
+        Assert.False(File.Exists(_files.PathOf(file) + ".meta"));
+    }
+
+    [Theory]
+    [InlineData("oracle_cards.json")]
+    [InlineData("default_cards.json")]
+    public async Task A_cut_off_file_with_no_catalogue_is_read_as_far_as_it_goes_and_fetched_again(string file)
+    {
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        _files.Network.Default = Encoding.UTF8.GetBytes(BothPrintings);
+        Cut(file);
+
+        await _files.Service.RefreshAsync();
+
+        Assert.Equal("Bear", (await _files.Service.GetLocalByOracleIdAsync(Bear))?.Name);
+        Assert.NotNull(await _files.Service.GetLocalPrintingAsync(Print));
+        Assert.False(_files.Service.IsComplete);
+        Assert.False(File.Exists(_files.PathOf(file) + ".meta"));
+
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        _files.Network.Default = Encoding.UTF8.GetBytes(BothPrintings);
+        await _files.Service.RefreshAsync();
+
+        Assert.NotNull(await _files.Service.GetLocalByOracleIdAsync(Wolf));
+        Assert.NotNull(await _files.Service.GetLocalPrintingAsync(WolfPrint));
+        Assert.True(_files.Service.IsComplete);
+    }
+
+    [Fact]
+    public async Task A_gzip_body_cut_in_half_does_not_replace_the_good_catalogue()
+    {
+        // Enough cards that half the packed body still unpacks to many whole lines.
+        var fillers = Enumerable.Range(0, 2000)
+            .Select(i => BulkFiles.OracleLine.Replace(Bear, $"{i:D8}-0000-4000-8000-000000000000").Replace("\"Bear\"", $"\"Cub {i}\""));
+        var many = Encoding.UTF8.GetBytes(string.Join('\n', fillers.Prepend(BulkFiles.OracleLine).Append(BulkFiles.ForWolf(BulkFiles.OracleLine))));
+        _files.Network.Oracle = many;
+        await _files.Service.RefreshAsync();
+
+        using var packed = new MemoryStream();
+        using (var gzip = new GZipStream(packed, CompressionLevel.Optimal, leaveOpen: true))
+            gzip.Write(many);
+        _files.Network.Oracle = packed.ToArray()[..(int)(packed.Length / 2)];
+        _files.Network.Stamp = NewStamp;
+        await _files.Service.RefreshAsync();
+
+        Assert.Equal("Wolf", (await _files.Service.GetLocalByOracleIdAsync(Wolf))?.Name);
+        // The body ended cleanly, so the download itself succeeded: the load is what found it out.
+        Assert.False(File.Exists(_files.PathOf("oracle_cards.json") + ".meta"));
+    }
+
+    [Fact]
+    public async Task A_cut_off_card_file_does_not_replace_cards_loaded_without_printings()
+    {
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        _files.Network.DefaultDown = true;
+        await _files.Service.RefreshAsync();
+
+        _files.Network.Stamp = NewStamp;
+        Cut("oracle_cards.json");
+        await _files.Service.RefreshAsync();
+
+        Assert.Equal("Wolf", (await _files.Service.GetLocalByOracleIdAsync(Wolf))?.Name);
+    }
+
+    [Theory]
+    [InlineData("not a card")]
+    [InlineData("""{"lang":"en","oracle_id":7}""")]
+    public async Task A_file_that_is_bad_at_the_source_is_downloaded_twice_until_a_newer_one(string badLine)
+    {
+        _files.Network.Default = Encoding.UTF8.GetBytes(BulkFiles.PrintingLine + "\n" + badLine);
+
+        for (var refresh = 0; refresh < 5; refresh++)
+            await _files.Service.RefreshAsync();
+
+        Assert.Equal(2, _files.Network.DefaultDownloads);
+        Assert.Equal("Bear", (await _files.Service.GetLocalByOracleIdAsync(Bear))?.Name);
+        Assert.False(_files.Service.IsComplete);
+
+        using var restarted = _files.Restart();
+        await restarted.RefreshAsync();
+        await restarted.RefreshAsync();
+        Assert.Equal(2, _files.Network.DefaultDownloads);
+
+        _files.Network.Stamp = NewStamp;
+        await restarted.RefreshAsync();
+        Assert.Equal(3, _files.Network.DefaultDownloads);
+    }
+
+    [Fact]
+    public async Task A_load_that_fails_for_a_reason_of_our_own_keeps_the_file_as_current()
+    {
+        var logger = new FailingLogger { FailOn = "Parsing oracle_cards" };
+        using var service = _files.Restart(logger);
+        _files.Write("oracle_cards.json", BulkFiles.OracleLine);
+        _files.Write("default_cards.json", BulkFiles.PrintingLine);
+
+        await Assert.ThrowsAsync<OutOfMemoryException>(() => service.RefreshAsync());
+        Assert.True(File.Exists(_files.PathOf("oracle_cards.json") + ".meta"));
+
+        logger.FailOn = null;
+        await service.RefreshAsync();
+
+        Assert.Equal(0, _files.Network.Downloads);
+        Assert.True(service.IsComplete);
+    }
+
+    [Fact]
+    public async Task A_retry_for_missing_printings_does_not_load_the_cards_again()
+    {
+        _files.Network.DefaultDown = true;
+        await _files.Service.RefreshAsync();
+        var version = _files.Service.CatalogVersion;
+
+        await _files.Service.RefreshAsync();
+        await _files.Service.RefreshAsync();
+        Assert.Equal(version, _files.Service.CatalogVersion);
+
+        _files.Network.DefaultDown = false;
+        await _files.Service.RefreshAsync();
+
+        Assert.Equal(version + 1, _files.Service.CatalogVersion);
+        Assert.True(_files.Service.IsComplete);
+    }
+
     [Fact]
     public async Task A_locked_file_is_not_downloaded_again()
     {
@@ -82,6 +239,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
         await using (new FileStream(_files.PathOf("oracle_cards.json"), FileMode.Open, FileAccess.Read, FileShare.None))
         {
             await Assert.ThrowsAsync<IOException>(() => _files.Service.RefreshAsync());
+            Assert.False(await _files.Service.WaitReadyAsync(default).WaitAsync(TimeSpan.FromSeconds(5)));
         }
 
         await _files.Service.RefreshAsync();
@@ -97,29 +255,55 @@ public sealed class BulkDataRecoveryTests : IDisposable
         _files.Network.Down = true;
         using var worker = new BulkDataRefreshWorker(_files.Service, NullLogger<BulkDataRefreshWorker>.Instance, clock);
         await worker.StartAsync(default);
-        await UntilAsync(() => clock.HasTimers);
 
         var checks = 1;
         foreach (var minutes in new[] { 1, 2, 4, 8, 16, 30, 30 })
-            await ExpectCheckAfterAsync(clock, TimeSpan.FromMinutes(minutes), ++checks);
+            await ExpectCheckAfterAsync(clock, TimeSpan.FromMinutes(minutes), checks++);
 
         _files.Network.Down = false;
-        await ExpectCheckAfterAsync(clock, TimeSpan.FromMinutes(30), ++checks);
+        await ExpectCheckAfterAsync(clock, TimeSpan.FromMinutes(30), checks++);
+        await ExpectCheckAfterAsync(clock, TimeSpan.FromHours(24), checks);
         Assert.True(await _files.Service.WaitReadyAsync(default));
-        await ExpectCheckAfterAsync(clock, TimeSpan.FromHours(24), ++checks);
 
         await worker.StopAsync(default);
     }
 
-    /// <summary>The next check of Scryfall comes after exactly <paramref name="wait"/>.</summary>
+    [Fact]
+    public async Task A_bad_reload_that_keeps_the_old_catalogue_is_still_retried()
+    {
+        var clock = new ManualClock();
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        using var worker = new BulkDataRefreshWorker(_files.Service, NullLogger<BulkDataRefreshWorker>.Instance, clock);
+        await worker.StartAsync(default);
+        await UntilAsync(() => clock.NextDueIn is not null);
+
+        _files.Network.Stamp = NewStamp;
+        Cut("oracle_cards.json");
+        await ExpectCheckAfterAsync(clock, TimeSpan.FromHours(24), checks: 1);
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        await ExpectCheckAfterAsync(clock, TimeSpan.FromMinutes(1), checks: 2);
+        await ExpectCheckAfterAsync(clock, TimeSpan.FromHours(24), checks: 3);
+
+        Assert.True(File.Exists(_files.PathOf("oracle_cards.json") + ".meta"));
+        await worker.StopAsync(default);
+    }
+
+    /// <summary>Takes the last twenty bytes off the file the source serves.</summary>
+    private void Cut(string file)
+    {
+        if (file == "oracle_cards.json")
+            _files.Network.Oracle = _files.Network.Oracle[..^20];
+        else
+            _files.Network.Default = _files.Network.Default[..^20];
+    }
+
+    /// <summary>After <paramref name="checks"/> checks the worker sleeps exactly <paramref name="wait"/>.</summary>
     private async Task ExpectCheckAfterAsync(ManualClock clock, TimeSpan wait, int checks)
     {
-        clock.Advance(wait - TimeSpan.FromSeconds(1));
-        // A refresh that an early timer started would have reached the network by now.
-        await Task.Delay(100);
-        Assert.True(_files.Network.Checks == checks - 1, $"The worker waited less than {wait}.");
-        clock.Advance(TimeSpan.FromSeconds(1));
-        await UntilAsync(() => _files.Network.Checks == checks && clock.HasTimers);
+        await UntilAsync(() => _files.Network.Checks == checks && clock.NextDueIn is not null);
+        Assert.Equal(wait, clock.NextDueIn);
+        clock.Advance(wait);
+        await UntilAsync(() => _files.Network.Checks == checks + 1 && clock.NextDueIn is not null);
     }
 
     private static async Task UntilAsync(Func<bool> done)
@@ -127,6 +311,22 @@ public sealed class BulkDataRecoveryTests : IDisposable
         using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (!done())
             await Task.Delay(10, patience.Token);
+    }
+
+    private sealed class FailingLogger : ILogger<BulkDataService>
+    {
+        public string? FailOn { get; set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (FailOn is not null && formatter(state, exception).StartsWith(FailOn, StringComparison.Ordinal))
+                throw new OutOfMemoryException();
+        }
     }
 
     /// <summary>A bulk directory with current meta files, and a network that serves good files.</summary>
@@ -145,13 +345,25 @@ public sealed class BulkDataRecoveryTests : IDisposable
         public BulkFiles()
         {
             Directory.CreateDirectory(_dir);
+            Service = Restart();
+        }
+
+        /// <summary>The second card's line, from the first one's.</summary>
+        public static string ForWolf(string bearLine) => bearLine
+            .Replace(Bear, Wolf)
+            .Replace(Print, WolfPrint)
+            .Replace("\"Bear\"", "\"Wolf\"");
+
+        /// <summary>A new service over the same directory and network, as after a process restart.</summary>
+        public BulkDataService Restart(ILogger<BulkDataService>? logger = null)
+        {
             var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["BulkData:Directory"] = _dir,
                 ["ScryfallCache:Directory"] = Path.Combine(_dir, "cache"),
             }).Build();
-            Service = new BulkDataService(new ScryfallService(Network, NullLogger<ScryfallService>.Instance, config), Network,
-                NullLogger<BulkDataService>.Instance, config);
+            return new BulkDataService(new ScryfallService(Network, NullLogger<ScryfallService>.Instance, config), Network,
+                logger ?? NullLogger<BulkDataService>.Instance, config);
         }
 
         public string PathOf(string file) => Path.Combine(_dir, file);
@@ -177,8 +389,13 @@ public sealed class BulkDataRecoveryTests : IDisposable
         public const string Updated = "2026-01-01T00:00:00.0000000+00:00";
 
         public bool Down { get; set; }
+        public bool DefaultDown { get; set; }
+        public string Stamp { get; set; } = Updated;
+        public byte[] Oracle { get; set; } = Encoding.UTF8.GetBytes(BulkFiles.OracleLine);
+        public byte[] Default { get; set; } = Encoding.UTF8.GetBytes(BulkFiles.PrintingLine);
         public int Checks { get; private set; }
         public int Downloads { get; private set; }
+        public int DefaultDownloads { get; private set; }
 
         public HttpClient CreateClient(string name) => new(this, false) { BaseAddress = new Uri("https://catalog.invalid/") };
 
@@ -187,20 +404,22 @@ public sealed class BulkDataRecoveryTests : IDisposable
             var path = request.RequestUri!.AbsolutePath;
             if (path == "/bulk-data")
                 Checks++;
-            if (Down)
+            if (Down || (DefaultDown && path == "/default"))
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             var body = path switch
             {
-                "/bulk-data" => $$"""{"data":[{"type":"oracle_cards","name":"Oracle","updated_at":"{{Updated}}","jsonl_download_uri":"https://catalog.invalid/oracle"},{"type":"default_cards","name":"Default","updated_at":"{{Updated}}","jsonl_download_uri":"https://catalog.invalid/default"}]}""",
-                "/oracle" => BulkFiles.OracleLine,
-                "/default" => BulkFiles.PrintingLine,
+                "/bulk-data" => Encoding.UTF8.GetBytes($$"""{"data":[{"type":"oracle_cards","name":"Oracle","updated_at":"{{Stamp}}","jsonl_download_uri":"https://catalog.invalid/oracle"},{"type":"default_cards","name":"Default","updated_at":"{{Stamp}}","jsonl_download_uri":"https://catalog.invalid/default"}]}"""),
+                "/oracle" => Oracle,
+                "/default" => Default,
                 _ => null,
             };
             if (body is null)
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             if (path != "/bulk-data")
                 Downloads++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+            if (path == "/default")
+                DefaultDownloads++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) });
         }
     }
 }

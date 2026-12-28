@@ -78,9 +78,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     private volatile bool _ready = false;
     private volatile bool _complete;
     private volatile bool _loadedCleanly;
+    private volatile bool _cardsClean;
+    /// <summary>The two bulk files as the last load that ran to its end saw them.</summary>
+    private string? _loadedFiles;
 
-    /// <summary>Completed once, when the first index build with cards in it finishes.</summary>
-    private readonly TaskCompletionSource _readySignal =
+    /// <summary>Completed once, when the first index build ends, whatever it managed to read.</summary>
+    private readonly TaskCompletionSource _firstLoad =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private record PrintingEntry(string OracleId, PrintingDto Printing, string? ImgArtCrop, CardPrices Prices);
@@ -1105,12 +1108,17 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         if (meta?.DefaultCards is not null)
             changed |= await DownloadIfStaleAsync(meta.DefaultCards, "default_cards.json", ct);
 
-        // Load on first run regardless of whether we downloaded, and again after a load that failed
-        if (changed || NeedsRetry)
+        // Load on first run regardless of whether we downloaded, and again after a load that did not
+        // finish. A load that ran to its end is not repeated over the same files.
+        if (changed || (NeedsRetry && BulkFilesSeen() != _loadedFiles))
             await RebuildIndexesAsync();
     }
 
-    /// <summary>True until the last load read both bulk files in full.</summary>
+    private string BulkFilesSeen() => string.Join('|', new[] { "oracle_cards.json", "default_cards.json" }
+        .Select(name => new FileInfo(Path.Combine(_bulkDir, name)))
+        .Select(file => file.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}" : "-"));
+
+    /// <summary>True until the last load read every line of both bulk files.</summary>
     internal bool NeedsRetry => !_loadedCleanly;
 
     /// <summary>True when the loaded catalogue holds both cards and printings.</summary>
@@ -1119,7 +1127,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     // ---- Internal --------------------------------------------------------
 
     /// <summary>
-    /// Waits (bounded) for the first index build. A warm restart parses the local bulk
+    /// Waits (bounded) for the first index build to end; after that it answers at once. A warm restart parses the local bulk
     /// files in well under the cap, so briefly waiting here beats sending one request
     /// per card through the 110 ms-serialized live API. A cold first run — where the
     /// download itself takes minutes — falls through after the timeout and degrades to
@@ -1132,7 +1140,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             return true;
         // The delay is the request's own: a caller that leaves stops waiting, and its timer
         // goes with it rather than running out the thirty seconds.
-        await Task.WhenAny(_readySignal.Task, Task.Delay(TimeSpan.FromSeconds(30), ct));
+        await Task.WhenAny(_firstLoad.Task, Task.Delay(TimeSpan.FromSeconds(30), ct));
         ct.ThrowIfCancellationRequested();
         return _ready;
     }
@@ -1149,16 +1157,18 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
             var sw = Stopwatch.StartNew();
             _loadedCleanly = false;
+            var seen = BulkFilesSeen();
 
-            var hasCards = await LoadFileAsync(oraclePath, () => LoadOracleCards(oraclePath, catalog),
+            var cards = await LoadFileAsync(oraclePath, stats => LoadOracleCards(oraclePath, catalog, stats),
                 () => catalog._byOracleId.Count + catalog._digitalOnlyByOracleId.Count);
-            var hasPrintings = await LoadFileAsync(defaultPath, () => LoadDefaultCards(defaultPath, catalog),
+            var printings = await LoadFileAsync(defaultPath, stats => LoadDefaultCards(defaultPath, catalog, stats),
                 () => catalog._byScryfallId.Count);
             SettleDigitalCards(catalog);
+            _loadedFiles = seen;
 
             // A bad or vanished file never takes away what an earlier load could answer.
-            var complete = hasCards && hasPrintings;
-            if ((_complete && !complete) || (_ready && !hasCards))
+            var complete = cards.Whole && printings.Whole;
+            if ((_complete && !complete) || (_ready && !cards.Any) || (_cardsClean && !cards.Whole))
             {
                 _logger.LogWarning("Card data is incomplete; keeping the catalogue already loaded");
                 return;
@@ -1178,48 +1188,71 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             Interlocked.Increment(ref _catalogVersion);
             _complete = complete;
             _loadedCleanly = complete;
+            _cardsClean = cards.Whole;
             // A catalogue with no cards is never ready: every lookup would answer "not found".
-            if (hasCards)
-            {
-                _ready = true;
-                _readySignal.TrySetResult();
-            }
+            _ready = cards.Any;
         }
         finally
         {
+            _firstLoad.TrySetResult();
             _loadLock.Release();
         }
     }
 
+    /// <summary>What one bulk file gave: any cards at all, and every line of it.</summary>
+    private record struct FileLoad(bool Any, bool Whole);
+
     /// <summary>
-    /// Parses one bulk file and says whether it held anything. A damaged or empty file loses its
-    /// <c>.meta</c>, so the next refresh downloads it again. A file that cannot be opened is left
-    /// as it is: the next load reads it.
+    /// Parses one bulk file. One that is empty, has a line that does not parse or a card of the wrong
+    /// shape is not whole, and is fetched again. A file that cannot be opened, or a failure that is
+    /// not about its content, propagates and leaves the file as current: the next load reads it.
     /// </summary>
-    private async Task<bool> LoadFileAsync(string path, Action load, Func<int> count)
+    private async Task<FileLoad> LoadFileAsync(string path, Action<ParseStats> load, Func<int> count)
     {
         if (!File.Exists(path))
         {
             _logger.LogWarning("{File} not found — using the live API", Path.GetFileName(path));
-            return false;
+            return default;
         }
 
+        var stats = new ParseStats();
+        var damaged = false;
         try
         {
             // Parsing is CPU-bound and takes seconds; keep it off the caller's thread.
-            await Task.Run(load);
+            await Task.Run(() => load(stats));
         }
-        catch (Exception ex) when (ex is not (IOException or UnauthorizedAccessException))
+        // What the JSON reader and its elements throw for text or a card they cannot take.
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
-            File.Delete(path + ".meta");
-            throw;
+            _logger.LogError(ex, "Could not read {File}", Path.GetFileName(path));
+            damaged = true;
         }
 
-        if (count() > 0)
-            return true;
-        _logger.LogWarning("{File} holds no cards; it will be downloaded again", Path.GetFileName(path));
-        File.Delete(path + ".meta");
-        return false;
+        var any = count() > 0;
+        if (any && !damaged && stats.BadLines == 0)
+            return new(true, true);
+        _logger.LogWarning("{File} is damaged or holds no cards ({Count} bad lines)", Path.GetFileName(path), stats.BadLines);
+        FetchAgainOnce(path);
+        return new(any, false);
+    }
+
+    /// <summary>
+    /// Drops the <c>.meta</c> of a bad file so the next refresh downloads it again, once for each
+    /// version Scryfall publishes: a file that is bad at the source waits for a newer one. The
+    /// version already fetched again is kept beside the file, so a restart remembers it.
+    /// </summary>
+    private static void FetchAgainOnce(string path)
+    {
+        var meta = path + ".meta";
+        var marker = path + ".refetched";
+        if (!File.Exists(meta))
+            return;
+        var version = File.ReadAllText(meta);
+        if (File.Exists(marker) && File.ReadAllText(marker) == version)
+            return;
+        File.WriteAllText(marker, version);
+        File.Delete(meta);
     }
 
     /// <summary>
@@ -1231,16 +1264,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// memory flat, where the array path had to hold the whole 500 MB document.
     /// The yielded element is only valid inside the caller's loop body.
     /// </remarks>
-    private IEnumerable<JsonElement> EnumerateCards(string path)
+    private static IEnumerable<JsonElement> EnumerateCards(string path, ParseStats stats)
     {
         using var reader = new StreamReader(path);
-        var stats = new ParseStats();
 
         foreach (var el in ReadCards(reader, stats))
             yield return el;
-
-        if (stats.BadLines > 0)
-            _logger.LogWarning("Skipped {Count} unparseable lines in {Path}", stats.BadLines, Path.GetFileName(path));
     }
 
     internal sealed class ParseStats
@@ -1379,7 +1408,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         && layout.GetString() is { } name
         && NonCardLayouts.Contains(name);
 
-    private void LoadOracleCards(string path, CatalogSnapshot catalog)
+    private void LoadOracleCards(string path, CatalogSnapshot catalog, ParseStats stats)
     {
         var byOracleId = new Dictionary<string, CardDefinition>(32_000);
         var byName = new Dictionary<string, string>(32_000, StringComparer.OrdinalIgnoreCase);
@@ -1390,7 +1419,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var digital = new Dictionary<string, CardDefinition>();
         int skippedByLayout = 0;
 
-        foreach (var card in EnumerateCards(path))
+        foreach (var card in EnumerateCards(path, stats))
         {
             if (card.TryGetProperty("lang", out var lang) && lang.GetString() != "en")
                 continue;
@@ -1456,7 +1485,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         _logger.LogInformation("Digital-only cards, found by id alone: {Cards}", catalog._digitalOnlyByOracleId.Count);
     }
 
-    private void LoadDefaultCards(string path, CatalogSnapshot catalog)
+    private void LoadDefaultCards(string path, CatalogSnapshot catalog, ParseStats stats)
     {
         var printings = new Dictionary<string, List<PrintingDto>>(32_000);
         var scryfallIdx = new Dictionary<string, PrintingEntry>(250_000);
@@ -1469,7 +1498,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         // Every printing passes here, the oracle file's included, so this reader alone reports finishes (#633).
         var finishes = new PrintingFinishReader(_logger);
 
-        foreach (var card in EnumerateCards(path))
+        foreach (var card in EnumerateCards(path, stats))
         {
             if (card.TryGetProperty("lang", out var lang) && lang.GetString() != "en")
                 continue;

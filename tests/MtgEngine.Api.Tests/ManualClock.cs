@@ -16,6 +16,16 @@ internal sealed class ManualClock : TimeProvider
         }
     }
 
+    /// <summary>How long until the earliest timer fires, or null when none is waiting.</summary>
+    public TimeSpan? NextDueIn
+    {
+        get
+        {
+            lock (_gate)
+                return _timers.Min(t => t.Due) - _now;
+        }
+    }
+
     public override DateTimeOffset GetUtcNow()
     {
         lock (_gate)
