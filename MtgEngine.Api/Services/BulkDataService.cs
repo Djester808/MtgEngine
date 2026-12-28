@@ -232,34 +232,45 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         {
             var q = filterQuery.Trim();
             var nameFilter = ParseName(q);
+            var oracleFilter = ParseOracleText(q);
+            var either = EitherText(q);
+            var formats = ParseFormats(q);
             var typeFlags = ParseTypes(q);
             var supertypeFilter = ParseSupertypes(q);
             var raritySet = ParseRarities(q);
             var (cmcOp, cmcVal) = ParseCmc(q);
             var (colorFilter, multicolor, colorless, colorSet) = ParseColors(q);
 
-            var matchingOracleIds = catalog._byOracleId.Values
-                .Where(d => nameFilter is null || d.Name.Contains(nameFilter, StringComparison.OrdinalIgnoreCase))
+            var matchingCards = catalog._byOracleId.Values
+                .Where(d => MatchesFormats(d, formats))
                 .Where(d => typeFlags == CardType.None || (d.CardTypes & typeFlags) != CardType.None)
                 .Where(d => supertypeFilter.Count == 0 || supertypeFilter.All(s => d.Supertypes.Contains(s, StringComparer.OrdinalIgnoreCase)))
                 .Where(d => raritySet.Count == 0 || (catalog._rarityByOracleId.TryGetValue(d.OracleId, out var r) && raritySet.Contains(r)))
                 .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
-                .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode))
-                .Select(d => d.OracleId)
-                .ToHashSet();
-
-            var relevantSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var oid in matchingOracleIds)
-                if (catalog._printingsByOracleId.TryGetValue(oid, out var prints))
-                    foreach (var p in prints)
-                        if (p.SetCode is not null)
-                            relevantSets.Add(p.SetCode);
+                .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
 
             // A bare word is far more likely to name the set than a card inside it.
             // Matching only card text meant "hobbit" listed the Lord of the Rings sets
             // (they contain cards with Hobbit in the name) and not The Hobbit itself.
-            foreach (var code in MatchSetCodes(catalog, nameFilter ?? q))
-                relevantSets.Add(code);
+            // With a format filter even a named set needs an eligible printing.
+            var namedSets = MatchSetCodes(catalog, nameFilter ?? q).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var relevantSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (formats.Length == 0)
+                relevantSets.UnionWith(namedSets);
+            foreach (var card in matchingCards)
+            {
+                ct.ThrowIfCancellationRequested();
+                var matchesText = MatchesText(
+                    nameFilter is null ? null : MatchesName(card.Name, nameFilter, matchCase: false, matchWord: false, useRegex: false, compiled: null),
+                    oracleFilter is null ? null : MatchesOracleText(card, oracleFilter, matchCase: false),
+                    either);
+                if (!matchesText && (formats.Length == 0 || namedSets.Count == 0))
+                    continue;
+                if (catalog._printingsByOracleId.TryGetValue(card.OracleId, out var prints))
+                    foreach (var p in prints)
+                        if (p.SetCode is not null && (matchesText || namedSets.Contains(p.SetCode)))
+                            relevantSets.Add(p.SetCode);
+            }
 
             source = catalog._bySetCode.Where(kv => relevantSets.Contains(kv.Key));
         }
@@ -966,8 +977,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         if (q.Length < 2)
             return [];
 
-        var nameFilter = ParseName(q);
+        var nameFilter = ParseName(q, useRegex);
         var oracleFilter = ParseOracleText(q);
+        var either = EitherText(q);
+        var formats = ParseFormats(q);
         var typeFlags = ParseTypes(q);
         var supertypeFilter = ParseSupertypes(q);
         var setFilter = ParseSet(q);
@@ -985,51 +998,29 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         // word is treated this way -- an explicit t:/o: query already says what it means.
         var subtype = useRegex || matchWord ? null : ResolveSubtype(catalog, nameFilter);
 
-        IEnumerable<string> oracleIds;
+        IEnumerable<CardDefinition> cards = catalog._byOracleId.Values;
         if (setFilter is not null)
         {
             if (!catalog._bySetCode.TryGetValue(setFilter, out var setList) || setList.Count == 0)
                 return []; // An empty filtered catalog result must not become an unrelated fuzzy-name hit.
-            oracleIds = setList;
-        }
-        else
-        {
-            // Name-only fast path — only usable for plain case-insensitive contains (no regex/word/case flags, no oracle filter).
-            // A recognised creature type has to take the full scan: the name index cannot see subtypes.
-            if (nameFilter is not null && subtype is null && oracleFilter is null && typeFlags == CardType.None && supertypeFilter.Count == 0
-                && raritySet.Count == 0 && cmcOp is null && !colorFilter && !matchCase && !matchWord && !useRegex
-                && sortBy.Equals("name", StringComparison.OrdinalIgnoreCase))
-            {
-                var nameKeys = catalog._byName.Keys
-                    .Where(n => n.StartsWith(nameFilter, StringComparison.OrdinalIgnoreCase))
-                    .Concat(catalog._byName.Keys.Where(n => !n.StartsWith(nameFilter, StringComparison.OrdinalIgnoreCase)
-                                                 && n.Contains(nameFilter, StringComparison.OrdinalIgnoreCase)));
-                nameKeys = descending ? nameKeys.OrderByDescending(n => n) : nameKeys.OrderBy(n => n);
-                var localResults = nameKeys
-                    .Skip(offset)
-                    .Take(limit)
-                    .Select(n => catalog._byOracleId.TryGetValue(catalog._byName[n], out var d) ? d : null)
-                    .Where(d => d is not null).Cast<CardDefinition>()
-                    .Select(d => d.ImageUriSmall is null ? EnrichWithNewestPrinting(catalog, d) : d)
-                    .ToArray();
-                if (localResults.Length > 0 || offset > 0)
-                    return localResults;
-            }
-            oracleIds = catalog._byOracleId.Keys;
+            cards = setList.Select(oid => catalog._byOracleId.GetValueOrDefault(oid)).OfType<CardDefinition>();
         }
 
-        // A regex over ~35k names can run for seconds; the scan stops when the caller does.
-        var filtered = oracleIds
-            .Select(oid =>
+        // Scan each oracle id once, even for a bare name. The name index can
+        // hold only one id per spelling and would drop ties before paging.
+        var filtered = cards
+            .Where(d =>
             {
                 ct.ThrowIfCancellationRequested();
-                return catalog._byOracleId.TryGetValue(oid, out var d) ? d : null;
+                if (!MatchesFormats(d, formats))
+                    return false;
+                bool? named = nameFilter is null ? null
+                    : MatchesName(d.Name, nameFilter, matchCase, matchWord, useRegex, nameRegex)
+                      || (subtype is not null && d.Subtypes.Contains(subtype, StringComparer.OrdinalIgnoreCase));
+                return MatchesText(named,
+                    oracleFilter is null ? null : MatchesOracleText(d, oracleFilter, matchCase),
+                    either);
             })
-            .Where(d => d is not null).Cast<CardDefinition>()
-            .Where(d => (nameFilter is null && oracleFilter is null)
-                     || (nameFilter is not null && MatchesName(d.Name, nameFilter, matchCase, matchWord, useRegex, nameRegex))
-                     || (subtype is not null && d.Subtypes.Contains(subtype, StringComparer.OrdinalIgnoreCase))
-                     || (oracleFilter is not null && MatchesOracleText(d, oracleFilter, matchCase)))
             .Where(d => typeFlags == CardType.None || (d.CardTypes & typeFlags) != CardType.None)
             .Where(d => supertypeFilter.Count == 0 || supertypeFilter.All(s => d.Supertypes.Contains(s, StringComparer.OrdinalIgnoreCase)))
             .Where(d => raritySet.Count == 0 ||
@@ -1037,15 +1028,28 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
             .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
 
-        var sorted = sortBy.Equals("cmc", StringComparison.OrdinalIgnoreCase)
-            ? (descending
+        // Only the name key reverses. Group priority, odd initials last and
+        // the oracle id tie-breaker must stay fixed across page boundaries.
+        IOrderedEnumerable<CardDefinition> sorted;
+        if (sortBy.Equals("cmc", StringComparison.OrdinalIgnoreCase))
+        {
+            sorted = descending
                 ? filtered.OrderByDescending(d => d.Cmc).ThenBy(d => d.Name)
-                : filtered.OrderBy(d => d.Cmc).ThenBy(d => d.Name))
-            : (descending
-                ? filtered.OrderByDescending(d => d.Name)
-                : (IOrderedEnumerable<CardDefinition>)filtered.OrderBy(d => d.Name));
+                : filtered.OrderBy(d => d.Cmc).ThenBy(d => d.Name);
+        }
+        else
+        {
+            var text = !useRegex && sortBy.Equals("name", StringComparison.OrdinalIgnoreCase) ? nameFilter : null;
+            var groups = filtered
+                .OrderBy(d => text is null ? NameMatch.Other : RankName(d.Name, text))
+                .ThenBy(d => d.Name.Length == 0 || !char.IsLetterOrDigit(d.Name[0]));
+            sorted = descending
+                ? groups.ThenByDescending(d => d.Name, StringComparer.InvariantCultureIgnoreCase)
+                : groups.ThenBy(d => d.Name, StringComparer.InvariantCultureIgnoreCase);
+        }
 
         var results = sorted
+            .ThenBy(d => d.OracleId, StringComparer.Ordinal)
             .Skip(offset)
             .Take(limit)
             .Select(d =>

@@ -1841,6 +1841,41 @@ Grid with Half cards, ascending name order, 100% zoom and separate printings.
 Reset leaves search and filters intact. **Select** sits outside View. Entering Build
 ends selection. On phones the View sheet has Reset in the header and Done at the bottom.
 
+## Card catalogue search order (#954)
+
+`GET /api/cards/search` defaults to `sortBy=name`. A bare name, a quoted phrase or
+the name part of `(name:"Forest" or o:"Forest")` sets the order, including alongside
+filters such as `t:land`. The search ranks matches before applying `offset` and `limit`.
+Name matching ignores accents unless Match case is on. A bare word beside `o:` narrows it (both must match);
+`name:"x"` beside `o:"x"` keeps either. `GET /api/cards/sets` matches the same way.
+
+1. The full name or any one face equals the text, ignoring case and accents.
+2. The name starts with the text.
+3. The text appears between word boundaries in the name.
+4. The text appears elsewhere in the name.
+5. Only rules text or a subtype matched.
+
+Within each group, names beginning with a space or punctuation follow letters and
+digits. `sortDir=desc` reverses the names within those sections. Group priority and
+the final ascending Oracle ID tie-breaker stay fixed. Regex and filter-only queries
+use the same name order without groups. `sortBy=cmc` still orders by mana value.
+Explore card searches and the by-name fallback share the catalogue search. Binder
+queries have their own ordering.
+
+### Format legality in catalogue searches
+
+`f:commander` and `format:commander` keep cards marked `legal` or `restricted`.
+`-f:commander` and `-format:commander` keep the rest, including cards with no
+Commander legality data. Unknown format values are ignored, like unknown rarities.
+Search accepts `commander`, `brawl`, `standard`, `modern`, `pioneer`, `legacy`,
+`vintage` and `pauper` in any case. Brawl uses the deck rules' `standardbrawl` pool.
+
+Combine these filters with card text and color identity in `q`. For example,
+`c:bgc f:commander` finds Commander cards within black and green, including
+colorless cards, before sorting and paging. The filter also applies to
+`GET /api/cards/sets` (even for a set name match) and `GET /api/explore/search`
+with `kind=card`.
+
 ## Color identity filters (#749)
 
 The binder, deck grid and Add Cards start on **Includes**. Green finds The Chief Warg

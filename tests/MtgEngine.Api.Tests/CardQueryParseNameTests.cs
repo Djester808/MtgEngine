@@ -13,17 +13,21 @@ public class CardQueryParseNameTests
     [Theory]
     [InlineData("goblin", "goblin")]
     [InlineData("  Sol Ring  ", "Sol Ring")]
+    [InlineData("goblins t:creature", "goblins")]
+    [InlineData("t:instant Fact or Fiction", "Fact or Fiction")]
+    [InlineData("c:r \"Lightning Bolt\" cmc<=3", "Lightning Bolt")]
+    [InlineData("cmc>=2 foo:bar r:rare", "foo:bar")]
     public void PlainText_IsANameFilter(string query, string expected) =>
         Assert.Equal(expected, CardQuery.ParseName(query));
 
     [Theory]
     [InlineData("t:creature")]
     [InlineData("o:draw")]
-    [InlineData("goblins t:creature")]
+    [InlineData("o:\"draw a card\" t:creature")]
     [InlineData("cmc<=3")]
     [InlineData("r:mythic s:m21")]
     [InlineData("c:rg")]
-    public void RecognisedSyntax_SuppressesTheNameFilter(string query) =>
+    public void FiltersAlone_HaveNoNameFilter(string query) =>
         Assert.Null(CardQuery.ParseName(query));
 
     [Theory]
