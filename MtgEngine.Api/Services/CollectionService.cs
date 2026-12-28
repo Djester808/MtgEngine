@@ -49,7 +49,7 @@ public interface ICollectionService : ICollectionReader
     Task<Func<Task<DeckBulkResultDto>>> PrepareDeckEditAsync(Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct);
     Task<Func<Task<MoveCardResultDto>>> PrepareMoveAsync(
         Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct);
-    Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct);
+    Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, SeenCollectionCard? seen, CancellationToken ct);
 
     /// <summary>Atomically exchanges one main-board copy, preserving the remaining copies.</summary>
     Task<bool> ReplaceCardCopiesAsync(Guid deckId, string userId, string outOracleId,
@@ -537,16 +537,28 @@ public sealed class CollectionService : ICollectionService
     private sealed record CardEdit(string ShownBoard, string Board, bool Moving, string? Printing, bool RePinned,
         int Etched, int QtyDelta, int FoilDelta, int EtchedDelta, bool Whole);
 
+    private static void CheckSelection(CollectionCard card, (string, string?) selection)
+    {
+        if ((card.OracleId, card.ScryfallId) != selection)
+            throw new InvalidResourceStateException("This card changed. Reload and try again.");
+    }
+
+    private static string CheckSeen(CollectionCard card, SeenCollectionCard? seen)
+    {
+        var shownBoard = NormalizeBoard(card.Board);
+        if (seen is not null && (seen.Board != shownBoard || seen.Quantity != card.Quantity
+            || seen.QuantityFoil != card.QuantityFoil || seen.QuantityEtched != card.QuantityEtched))
+            throw new InvalidResourceStateException("This card changed. Reload and try again.");
+        return shownBoard;
+    }
+
     private static CardEdit CheckEdit(Collection collection, CollectionCard card, UpdateCollectionCardRequest request)
     {
         // Every board but side and maybe is shown as main (seeded "commander" rows), so asking for
         // the board a row is shown on is a plain edit and keeps the stored board.
-        var shownBoard = NormalizeBoard(card.Board);
         if (request.Board is not null && request.Seen is null)
             throw new InvalidRequestException("Include the board and counts you saw in 'seen'.");
-        if (request.Seen is { } seen && (seen.Board != shownBoard || seen.Quantity != card.Quantity
-            || seen.QuantityFoil != card.QuantityFoil || seen.QuantityEtched != card.QuantityEtched))
-            throw new InvalidResourceStateException("This card changed. Reload the deck.");
+        var shownBoard = CheckSeen(card, request.Seen);
 
         var board = request.Board is null || request.Board == shownBoard ? card.Board : request.Board;
         var moving = board != card.Board;
@@ -586,8 +598,7 @@ public sealed class CollectionService : ICollectionService
         CardDefinition? definition, CardDefinition? remainder, CancellationToken ct)
     {
         var (collection, card) = await ReadEditAsync(collectionId, cardId, userId, QueryTrackingBehavior.TrackAll, ct);
-        if ((card.OracleId, card.ScryfallId) != selection)
-            throw new ResourceNotFoundException("Collection card not found");
+        CheckSelection(card, selection);
         var current = CheckEdit(collection, card, request);
         CheckPrinting(collection, card, request, current, pinned);
         await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
@@ -748,12 +759,12 @@ public sealed class CollectionService : ICollectionService
         Dictionary<Guid, (string, string?)> selections, Dictionary<(string, string?), CardDefinition?> definitions, CancellationToken ct)
     {
         var (deck, cards) = await ReadDeckEditAsync(deckId, userId, request, QueryTrackingBehavior.TrackAll, ct);
-        if (cards.Any(c => selections[c.Id] != (c.OracleId, c.ScryfallId)))
-            throw new ResourceNotFoundException("One or more cards no longer exist.");
+        foreach (var card in cards)
+            CheckSelection(card, selections[card.Id]);
         // A row that left the target board during the lookup has no details resolved for it.
         if (request.Action == "move"
             && cards.Any(c => NormalizeBoard(c.Board) != request.Board && !definitions.ContainsKey(selections[c.Id])))
-            throw new InvalidResourceStateException("This card changed. Reload the deck.");
+            throw new InvalidResourceStateException("This card changed. Reload and try again.");
 
         var removed = new List<Guid>();
         var changed = new Dictionary<Guid, CollectionCard>();
@@ -796,8 +807,11 @@ public sealed class CollectionService : ICollectionService
         return new DeckBulkResultDto([.. rows], [.. removed], cleared);
     }
 
-    public async Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct = default)
+    public async Task<bool> RemoveCardFromCollectionAsync(
+        Guid collectionId, Guid cardId, string userId, SeenCollectionCard? seen, CancellationToken ct)
     {
+        if (seen is not null)
+            ForgetStoredRows(collectionId);
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
             .FirstOrDefaultAsync(ct);
@@ -812,6 +826,7 @@ public sealed class CollectionService : ICollectionService
         if (card == null)
             return false;
 
+        CheckSeen(card, seen);
         RemoveRow(collection, card);
         collection.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
@@ -1043,7 +1058,7 @@ public sealed class CollectionService : ICollectionService
     public async Task<Func<Task<MoveCardResultDto>>> PrepareMoveAsync(
         Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct)
     {
-        var (_, target, card, _, _, _) = await ReadMoveAsync(collectionId, cardId, userId, request, QueryTrackingBehavior.NoTracking, ct);
+        var (_, target, card, _, _, _) = await ReadMoveAsync(collectionId, cardId, userId, request, null, ct);
         await CheckFoldAsync(target.Id, card, card.ScryfallId, card.Board, ct);
         var definition = await _scryfallService.ResolveForEntryAsync(card, ct);
         var selection = (card.OracleId, card.ScryfallId);
@@ -1052,11 +1067,13 @@ public sealed class CollectionService : ICollectionService
     }
 
     private async Task<(Collection Source, Collection Target, CollectionCard Card, int Normal, int Foil, int Etched)> ReadMoveAsync(
-        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, QueryTrackingBehavior tracking, CancellationToken ct)
+        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, (string, string?)? selection, CancellationToken ct)
     {
         if (request.TargetCollectionId == collectionId)
             throw new InvalidResourceStateException("A card cannot be moved into the collection it is already in.");
 
+        // mutation-gate equivalent `(false?QueryTrackingBehavior.NoTracking :QueryTrackingBehavior.TrackAll)`: PrepareMoveAsync forgets these rows again before the write.
+        var tracking = selection is null ? QueryTrackingBehavior.NoTracking : QueryTrackingBehavior.TrackAll;
         var source = await OwnedCollectionAsync(collectionId, userId, "Source", tracking, ct);
         var target = await OwnedCollectionAsync(request.TargetCollectionId, userId, "Target", tracking, ct);
 
@@ -1064,6 +1081,10 @@ public sealed class CollectionService : ICollectionService
             .Where(cc => cc.Id == cardId && cc.CollectionId == collectionId)
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Card not found in the source collection");
+
+        if (selection is { } original)
+            CheckSelection(card, original);
+        CheckSeen(card, request.Seen);
 
         // Omitted quantities mean "move the whole row".
         var moveQty = request.Quantity ?? card.Quantity;
@@ -1084,9 +1105,7 @@ public sealed class CollectionService : ICollectionService
         MoveCardRequest request, (string, string?) selection, CardDefinition? def, CancellationToken ct)
     {
         var (source, target, card, moveQty, moveFoil, moveEtched) =
-            await ReadMoveAsync(collectionId, cardId, userId, request, QueryTrackingBehavior.TrackAll, ct);
-        if ((card.OracleId, card.ScryfallId) != selection)
-            throw new ResourceNotFoundException("Card not found in the source collection");
+            await ReadMoveAsync(collectionId, cardId, userId, request, selection, ct);
 
         var (targetRow, _) = await FoldIntoAsync(target, card, moveQty, moveFoil, ct, moveEtched);
 

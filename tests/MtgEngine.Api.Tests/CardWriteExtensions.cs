@@ -20,4 +20,8 @@ internal static class CardWriteExtensions
     public static async Task<MoveCardResultDto> MoveCardAsync(this ICollectionService collections,
         Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct = default) =>
         await (await collections.PrepareMoveAsync(collectionId, cardId, userId, request, ct))();
+
+    public static Task<bool> RemoveCardFromCollectionAsync(this ICollectionService collections,
+        Guid collectionId, Guid cardId, string userId, CancellationToken ct = default) =>
+        collections.RemoveCardFromCollectionAsync(collectionId, cardId, userId, null, ct);
 }
