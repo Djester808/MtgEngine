@@ -346,7 +346,9 @@ Until #115 this was 204 No Content.
 Both the collection and deck DELETE accept the optional PUT snapshot in the query (#952).
 Send all four fields, including zeroes, with no body. Use the displayed `seen.board`
 (`main`, `side` or `maybe`, with seeded commanders shown as `main`) and `seen.quantity`,
-`seen.quantityFoil` and `seen.quantityEtched` (each 0–9999). A partial or invalid check
+`seen.quantityFoil` and `seen.quantityEtched` (each 0 or more). A row can hold more than
+9,999 copies of one finish after a second add or a move, so no `seen` count is capped at
+9,999 (#997); every `seen` object and array follows this. A partial or invalid check
 returns 400. The server compares the snapshot under the write lock. A mismatch returns
 409 (`This card changed. Reload and try again.`) and leaves the row, history and Undo unchanged.
 Omitting the snapshot still removes the entire current row.

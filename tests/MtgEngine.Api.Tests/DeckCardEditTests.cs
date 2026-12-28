@@ -220,11 +220,8 @@ public sealed partial class DeckCardEditTests : IDisposable
     [InlineData(null, 1, 0, 0)]
     [InlineData("commander", 1, 0, 0)]
     [InlineData("main", -1, 0, 0)]
-    [InlineData("main", 10000, 0, 0)]
     [InlineData("main", 1, -1, 0)]
-    [InlineData("main", 1, 10000, 0)]
     [InlineData("main", 1, 0, -1)]
-    [InlineData("main", 1, 0, 10000)]
     public async Task Invalid_seen_values_are_bad_requests_before_comparison(string? board, int normal, int foil, int etched)
     {
         var deck = await DeckAsync();
@@ -1291,6 +1288,89 @@ public sealed partial class DeckCardEditTests : IDisposable
         Assert.Empty(await StoredRowsAsync(path));
     }
 
+    /// <summary>A row can hold more of a finish than one request may set, after a second add or a move
+    /// (#997). The snapshot of such a row is compared, not refused.</summary>
+    [Theory]
+    [InlineData(true, "bulk")]
+    [InlineData(false, "bulk")]
+    [InlineData(true, "move many")]
+    [InlineData(false, "move many")]
+    [InlineData(true, "move one")]
+    [InlineData(false, "move one")]
+    [InlineData(true, "delete")]
+    [InlineData(false, "delete")]
+    public async Task A_row_holding_more_than_the_add_limit_is_compared_not_refused(bool deck, string action)
+    {
+        var path = deck ? await DeckAsync() : await BinderAsync();
+        var target = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
+        var id = Id(await AddAsync(path, 9999, 9999, 9999, printing: AllFinishesA));
+        Assert.Equal(id, Id(await AddAsync(path, 1, 2, 3, printing: AllFinishesA)));
+        var collectionRoute = $"/api/collections/{path.Split('/')[^1]}/cards";
+        Task<HttpResponseMessage> Send(int foil) => action switch
+        {
+            "bulk" => _http.PostAsJsonAsync($"{path}/cards/bulk",
+                new { action = "remove", cardIds = new[] { id }, seen = new[] { Seen(10000, foil, 10002) } }),
+            "move many" => _http.PostAsJsonAsync($"{collectionRoute}/move",
+                new { targetCollectionId = target, cardIds = new[] { id }, seen = new[] { Seen(10000, foil, 10002) } }),
+            "move one" => _http.PostAsJsonAsync($"{collectionRoute}/{id}/move",
+                new { targetCollectionId = target, seen = Seen(10000, foil, 10002) }),
+            _ => _http.DeleteAsync($"{path}/cards/{id}?seen.board=main&seen.quantity=10000&seen.quantityFoil={foil}&seen.quantityEtched=10002"),
+        };
+
+        await ErrorAsync(await Send(10000), HttpStatusCode.Conflict,
+            action is "bulk" or "move many" ? "Some cards changed. Reload and try again." : "This card changed. Reload and try again.");
+        using var response = await Send(10001);
+
+        response.EnsureSuccessStatusCode();
+        Assert.Empty(await StoredRowsAsync(path));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_checked_move_pairs_one_snapshot_with_each_id_over_http(bool deck)
+    {
+        var path = deck ? await DeckAsync() : await BinderAsync();
+        var target = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
+        var id = Id(await AddAsync(path, 2));
+        var url = $"/api/collections/{path.Split('/')[^1]}/cards/move";
+        var before = await ChangeCountsAsync();
+        foreach (var seen in new object?[][] { [], [null], [Seen(2), Seen(2)] })
+        {
+            await ErrorAsync(await _http.PostAsJsonAsync(url, new { targetCollectionId = target, cardIds = new[] { id }, seen }),
+                HttpStatusCode.BadRequest, "Include one snapshot per selected card.");
+        }
+        // A repeated id is compared against each of its snapshots.
+        await ErrorAsync(await _http.PostAsJsonAsync(url, new { targetCollectionId = target, cardIds = new[] { id, id }, seen = new[] { Seen(2), Seen(1) } }),
+            HttpStatusCode.Conflict, "Some cards changed. Reload and try again.");
+        Assert.Equal(before, await ChangeCountsAsync());
+
+        using var moved = await _http.PostAsJsonAsync(url, new { targetCollectionId = target, cardIds = new[] { id, id }, seen = new[] { Seen(2), Seen(2) } });
+        Assert.Equal(2, (await JsonAsync(moved)).GetProperty("copiesTransferred").GetInt32());
+        Assert.Empty(await StoredRowsAsync(path));
+
+        var undo = Assert.Single(moved.Headers.GetValues("X-Compleat-Undo"));
+        (await _http.PostAsync("/api/collections/undo/" + undo, null)).EnsureSuccessStatusCode();
+        var restored = Assert.Single(await StoredRowsAsync(path));
+        Assert.Equal((id, 2), (restored.Id, restored.Quantity));
+        Assert.Empty(await StoredRowsAsync($"/api/collections/{target}"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_bulk_snapshot_with_a_missing_count_reads_as_zero_and_is_compared(bool deck)
+    {
+        var path = deck ? await DeckAsync() : await BinderAsync();
+        var id = Id(await AddAsync(path, 2));
+        var url = $"{path}/cards/bulk";
+
+        await ErrorAsync(await _http.PostAsJsonAsync(url, new { action = "remove", cardIds = new[] { id }, seen = new[] { new { board = "main" } } }),
+            HttpStatusCode.Conflict, "Some cards changed. Reload and try again.");
+
+        Assert.Equal(2, Assert.Single(await StoredRowsAsync(path)).Quantity);
+    }
+
     [Theory]
     [InlineData(true, 1, 0, 0)]
     [InlineData(false, 1, 0, 0)]
@@ -1352,11 +1432,9 @@ public sealed partial class DeckCardEditTests : IDisposable
     [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=0")]
     [InlineData("seen.board=commander&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=0")]
     [InlineData("seen.board=main&seen.quantity=-1&seen.quantityFoil=0&seen.quantityEtched=0")]
-    [InlineData("seen.board=main&seen.quantity=10000&seen.quantityFoil=0&seen.quantityEtched=0")]
+    [InlineData("seen.board=main&seen.quantity=2147483648&seen.quantityFoil=0&seen.quantityEtched=0")]
     [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=-1&seen.quantityEtched=0")]
-    [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=10000&seen.quantityEtched=0")]
     [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=-1")]
-    [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=10000")]
     [InlineData("seen=%7B%22board%22:%22main%22%7D")]
     [InlineData("SEEN.qty=1")]
     [InlineData("query=x&seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=0")]
