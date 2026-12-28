@@ -401,6 +401,9 @@ Content-Type: application/json
 ```
 **Response**: `MoveCardsResultDto` — `{ cardsMoved, cardsFolded, copiesTransferred, removedCardIds, summary }`.
 
+The body accepts the same optional `seen` array as bulk remove, one displayed row per id in
+`cardIds` order. A changed row refuses the whole move with 409 and moves nothing.
+
 #### POST /api/collections/{collectionId}/merge
 Fold another collection's cards into this one.
 ```http

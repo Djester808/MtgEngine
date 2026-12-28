@@ -1164,6 +1164,9 @@ public sealed class CollectionService : ICollectionService
             throw new InvalidResourceStateException("A card cannot be moved into the collection it is already in.");
         if (request.CardIds.Length == 0)
             throw new InvalidResourceStateException("Select at least one card to move.");
+        // Before the source is read: forgetting it later would lose its new date.
+        if (request.Seen is not null)
+            ForgetStoredRows(_context, collectionId);
 
         var source = await OwnedCollectionAsync(collectionId, userId, "Source", ct);
         var target = await OwnedCollectionAsync(request.TargetCollectionId, userId, "Target", ct);
@@ -1176,6 +1179,8 @@ public sealed class CollectionService : ICollectionService
         // Silence here would move some cards and quietly skip others — say which are gone.
         if (cards.Count != ids.Length)
             throw new ResourceNotFoundException("One or more selected cards are no longer in this collection.");
+        if (request.Seen is { } seen)
+            CheckBulkSeen(cards, request.CardIds, seen);
 
         var targets = new FoldTargets(await _context.CollectionCards.Where(c => c.CollectionId == target.Id).ToListAsync(ct), ct);
         var moved = 0;

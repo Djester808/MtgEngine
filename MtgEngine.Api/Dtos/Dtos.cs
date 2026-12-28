@@ -281,7 +281,9 @@ public sealed record MoveCardResultDto
 /// <summary>Moves several whole card rows to another collection in one request.</summary>
 public sealed record MoveCardsRequest(
     [Required] Guid TargetCollectionId,
-    [Required][MaxLength(500)] Guid[] CardIds
+    [Required][MaxLength(500)] Guid[] CardIds,
+    // One displayed row per id in CardIds order.
+    [MaxLength(500)] SeenCollectionCard[]? Seen = null
 );
 
 public sealed record MoveCardsResultDto
