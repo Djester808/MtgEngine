@@ -32,9 +32,10 @@ public sealed class CollectionCardChanges(UndoableCollectionChanges changes, Col
     }
 
     /// <summary>Removes one row; 404 when the row or the collection is not the owner's.</summary>
-    public async Task<UndoOffer<CollectionCardsChangedDto>> RemoveAsync(Guid collectionId, Guid cardId, string owner, CancellationToken ct)
+    public async Task<UndoOffer<CollectionCardsChangedDto>> RemoveAsync(
+        Guid collectionId, Guid cardId, string owner, SeenCollectionCard? seen, CancellationToken ct)
     {
-        var offer = await changes.RemoveAsync(collectionId, cardId, owner, ct);
+        var offer = await changes.RemoveAsync(collectionId, cardId, owner, seen, ct);
         return Rebind(offer, await reads.ChangedAsync(collectionId, owner, [], [cardId], ct));
     }
 
