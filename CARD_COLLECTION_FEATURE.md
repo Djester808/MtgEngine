@@ -338,10 +338,18 @@ carries copies that already exist.
 #### DELETE /api/collections/{collectionId}/cards/{cardId}
 Remove a card from a collection.
 ```http
-DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/guid
+DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/guid?seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=0
 ```
 **Response**: `CollectionCardsChangedDto` (200 OK) — `{ rows: [], removedIds: [cardId], summary }`.
 Until #115 this was 204 No Content.
+
+Both the collection and deck DELETE accept the optional PUT snapshot in the query (#952).
+Send all four fields, including zeroes, with no body. Use the displayed `seen.board`
+(`main`, `side` or `maybe`, with seeded commanders shown as `main`) and `seen.quantity`,
+`seen.quantityFoil` and `seen.quantityEtched` (each 0–9999). A partial or invalid check
+returns 400. The server compares the snapshot under the write lock. A mismatch returns
+409 (`This card changed. Reload and try again.`) and leaves the row, history and Undo unchanged.
+Omitting the snapshot still removes the entire current row.
 
 #### Card changes answer with the page's totals (#115)
 The collection page used to refetch its page (`POST .../query`) after every card change, to
@@ -375,6 +383,11 @@ Content-Type: application/json
 ```
 **Response**: `MoveCardResultDto` — `{ target, sourceRemainder }`, where `sourceRemainder`
 is null when the row moved whole and left the source, and `summary`, the source's new totals (#115).
+
+The body also accepts the same optional `seen` object as PUT. It checks the source board
+and all three counts again under the write lock. Without it, each omitted finish moves
+all copies of that finish held at write time, including any added since the last read.
+Explicit quantities are subtracted from current counts.
 
 #### POST /api/collections/{collectionId}/cards/move
 Move several whole rows at once (multi-select in the UI). **All-or-nothing**: if any id is
@@ -450,9 +463,11 @@ Edits, bulk board moves and single-card transfers check ownership and resolve ca
 before Record opens its write transaction. Splits can need both printings. A bulk move
 looks up each printing and each fallback oracle once, skipping rows already on the board.
 Under the lock the writers recheck ownership and read current counts and fold targets.
-A deleted collection, a selected row that disappeared in a fold or a changed printing
-returns 404 without writing the change, history or Undo. A selected row that left the bulk
-move's target board during the lookup returns 409: no details were resolved for it.
+A deleted or transferred collection or a missing row (including one lost in a fold)
+returns 404. A row whose oracle or printing changed during lookup returns 409
+(`This card changed. Reload and try again.`). A selected row that left the bulk move's
+target board during the lookup returns 409 when no details were resolved for it.
+These failures write no change, history or Undo.
 
 Folder placement and rank (UpdateDeck, DeckLibraryService.Delete and OrderDecks) organize the
 library separately. CollectionMetadataService and CollectionImportService target binders.
@@ -523,7 +538,7 @@ A hidden deck retains its history subject to this policy until physical deletion
   `"seen": { "board": "main", "quantity": 4, "quantityFoil": 2, "quantityEtched": 1 }`.
   Omitting `seen` with a board returns 400 (`Include the board and counts you saw in 'seen'.`).
   Even without a destination board, a supplied `seen` must match the displayed board and
-  all three counts. A mismatch returns 409 (`This card changed. Reload the deck.`) without
+  all three counts. A mismatch returns 409 (`This card changed. Reload and try again.`) without
   changing the deck or issuing Undo. Unknown or unowned rows return 404.
 - Omit the board or repeat the displayed board to set counts. Omitting `quantityEtched`
   keeps the row's etched count. A different board moves the requested copies and leaves
@@ -539,7 +554,8 @@ A hidden deck retains its history subject to this policy until physical deletion
   `updateLocation` set to true, respectively. The 200 response is the resulting flat card
   plus `remainder` (source row or null), `removedIds` and `clearedCommanders` (oracle ids).
 - `DELETE /api/decks/{deckId}/cards/{cardId}` removes one row, leaves commander designations
-  alone and returns 204. Unknown or unowned rows return 404.
+  alone and returns 204. It takes the same optional four `seen.*` query fields as the
+  collection DELETE above (#952). Unknown or unowned rows return 404.
 - `POST /api/decks/{deckId}/cards/bulk` takes `cardIds` (1–500), `action` (`move` or `remove`)
   and `board` (required for moves). It moves whole rows, skipping those already there, or
   removes them. A missing deck, wrong owner or missing row rejects the batch with 404.
@@ -1819,7 +1835,7 @@ Ownership now distinguishes nonfoil, foil and etched quantities on the printing/
 
 Each owned finish has independent condition, tags, private purchase price/currency, acquisition timestamp and price-at-add snapshot. FinishMetadataJson stores these details without splitting existing rows. Legacy rows fall back to their original metadata. The owner's `CollectionCardDto.FinishData` contains condition, tags, acquisition date and market snapshot; purchase details are returned only by the owner-only metadata endpoint.
 
-**One note per card (#121).** A card row has one note, `CollectionCard.Notes`, edited through `PUT …/cards/{rowId}` (`notes`, `updateNotes`) and returned as `CollectionCardDto.Notes`; finishes no longer carry their own. Migration `MergeFinishNotes` appended every per-finish note to the row note as a `Nonfoil: …` / `Foil: …` / `Etched: …` line, then removed `Notes` from every finish entry. A finish note is skipped only when its trimmed text equals the whole original row note or the whole note of an earlier finish; finishes that share one note share one line (`Nonfoil, Foil: x`). Whole notes are compared, never substrings. Nothing is truncated, so a merged note can be longer than the 4,000-character limit: it is stored and returned in full, a quantity-only update keeps it, and saving it again through `PUT …/cards` returns 400 until it is shortened. Rolling back (`Down`) keeps the row note in the database, but the previous code reads it only for a finish with no stored entry, so after a rollback a finish with stored details shows no note in the old metadata panel and the full export. Until the client drops its "Notes for this finish" box (#121 PR 3), `PUT …/metadata` still accepts `notes` and folds non-blank text into the row note as a line under the selected finish's name (no name without `finish`); the text is skipped when it already is the whole note or one whole line of it, so a retry adds nothing, and a fold that would take the note past 4,000 characters returns 400. The full CSV and text export write the row note on each finish line. A finish moved to another language takes the note along: a new row starts with it, an existing row has it appended unless its note already is that whole note or has it as one whole line. None of it reaches anonymous readers (see "Public deck rows (anonymous readers)" above).
+**One note per card (#121).** A card row has one note, `CollectionCard.Notes`, edited through `PUT …/cards/{rowId}` (`notes`, `updateNotes`) and returned as `CollectionCardDto.Notes`; finishes no longer carry their own. Migration `MergeFinishNotes` appended every per-finish note to the row note as a `Nonfoil: …` / `Foil: …` / `Etched: …` line, then removed `Notes` from every finish entry. A finish note is skipped only when its trimmed text equals the whole original row note or the whole note of an earlier finish; finishes that share one note share one line (`Nonfoil, Foil: x`). Whole notes are compared, never substrings. Nothing is truncated, so a merged note can be longer than the 4,000-character limit: it is stored and returned in full, a quantity-only update keeps it, and saving it again through `PUT …/cards` returns 400 until it is shortened. Rolling back (`Down`) keeps the row note in the database, but the previous code reads it only for a finish with no stored entry, so after a rollback a finish with stored details shows no note in the old metadata panel and the full export. When an older client sends `notes` to `PUT …/metadata`, the server ignores the field without error and leaves the card note unchanged (#376). The full CSV and text export write the row note on each finish line. A finish moved to another language takes the note along: a new row starts with it, an existing row has it appended unless its note already is that whole note or has it as one whole line. None of it reaches anonymous readers (see "Public deck rows (anonymous readers)" above).
 
 **A fixed language list (#121).** A card's `Language` is one of Scryfall's 20 codes (`en ja de fr it es pt ko ru zhs zht he la grc ar sa ph qya dw tlh`). The list and its aliases (`jp`, `Japanese`, `zh_CN`, `kr` …, case and outer spaces ignored) live once, in `CollectionImportFormat`; `CollectionMetadataService.NormalizeLanguage` maps through it for add (`POST …/cards`), metadata edit (`PUT …/metadata`) and import commit, and anything else is a 400 ("Choose one of the listed card languages."). `GET /api/collections/languages` (signed in) returns `[{ code, name }]` in that order for the client's picker; the names are the export's (`CollectionExportPresets.Word`), so `zhs` is "Chinese" and `zht` "Traditional Chinese". Migration `CanonicalCardLanguages` maps every stored value through a snapshot of the alias table; a value it does not know becomes `en` with `Language before cleanup: <old>` appended to the row note (an empty or blank value becomes `en` with no line). Rows that then share a unique key (collection, printing or unpinned card, board, language) are merged before the language is written: the survivor is the row already on the code, else the earliest added, else the lowest id; quantities are summed, notes joined (blank or already-present lines skipped), tags unioned case-insensitively and sorted, and finish metadata is `json_patch`ed with the survivor winning field by field, except that a finish both rows carry gets the union of both rows' tags for it (trimmed, blanks dropped, case-insensitive, sorted). Every condition or purchase price the survivor replaced is appended to the note, one line each, after the joined notes: `Foil condition before merge: LP`, `Foil purchase price before merge: 2.50 USD`. Unreadable finish JSON is left out of the patch. **Merged tags can exceed 20.** The migration does not cap row or finish tags, so it never drops one. Such a row keeps all of them. Until it is cut to 20 or fewer, a metadata save that sends the whole list is a 400 (`[MaxLength(20)]`), and so is a bulk `tag` on it. A bulk `untag` still works. The client (#121 PR 3) shows the count as `n/20` and allows removal while the count is over 20. `Down` keeps the codes. The add and metadata `language` fields take up to 19 characters (`CardRowLimits.Language`, the longest alias, `Portuguese (Brazil)`), so every alias reaches the mapping. Tests: `CollectionLanguageTests` (every code and the aliases, rejects, the snapshot agrees with the live table, the migration's mapping, unknown → en + note, an empty value with no note, both collision merges, per-finish tag union and the condition and purchase-price note lines, and the language cap equal to the longest alias), `CollectionLanguageEndpointTests` (the list, add (including `Portuguese (Brazil)`) and metadata through the pipeline) and the import commit case in `CollectionImportServiceTests`.
 

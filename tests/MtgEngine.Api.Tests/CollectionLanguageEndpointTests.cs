@@ -109,6 +109,23 @@ public sealed class CollectionLanguageEndpointTests : IDisposable
         Assert.Equal("ko", await _api.WithDbAsync(db => Task.FromResult(db.CollectionCards.Single().Language)));
     }
 
+    [Fact]
+    public async Task Saving_finish_metadata_ignores_legacy_notes_and_keeps_the_card_note()
+    {
+        var collection = await CreateAsync();
+        var add = await SendAsync("POST", $"/api/collections/{collection}/cards", new { oracleId = Bolt, quantity = 1, notes = "Binder 3" });
+        Assert.Equal(HttpStatusCode.Created, add.StatusCode);
+        var id = (await add.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var save = await SendAsync("PUT", $"/api/collections/{collection}/cards/{id}/metadata",
+            new { language = "en", finish = "nonfoil", condition = "LP", tags = Array.Empty<string>(), notes = "Old finish note" });
+
+        Assert.Equal(HttpStatusCode.NoContent, save.StatusCode);
+        var card = await _api.WithDbAsync(db => Task.FromResult(db.CollectionCards.Single(c => c.Id == id)));
+        Assert.Equal("LP", CollectionFinishData.Read(card, "nonfoil").Condition);
+        Assert.Equal("Binder 3", card.Notes);
+    }
+
     [Theory]
     [InlineData(22)]
     [InlineData(21)]
