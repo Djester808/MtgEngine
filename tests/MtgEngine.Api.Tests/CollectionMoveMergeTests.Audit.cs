@@ -85,17 +85,6 @@ public sealed partial class CollectionMoveMergeTests
         Assert.Equal(1, Assert.Single(rows, c => c.OracleId == "incoming").Quantity);
     }
 
-    private sealed class FailAfterInsert : StubScryfallService
-    {
-        private int _calls;
-        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId)
-        {
-            if (++_calls == 2)
-                throw new InvalidOperationException("Simulated lookup failure after insertion.");
-            return Task.FromResult<CardDefinition?>(new() { OracleId = oracleId, Name = "Incoming" });
-        }
-    }
-
     [Fact]
     public async Task SwapFailureRollsBackInsertedCopyAndClearsRolledBackTracking()
     {
@@ -103,9 +92,17 @@ public sealed partial class CollectionMoveMergeTests
         deck.IsDeck = true;
         AddCard(deck, "out-print", qty: 3, oracleId: "out");
         await _db.SaveChangesAsync();
-        var service = new CollectionService(_db, new FailAfterInsert(), new CardHistoryService(_db));
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        // Fails the write that takes copies from the outgoing row, and only once the incoming row is in.
+        await _db.Database.ExecuteSqlRawAsync("""
+            CREATE TEMP TRIGGER fail_after_insert BEFORE UPDATE ON CollectionCards
+            WHEN OLD.OracleId = 'out' AND EXISTS (SELECT 1 FROM CollectionCards WHERE OracleId = 'incoming')
+            BEGIN SELECT RAISE(ABORT, 'after insertion'); END;
+            """);
+        var service = new CollectionService(_db, new Lookup(), new CardHistoryService(_db));
+        var failure = await Assert.ThrowsAsync<DbUpdateException>(() =>
             service.ReplaceCardCopiesAsync(deck.Id, UserId, "out", new("incoming", Quantity: 1)));
+        Assert.Contains("after insertion", failure.GetBaseException().Message, StringComparison.Ordinal);
+        await _db.Database.ExecuteSqlRawAsync("DROP TRIGGER fail_after_insert");
         await _db.SaveChangesAsync();
         var row = await _db.CollectionCards.AsNoTracking().SingleAsync();
         Assert.Equal("out", row.OracleId);

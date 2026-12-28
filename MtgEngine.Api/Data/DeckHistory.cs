@@ -1,16 +1,15 @@
 using System.IO.Compression;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using MtgEngine.Api.Data;
 using MtgEngine.Domain.Models;
-using Snapshot = MtgEngine.Api.Services.CollectionMetadataService.Snapshot;
 
-namespace MtgEngine.Api.Services;
+namespace MtgEngine.Api.Data;
 
 /// <summary>One action may span several saves, including independently committed AI swaps.
 /// Only continue a batch while its entry is still the latest committed change.</summary>
 internal sealed class DeckHistory : IDisposable
 {
+    internal const int EntryLimit = 200;
     private static readonly AsyncLocal<DeckHistory?> _current = new();
     private readonly DeckHistory? _parent = _current.Value;
     private readonly DeckChange _kind;
@@ -22,6 +21,29 @@ internal sealed class DeckHistory : IDisposable
     private static string? Commanders(Collection deck) => deck.SecondaryCommanderOracleId is { } partner
         ? $"{deck.CommanderOracleId} / {partner}" : deck.CommanderOracleId;
     internal static DeckHistory? SingleSwap() => _current.Value is null ? new(DeckChange.Swaps) : null;
+
+    // Several saves can share one transaction. On failure return to the preceding commit:
+    // SQLite can immediately give the rolled-back revision id to an unrelated writer.
+    internal sealed class BatchStep(MtgEngineDbContext db) : IDisposable
+    {
+        private readonly DeckHistory? _group = _current.Value;
+        private readonly DeckHistoryEntry? _previous = _current.Value?._last;
+        private bool _committed;
+
+        internal void Committed() => _committed = true;
+
+        public void Dispose()
+        {
+            if (_committed)
+                return;
+            if (_group is not null)
+                _group._last = _previous;
+            // The build loop keeps writing after a failed add. Don't retry its pending
+            // card or event on the next save. Swaps clear their tracker on rollback.
+            if (_group?._kind == DeckChange.Build)
+                db.ChangeTracker.Clear();
+        }
+    }
 
     internal DeckHistory(DeckChange kind, Guid? row = null, string? name = null, string? from = null, string? to = null)
     {
@@ -107,20 +129,33 @@ internal sealed class DeckHistory : IDisposable
         return [.. result.Values.Where(e => !staged.Contains(e.DeckId))];
     }
 
-    internal static async Task JoinAsync(MtgEngineDbContext db, DeckHistoryEntry change, CancellationToken ct)
+    // The (DeckId, Id) index bounds the scan to this deck. A pending insert needs one
+    // free slot. SQL adds already have an id by the time we know which row they joined.
+    internal static Task TrimAsync(MtgEngineDbContext db, DeckHistoryEntry change, CancellationToken ct) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"""
+            DELETE FROM DeckHistory WHERE Id IN (
+                SELECT Id FROM DeckHistory WHERE DeckId = {change.DeckId}
+                ORDER BY Id DESC LIMIT -1 OFFSET {(change.Id == 0 ? EntryLimit - 1 : EntryLimit)})
+            """, ct);
+
+    internal static async Task<bool> JoinAsync(MtgEngineDbContext db, DeckHistoryEntry change, CancellationToken ct)
     {
         if (change.RowId is null)
-            return;
-        var last = await db.DeckHistory.AsNoTracking().Where(h => h.DeckId == change.DeckId && h.Id != change.Id)
-            .OrderByDescending(h => h.Id).FirstOrDefaultAsync(ct);
+            return false;
+        var last = await db.DeckHistory.Where(h => h.DeckId == change.DeckId && h.Id != change.Id)
+            .OrderByDescending(h => h.Id).Select(h => new { h.Id, h.Kind, h.RowId, h.CreatedAt, h.From, h.To, h.Count })
+            .FirstOrDefaultAsync(ct);
         if (last is null || last.Kind != change.Kind || last.RowId != change.RowId ||
+            (change.Kind == DeckChange.Move && last.To != change.From) ||
             last.CreatedAt < change.CreatedAt.AddSeconds(-60))
-            return;
-        change.Before = last.Before;
+            return false;
+        var previous = db.DeckHistory.Where(h => h.Id == last.Id);
+        change.Before = await previous.Select(h => h.Before).SingleAsync(ct);
         change.From = last.From;
         if (change.Kind == DeckChange.Add)
             change.Count += last.Count;
-        await db.DeckHistory.Where(h => h.Id == last.Id).ExecuteDeleteAsync(ct);
+        await previous.ExecuteDeleteAsync(ct);
+        return true;
     }
 
     internal static async Task<DeckHistoryEntry?> CaptureAsync(MtgEngineDbContext db, DeckHistoryEntry change, CancellationToken ct)
@@ -138,7 +173,8 @@ internal sealed class DeckHistory : IDisposable
                 change.To = group._to;
             change.CardName = Label(group._name);
             change.RowId = group._row;
-            change.OracleId = group._row is null ? null : change.OracleId;
+            if (group._row is null && change.Kind != DeckChange.Move)
+                change.OracleId = null;
         }
         var previous = group?._last;
         if (previous is not null && previous.DeckId == id && previous.Id != 0 &&
@@ -149,7 +185,7 @@ internal sealed class DeckHistory : IDisposable
             change.Before = previous.Before;
             change.Count = previous.Count + (change.Kind == DeckChange.Swaps && originalKind != DeckChange.Add ? 0 : change.Count);
         }
-        else
+        else if (change.Kind is not (DeckChange.Edit or DeckChange.Move) || !await JoinAsync(db, change, ct))
         {
             var deck = originalKind == DeckChange.Create ? new Collection { Name = change.To! } :
                 await db.Collections.IgnoreQueryFilters().AsNoTracking().AsSplitQuery().Include(d => d.Cards).Include(d => d.Categories)
@@ -164,8 +200,8 @@ internal sealed class DeckHistory : IDisposable
             group._last = change;
         change.From = Label(change.From);
         change.To = Label(change.To);
-        if (change.Kind is DeckChange.Edit or DeckChange.Move)
-            await JoinAsync(db, change, ct);
+        if (originalKind != DeckChange.Create && !(change.Kind == DeckChange.Add && change.RowId is null))
+            await TrimAsync(db, change, ct);
         db.DeckHistory.Add(change);
         db.HistoryStagedIn = db.Database.CurrentTransaction?.TransactionId;
         return change;

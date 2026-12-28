@@ -73,6 +73,25 @@ public class ArchitectureTests
 
     // ---- The EF context is service-layer infrastructure ----
 
+    [Fact]
+    public void Data_does_not_depend_on_Services()
+    {
+        const string data = "MtgEngine.Api.Data";
+        const string services = "MtgEngine.Api.Services";
+        AssertPasses(Types.InAssembly(Api)
+            .That().ResideInNamespace(data)
+            .ShouldNot().HaveDependencyOn(services)
+            .GetResult());
+
+        // The async save hook's calls live on a generated nested type with an empty namespace.
+        using var module = ModuleDefinition.ReadModule(Api.Location);
+        var calls = module.Types.Where(t => t.Namespace == data || t.Namespace.StartsWith(data + ".", StringComparison.Ordinal))
+            .SelectMany(WithNested).SelectMany(t => t.Methods).Where(m => m.HasBody)
+            .SelectMany(m => m.Body.Instructions).Select(i => i.Operand).OfType<MethodReference>().ToArray();
+        Assert.Contains(calls, c => c.Name == "SaveChangesAsync");
+        Assert.DoesNotContain(calls, c => c.DeclaringType.FullName.StartsWith(services + ".", StringComparison.Ordinal));
+    }
+
     // PreferencesController was the last one to query it (#66); its reads and writes are
     // PreferencesService now.
     [Fact]

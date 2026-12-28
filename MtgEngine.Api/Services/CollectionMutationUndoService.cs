@@ -4,7 +4,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
 using MtgEngine.Domain.Models;
-using Snapshot = MtgEngine.Api.Services.CollectionMetadataService.Snapshot;
+
 namespace MtgEngine.Api.Services;
 
 public sealed record UndoableChange<T>(T Value, Guid Token, DateTime ExpiresAt);

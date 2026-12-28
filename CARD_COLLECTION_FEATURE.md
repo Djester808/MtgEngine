@@ -465,9 +465,14 @@ has no match. Text labels are limited to 200 UTF-16 units. A page never loads th
   folder order remain separate. Restore never deletes the deck or moves it between folders.
 - Consecutive adds, edits or moves of the same kind on the same owner's row within
   60 seconds (inclusive) share the first snapshot and receive a fresh revision id.
-  An intervening action ends the group. Imports, builds and swaps group successful
-  writes from that operation only. Each incremental commit includes its history. An
-  interrupted import can still leave a partially populated deck.
+  Board moves must continue from the previous destination. Moving from main to side to
+  maybe gives one entry. Transfers between decks always land on a different row and
+  stay separate, even if the decks have the same name.
+  An intervening committed action ends the group. Imports, builds and swaps group
+  successful writes from that operation only. A failed card leaves the preceding
+  committed entry available to continue the group. Imports and builds resolve printing
+  prices and display details before taking each add's write lock. Each incremental
+  commit includes its history. An interrupted import can still leave a partially populated deck.
 
 **Restore.** POST `/api/decks/{deckId}/history/{entryId}/restore` with JSON
 `{"seen":123}` (the newest id on page one, positive signed 64-bit, body up to 1024 bytes).
@@ -494,9 +499,10 @@ checks. An incompatible restore makes Undo return 409.
 before their SQL in the same transaction. The private Brotli-compressed JSON uses
 the Undo row snapshot plus ordered categories, both commanders, format, name, notes,
 description, cover and tags. The card modal's separate `CollectionCardEvent` trail
-cannot supply these values. There is no backfill. CacheCleanupWorker removes entries
-older than 90 days and all but the newest 200 per deck on its daily sweep. A hidden
-deck retains its history subject to this policy until physical deletion.
+cannot supply these values. There is no backfill. Each capture keeps the newest 200
+entries for that deck after grouping, in the same transaction. CacheCleanupWorker
+also enforces that cap and removes entries older than 90 days on its daily sweep.
+A hidden deck retains its history subject to this policy until physical deletion.
 
 #### Editing deck cards (#849)
 

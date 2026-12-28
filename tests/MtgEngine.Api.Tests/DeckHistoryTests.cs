@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Mono.Cecil;
@@ -128,6 +129,207 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             Assert.Equal("one", saved.GetProperty("Tags")[0].GetString());
             Assert.Equal("second", saved.GetProperty("SecondaryCommanderOracleId").GetString());
             Assert.Equal(["one"], (await db.Collections.AsNoTracking().SingleAsync()).Tags);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task Capture_keeps_entry_200_and_evicts_only_the_oldest_on_201_even_when_adds_join()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Busy", isDeck: true);
+            var other = new Collection("owner", "Quiet", isDeck: true);
+            db.AddRange(deck, other);
+            await db.SaveChangesAsync();
+            var now = DateTime.UtcNow;
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 198)
+                INSERT INTO DeckHistory(DeckId, CreatedAt, Kind, Count, Before)
+                SELECT {deck.Id}, {now}, 'Bulk', x, X'01' FROM n
+                """);
+            var service = new CollectionService(db, new Lookup(), new CardHistoryService(db));
+            await service.AddCardToCollectionAsync(deck.Id, "owner", new("ring"));
+            string[] full = ["Create", .. Enumerable.Repeat("Bulk", 198), "Add"];
+            Assert.Equal(full, await Kinds(db, deck.Id));
+            await service.AddCardToCollectionAsync(deck.Id, "owner", new("ring"));
+            Assert.Equal(full, await Kinds(db, deck.Id));
+            deck.Name = "Changed";
+            await db.SaveChangesAsync();
+            Assert.Equal(full.Skip(1).Append("Name"), await Kinds(db, deck.Id));
+            await service.AddCardToCollectionAsync(deck.Id, "owner", new("other"));
+            Assert.Equal(full.Skip(2).Append("Name").Append("Add"), await Kinds(db, deck.Id));
+            Assert.Equal(2, await db.DeckHistory.Where(h => h.Kind == DeckChange.Bulk).MinAsync(h => h.Count));
+            Assert.Equal(["Create"], await Kinds(db, other.Id));
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData("B")]
+    [InlineData("A")]
+    public async Task Transfers_from_the_same_row_to_two_decks_retain_both_destinations_and_states(string target)
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var service = new CollectionService(db, new Lookup(), new CardHistoryService(db));
+            var a = new Collection("owner", "A", isDeck: true);
+            var b = new Collection("owner", target, isDeck: true);
+            var c = new Collection("owner", "C", isDeck: true);
+            var row = new CollectionCard(a.Id, "ring", quantity: 2);
+            db.AddRange(a, b, c, row);
+            await db.SaveChangesAsync();
+            await service.MoveCardAsync(a.Id, row.Id, "owner", new(b.Id, 1));
+            await service.MoveCardAsync(a.Id, row.Id, "owner", new(c.Id));
+            var moves = await db.DeckHistory.Where(h => h.DeckId == a.Id && h.Kind == DeckChange.Move)
+                .OrderBy(h => h.Id).ToArrayAsync();
+            Assert.Equal([$"A-{target}", "A-C"], moves.Select(m => $"{m.From}-{m.To}"));
+            Assert.All(moves, m => Assert.Equal("ring", m.OracleId));
+            Assert.Equal([2, 1], moves.Select(m => Assert.Single(DeckHistory.Read(m.Before).Rows).Quantity));
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task Splitting_copies_from_main_to_two_boards_keeps_both_moves()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var service = new CollectionService(db, new Lookup(), new CardHistoryService(db));
+            var deck = new Collection("owner", "Cards", isDeck: true);
+            var row = new CollectionCard(deck.Id, "ring", quantity: 2);
+            db.AddRange(deck, row);
+            await db.SaveChangesAsync();
+            await service.UpdateCollectionCardAsync(deck.Id, row.Id, "owner", new(1, 0, Board: "side", Seen: new("main", 2, 0, 0)));
+            await service.UpdateCollectionCardAsync(deck.Id, row.Id, "owner", new(1, 0, Board: "maybe", Seen: new("main", 1, 0, 0)));
+            var moves = await db.DeckHistory.Where(h => h.Kind == DeckChange.Move).OrderBy(h => h.Id).ToArrayAsync();
+            Assert.Equal(["main-side", "main-maybe"], moves.Select(m => $"{m.From}-{m.To}"));
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData(DeckChange.Swaps, false)]
+    [InlineData(DeckChange.Swaps, true)]
+    [InlineData(DeckChange.Build, false)]
+    [InlineData(DeckChange.Build, true)]
+    public async Task Failed_middle_card_keeps_the_batch_unless_another_writer_reuses_its_id(DeckChange kind, bool reuse)
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var service = new CollectionService(db, new Lookup(), new CardHistoryService(db));
+            var deck = new Collection("owner", "Before", isDeck: true);
+            db.AddRange(deck, new CollectionCard(deck.Id, "one"), new CollectionCard(deck.Id, "two"), new CollectionCard(deck.Id, "three"));
+            await db.SaveChangesAsync();
+            using var batch = new DeckHistory(kind);
+            async Task Apply(string outgoing, string incoming)
+            {
+                if (kind == DeckChange.Swaps)
+                    Assert.True(await service.ReplaceCardCopiesAsync(deck.Id, "owner", outgoing, new(incoming)));
+                else
+                    await service.AddCardToCollectionAsync(deck.Id, "owner", new(incoming));
+            }
+
+            await Apply("one", "first");
+            var first = await db.DeckHistory.MaxAsync(h => h.Id);
+            // Fail after the incoming row and its history id have been saved, before commit.
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TEMP TABLE expected AS SELECT max(Id) + 1 AS nextId FROM DeckHistory;
+                CREATE TEMP TRIGGER fail_middle BEFORE INSERT ON CollectionCardEvents
+                WHEN NEW.OracleId = 'middle' AND (SELECT max(Id) FROM DeckHistory) = (SELECT nextId FROM expected)
+                BEGIN SELECT RAISE(ABORT, 'middle card'); END;
+                """);
+            var failure = await Assert.ThrowsAsync<DbUpdateException>(() => Apply("two", "middle"));
+            Assert.Contains("middle card", failure.GetBaseException().Message, StringComparison.Ordinal);
+            await db.Database.ExecuteSqlRawAsync("DROP TRIGGER fail_middle");
+            Assert.Equal(first, await db.DeckHistory.MaxAsync(h => h.Id));
+            if (reuse)
+            {
+                await _api.WithDbAsync(async writer =>
+                {
+                    using var rename = new DeckHistory(DeckChange.Name, to: "Elsewhere");
+                    (await writer.Collections.SingleAsync()).Name = "Elsewhere";
+                    await writer.SaveChangesAsync();
+                    return true;
+                });
+                Assert.Equal(first + 1, await db.DeckHistory.MaxAsync(h => h.Id));
+            }
+            await Apply("three", "last");
+            var entries = await db.DeckHistory.OrderBy(h => h.Id).ToArrayAsync();
+            var last = entries[^1];
+            if (reuse)
+            {
+                Assert.Equal([DeckChange.Create, kind, DeckChange.Name, kind], entries.Select(e => e.Kind));
+                Assert.Equal((first + 1, "Elsewhere"), (entries[2].Id, entries[2].To));
+                Assert.Equal("Elsewhere", DeckHistory.Read(last.Before).Name);
+                Assert.Contains(DeckHistory.Read(last.Before).Rows, r => r.OracleId == "first");
+                Assert.Equal(1, last.Count);
+            }
+            else
+            {
+                Assert.Equal([DeckChange.Create, kind], entries.Select(e => e.Kind));
+                Assert.Equal(2, last.Count);
+                Assert.Equal(["one", "three", "two"], DeckHistory.Read(last.Before).Rows.Select(r => r.OracleId).Order(StringComparer.Ordinal));
+            }
+            var rows = await db.CollectionCards.Select(c => c.OracleId).ToArrayAsync();
+            string[] expected = kind == DeckChange.Swaps ? ["first", "last", "two"] : ["first", "last", "one", "three", "two"];
+            Assert.Equal(expected, rows.Order(StringComparer.Ordinal));
+            Assert.False(await db.CollectionCardEvents.AnyAsync(e => e.OracleId == "middle"));
+            return true;
+        });
+    }
+
+    private sealed class TransactionLookup(MtgEngineDbContext db) : StubScryfallService
+    {
+        public List<string> Calls { get; } = [];
+
+        public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId)
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            Calls.Add(scryfallId);
+            return Task.FromResult<CardDefinition?>(scryfallId == "missing" ? null :
+                new() { OracleId = "ring", Name = "Pinned", Prices = new() { Usd = 4.50m } });
+        }
+
+        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId)
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            Calls.Add(oracleId);
+            return Task.FromResult<CardDefinition?>(new() { OracleId = oracleId, Name = "Default", Prices = new() { Usd = 1.25m } });
+        }
+    }
+
+    [Theory]
+    [InlineData(DeckChange.Import, "pin")]
+    [InlineData(DeckChange.Build, null)]
+    [InlineData(DeckChange.Build, "missing")]
+    public async Task Deck_add_resolves_prices_and_display_before_the_write_transaction(DeckChange kind, string? printing)
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var lookup = new TransactionLookup(db);
+            var service = new CollectionService(db, lookup, new CardHistoryService(db));
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            db.Add(deck);
+            await db.SaveChangesAsync();
+            using var batch = new DeckHistory(kind);
+            foreach (var created in new[] { true, false })
+            {
+                lookup.Calls.Clear();
+                var result = await service.AddCardToCollectionAsync(deck.Id, "owner", new("ring", printing));
+                Assert.Equal(created, result.Created);
+                Assert.Equal(printing == "pin" ? "Pinned" : "Default", result.Card.CardDetails!.Name);
+                string[] expected = printing == "missing" ? ["missing", "ring"] : [printing ?? "ring"];
+                Assert.Equal(expected, lookup.Calls);
+            }
+            decimal? price = printing switch { "pin" => 4.50m, null => 1.25m, _ => null };
+            Assert.Equal(price, await db.CollectionCards.Select(c => c.PriceUsdAtAdd).SingleAsync());
+            Assert.Equal(["Create", kind.ToString()], await Kinds(db, deck.Id));
             return true;
         });
     }
@@ -363,11 +565,22 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
         using var http = await LoginAsync("owner");
         var path = await Deck(http);
         var deckId = Guid.Parse(path.Split('/')[^1]);
-        var category = new DeckCategory { DeckId = deckId, Name = "Ramp", NameKey = "RAMP" };
+        var category = new DeckCategory { DeckId = deckId, Name = "Ramp", NameKey = "RAMP", Position = 1 };
+        var draw = new DeckCategory { DeckId = deckId, Name = "Draw", NameKey = "DRAW", Position = 0 };
+        var added = new DateTime(2023, 5, 12, 8, 10, 11, DateTimeKind.Utc);
         var card = new CollectionCard(deckId, "unavailable", "old-print", 1, 2, "private", "maybe")
         {
             QuantityEtched = 3,
-            CategoryIds = [category.Id],
+            CategoryIds = [category.Id, draw.Id],
+            AddedAt = added,
+            Language = "ja",
+            Condition = "LP",
+            PurchasePrice = 7.89m,
+            PurchaseCurrency = "EUR",
+            TagsJson = """["signed"]""",
+            PriceUsdAtAdd = 1.23m,
+            PriceUsdFoilAtAdd = 2.34m,
+            PriceUsdEtchedAtAdd = 3.45m,
         };
         var survivor = new CollectionCard(deckId, "other");
         await _api.WithDbAsync(async db =>
@@ -376,9 +589,15 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             deck.Format = "commander";
             deck.CommanderOracleId = "a";
             deck.SecondaryCommanderOracleId = "b";
-            db.AddRange(category, card, survivor);
+            deck.Notes = "Mulligan for lands";
+            deck.Description = "Artifacts";
+            deck.CoverUri = "https://example.test/cover";
+            deck.Tags = ["ramp", "casual"];
+            db.AddRange(category, draw, card, survivor);
             await db.SaveChangesAsync();
-            db.RemoveRange(category, card);
+            db.RemoveRange(category, draw, card);
+            deck.Notes = deck.Description = deck.CoverUri = null;
+            deck.Tags = [];
             survivor.Quantity = 8;
             deck.Format = "modern";
             deck.CommanderOracleId = deck.SecondaryCommanderOracleId = null;
@@ -406,13 +625,61 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
         {
             var deck = await db.Collections.SingleAsync();
             Assert.Equal(("commander", "a", "b"), (deck.Format, deck.CommanderOracleId, deck.SecondaryCommanderOracleId));
-            Assert.Equal("Ramp", (await db.DeckCategories.SingleAsync()).Name);
+            Assert.Equal("Mulligan for lands", deck.Notes);
+            Assert.Equal("Artifacts", deck.Description);
+            Assert.Equal("https://example.test/cover", deck.CoverUri);
+            Assert.Equal(["ramp", "casual"], deck.Tags);
+            var categories = await db.DeckCategories.OrderBy(c => c.Position).ToArrayAsync();
+            Assert.Equal([(draw.Id, "Draw", 0), (category.Id, "Ramp", 1)], categories.Select(c => (c.Id, c.Name, c.Position)));
             Assert.Equal(1, (await db.CollectionCards.SingleAsync(r => r.Id == survivor.Id)).Quantity);
             var row = await db.CollectionCards.SingleAsync(r => r.Id == card.Id);
             Assert.Equal(("old-print", 1, 2, 3, "private", "maybe"), (row.ScryfallId, row.Quantity, row.QuantityFoil, row.QuantityEtched, row.Notes, row.Board));
-            Assert.Equal([category.Id], row.CategoryIds);
+            Assert.Equal([category.Id, draw.Id], row.CategoryIds);
+            Assert.Equal(added, row.AddedAt);
+            Assert.Equal(("ja", "LP", 7.89m, "EUR"), (row.Language, row.Condition, row.PurchasePrice, row.PurchaseCurrency));
+            Assert.Equal("""["signed"]""", row.TagsJson);
+            Assert.Equal((1.23m, 2.34m, 3.45m), (row.PriceUsdAtAdd, row.PriceUsdFoilAtAdd, row.PriceUsdEtchedAtAdd));
             return true;
         });
+    }
+
+    [Fact]
+    public async Task An_unrelated_edit_skips_the_old_blob_and_a_join_skips_reloading_the_deck()
+    {
+        var commands = new List<string>();
+        var options = new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite("Data Source=:memory:")
+            .LogTo(commands.Add, [RelationalEventId.CommandExecuted]).Options;
+        await using var db = new MtgEngineDbContext(options);
+        await db.Database.OpenConnectionAsync();
+        await db.Database.EnsureCreatedAsync();
+        var deck = new Collection("owner", "Quick", isDeck: true);
+        var row = new CollectionCard(deck.Id, "one");
+        var other = new CollectionCard(deck.Id, "two");
+        db.AddRange(deck, row, other);
+        await db.SaveChangesAsync();
+        row.Quantity = 2;
+        await db.SaveChangesAsync();
+
+        static bool ReadsBlob(string sql) => sql.Contains("FROM \"DeckHistory\"", StringComparison.Ordinal)
+            && sql.Contains("\"Before\"", StringComparison.Ordinal);
+        static bool ReadsRows(string sql) => sql.Contains("FROM \"CollectionCards\"", StringComparison.Ordinal)
+            || sql.Contains("JOIN \"CollectionCards\"", StringComparison.Ordinal);
+
+        commands.Clear();
+        other.Quantity = 3;
+        await db.SaveChangesAsync();
+        Assert.Contains(commands, ReadsRows);
+        Assert.DoesNotContain(commands, ReadsBlob);
+
+        commands.Clear();
+        other.Quantity = 4;
+        await db.SaveChangesAsync();
+        Assert.Contains(commands, ReadsBlob);
+        Assert.DoesNotContain(commands, ReadsRows);
+        Assert.Equal(["Create", "Edit", "Edit"], await Kinds(db, deck.Id));
+        var state = await Before(db, deck.Id);
+        Assert.Equal(1, state.GetProperty("Rows").EnumerateArray().Single(r => r.GetProperty("Id").GetGuid() == other.Id)
+            .GetProperty("Quantity").GetInt32());
     }
 
     [Fact]

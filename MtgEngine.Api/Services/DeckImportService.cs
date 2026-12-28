@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 
 namespace MtgEngine.Api.Services;
