@@ -442,7 +442,7 @@ public sealed class CommanderSuggestionService : ICommanderSuggestionService
         sb.AppendLine(
             """{"commanders":[{"name":"","commanderQuote":"","reason":"","archetype":"","plan":""}]}""");
 
-        var response = await _anthropic.SendAsync(
+        var response = await _anthropic.StreamTextAsync(
             new AnthropicRequest(_models.CommanderSuggestion, MaxTokens, [new { role = "user", content = sb.ToString() }])
             {
                 // The doctrine is the same text on every call, so it is worth a cache

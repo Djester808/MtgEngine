@@ -121,7 +121,7 @@ public sealed class AnthropicStopReasonTests
         }
     }
 
-    // Each chunk takes 200 seconds. An explicit empty chunk is EOF. Otherwise the
+    // Each data chunk takes 200 seconds. An explicit empty chunk is EOF. Otherwise the
     // connection stays open after the last chunk until the client cancels the read.
     private sealed class SlowBody(ManualClock clock, params string[] chunks) : MemoryStream
     {
@@ -136,6 +136,8 @@ public sealed class AnthropicStopReasonTests
         {
             if (_next < chunks.Length)
             {
+                if (chunks[_next].Length == 0)
+                    return 0;
                 clock.Advance(TimeSpan.FromSeconds(200));
                 cancellationToken.ThrowIfCancellationRequested();
                 return Encoding.UTF8.GetBytes(chunks[_next++], buffer.Span);
@@ -153,6 +155,84 @@ public sealed class AnthropicStopReasonTests
                 throw;
             }
         }
+    }
+
+    // Only a streaming request can receive events. Reject a buffered request even
+    // when the caller would otherwise recover from a missing assessment.
+    private sealed class PlanProvider(Stream build) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var body = doc.RootElement;
+            if (!body.TryGetProperty("stream", out var stream) || !stream.GetBoolean())
+                return new HttpResponseMessage(HttpStatusCode.BadRequest);
+
+            var model = body.GetProperty("model").GetString();
+            var budget = body.GetProperty("max_tokens").GetInt32();
+            return (model, budget) switch
+            {
+                ("fake-build", 32000) => new HttpResponseMessage { Content = new StreamContent(build) },
+                ("fake-assess", 24000) => new HttpResponseMessage
+                {
+                    Content = new StringContent("""
+                        data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"verdict\":\"Keep it.\"}"}}
+
+                        data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}
+
+                        data: {"type":"message_stop"}
+                        """ + "\n\n", Encoding.UTF8, "text/event-stream"),
+                },
+                _ => new HttpResponseMessage(HttpStatusCode.BadRequest),
+            };
+        }
+    }
+
+    [Fact]
+    public async Task A_plain_plan_gets_the_deck_and_verdict_after_ten_minutes_of_empty_thinking_and_pings()
+    {
+        var clock = new ManualClock();
+        var start = clock.GetUtcNow();
+        const string thinking = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}\n\n";
+        using var input = new SlowBody(clock, thinking, "data: {\"type\":\"ping\"}\n\n", thinking + """
+            data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"main\":[\"Forest "}}
+
+            data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Friend\"]}"}}
+
+            data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":17}}
+
+            data: {"type":"message_stop"}
+            """ + "\n\n", "");
+        using var provider = new PlanProvider(input);
+        var plan = await AiBuildPlanTests.PlanWithAsync(Client(provider, new ListLogger(), clock));
+
+        Assert.Equal(TimeSpan.FromMinutes(10), clock.GetUtcNow() - start);
+        Assert.Equal("Forest Friend", Assert.Single(plan.Cards).Name);
+        Assert.Equal("Keep it.", plan.Assessment.Verdict);
+        Assert.False(clock.HasTimers);
+    }
+
+    [Fact]
+    public async Task A_plain_plan_returns_a_safe_504_after_five_minutes_of_provider_silence()
+    {
+        var clock = new ManualClock();
+        using var input = new SlowBody(clock, "data: {\"type\":\"ping\"}\n\n");
+        using var provider = new PlanProvider(input);
+        using var log = new LogCapture();
+        var plan = AiBuildPlanTests.PlanWithAsync(Client(provider, log.For<AnthropicClient>(), clock));
+        var stall = input.WaitForStallAsync();
+        if (await Task.WhenAny(stall, plan) == plan)
+            await plan; // Surface a rejected request immediately instead of timing out waiting for a read.
+        var pending = await stall;
+        clock.Advance(TimeSpan.FromSeconds(299));
+        Assert.False(pending.IsCancellationRequested);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(pending.IsCancellationRequested);
+        var failure = await Assert.ThrowsAsync<TimeoutException>(() => plan).WaitAsync(TimeSpan.FromSeconds(5));
+        var problem = await ProblemAsync(log, failure, 504);
+        Assert.Equal("AI provider timed out", problem.GetProperty("title").GetString());
+        Assert.Equal("The AI provider did not respond in time. Please retry.", problem.GetProperty("detail").GetString());
+        Assert.False(clock.HasTimers);
     }
 
     [Theory]
@@ -406,21 +486,75 @@ public sealed class AnthropicStopReasonTests
         Assert.Contains("cyber", warning, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task A_streamed_refusal_is_logged_as_a_warning()
+    [Theory]
+    [InlineData("""{"delta":{"stop_reason":"refusal","stop_details":{"category":"cyber"}},"usage":{"output_tokens":3},"type":"message_delta"}""")]
+    [InlineData("""{"delta":{"stop_reason":"refusal","stop_details":null},"stop_details":{"category":"cyber"},"usage":{"output_tokens":3},"type":"message_delta"}""")]
+    [InlineData("""{"delta":{"stop_reason":"refusal","stop_details":{}},"stop_details":{"category":"cyber"},"usage":{"output_tokens":3},"type":"message_delta"}""")]
+    public async Task A_streamed_refusal_is_logged_as_a_warning(string frame)
     {
         var sse = string.Join("\n",
             """data: {"type":"message_start","message":{}}""",
             "",
-            """data: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"category":"cyber"}},"usage":{"output_tokens":3}}""",
+            "data: " + frame,
             "");
         var (client, log, _) = Client(sse);
 
-        await client.StreamTextAsync(Request(), _ => Task.CompletedTask);
+        var answer = await client.StreamTextAsync(Request(), _ => Task.CompletedTask);
 
-        var warning = Assert.Single(log.Warnings);
-        Assert.Contains("refus", warning, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("cyber", warning, StringComparison.Ordinal);
+        Assert.Empty(AnthropicResponse.ExtractText(answer));
+        using var doc = JsonDocument.Parse(answer);
+        Assert.Equal("refusal", doc.RootElement.GetProperty("stop_reason").GetString());
+        Assert.Equal("cyber", doc.RootElement.GetProperty("stop_details").GetProperty("category").GetString());
+        Assert.Contains((LogLevel.Information, "probe tokens: cache_read=0 cache_write=0 uncached_input=0 output=3"), log.Entries);
+        Assert.Equal("Anthropic probe was refused (category cyber). There is no answer to use.", Assert.Single(log.Warnings));
+    }
+
+    [Fact]
+    public async Task A_stream_keeps_input_and_cache_counts_and_uses_the_last_cumulative_output_count()
+    {
+        var (client, log, _) = Client("""
+            data: {"type":"message_start","message":{"usage":{"input_tokens":13,"cache_read_input_tokens":37,"cache_creation_input_tokens":29,"output_tokens":1,"service_tier":"standard"}}}
+            data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{}"}}
+            data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":53}}
+            data: {"type":"message_stop"}
+            """);
+
+        var answer = await client.StreamTextAsync(Request(), _ => Task.CompletedTask);
+        using var doc = JsonDocument.Parse(answer);
+        var usage = doc.RootElement.GetProperty("usage");
+        Assert.Equal(13, usage.GetProperty("input_tokens").GetInt32());
+        Assert.Equal(37, usage.GetProperty("cache_read_input_tokens").GetInt32());
+        Assert.Equal(29, usage.GetProperty("cache_creation_input_tokens").GetInt32());
+        Assert.Equal(53, usage.GetProperty("output_tokens").GetInt32());
+        Assert.Equal("end_turn", doc.RootElement.GetProperty("stop_reason").GetString());
+        Assert.Empty(log.Warnings);
+        Assert.Contains((LogLevel.Information, "probe tokens: cache_read=37 cache_write=29 uncached_input=13 output=53"), log.Entries);
+
+        var (buffered, bufferedLog, _) = Client("""
+            {"content":[{"type":"text","text":"{}"}],"stop_reason":"end_turn",
+             "usage":{"input_tokens":13,"cache_read_input_tokens":37,"cache_creation_input_tokens":29,"output_tokens":53}}
+            """);
+        Assert.Equal(AnthropicResponse.ExtractText(await buffered.SendAsync(Request())), AnthropicResponse.ExtractText(answer));
+        Assert.Contains((LogLevel.Information, "probe tokens: cache_read=37 cache_write=29 uncached_input=13 output=53"), bufferedLog.Entries);
+    }
+
+    [Fact]
+    public async Task A_stream_cut_off_at_max_tokens_keeps_the_fragment_and_warns_with_the_actual_counts()
+    {
+        var (client, log, _) = Client("""
+            data: {"type":"message_start","message":{"usage":{"input_tokens":11,"output_tokens":1}}}
+            data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"abc"}}
+            data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"main\":["}}
+            data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":2047}}
+            """);
+
+        var answer = await client.StreamTextAsync(Request(), _ => Task.CompletedTask);
+        Assert.Equal("{\"main\":[", AnthropicResponse.ExtractText(answer));
+        using var doc = JsonDocument.Parse(answer);
+        Assert.Equal("max_tokens", doc.RootElement.GetProperty("stop_reason").GetString());
+        Assert.Equal("Anthropic probe truncated at max_tokens: 2047 output tokens (budget 2048), 9 chars of text, 3 chars of thinking",
+            Assert.Single(log.Warnings));
+        Assert.Contains((LogLevel.Information, "probe tokens: cache_read=0 cache_write=0 uncached_input=11 output=2047"), log.Entries);
     }
 
     [Fact]
@@ -449,7 +583,8 @@ public sealed class AnthropicStopReasonTests
     [Fact]
     public async Task Only_new_text_reaches_the_callback_and_the_final_envelope_contains_the_whole_answer()
     {
-        var (client, _, _) = Client("""
+        var (client, log, _) = Client("""
+            data: {}
             data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"ma"}}
             data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"private"}}
             data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"in\":[\"Sol Ring\""}}
@@ -464,6 +599,7 @@ public sealed class AnthropicStopReasonTests
 
         Assert.Equal(["{\"ma", "in\":[\"Sol Ring\"", ",\"Arcane Signet\"]}"], seen);
         Assert.Equal("""{"main":["Sol Ring","Arcane Signet"]}""", AnthropicResponse.ExtractText(result));
+        Assert.Contains("stop=(none), 0 output tokens", Assert.Single(log.Entries).Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -511,9 +647,11 @@ public sealed class AnthropicStopReasonTests
     {
         var (client, log, _) = Client("""{"type":"error","error":{"type":"api_error"}}""", HttpStatusCode.InternalServerError);
 
-        await Assert.ThrowsAsync<AiUpstreamException>(() =>
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
             client.StreamTextAsync(Request(), _ => Task.CompletedTask));
 
+        Assert.Equal(HttpStatusCode.InternalServerError, failure.UpstreamStatus);
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
         Assert.Equal(LogLevel.Error, Assert.Single(log.Entries).Level);
     }
 
