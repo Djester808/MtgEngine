@@ -510,8 +510,11 @@ Rows and categories return with their original ids and ordered assignments. Miss
 catalogue entries retain their oracle and printing ids. Deleted physical locations
 become null. A card moved to another deck or binder arrived there as a new row, so restoring
 the deck it left brings its row back with the old id and leaves the moved copy where it is:
-the owner then holds both. Restore writes no `CollectionCardEvent`, so the card's own trail
-does not show it. Outstanding Undo tokens keep their expiry and existing row and commander
+the owner then holds both. Restore and its reversal append owner-only `CollectionCardEvent` rows
+in the same transaction. Copies are compared by oracle, printing, board and language. A board
+move records a removal and an addition. A change in regular, foil or etched counts on a
+matching row records one `QuantityChanged`, even at the same total. Unchanged counts and
+metadata-only changes record nothing. Outstanding Undo tokens keep their expiry and existing row and commander
 checks. An incompatible restore makes Undo return 409.
 
 | Status | Detail or validation message |
@@ -1390,7 +1393,8 @@ GET /api/cards/{oracleId}/history?limit=100
   is exactly the question the tab exists to answer. Names are the values as they read at
   the time; renaming a collection later does not rewrite its past events.
 - A notes-only edit records nothing — nothing about the card itself moved.
-- Within a deck, a board change in place records no copy event. A split or fold records
+- An in-place deck edit that only changes the board records no copy event. Restore
+  replaces the rows and records the loss and gain by board (see Deck history). A split or fold records
   the loss and gain on the two rows (`Removed` or `Added` for a row that disappears or
   appears, otherwise `QuantityChanged`). A re-pin records `PrintingChanged` on the survivor.
 - `SetCode`/`PriceUsd` are only populated where the server already had the card definition
