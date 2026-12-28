@@ -32,12 +32,19 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
     // Unfiltered: the fingerprint of a deleted collection is taken while it is hidden.
     private async Task<Snapshot[]> RowsAsync(Guid[] ids, string[] oracles, CancellationToken ct) =>
         [.. (await db.CollectionCards.IgnoreQueryFilters().AsNoTracking().Where(c => ids.Contains(c.CollectionId) && oracles.Contains(c.OracleId)).ToArrayAsync(ct).ConfigureAwait(false)).Select(Snapshot.From)];
-    public async Task<string[]> OraclesAsync(Guid collectionId, string owner, Guid[] rowIds, CancellationToken ct)
-    {
-        // Preflight runs before the write lock. OwnAsync must load fresh commanders inside it.
-        var isDeck = await db.Collections.AsNoTracking().Where(c => c.Id == collectionId && c.UserId == owner)
+    // Preflight runs before the write lock. OwnAsync must load fresh commanders inside it.
+    private async Task<bool> IsDeckAsync(Guid collectionId, string owner, CancellationToken ct) =>
+        await db.Collections.AsNoTracking().Where(c => c.Id == collectionId && c.UserId == owner)
             .Select(c => (bool?)c.IsDeck).SingleOrDefaultAsync(ct).ConfigureAwait(false)
             ?? throw new ResourceNotFoundException("Collection not found.");
+    internal async Task CheckAddAsync(Guid collectionId, string owner, Guid? locationId, CancellationToken ct)
+    {
+        await IsDeckAsync(collectionId, owner, ct).ConfigureAwait(false);
+        await StorageLocationService.EnsureCanFileAsync(db, owner, collectionId, locationId, ct).ConfigureAwait(false);
+    }
+    public async Task<string[]> OraclesAsync(Guid collectionId, string owner, Guid[] rowIds, CancellationToken ct)
+    {
+        var isDeck = await IsDeckAsync(collectionId, owner, ct);
         var rows = await db.CollectionCards.Where(c => c.CollectionId == collectionId && rowIds.Contains(c.Id))
             .Select(c => c.OracleId).ToArrayAsync(ct).ConfigureAwait(false);
         if (rows.Length != rowIds.Distinct().Count())

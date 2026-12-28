@@ -171,6 +171,13 @@ public abstract class StubCollectionService : ICollectionService
         Guid collectionId, string userId, AddCardToCollectionRequest request, CancellationToken ct = default) =>
         NotStubbed<Task<(CollectionCardDto, bool)>>(nameof(AddCardToCollectionAsync));
 
+    public virtual Task<PreparedCardAdd> PrepareAddAsync(AddCardToCollectionRequest request, CancellationToken ct) =>
+        NotStubbed<Task<PreparedCardAdd>>(nameof(PrepareAddAsync));
+
+    public virtual Task<(CollectionCardDto Card, bool Created)> AddPreparedCardAsync(
+        Guid collectionId, string userId, PreparedCardAdd add, CancellationToken ct) =>
+        NotStubbed<Task<(CollectionCardDto, bool)>>(nameof(AddPreparedCardAsync));
+
     public virtual Task<CardUpdateDto> UpdateCollectionCardAsync(
         Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct = default) =>
         NotStubbed<Task<CardUpdateDto>>(nameof(UpdateCollectionCardAsync));

@@ -64,8 +64,10 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
         Guid collectionId, string owner, AddCardToCollectionRequest request, CancellationToken ct)
     {
         Guid[] ids = [collectionId];
-        var change = await undo.RunAsync(owner, ids, [request.OracleId],
-            () => collections.AddCardToCollectionAsync(collectionId, owner, request, ct), addition: true, ct);
+        await undo.CheckAddAsync(collectionId, owner, request.StorageLocationId, ct);
+        var add = await collections.PrepareAddAsync(request, ct);
+        var change = await undo.RunAsync(owner, ids, [add.Request.OracleId],
+            () => collections.AddPreparedCardAsync(collectionId, owner, add, ct), addition: true, ct);
         return new(change, ids, "add");
     }
 

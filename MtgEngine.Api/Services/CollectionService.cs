@@ -7,6 +7,9 @@ using MtgEngine.Domain.ValueObjects;
 
 namespace MtgEngine.Api.Services;
 
+/// <summary>Only catalogue data crosses the write boundary. A fallback supplies display details, never a missing pin's price.</summary>
+public sealed record PreparedCardAdd(AddCardToCollectionRequest Request, CardDefinition? Pinned, CardDefinition? Display);
+
 // The token is required on these interfaces, not optional: CA2016 cannot see a call inside a
 // lambda that has no token of its own (the undo runner's), so only the compiler catches an omission.
 public interface ICollectionReader
@@ -36,6 +39,9 @@ public interface ICollectionService : ICollectionReader
         string userId,
         AddCardToCollectionRequest request,
         CancellationToken ct);
+    Task<PreparedCardAdd> PrepareAddAsync(AddCardToCollectionRequest request, CancellationToken ct);
+    Task<(CollectionCardDto Card, bool Created)> AddPreparedCardAsync(
+        Guid collectionId, string userId, PreparedCardAdd add, CancellationToken ct);
     Task<CardUpdateDto> UpdateCollectionCardAsync(
         Guid collectionId,
         Guid cardId,
@@ -299,22 +305,44 @@ public sealed class CollectionService : ICollectionService
         string userId,
         AddCardToCollectionRequest request, CancellationToken ct = default)
     {
+        var isDeck = await _context.Collections.Where(c => c.Id == collectionId && c.UserId == userId)
+            .Select(c => (bool?)c.IsDeck).SingleOrDefaultAsync(ct)
+            ?? throw new ResourceNotFoundException("Collection not found");
+        await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
+        var add = await PrepareAddAsync(request, ct);
+        await using var addTx = isDeck && _context.Database.CurrentTransaction is null
+            ? await _context.Database.BeginTransactionAsync(ct) : null;
+        using var step = addTx is null ? null : new DeckHistory.BatchStep(_context);
+        var result = await AddPreparedCardAsync(collectionId, userId, add, ct);
+        if (addTx is not null)
+            await addTx.CommitAsync(ct);
+        step?.Committed();
+        return result;
+    }
+
+    public async Task<PreparedCardAdd> PrepareAddAsync(AddCardToCollectionRequest request, CancellationToken ct)
+    {
         // Stored rows and catalog keys use one spelling, so any Guid form finds the same row.
         request = request with { OracleId = CardId.Normalize(request.OracleId), ScryfallId = CardId.Normalize(request.ScryfallId) };
-        // Verify collection exists and belongs to user
+        var pinned = request.ScryfallId is { } printing
+            ? await _scryfallService.GetByScryfallIdAsync(printing, ct) : null;
+        var cardDef = pinned is not null && string.Equals(pinned.OracleId, request.OracleId, StringComparison.OrdinalIgnoreCase)
+            ? pinned : await _scryfallService.GetByOracleIdAsync(request.OracleId, ct);
+        return new(request, pinned, cardDef);
+    }
+
+    public async Task<(CollectionCardDto Card, bool Created)> AddPreparedCardAsync(
+        Guid collectionId, string userId, PreparedCardAdd add, CancellationToken ct)
+    {
+        var (request, pinned, cardDef) = add;
+        // Query under the writer lock even if an import still tracks the deck it created.
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection not found");
         await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
-        // Import and build can miss the local catalogue. Finish both lookups before taking
-        // the write lock. A fallback supplies display details, never a missing pin's price.
-        var pinned = request.ScryfallId is { } printing
-            ? await _scryfallService.GetByScryfallIdAsync(printing, ct) : null;
         if (!collection.IsDeck)
             EnsurePrintingHasFinishes(pinned, request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0);
-        var cardDef = pinned is not null && string.Equals(pinned.OracleId, request.OracleId, StringComparison.OrdinalIgnoreCase)
-            ? pinned : await _scryfallService.GetByOracleIdAsync(request.OracleId, ct);
 
         var board = NormalizeBoard(request.Board);
         var language = CollectionMetadataService.NormalizeLanguage(request.Language);
@@ -357,9 +385,6 @@ public sealed class CollectionService : ICollectionService
             return n > 0;
         }
 
-        await using var addTx = collection.IsDeck && _context.Database.CurrentTransaction is null
-            ? await _context.Database.BeginTransactionAsync(ct) : null;
-        using var step = addTx is null ? null : new DeckHistory.BatchStep(_context);
         var entry = collection.IsDeck ? await DeckHistory.CaptureAsync(_context, new()
         {
             DeckId = collectionId,
@@ -451,9 +476,6 @@ public sealed class CollectionService : ICollectionService
             priceUsd: cardDef?.Prices.Usd, quantityEtchedDelta: request.QuantityEtched ?? 0, quantityEtchedAfter: cardRecord.QuantityEtched);
         await _context.SaveChangesAsync(ct);
 
-        if (addTx is not null)
-            await addTx.CommitAsync(ct);
-        step?.Committed();
         return (DomainMapper.ToDto(cardRecord, cardDef), created);
     }
 
@@ -715,24 +737,39 @@ public sealed class CollectionService : ICollectionService
             || incoming.Quantity < 0 || incoming.QuantityFoil < 0 || incoming.QuantityEtched < 0
             || NormalizeBoard(incoming.Board) != "main" || incoming.OracleId == outOracleId)
             throw new InvalidRequestException("A swap must add one different main-board card.");
+
+        async Task<Collection> CheckDeckAsync()
+        {
+            var deck = await _context.Collections.AsNoTracking().FirstOrDefaultAsync(c => c.Id == deckId && c.UserId == userId && c.IsDeck, ct)
+                ?? throw new ResourceNotFoundException("Deck not found.");
+            if (outOracleId == deck.CommanderOracleId || outOracleId == deck.SecondaryCommanderOracleId)
+                throw new InvalidRequestException("A swap cannot remove a commander.");
+            return deck;
+        }
+
+        var outgoing = _context.CollectionCards.Where(c => c.CollectionId == deckId && c.OracleId == outOracleId
+            && c.Board == "main" && c.Quantity + c.QuantityFoil + c.QuantityEtched > 0);
+        await CheckDeckAsync();
+        if (!await outgoing.AnyAsync(ct))
+            return false;
+        await StorageLocationService.EnsureCanFileAsync(_context, userId, deckId, incoming.StorageLocationId, ct);
+        var add = await PrepareAddAsync(incoming, ct);
         using var swap = DeckHistory.SingleSwap();
         await using var transaction = await _context.Database.BeginTransactionAsync(ct);
         try
         {
-            var deck = await _context.Collections.FirstOrDefaultAsync(c => c.Id == deckId && c.UserId == userId && c.IsDeck, ct)
-                ?? throw new ResourceNotFoundException("Deck not found.");
-            if (outOracleId == deck.CommanderOracleId || outOracleId == deck.SecondaryCommanderOracleId)
-                throw new InvalidRequestException("A swap cannot remove a commander.");
-            var row = await _context.CollectionCards.Where(c => c.CollectionId == deckId && c.OracleId == outOracleId
-                && c.Board == "main" && c.Quantity + c.QuantityFoil + c.QuantityEtched > 0)
-                .OrderBy(c => c.AddedAt).ThenBy(c => c.Id).FirstOrDefaultAsync(ct);
+            var deck = await CheckDeckAsync();
+            var row = await outgoing.OrderBy(c => c.AddedAt).ThenBy(c => c.Id).FirstOrDefaultAsync(ct);
             if (row is null)
                 return false;
+            // A previous swap can still be tracking this row. A tracking query selects
+            // the right id but does not refresh its counts after another writer's edit.
+            await _context.Entry(row).ReloadAsync(ct);
             var normal = row.Quantity > 0 ? 1 : 0;
             var foil = normal == 0 && row.QuantityFoil > 0 ? 1 : 0;
             var etched = normal + foil == 0 ? 1 : 0;
             using var step = new DeckHistory.BatchStep(_context);
-            await AddCardToCollectionAsync(deckId, userId, incoming, ct);
+            await AddPreparedCardAsync(deckId, userId, add, ct);
             ct.ThrowIfCancellationRequested();
             row.Quantity -= normal;
             row.QuantityFoil -= foil;
@@ -1078,21 +1115,25 @@ public sealed class CollectionService : ICollectionService
     public Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct = default) =>
         DeckList.ReadAsync(_context, _scryfallService, userId, ct);
 
-    public async Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default)
+    public Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
+        ReadDeckAsync(_context, deckId, userId, _scryfallService.ResolveForEntryAsync, ct);
+
+    internal static async Task<DeckDetailDto?> ReadDeckAsync(MtgEngineDbContext db, Guid deckId, string userId,
+        Func<CollectionCard, CancellationToken, Task<CardDefinition?>> resolve, CancellationToken ct)
     {
-        var deck = await DeckCategoryService.ReadWithCardsAsync(_context,
-            _context.Collections.Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck), ct);
+        var deck = await DeckCategoryService.ReadWithCardsAsync(db,
+            db.Collections.Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck), ct);
 
         if (deck == null)
             return null;
 
-        var isPublished = await _context.ForumPosts.AnyAsync(p => p.DeckId == deckId, ct);
+        var isPublished = await db.ForumPosts.AnyAsync(p => p.DeckId == deckId, ct);
 
         var cards = new List<CollectionCardDto>();
         var resolved = new List<(CollectionCard Row, CardDefinition? Card)>();
         foreach (var card in deck.Cards)
         {
-            var cardDef = await _scryfallService.ResolveForEntryAsync(card, ct);
+            var cardDef = await resolve(card, ct);
             cards.Add(DomainMapper.ToDto(card, cardDef) with
             {
                 SuggestedCategory = card.CategoryIds.Length == 0 && cardDef is not null ? DeckCategoryRules.Suggest(cardDef) : null,

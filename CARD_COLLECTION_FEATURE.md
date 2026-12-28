@@ -437,7 +437,7 @@ Writer inventory on origin/master, under `MtgEngine.Api/Services`. Method names 
 | File | Writers and callers |
 |---|---|
 | CollectionService.cs | CreateDeck, UpdateDeck (name, format, commander pair, notes, cover and tags), UpdateCollection (also accepts deck ids), DeleteDeck and DeleteCollection via SoftDelete |
-| CollectionService.cs | AddCardToCollection (insert, SQL increment or adopt unpinned, then finish and location SQL), UpdateCollectionCard (including board moves, printing, split and fold via TransferCopies and FoldInto), RemoveCardFromCollection, EditDeckCards (bulk, including client-applied swaps). RemoveRow and ClearDepartingCommanders participate in the same action. |
+| CollectionService.cs | AddCardToCollection via PrepareAdd and AddPreparedCard (insert, SQL increment or adopt unpinned, then finish and location SQL), UpdateCollectionCard (including board moves, printing, split and fold via TransferCopies and FoldInto), RemoveCardFromCollection, EditDeckCards (bulk, including client-applied swaps). RemoveRow and ClearDepartingCommanders participate in the same action. |
 | CollectionService.cs | MoveCard, MoveCards and MergeCollections via FoldInto. ReplaceCardCopies adds and removes in one swap. |
 | UndoableCollectionChanges.cs, CollectionMutationUndoService.cs | Add, Update, Remove, DeckBulk, Move, MoveMany, Merge, DeleteDeck and DeleteCollection wrap the writers above via Record. TryUndo restores rows, visibility and commanders. |
 | DeckCategoryService.cs | Save (create or rename), Order, Delete and Assign. Delete and Assign write row choices directly in SQL. |
@@ -466,12 +466,14 @@ has no match. Text labels are limited to 200 UTF-16 units. A page never loads th
 - Consecutive adds, edits or moves of the same kind on the same owner's row within
   60 seconds (inclusive) share the first snapshot and receive a fresh revision id.
   Board moves must continue from the previous destination. Moving from main to side to
-  maybe gives one entry. Transfers between decks always land on a different row and
+  maybe gives one entry. A move back to the starting board keeps both moves and their
+  snapshots. Transfers between decks always land on a different row and
   stay separate, even if the decks have the same name.
   An intervening committed action ends the group. Imports, builds and swaps group
   successful writes from that operation only. A failed card leaves the preceding
-  committed entry available to continue the group. Imports and builds resolve printing
-  prices and display details before taking each add's write lock. Each incremental
+  committed entry available to continue the group. Single adds, imports, builds, swaps
+  and Explore copies resolve printing prices and display details before taking the write
+  lock. Explore reuses those definitions for the response. Each incremental
   commit includes its history. An interrupted import can still leave a partially populated deck.
 
 **Restore.** POST `/api/decks/{deckId}/history/{entryId}/restore` with JSON
@@ -942,6 +944,7 @@ answers; the controller catches nothing. No failure returns a message the import
 | A URL that is not a Moxfield or Archidekt deck | 400, `Unsupported deck URL. Paste a Moxfield or Archidekt link, or use the Text tab to paste a deck list directly.` |
 | The site answers with an error status (no such deck) | 400, `Failed to fetch deck: Moxfield returned 404 for that deck URL.` (or Archidekt). The site's reason phrase and body are logged only. |
 | The site cannot be reached, or its body is not JSON or not the shape expected (`DeckSourceException`) | 502, `The deck site could not be read. Please retry, or paste the list as text.` The socket error or JSON reader message is logged only. |
+| The deck was deleted while looking up a card to add | 404, `Collection not found` |
 | Anything else (a database or framework fault) | the framework's 500, with no detail |
 
 Until #66 the controller returned the message of any `InvalidOperationException` (which included
