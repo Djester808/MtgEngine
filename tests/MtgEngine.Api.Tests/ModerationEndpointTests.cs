@@ -223,7 +223,9 @@ public sealed class ModerationEndpointTests : IDisposable
         var carol = await SignInAsync("carol");
         var mod = await SignInAsync("moderator", ModeratorId);
         var post = await PublishAsync(alice);
-        using var created = await SendAsync(HttpMethod.Post, $"/api/forum/{post}/comments", bob, new { content = "original" });
+        // The part worth reporting stands after the first 140 characters.
+        var text = new string('a', 300) + " the threat";
+        using var created = await SendAsync(HttpMethod.Post, $"/api/forum/{post}/comments", bob, new { content = text });
         var id = (await created.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Post, "/api/safety/reports", carol,
             new { kind = "Comment", targetId = id.ToString(), reason = "Spam" })).StatusCode);
@@ -251,7 +253,8 @@ public sealed class ModerationEndpointTests : IDisposable
         await CheckAsync([]);
         var entry = Assert.Single((await ReadAsync(queue, mod)).EnumerateArray());
         Assert.Equal(id, entry.GetProperty("targetId").GetGuid());
-        Assert.Equal("original", entry.GetProperty("excerpt").GetString());
+        Assert.Equal(text[..140], entry.GetProperty("excerpt").GetString());
+        Assert.Equal(text, entry.GetProperty("content").GetString());
         Assert.False(entry.GetProperty("isHidden").GetBoolean());
         Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Post, "/api/moderation/actions", mod,
             new { kind = "Comment", targetId = id.ToString(), action = "Dismiss" })).StatusCode);

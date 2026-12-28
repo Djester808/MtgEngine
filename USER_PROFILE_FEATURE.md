@@ -180,8 +180,7 @@ and `SafetyController` (member tools), `ModerationService` and `ModerationContro
 
 ### The privacy line
 
-**Nobody can learn who reported or blocked them.** No response carries a reporter or a
-blocker: the moderation queue shows counts, reasons and notes, never who filed them. A blocked
+**No response names a reporter or a blocker**, though a blocked member can infer a block: the moderation queue shows counts, reasons and notes, never who filed them. A blocked
 member can still read the deck. Their older comments disappear from its discussion, and
 posting or editing a comment there returns 409 "You can't comment on this deck."
 
@@ -233,6 +232,8 @@ rows, subject to any other hides or blocks. A block never deletes or edits a com
   Bob can still delete his own comment. Moderators use the same public views as other
   readers but can review and resolve existing reports in the moderation queue. A block
   leaves the moderator's `HiddenAt` and the queue's `isHidden` unchanged.
+- While the block stands nobody can file a new report about such a comment, the deck's
+  owner included. Report it before blocking, unblock first, or report the profile.
 
 HTTP tests over SQLite live in `ViewerVisibilityEndpointTests` and `ModerationEndpointTests`.
 
@@ -275,7 +276,7 @@ else signed in gets 403, anonymous gets 401.
 
 | Endpoint | Behaviour |
 |---|---|
-| `GET /api/moderation/reports?offset=0&limit=50` | `ReportedContentDto[]`: open reports grouped by target, most reported first, then most recently reported. `limit` 1–100, `offset` 0–1,000,000. Each entry: kind, targetId, postId, authorUsername, excerpt, isHidden, reportCount, reasons (count per reason), the newest 10 notes, first and last report time. Targets that are gone (deleted, deck deleted, account deleted) are skipped; moderator-hidden ones stay with `isHidden: true`. A profile reads its username as author and excerpt. |
+| `GET /api/moderation/reports?offset=0&limit=50` | `ReportedContentDto[]`: open reports grouped by target, most reported first, then most recently reported. `limit` 1–100, `offset` 0–1,000,000. Each entry: kind, targetId, postId, authorUsername, excerpt, content (a comment's whole text, null for the other kinds, because a block can take the comment off the deck page), isHidden, reportCount, reasons (count per reason), the newest 10 notes, first and last report time. Targets that are gone (deleted, deck deleted, account deleted) are skipped; moderator-hidden ones stay with `isHidden: true`. A profile reads its username as author and excerpt. |
 | `POST /api/moderation/actions` | `ModerationActionRequest { kind, targetId, action, note? }` → 204, in one transaction. `Hide` sets `HiddenAt` on a post or comment, `Restore` clears it, `Dismiss` changes no content. Hide and Dismiss resolve every open report on the target. A profile can only be dismissed (400 "Profiles can't be hidden."). 404 when the target does not exist. An action that changes nothing (hide a hidden target, restore a visible one, dismiss with no open reports) writes no log row. |
 | `GET /api/moderation/actions?offset=0&limit=50` | `ModerationActionDto[]`, the audit log, newest first. |
 
