@@ -1,0 +1,151 @@
+{
+  "locations": [
+    {"id": "40000000-0000-0000-0000-000000000001", "name": "Box"},
+    {"id": "40000000-0000-0000-0000-000000000002", "name": "Shelf"}
+  ],
+  "cards": {
+    "Unknown": {
+      "id": "10000000-0000-0000-0000-000000000001", "oracleId": "00000000-0000-0000-0000-000000000001", "scryfallId": null,
+      "language": "en", "storageLocationId": null, "quantity": 1, "quantityFoil": 0, "quantityEtched": 0,
+      "condition": "LP", "tags": ["Trade"], "finishData": {"nonfoil": {"condition": "LP", "tags": ["Trade"]}},
+      "cardDetails": null
+    },
+    "Beacon": {
+      "id": "10000000-0000-0000-0000-000000000002", "oracleId": "00000000-0000-0000-0000-000000000002", "scryfallId": "20000000-0000-0000-0000-000000000002",
+      "language": "en", "storageLocationId": "40000000-0000-0000-0000-000000000001", "quantity": 0, "quantityFoil": 1, "quantityEtched": 0,
+      "condition": "NM", "tags": ["Trade"], "finishData": {"foil": {"condition": "NM", "tags": ["Trade"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000002", "oracleId": "00000000-0000-0000-0000-000000000002", "name": "Beacon of Hope", "colorIdentity": ["W"], "manaValue": 1, "cardTypes": ["Instant"], "rarity": "common", "setCode": "ONE", "finishes": ["foil"]}
+    },
+    "Whale": {
+      "id": "10000000-0000-0000-0000-000000000003", "oracleId": "00000000-0000-0000-0000-000000000003", "scryfallId": "20000000-0000-0000-0000-000000000003",
+      "language": "ja", "storageLocationId": "40000000-0000-0000-0000-000000000002", "quantity": 1, "quantityFoil": 0, "quantityEtched": 0,
+      "condition": "LP", "tags": ["Keep"], "finishData": {"nonfoil": {"condition": "LP", "tags": ["Keep"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000003", "oracleId": "00000000-0000-0000-0000-000000000003", "name": "Boltwing Whale", "colorIdentity": ["U"], "manaValue": 6, "cardTypes": ["Creature", "Artifact"], "rarity": "rare", "setCode": "TWO", "finishes": ["nonfoil"]}
+    },
+    "Fire": {
+      "id": "10000000-0000-0000-0000-000000000004", "oracleId": "00000000-0000-0000-0000-000000000004", "scryfallId": "20000000-0000-0000-0000-000000000004",
+      "language": "en", "storageLocationId": null, "quantity": 0, "quantityFoil": 0, "quantityEtched": 1,
+      "condition": "MP", "tags": ["Keep"], "finishData": {"etched": {"condition": "MP", "tags": ["Keep"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000004", "oracleId": "00000000-0000-0000-0000-000000000004", "name": "Firebolt", "colorIdentity": ["R"], "manaValue": 1, "cardTypes": ["Sorcery"], "rarity": "common", "setCode": "TWO", "finishes": ["etched"]}
+    },
+    "Grove": {
+      "id": "10000000-0000-0000-0000-000000000005", "oracleId": "00000000-0000-0000-0000-000000000005", "scryfallId": "20000000-0000-0000-0000-000000000005",
+      "language": "en", "storageLocationId": "40000000-0000-0000-0000-000000000002", "quantity": 1, "quantityFoil": 0, "quantityEtched": 0,
+      "condition": "HP", "tags": ["Keep"], "finishData": {"nonfoil": {"condition": "HP", "tags": ["Keep"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000005", "oracleId": "00000000-0000-0000-0000-000000000005", "name": "Grove of the Dawn", "colorIdentity": [], "manaValue": 0, "cardTypes": ["Land"], "rarity": "special", "setCode": "ONE", "finishes": ["nonfoil"]}
+    },
+    "Hydra": {
+      "id": "10000000-0000-0000-0000-000000000006", "oracleId": "00000000-0000-0000-0000-000000000006", "scryfallId": "20000000-0000-0000-0000-000000000006",
+      "language": "ja", "storageLocationId": null, "quantity": 1, "quantityFoil": 0, "quantityEtched": 0,
+      "condition": "NM", "tags": ["Trade"], "finishData": {"nonfoil": {"condition": "NM", "tags": ["Trade"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000006", "oracleId": "00000000-0000-0000-0000-000000000006", "name": "Hydra", "colorIdentity": ["G"], "manaValue": 5, "cardTypes": ["Creature"], "rarity": "rare", "setCode": "ONE", "finishes": ["nonfoil"]}
+    },
+    "King": {
+      "id": "10000000-0000-0000-0000-000000000007", "oracleId": "00000000-0000-0000-0000-000000000007", "scryfallId": "20000000-0000-0000-0000-000000000007",
+      "language": "en", "storageLocationId": "40000000-0000-0000-0000-000000000001", "quantity": 0, "quantityFoil": 1, "quantityEtched": 0,
+      "condition": "LP", "tags": ["Keep"], "finishData": {"foil": {"condition": "LP", "tags": ["Keep"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000007", "oracleId": "00000000-0000-0000-0000-000000000007", "name": "King of the Dawn", "colorIdentity": ["W", "U", "B", "R", "G"], "manaValue": 7, "cardTypes": ["Creature"], "rarity": "mythic", "setCode": "TWO", "finishes": ["foil"]}
+    },
+    "Bolt": {
+      "id": "10000000-0000-0000-0000-000000000008", "oracleId": "00000000-0000-0000-0000-000000000008", "scryfallId": "20000000-0000-0000-0000-000000000008",
+      "language": "en", "storageLocationId": "40000000-0000-0000-0000-000000000001", "quantity": 1, "quantityFoil": 0, "quantityEtched": 0,
+      "condition": "NM", "tags": ["Keep"], "finishData": {"nonfoil": {"condition": "NM", "tags": ["Keep"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000008", "oracleId": "00000000-0000-0000-0000-000000000008", "name": "Lightning Bolt", "colorIdentity": ["R"], "manaValue": 1, "cardTypes": ["Instant"], "rarity": "common", "setCode": "ONE", "finishes": ["nonfoil"]}
+    },
+    "BoltAlt": {
+      "id": "10000000-0000-0000-0000-000000000009", "oracleId": "00000000-0000-0000-0000-000000000008", "scryfallId": "20000000-0000-0000-0000-000000000009",
+      "language": "ja", "storageLocationId": "40000000-0000-0000-0000-000000000002", "quantity": 0, "quantityFoil": 1, "quantityEtched": 0,
+      "condition": "LP", "tags": ["Trade"], "finishData": {"foil": {"condition": "LP", "tags": ["Trade"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000008", "oracleId": "00000000-0000-0000-0000-000000000008", "name": "Lightning Bolt", "colorIdentity": ["R"], "manaValue": 1, "cardTypes": ["Instant"], "rarity": "uncommon", "setCode": "TWO", "finishes": ["foil"]}
+    },
+    "Mage": {
+      "id": "10000000-0000-0000-0000-000000000010", "oracleId": "00000000-0000-0000-0000-000000000010", "scryfallId": "20000000-0000-0000-0000-000000000010",
+      "language": "ja", "storageLocationId": "40000000-0000-0000-0000-000000000002", "quantity": 0, "quantityFoil": 0, "quantityEtched": 1,
+      "condition": "DMG", "tags": ["Trade"], "finishData": {"etched": {"condition": "DMG", "tags": ["Trade"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000010", "oracleId": "00000000-0000-0000-0000-000000000010", "name": "Night Mage", "colorIdentity": ["B"], "manaValue": 4, "cardTypes": ["Creature"], "rarity": "bonus", "setCode": "TWO", "finishes": ["etched"]}
+    },
+    "Warg": {
+      "id": "10000000-0000-0000-0000-000000000011", "oracleId": "00000000-0000-0000-0000-000000000011", "scryfallId": "20000000-0000-0000-0000-000000000011",
+      "language": "en", "storageLocationId": "40000000-0000-0000-0000-000000000001", "quantity": 1, "quantityFoil": 1, "quantityEtched": 0,
+      "condition": "NM", "tags": ["Keep"], "finishData": {"nonfoil": {"condition": "NM", "tags": ["Keep"]}, "foil": {"condition": "LP", "tags": ["Trade"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000011", "oracleId": "00000000-0000-0000-0000-000000000011", "name": "The Chief Warg", "colorIdentity": ["B", "G"], "manaValue": 3, "cardTypes": ["Creature"], "rarity": "uncommon", "setCode": "ONE", "finishes": ["nonfoil", "foil"]}
+    },
+    "Wind": {
+      "id": "10000000-0000-0000-0000-000000000012", "oracleId": "00000000-0000-0000-0000-000000000012", "scryfallId": "20000000-0000-0000-0000-000000000012",
+      "language": "en", "storageLocationId": null, "quantity": 0, "quantityFoil": 0, "quantityEtched": 1,
+      "condition": "NM", "tags": ["Keep"], "finishData": {"etched": {"condition": "NM", "tags": ["Keep"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000012", "oracleId": "00000000-0000-0000-0000-000000000012", "name": "Wind Bolt", "colorIdentity": ["U"], "manaValue": 2, "cardTypes": ["Enchantment"], "rarity": "special", "setCode": "TWO", "finishes": ["etched"]}
+    },
+    "Zephyr": {
+      "id": "10000000-0000-0000-0000-000000000013", "oracleId": "00000000-0000-0000-0000-000000000013", "scryfallId": "20000000-0000-0000-0000-000000000013",
+      "language": "ja", "storageLocationId": null, "quantity": 0, "quantityFoil": 1, "quantityEtched": 0,
+      "condition": "NM", "tags": ["Keep"], "finishData": {"foil": {"condition": "NM", "tags": ["Keep"]}},
+      "cardDetails": {"cardId": "00000000-0000-0000-0000-000000000013", "oracleId": "00000000-0000-0000-0000-000000000013", "name": "Zephyr, bolt of Frost", "colorIdentity": ["G"], "manaValue": 8, "cardTypes": ["Artifact"], "rarity": "bonus", "setCode": "ONE", "finishes": ["foil"]}
+    }
+  },
+  "choices": [
+    {"query": {"colors": ["W"], "colorMode": "includes"}, "keep": ["Beacon", "King"], "hide": ["Unknown", "Whale", "Fire", "Grove", "Hydra", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 2},
+    {"query": {"colors": ["U"], "colorMode": "includes"}, "keep": ["Whale", "King", "Wind"], "hide": ["Unknown", "Beacon", "Fire", "Grove", "Hydra", "Bolt", "BoltAlt", "Mage", "Warg", "Zephyr"], "copies": 3},
+    {"query": {"colors": ["B"], "colorMode": "includes"}, "keep": ["King", "Mage", "Warg"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "Bolt", "BoltAlt", "Wind", "Zephyr"], "copies": 4},
+    {"query": {"colors": ["R"], "colorMode": "includes"}, "keep": ["Fire", "King", "Bolt", "BoltAlt"], "hide": ["Unknown", "Beacon", "Whale", "Grove", "Hydra", "Mage", "Warg", "Wind", "Zephyr"], "copies": 4},
+    {"query": {"colors": ["G"], "colorMode": "includes"}, "keep": ["Hydra", "King", "Warg", "Zephyr"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Bolt", "BoltAlt", "Mage", "Wind"], "copies": 5},
+    {"query": {"colors": ["C"], "colorMode": "includes"}, "keep": ["Unknown", "Grove"], "hide": ["Beacon", "Whale", "Fire", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 2},
+    {"query": {"colors": ["M"], "colorMode": "includes"}, "keep": ["King", "Warg"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "Bolt", "BoltAlt", "Mage", "Wind", "Zephyr"], "copies": 3},
+    {"query": {"types": ["Creature"]}, "keep": ["Whale", "Hydra", "King", "Mage", "Warg"], "hide": ["Unknown", "Beacon", "Fire", "Grove", "Bolt", "BoltAlt", "Wind", "Zephyr"], "copies": 6},
+    {"query": {"types": ["Artifact"]}, "keep": ["Whale", "Zephyr"], "hide": ["Unknown", "Beacon", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind"], "copies": 2},
+    {"query": {"types": ["Enchantment"]}, "keep": ["Wind"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Zephyr"], "copies": 1},
+    {"query": {"types": ["Instant"]}, "keep": ["Beacon", "Bolt", "BoltAlt"], "hide": ["Unknown", "Whale", "Fire", "Grove", "Hydra", "King", "Mage", "Warg", "Wind", "Zephyr"], "copies": 3},
+    {"query": {"types": ["Sorcery"]}, "keep": ["Fire"], "hide": ["Unknown", "Beacon", "Whale", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"types": ["Land"]}, "keep": ["Grove"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"rarities": ["common"]}, "keep": ["Beacon", "Fire", "Bolt"], "hide": ["Unknown", "Whale", "Grove", "Hydra", "King", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 3},
+    {"query": {"rarities": ["uncommon"]}, "keep": ["BoltAlt", "Warg"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "Mage", "Wind", "Zephyr"], "copies": 3},
+    {"query": {"rarities": ["rare"]}, "keep": ["Whale", "Hydra"], "hide": ["Unknown", "Beacon", "Fire", "Grove", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 2},
+    {"query": {"rarities": ["mythic"]}, "keep": ["King"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"rarities": ["special"]}, "keep": ["Grove", "Wind"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Zephyr"], "copies": 2},
+    {"query": {"rarities": ["bonus"]}, "keep": ["Mage", "Zephyr"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Warg", "Wind"], "copies": 2},
+    {"query": {"cmc": "0"}, "keep": ["Grove"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"cmc": "1"}, "keep": ["Beacon", "Fire", "Bolt", "BoltAlt"], "hide": ["Unknown", "Whale", "Grove", "Hydra", "King", "Mage", "Warg", "Wind", "Zephyr"], "copies": 4},
+    {"query": {"cmc": "2"}, "keep": ["Wind"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Zephyr"], "copies": 1},
+    {"query": {"cmc": "3"}, "keep": ["Warg"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Wind", "Zephyr"], "copies": 2},
+    {"query": {"cmc": "4"}, "keep": ["Mage"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"cmc": "5"}, "keep": ["Hydra"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"cmc": "6"}, "keep": ["Whale"], "hide": ["Unknown", "Beacon", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"cmc": "7+"}, "keep": ["King", "Zephyr"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "Bolt", "BoltAlt", "Mage", "Warg", "Wind"], "copies": 2},
+    {"query": {"finish": "nonfoil"}, "keep": ["Unknown", "Whale", "Grove", "Hydra", "Bolt", "Warg"], "hide": ["Beacon", "Fire", "King", "BoltAlt", "Mage", "Wind", "Zephyr"], "copies": 6},
+    {"query": {"finish": "foil"}, "keep": ["Beacon", "King", "BoltAlt", "Warg", "Zephyr"], "hide": ["Unknown", "Whale", "Fire", "Grove", "Hydra", "Bolt", "Mage", "Wind"], "copies": 5},
+    {"query": {"finish": "etched"}, "keep": ["Fire", "Mage", "Wind"], "hide": ["Unknown", "Beacon", "Whale", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Warg", "Zephyr"], "copies": 3},
+    {"query": {"condition": "NM"}, "keep": ["Beacon", "Hydra", "Bolt", "Warg", "Wind", "Zephyr"], "hide": ["Unknown", "Whale", "Fire", "Grove", "King", "BoltAlt", "Mage"], "copies": 6},
+    {"query": {"condition": "LP"}, "keep": ["Unknown", "Whale", "King", "BoltAlt", "Warg"], "hide": ["Beacon", "Fire", "Grove", "Hydra", "Bolt", "Mage", "Wind", "Zephyr"], "copies": 5},
+    {"query": {"condition": "MP"}, "keep": ["Fire"], "hide": ["Unknown", "Beacon", "Whale", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"condition": "HP"}, "keep": ["Grove"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"condition": "DMG"}, "keep": ["Mage"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"language": "en"}, "keep": ["Unknown", "Beacon", "Fire", "Grove", "King", "Bolt", "Warg", "Wind"], "hide": ["Whale", "Hydra", "BoltAlt", "Mage", "Zephyr"], "copies": 9},
+    {"query": {"language": "ja"}, "keep": ["Whale", "Hydra", "BoltAlt", "Mage", "Zephyr"], "hide": ["Unknown", "Beacon", "Fire", "Grove", "King", "Bolt", "Warg", "Wind"], "copies": 5},
+    {"query": {"set": "one"}, "keep": ["Beacon", "Grove", "Hydra", "Bolt", "Warg", "Zephyr"], "hide": ["Unknown", "Whale", "Fire", "King", "BoltAlt", "Mage", "Wind"], "copies": 7},
+    {"query": {"set": "two"}, "keep": ["Whale", "Fire", "King", "BoltAlt", "Mage", "Wind"], "hide": ["Unknown", "Beacon", "Grove", "Hydra", "Bolt", "Warg", "Zephyr"], "copies": 6},
+    {"query": {"location": "40000000-0000-0000-0000-000000000001"}, "keep": ["Beacon", "King", "Bolt", "Warg"], "hide": ["Unknown", "Whale", "Fire", "Grove", "Hydra", "BoltAlt", "Mage", "Wind", "Zephyr"], "copies": 5},
+    {"query": {"location": "40000000-0000-0000-0000-000000000002"}, "keep": ["Whale", "Grove", "BoltAlt", "Mage"], "hide": ["Unknown", "Beacon", "Fire", "Hydra", "King", "Bolt", "Warg", "Wind", "Zephyr"], "copies": 4},
+    {"query": {"location": "none"}, "keep": ["Unknown", "Fire", "Hydra", "Wind", "Zephyr"], "hide": ["Beacon", "Whale", "Grove", "King", "Bolt", "BoltAlt", "Mage", "Warg"], "copies": 5},
+    {"query": {"tag": "Keep"}, "keep": ["Whale", "Fire", "Grove", "King", "Bolt", "Warg", "Wind", "Zephyr"], "hide": ["Unknown", "Beacon", "Hydra", "BoltAlt", "Mage"], "copies": 8},
+    {"query": {"tag": "Trade"}, "keep": ["Unknown", "Beacon", "Hydra", "BoltAlt", "Mage", "Warg"], "hide": ["Whale", "Fire", "Grove", "King", "Bolt", "Wind", "Zephyr"], "copies": 6},
+    {"query": {"duplicatesOnly": true}, "keep": ["Warg"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Wind", "Zephyr"], "copies": 2}
+  ],
+  "searches": [
+    {"query": {"query": "Bolt"}, "keep": ["Whale", "Fire", "Bolt", "BoltAlt", "Wind", "Zephyr"], "hide": ["Unknown", "Beacon", "Grove", "Hydra", "King", "Mage", "Warg"], "copies": 6},
+    {"query": {"query": "Bolt", "matchCase": true}, "keep": ["Whale", "Bolt", "BoltAlt", "Wind"], "hide": ["Unknown", "Beacon", "Fire", "Grove", "Hydra", "King", "Mage", "Warg", "Zephyr"], "copies": 4},
+    {"query": {"query": "Bolt", "matchWord": true}, "keep": ["Bolt", "BoltAlt", "Wind", "Zephyr"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Mage", "Warg"], "copies": 4},
+    {"query": {"query": "Bolt", "matchCase": true, "matchWord": true}, "keep": ["Bolt", "BoltAlt", "Wind"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Mage", "Warg", "Zephyr"], "copies": 3},
+    {"query": {"query": "^bolt", "regex": true}, "keep": ["Whale"], "hide": ["Unknown", "Beacon", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"query": "00000000-0000-0000-0000-000000000008"}, "keep": ["Bolt", "BoltAlt"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Mage", "Warg", "Wind", "Zephyr"], "copies": 2}
+  ],
+  "combinations": [
+    {"query": {"finish": "nonfoil", "tag": "Trade"}, "keep": ["Unknown", "Hydra"], "hide": ["Beacon", "Whale", "Fire", "Grove", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 2},
+    {"query": {"finish": "foil", "condition": "NM"}, "keep": ["Beacon", "Zephyr"], "hide": ["Unknown", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind"], "copies": 2},
+    {"query": {"finish": "foil", "condition": "LP", "language": "en", "tag": "Trade"}, "keep": ["Warg"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Wind", "Zephyr"], "copies": 1},
+    {"query": {"condition": "NM", "tag": "Trade"}, "keep": ["Beacon", "Hydra"], "hide": ["Unknown", "Whale", "Fire", "Grove", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 2},
+    {"query": {"types": ["Artifact", "Instant"], "rarities": ["rare", "common"]}, "keep": ["Beacon", "Whale", "Bolt"], "hide": ["Unknown", "Fire", "Grove", "Hydra", "King", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 3},
+    {"query": {"colors": ["B", "G"], "colorMode": "only", "types": ["Creature"]}, "keep": ["Hydra", "Mage", "Warg"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "King", "Bolt", "BoltAlt", "Wind", "Zephyr"], "copies": 4},
+    {"query": {"colors": ["G"], "colorMode": "exactly", "finish": "foil"}, "keep": ["Zephyr"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind"], "copies": 1},
+    {"query": {"set": "one", "types": ["Creature"], "colors": ["R"], "colorMode": "includes"}, "keep": [], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 0}
+  ]
+}
