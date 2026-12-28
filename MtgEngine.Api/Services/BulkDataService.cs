@@ -79,6 +79,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     private volatile bool _complete;
     private volatile bool _loadedCleanly;
     private volatile bool _cardsClean;
+    /// <summary>Files whose download arrived cut and has one more attempt coming.</summary>
+    private readonly HashSet<string> _cutDownloads = [];
     /// <summary>The two bulk files as the last load that ran to its end saw them.</summary>
     private string? _loadedFiles;
 
@@ -1118,8 +1120,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         .Select(name => new FileInfo(Path.Combine(_bulkDir, name)))
         .Select(file => file.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}" : "-"));
 
-    /// <summary>True until the last load read every line of both bulk files.</summary>
-    internal bool NeedsRetry => !_loadedCleanly;
+    /// <summary>True until the last load read both bulk files whole, or while a cut download is owed another try.</summary>
+    internal bool NeedsRetry => !_loadedCleanly || _cutDownloads.Count > 0;
 
     /// <summary>True when the loaded catalogue holds both cards and printings.</summary>
     public bool IsComplete => _complete;
@@ -1199,13 +1201,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         }
     }
 
-    /// <summary>What one bulk file gave: any cards at all, and every line of it.</summary>
+    /// <summary>What one bulk file gave: any cards at all, and the file whole rather than cut or damaged.</summary>
     private record struct FileLoad(bool Any, bool Whole);
 
     /// <summary>
-    /// Parses one bulk file. One that is empty, has a line that does not parse or a card of the wrong
-    /// shape is not whole, and is fetched again. A file that cannot be opened, or a failure that is
-    /// not about its content, propagates and leaves the file as current: the next load reads it.
+    /// Parses one bulk file. It is cut or damaged, and is fetched again, when it gives no cards, its
+    /// last line does not parse or more than 1% of its rows are unreadable. Fewer unreadable rows are
+    /// skipped. A file that cannot be opened, or a failure that is not about its content, propagates
+    /// and leaves the file as current: the next load reads it.
     /// </summary>
     private async Task<FileLoad> LoadFileAsync(string path, Action<ParseStats> load, Func<int> count)
     {
@@ -1222,37 +1225,114 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             // Parsing is CPU-bound and takes seconds; keep it off the caller's thread.
             await Task.Run(() => load(stats));
         }
-        // What the JSON reader and its elements throw for text or a card they cannot take.
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        // Only a broken array file gets this far: a bad row is caught where it is read.
+        catch (Exception ex) when (IsContentError(ex))
         {
             _logger.LogError(ex, "Could not read {File}", Path.GetFileName(path));
             damaged = true;
         }
 
         var any = count() > 0;
-        if (any && !damaged && stats.BadLines == 0)
+        var bad = stats.BadLines + stats.BadRows;
+        if (any && !damaged && !stats.LastLineBad && bad * 100 <= stats.Rows + stats.BadLines)
+        {
+            if (bad > 0)
+                _logger.LogWarning("Skipped {Count} unreadable rows in {File}", bad, Path.GetFileName(path));
             return new(true, true);
-        _logger.LogWarning("{File} is damaged or holds no cards ({Count} bad lines)", Path.GetFileName(path), stats.BadLines);
+        }
+        _logger.LogWarning("{File} is damaged or holds no cards ({Count} unreadable rows)", Path.GetFileName(path), bad);
         FetchAgainOnce(path);
         return new(any, false);
     }
+
+    /// <summary>What the JSON reader and its elements throw for text or a card they cannot take.</summary>
+    private static bool IsContentError(Exception ex) =>
+        ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException;
 
     /// <summary>
     /// Drops the <c>.meta</c> of a bad file so the next refresh downloads it again, once for each
     /// version Scryfall publishes: a file that is bad at the source waits for a newer one. The
     /// version already fetched again is kept beside the file, so a restart remembers it.
     /// </summary>
-    private static void FetchAgainOnce(string path)
+    private void FetchAgainOnce(string path)
     {
         var meta = path + ".meta";
         var marker = path + ".refetched";
-        if (!File.Exists(meta))
-            return;
-        var version = File.ReadAllText(meta);
-        if (File.Exists(marker) && File.ReadAllText(marker) == version)
-            return;
-        File.WriteAllText(marker, version);
-        File.Delete(meta);
+        try
+        {
+            if (!File.Exists(meta))
+                return;
+            var version = File.ReadAllText(meta);
+            if (ReadMarker(marker) == version)
+                return;
+            File.WriteAllText(marker, version);
+            File.Delete(meta);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not mark {File} to be fetched again", Path.GetFileName(path));
+        }
+    }
+
+    private static string? ReadMarker(string marker) => File.Exists(marker) ? File.ReadAllText(marker) : null;
+
+    /// <summary>
+    /// A download that arrived cut over a file already there. It gets one more attempt, soon; after
+    /// that the version is left alone, and <c>.refused</c> remembers that across a restart.
+    /// </summary>
+    private void Refuse(string path, string version)
+    {
+        var name = Path.GetFileName(path);
+        _cutDownloads.Remove(name);
+        _logger.LogWarning("The download of {File} arrived cut off; keeping the file already there", name);
+        try
+        {
+            if (ReadMarker(path + ".refetched") == version)
+            {
+                File.WriteAllText(path + ".refused", version);
+                return;
+            }
+            File.WriteAllText(path + ".refetched", version);
+            _cutDownloads.Add(name);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // With no record of this attempt there is no limit to hold, so no quick retry.
+            _logger.LogWarning(ex, "Could not record the cut download of {File}", name);
+        }
+    }
+
+    /// <summary>
+    /// Whether a downloaded file stops part way: its last non-blank line is not JSON. The
+    /// closing bracket of the array shape counts as whole.
+    /// </summary>
+    private static async Task<bool> IsCutAsync(string path, CancellationToken ct)
+    {
+        await using var file = File.OpenRead(path);
+        for (var size = 64L * 1024; ; size *= 2)
+        {
+            var start = Math.Max(0, file.Length - size);
+            file.Position = start;
+            var bytes = new byte[file.Length - start];
+            await file.ReadExactlyAsync(bytes, ct);
+            var text = System.Text.Encoding.UTF8.GetString(bytes).TrimEnd();
+            var from = text.LastIndexOf('\n');
+            if (from < 0 && start > 0)
+                continue;
+
+            var last = text[(from + 1)..].TrimEnd(',');
+            if (last == "]")
+                return false;
+            try
+            {
+                using var doc = JsonDocument.Parse(last);
+                return false;
+            }
+            catch (JsonException)
+            {
+                return true;
+            }
+        }
     }
 
     /// <summary>
@@ -1272,9 +1352,32 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             yield return el;
     }
 
+    /// <summary>Hands each card to <paramref name="read"/>; one it cannot take is counted and skipped.</summary>
+    private static void ForEachRow(string path, ParseStats stats, Action<JsonElement> read)
+    {
+        foreach (var card in EnumerateCards(path, stats))
+        {
+            stats.Rows++;
+            try
+            {
+                read(card);
+            }
+            catch (Exception ex) when (IsContentError(ex))
+            {
+                stats.BadRows++;
+            }
+        }
+    }
+
     internal sealed class ParseStats
     {
+        /// <summary>Lines that are not JSON.</summary>
         public int BadLines;
+        /// <summary>Whether the last line read was one of them.</summary>
+        public bool LastLineBad;
+        /// <summary>Cards read as JSON, and those of them with a value nothing can take.</summary>
+        public int Rows;
+        public int BadRows;
     }
 
     /// <inheritdoc cref="EnumerateCards"/>
@@ -1295,7 +1398,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         {
             // Tolerate the array file's punctuation in case a mixed file turns up.
             var trimmed = line.TrimEnd(',', '\r');
-            if (trimmed.Length < 2 || trimmed is "[" or "]")
+            if (string.IsNullOrWhiteSpace(trimmed) || trimmed is "[" or "]")
                 continue;
 
             JsonDocument doc;
@@ -1306,10 +1409,15 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             catch (JsonException)
             {
                 if (stats is not null)
+                {
                     stats.BadLines++;
+                    stats.LastLineBad = true;
+                }
                 continue;
             }
 
+            if (stats is not null)
+                stats.LastLineBad = false;
             using (doc)
                 yield return doc.RootElement;
         }
@@ -1419,24 +1527,28 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var digital = new Dictionary<string, CardDefinition>();
         int skippedByLayout = 0;
 
-        foreach (var card in EnumerateCards(path, stats))
+        ForEachRow(path, stats, card =>
         {
             if (card.TryGetProperty("lang", out var lang) && lang.GetString() != "en")
-                continue;
+                return;
 
             if (IsNonCard(card))
             {
                 skippedByLayout++;
-                continue;
+                return;
             }
 
             var def = CardParser.Parse(card);
             if (def is null)
-                continue;
+                return;
+
+            // Every value is read before the card is filed, so a row that cannot be read leaves nothing.
+            var isDigital = card.TryGetProperty("digital", out var dig) && dig.GetBoolean();
+            var rarity = card.TryGetProperty("rarity", out var rEl) ? rEl.GetString() ?? "" : "";
 
             // The file names each card by one printing. A digital one there does not make the card
             // digital-only: SettleDigitalCards decides once the printings are known (#529).
-            if (card.TryGetProperty("digital", out var dig) && dig.GetBoolean())
+            if (isDigital)
                 digital[def.OracleId] = def;
             else
             {
@@ -1444,10 +1556,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 byName[def.Name] = def.OracleId;
             }
 
-            var rarity = card.TryGetProperty("rarity", out var rEl) ? rEl.GetString() ?? "" : "";
             if (rarity.Length > 0)
                 rarityMap[def.OracleId] = rarity;
-        }
+        });
 
         _logger.LogInformation(
             "Oracle index: {Cards} cards, {Skipped} non-card entries skipped "
@@ -1498,36 +1609,37 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         // Every printing passes here, the oracle file's included, so this reader alone reports finishes (#633).
         var finishes = new PrintingFinishReader(_logger);
 
-        foreach (var card in EnumerateCards(path, stats))
+        ForEachRow(path, stats, card =>
         {
             if (card.TryGetProperty("lang", out var lang) && lang.GetString() != "en")
-                continue;
+                return;
 
             var oid = card.TryGetProperty("oracle_id", out var oidEl) ? oidEl.GetString() : null;
             var releasedAt = card.TryGetProperty("released_at", out var raEl) ? raEl.GetString() : null;
             var setType = card.TryGetProperty("set_type", out var stEl) ? stEl.GetString() ?? "" : "";
 
             if (oid is null)
-                continue;
+                return;
 
             // Shared mapping with the live-API path; skips art-less printings.
             var parsed = ScryfallPrintingMapper.Parse(card, finishes);
             if (parsed is null)
-                continue;
+                return;
             var dto = parsed.Value.Dto;
             var setCode = dto.SetCode;
             var setName = dto.SetName;
+            var isDigital = card.TryGetProperty("digital", out var dig) && dig.GetBoolean();
 
             scryfallIdx[dto.ScryfallId] = new PrintingEntry(oid, dto, parsed.Value.ImageUriArtCrop, parsed.Value.Prices);
             // A digital printing resolves by its id and nothing else (#529): printing lists, sets and
             // prices stay paper, so a picker never offers a printing no one can own on paper.
-            if (card.TryGetProperty("digital", out var dig) && dig.GetBoolean())
+            if (isDigital)
             {
                 var (name, date) = catalog._digitalSets.GetValueOrDefault(setCode);
                 if (DateOnly.TryParse(releasedAt, out var release) && (date is null || release < date))
                     date = release;
                 catalog._digitalSets[setCode] = (name ?? setName, date);
-                continue;
+                return;
             }
 
             if (!printings.TryGetValue(oid, out var list))
@@ -1559,7 +1671,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 if (setType.Length > 0)
                     setTypes.TryAdd(setCode, setType);
             }
-        }
+        });
 
         // Newest set first: printing pickers across the client default to the first entry,
         // and "the latest printing" is the sensible default everywhere one is chosen. Printings of
@@ -1718,6 +1830,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var localPath = Path.Combine(_bulkDir, fileName);
         var metaPath = localPath + ".meta";
 
+        var version = entry.UpdatedAt.ToString("O");
+        if (File.Exists(localPath) && ReadMarker(localPath + ".refused") == version)
+            return false;
+
         if (File.Exists(localPath) && File.Exists(metaPath))
         {
             if (DateTimeOffset.TryParse(await File.ReadAllTextAsync(metaPath, ct), out var saved)
@@ -1757,8 +1873,17 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 }
             }
 
+            // With no file yet, a cut one is still worth reading: the load marks it as cut.
+            if (File.Exists(localPath) && await IsCutAsync(tmpPath, ct))
+            {
+                File.Delete(tmpPath);
+                Refuse(localPath, version);
+                return false;
+            }
+
             File.Move(tmpPath, localPath, overwrite: true);
-            await File.WriteAllTextAsync(metaPath, entry.UpdatedAt.ToString("O"), ct);
+            _cutDownloads.Remove(fileName);
+            await File.WriteAllTextAsync(metaPath, version, ct);
 
             var size = new FileInfo(localPath).Length / 1_048_576.0;
             _logger.LogInformation("Downloaded {File} ({Size:F1} MB)", fileName, size);
