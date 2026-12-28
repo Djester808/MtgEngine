@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
@@ -56,6 +57,9 @@ public sealed class RefinePreviewTests
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             Task.FromResult(Known.Concat([Commander()]).FirstOrDefault(c => c.OracleId == oracleId));
+
+        public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) =>
+            GetByOracleIdAsync(scryfallId["print-".Length..]);
 
         public override Task<CardDefinition?> GetByNameAsync(string name) =>
             Task.FromResult(Known.FirstOrDefault(
@@ -217,6 +221,34 @@ public sealed class RefinePreviewTests
 
         Assert.Equal(1, deck.Adds);
         Assert.Equal(1, deck.Removes);
+    }
+
+    [Fact]
+    public async Task Accepted_swaps_share_one_history_entry_and_one_before_state()
+    {
+        using var api = new ApiFactory();
+        using var http = api.Client();
+        await api.WithDbAsync(async db =>
+        {
+            var cards = new Cards { Known = [Card("First"), Card("Second"), Card("Third"), Card("Fourth")] };
+            var deck = new Collection(UserId, "Swaps", isDeck: true) { CommanderOracleId = CommanderOracleId };
+            db.AddRange(deck, new CollectionCard(deck.Id, "oracle-first"), new CollectionCard(deck.Id, "oracle-second"));
+            await db.SaveChangesAsync();
+            var service = new CollectionService(db, cards, new CardHistoryService(db));
+            var sut = new AiBuildService(cards, service, new NoEdhrec(), new OneSwap(), TestModels.Options,
+                new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
+            var result = await sut.ApplySwapsAsync(deck.Id, UserId, new AiApplySwapsRequest
+            {
+                Swaps = [new() { Out = "First", In = "Third" }, new() { Out = "Second", In = "Fourth" }],
+            });
+            Assert.Equal(["Third", "Fourth"], result.Swaps.Select(s => s.In));
+            Assert.Equal(["Create", "Swaps"], await db.Database.SqlQueryRaw<string>("SELECT Kind AS Value FROM DeckHistory ORDER BY Id").ToArrayAsync());
+            Assert.Equal(2, await db.Database.SqlQueryRaw<int>("SELECT Count AS Value FROM DeckHistory WHERE Kind = 'Swaps'").SingleAsync());
+            var state = await DeckHistoryTests.Before(db, deck.Id);
+            Assert.Equal(["oracle-first", "oracle-second"], state.GetProperty("Rows").EnumerateArray()
+                .Select(r => r.GetProperty("OracleId").GetString()).Order(StringComparer.Ordinal));
+            return true;
+        });
     }
 
     [Fact]

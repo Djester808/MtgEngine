@@ -145,6 +145,7 @@ public sealed class DeckImportService
             : (detectedName ?? parsed.DeckName ?? "Imported Deck");
 
         ct.ThrowIfCancellationRequested();
+        using var action = new DeckHistory(Domain.Models.DeckChange.Import);
         var deck = await _collection.CreateDeckAsync(userId,
             new CreateDeckRequest(deckName, null, format), ct);
 

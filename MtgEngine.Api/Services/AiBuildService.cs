@@ -221,7 +221,7 @@ public sealed class AiBuildService : IAiBuildService
     /// </summary>
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> _deckLocks = new();
 
-    private static async Task<T> WithDeckLockAsync<T>(Guid deckId, Func<Task<T>> action, CancellationToken ct)
+    internal static async Task<T> WithDeckLockAsync<T>(Guid deckId, Func<Task<T>> action, CancellationToken ct)
     {
         var gate = _deckLocks.GetOrAdd(deckId, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
@@ -440,6 +440,7 @@ public sealed class AiBuildService : IAiBuildService
     private async Task<AiBuildResultDto> BuildDeckCoreAsync(Guid deckId, string userId, AiBuildRequest request, CancellationToken ct = default)
     {
         var plan = await ComputePlanAsync(deckId, userId, request, ct: ct);
+        using var action = new DeckHistory(DeckChange.Build);
         await EnsureCommanderCardsAsync(plan.Commander, deckId, userId, ct);
         return await WritePlanAsync(plan.Cards, deckId, userId, plan.MainTarget, plan.Skipped, plan.Reasons, ct);
     }
@@ -541,6 +542,7 @@ public sealed class AiBuildService : IAiBuildService
                 reasons[reason] = reasons.GetValueOrDefault(reason) + count;
         }
 
+        using var action = new DeckHistory(DeckChange.Build);
         await EnsureCommanderCardsAsync(cmdDef, deckId, userId, ct);
         return await WritePlanAsync(accepted, deckId, userId, mainSlotsLeft, skipped, reasons, ct);
     }
@@ -1079,6 +1081,7 @@ public sealed class AiBuildService : IAiBuildService
     {
         var cmdColors = await CommanderColorsAsync(cmdDef, deck, ct);
 
+        using var action = new DeckHistory(DeckChange.Swaps);
         var swappable = deck.Cards
             .Where(c => (c.Board ?? "main") == "main"
                         && !IsCommander(c.OracleId, deck)

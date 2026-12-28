@@ -63,6 +63,7 @@ public sealed class CacheCleanupWorker : BackgroundService
 
             var now = DateTime.UtcNow;
             await PruneAccountsAsync(db, now, ct);
+            await PruneDeckHistoryAsync(db, now, ct);
             var aiCutoff = now - AiCacheRetention;
             var synergyCutoff = now - SynergyRetention;
 
@@ -93,6 +94,13 @@ public sealed class CacheCleanupWorker : BackgroundService
             catch { /* logger may be disposed during shutdown */ }
         }
     }
+    internal static Task<int> PruneDeckHistoryAsync(MtgEngineDbContext db, DateTime now, CancellationToken ct) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"""
+            DELETE FROM DeckHistory WHERE CreatedAt < {now.AddDays(-90)} OR Id IN (
+                SELECT Id FROM (SELECT Id, row_number() OVER (PARTITION BY DeckId ORDER BY Id DESC) AS rank FROM DeckHistory)
+                WHERE rank > 200)
+            """, ct);
+
     internal static async Task PruneAccountsAsync(MtgEngineDbContext db, DateTime now, CancellationToken ct)
     {
         // Revoked refresh hashes remain until expiry so reuse still revokes the family.
