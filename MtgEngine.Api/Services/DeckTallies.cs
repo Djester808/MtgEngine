@@ -55,28 +55,21 @@ internal static class DeckTallies
 
     internal readonly record struct Row(string Board, string OracleId, int Normal, int Foil, int Etched);
 
-    /// <summary>Cache hits and misses by oracle id, including partners shared by decks.</summary>
-    internal sealed class Batch(ICardLookup cards)
+    /// <summary>Cache hits and misses by oracle id and optional pin, including partners shared by decks.</summary>
+    internal sealed class Batch(ICardLookup? cards, bool localOnly = false)
     {
         private readonly Dictionary<string, CardDefinition?> _cache = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, CardDefinition?> _printings = new(StringComparer.OrdinalIgnoreCase);
 
-        internal async Task<CardDefinition?> PrintingAsync(CollectionCard row, CancellationToken ct)
-        {
-            if (string.IsNullOrWhiteSpace(row.ScryfallId))
-                return await GetAsync(row.OracleId, ct);
-            if (!_printings.TryGetValue(row.ScryfallId, out var printing))
-                _printings[row.ScryfallId] = printing = await cards.GetByScryfallIdAsync(row.ScryfallId, ct);
-            return string.Equals(printing?.OracleId, row.OracleId, StringComparison.OrdinalIgnoreCase) ? printing : null;
-        }
+        internal Task<CardDefinition?> GetAsync(string? id, CancellationToken ct) => GetAsync(id, null, ct);
 
-        internal async Task<CardDefinition?> GetAsync(string? id, CancellationToken ct)
+        internal async Task<CardDefinition?> GetAsync(string? id, string? pin, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            if (string.IsNullOrEmpty(id))
+            if (cards is null || string.IsNullOrEmpty(id))
                 return null;
-            if (!_cache.TryGetValue(id, out var card))
-                _cache[id] = card = await cards.GetByOracleIdAsync(id, ct);
+            var key = pin is null ? id : $"{id}:{pin}";
+            if (!_cache.TryGetValue(key, out var card))
+                _cache[key] = card = await cards.ResolveSelectionAsync(id, pin, localOnly, ct);
             return card;
         }
 

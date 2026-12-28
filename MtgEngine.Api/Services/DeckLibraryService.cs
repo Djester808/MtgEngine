@@ -59,10 +59,9 @@ public sealed class DeckLibraryService(MtgEngineDbContext db, ICardHistoryServic
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Hidden decks can come back on Undo. They must lose the old rank as well as the folder.
-        var now = DateTime.UtcNow;
         await db.Collections.IgnoreQueryFilters().Where(d => d.UserId == owner && d.FolderId == id)
             .ExecuteUpdateAsync(s => s.SetProperty(d => d.FolderId, (Guid?)null)
-                .SetProperty(d => d.DeckOrder, (int?)null).SetProperty(d => d.UpdatedAt, now), ct);
+                .SetProperty(d => d.DeckOrder, (int?)null), ct);
         if (await Folders(owner).Where(f => f.Id == id).ExecuteDeleteAsync(ct) == 0)
             throw new ResourceNotFoundException("Folder not found");
         await tx.CommitAsync(ct);
@@ -87,15 +86,17 @@ public sealed class DeckLibraryService(MtgEngineDbContext db, ICardHistoryServic
 
     internal static IOrderedQueryable<Collection> Ordered(IQueryable<Collection> decks) =>
         decks.OrderBy(d => d.Folder!.Position).ThenBy(d => d.DeckOrder)
-            .ThenByDescending(d => d.CreatedAt).ThenBy(d => d.Id);
+            .ThenByDescending(d => d.DeckOrder == null ? d.UpdatedAt : (DateTime?)null).ThenBy(d => d.Id);
 
     public async Task OrderDecksAsync(string owner, DeckOrderRequest order, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await EnsureFolderAsync(db, owner, order.FolderId, ct);
         var current = await Ordered(db.Collections.Where(d => d.UserId == owner && d.IsDeck && d.FolderId == order.FolderId))
-            .Select(d => d.Id).ToArrayAsync(ct);
-        if (!current.SequenceEqual(order.Seen) || !Complete(current, order.DeckIds))
+            .Select(d => new { d.Id, d.DeckOrder }).ToArrayAsync(ct);
+        var ids = current.Select(d => d.Id).ToArray();
+        var ranked = current.Where(d => d.DeckOrder.HasValue).Select(d => d.Id).ToArray();
+        if (!Complete(ids, order.Seen) || !Complete(ids, order.DeckIds) || !order.Seen.Intersect(ranked).SequenceEqual(ranked))
             throw new InvalidResourceStateException("The decks changed. Reload the list.");
         // A single parameterized update also works for lists larger than SQLite's parameter limit.
         await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -129,6 +130,7 @@ public sealed class DeckLibraryService(MtgEngineDbContext db, ICardHistoryServic
         {
             ct.ThrowIfCancellationRequested();
             var clone = (CollectionMetadataService.Snapshot.From(row) with { Id = Guid.NewGuid(), CollectionId = copy.Id }).ToCard();
+            clone.StorageLocationId = null;
             copy.Cards.Add(clone);
             history.RecordFinishes(copy, clone, CollectionCardEventType.Added, clone.Quantity, clone.QuantityFoil,
                 clone.Quantity, clone.QuantityFoil, quantityEtchedDelta: clone.QuantityEtched, quantityEtchedAfter: clone.QuantityEtched);

@@ -1167,7 +1167,9 @@ public sealed class CollectionService : ICollectionService
                 .Take(50)];
         if (request.HasNotes)
             deck.Notes = request.Notes;
-        deck.UpdatedAt = DateTime.UtcNow;
+        if (!request.HasFolderId || request.HasName || request.HasCoverUri || request.HasFormat ||
+            request.HasCommanderOracleId || request.HasSecondaryCommanderOracleId || request.HasTags || request.HasNotes)
+            deck.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
         if (tx is not null)
             await tx.CommitAsync(ct);

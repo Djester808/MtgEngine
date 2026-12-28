@@ -1094,17 +1094,18 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// files in well under the cap, so briefly waiting here beats sending one request
     /// per card through the 110 ms-serialized live API. A cold first run — where the
     /// download itself takes minutes — falls through after the timeout and degrades to
-    /// the API as before. Daily rebuilds never re-block: the old indexes stay readable
-    /// until the replacements are swapped in.
+    /// the API for callers that allow it. Local-only readers skip lookups on false.
+    /// Daily rebuilds leave the old indexes readable until the replacements are swapped in.
     /// </summary>
-    private async Task WaitReadyAsync(CancellationToken ct)
+    public async Task<bool> WaitReadyAsync(CancellationToken ct)
     {
         if (_ready)
-            return;
+            return true;
         // The delay is the request's own: a caller that leaves stops waiting, and its timer
         // goes with it rather than running out the thirty seconds.
         await Task.WhenAny(_readySignal.Task, Task.Delay(TimeSpan.FromSeconds(30), ct));
         ct.ThrowIfCancellationRequested();
+        return _ready;
     }
 
     internal async Task RebuildIndexesAsync()

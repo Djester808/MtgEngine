@@ -25,8 +25,36 @@ public sealed class DeckListTests
         public long CatalogVersion { get; set; }
         public int SideReads { get; set; }
         public string? UnreadableOracleId { get; set; } = Missing;
+        public bool Ready { get; set; } = true;
+        public bool CanRead { get; private set; }
+        public List<string> LiveReads { get; } = [];
+        public List<string> LocalPins { get; } = [];
+
+        public Task<bool> WaitReadyAsync(CancellationToken ct)
+        {
+            CanRead = Ready;
+            return Task.FromResult(Ready);
+        }
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId)
+        {
+            LiveReads.Add(oracleId);
+            return Oracle(oracleId);
+        }
+
+        public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId)
+        {
+            LiveReads.Add(scryfallId);
+            return Pin(scryfallId);
+        }
+
+        Task<CardDefinition?> ICardLookup.GetLocalByOracleIdAsync(string oracleId, CancellationToken ct)
+        {
+            Assert.True(CanRead);
+            return Oracle(oracleId);
+        }
+
+        private Task<CardDefinition?> Oracle(string oracleId)
         {
             if (oracleId == Partner)
                 SideReads++;
@@ -39,7 +67,14 @@ public sealed class DeckListTests
             });
         }
 
-        public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) =>
+        Task<CardDefinition?> ICardLookup.GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct)
+        {
+            Assert.True(CanRead);
+            LocalPins.Add(scryfallId);
+            return Pin(scryfallId);
+        }
+
+        private static Task<CardDefinition?> Pin(string scryfallId) =>
             Task.FromResult<CardDefinition?>(scryfallId == Printing ? new CardDefinition
             {
                 Name = "Captain",
@@ -108,15 +143,53 @@ public sealed class DeckListTests
         return [.. JsonSerializer.SerializeToElement(rows, JsonSerializerOptions.Web).EnumerateArray()];
     }
 
-    [Fact]
-    public async Task An_unreadable_sideboard_card_is_rechecked_on_the_next_list_read()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Missing_pins_and_commanders_use_only_the_ready_local_catalog_on_both_reads(bool readyAtStartup)
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var deck = new Collection("owner", "Local", isDeck: true) { Format = "commander", CommanderOracleId = Lead };
+        deck.Cards.Add(new CollectionCard(deck.Id, Lead, Missing));
+        deck.Cards.Add(new CollectionCard(deck.Id, Partner, Free));
+        db.Collections.Add(deck);
+        await db.SaveChangesAsync();
+
+        var cards = new Catalog { Ready = readyAtStartup };
+        if (!readyAtStartup)
+        {
+            var cold = Assert.Single(await ListAsync(db, cards));
+            Assert.Equal(2, cold.GetProperty("unpricedCount").GetInt32());
+            Assert.Equal(JsonValueKind.Null, cold.GetProperty("commanderName").ValueKind);
+            Assert.Equal(JsonValueKind.Null, cold.GetProperty("priceUsd").ValueKind);
+            Assert.Empty(cards.LiveReads);
+            cards.Ready = true;
+        }
+        for (var read = 0; read < 2; read++)
+        {
+            cards.LocalPins.Clear();
+            var row = Assert.Single(await ListAsync(db, cards));
+            Assert.Empty(cards.LiveReads);
+            Assert.Equal([Missing, Free], cards.LocalPins.Order(StringComparer.Ordinal));
+            Assert.Equal("Captain", row.GetProperty("commanderName").GetString());
+            Assert.Equal(2.50m, row.GetProperty("priceUsd").GetDecimal());
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public async Task An_unreadable_sideboard_card_is_rechecked_even_with_zero_copies(int copies)
     {
         using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
         await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
         await db.Database.EnsureCreatedAsync();
         var deck = new Collection("owner", "Modern", isDeck: true) { Format = "modern" };
-        deck.Cards.Add(new CollectionCard(deck.Id, Partner, board: "side"));
+        deck.Cards.Add(new CollectionCard(deck.Id, Partner, quantity: copies, board: "side"));
         db.Collections.Add(deck);
         await db.SaveChangesAsync();
 
@@ -196,8 +269,8 @@ public sealed class DeckListTests
         Assert.Equal(JsonValueKind.Null, list[unknown.Id].GetProperty("priceUsd").ValueKind);
         Assert.Equal(7, list[unknown.Id].GetProperty("unpricedCount").GetInt32());
         Assert.Equal(JsonValueKind.Null, list[unknown.Id].GetProperty("brokenRuleCount").ValueKind);
-        Assert.Equal(JsonValueKind.Null, list[lost.Id].GetProperty("priceUsd").ValueKind);
-        Assert.Equal(1, list[lost.Id].GetProperty("unpricedCount").GetInt32());
+        Assert.Equal(1.25m, list[lost.Id].GetProperty("priceUsd").GetDecimal());
+        Assert.Equal(0, list[lost.Id].GetProperty("unpricedCount").GetInt32());
         Assert.Equal(0m, list[free.Id].GetProperty("priceUsd").GetDecimal());
         Assert.Equal(0, list[free.Id].GetProperty("unpricedCount").GetInt32());
     }

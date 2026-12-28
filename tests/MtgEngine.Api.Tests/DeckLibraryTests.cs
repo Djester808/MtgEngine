@@ -101,10 +101,10 @@ public sealed class DeckLibraryTests : IDisposable
         (await _http.PutAsJsonAsync($"{Folders}/order", new { folderIds = new[] { second, first } })).EnsureSuccessStatusCode();
         (await _http.PutAsJsonAsync($"{Decks}/{id}", new { format = "oathbreaker" })).EnsureSuccessStatusCode();
         var rows = (await _http.GetFromJsonAsync<JsonElement>(Decks)).EnumerateArray().ToArray();
-        Assert.Equal([copied, id, other], rows.Select(d => d.GetProperty("id").GetGuid()));
-        Assert.Equal(2, rows[0].GetProperty("brokenRuleCount").GetInt32());
-        Assert.Equal(0, rows[1].GetProperty("brokenRuleCount").GetInt32());
-        Assert.True(rows[1].GetProperty("updatedAt").GetDateTime() > initial.GetProperty("updatedAt").GetDateTime());
+        Assert.Equal([id, copied, other], rows.Select(d => d.GetProperty("id").GetGuid()));
+        Assert.Equal(0, rows[0].GetProperty("brokenRuleCount").GetInt32());
+        Assert.Equal(2, rows[1].GetProperty("brokenRuleCount").GetInt32());
+        Assert.True(rows[0].GetProperty("updatedAt").GetDateTime() > initial.GetProperty("updatedAt").GetDateTime());
         Assert.Equal(JsonValueKind.Null, rows[2].GetProperty("brokenRuleCount").ValueKind);
     }
 
@@ -216,6 +216,62 @@ public sealed class DeckLibraryTests : IDisposable
         _http.PutAsJsonAsync($"{Decks}/order", new { folderId, seen, deckIds });
 
     [Fact]
+    public async Task Deleting_a_folder_preserves_the_last_deck_edit()
+    {
+        var owner = await LoginAsync();
+        var folder = await CreateAsync(Folders, "Games");
+        var deck = new Collection(owner, "Deck", isDeck: true) { FolderId = folder, UpdatedAt = DateTime.UnixEpoch };
+        await _api.WithDbAsync(db =>
+        {
+            db.Collections.Add(deck);
+            return db.SaveChangesAsync();
+        });
+
+        (await _http.DeleteAsync($"{Folders}/{folder}")).EnsureSuccessStatusCode();
+        var unfiled = Assert.Single((await _http.GetFromJsonAsync<JsonElement>(Decks)).EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, unfiled.GetProperty("folderId").ValueKind);
+        Assert.Equal(deck.UpdatedAt, unfiled.GetProperty("updatedAt").GetDateTime());
+    }
+
+    [Fact]
+    public async Task A_folder_only_patch_preserves_the_last_edit_but_a_rename_with_a_move_advances_it()
+    {
+        await LoginAsync();
+        var folder = await CreateAsync(Folders, "Games");
+        var id = await CreateAsync(Decks, "Deck");
+        var before = (await _http.GetFromJsonAsync<JsonElement>($"{Decks}/{id}")).GetProperty("updatedAt").GetDateTime();
+        foreach (var target in new Guid?[] { folder, null })
+        {
+            var moved = await Body(await Move(id, target));
+            Assert.Equal(target, moved.GetProperty("folderId").Deserialize<Guid?>());
+            Assert.Equal(before, moved.GetProperty("updatedAt").GetDateTime());
+        }
+        var edited = await Body(await _http.PutAsJsonAsync($"{Decks}/{id}", new { folderId = folder, name = "Edited" }));
+        Assert.True(edited.GetProperty("updatedAt").GetDateTime() > before);
+    }
+
+    [Fact]
+    public async Task An_edit_reorders_unranked_decks_but_only_a_saved_reorder_makes_the_other_tab_stale()
+    {
+        await LoginAsync();
+        var a = await CreateAsync(Decks, "A");
+        var b = await CreateAsync(Decks, "B");
+        (await Order(null, [b, a], [a, b])).EnsureSuccessStatusCode();
+        var c = await CreateAsync(Decks, "C");
+        var d = await CreateAsync(Decks, "D");
+        var seen = await IdsAsync(Decks);
+        Assert.Equal([d, c, a, b], seen);
+        (await _http.PutAsJsonAsync($"{Decks}/{c}", new { name = "Edited" })).EnsureSuccessStatusCode();
+        Assert.Equal([c, d, a, b], await IdsAsync(Decks));
+        await Error(await Order(null, [d, d, a, b], seen), HttpStatusCode.Conflict, Changed);
+        await Error(await Order(null, [d, c, b, a], seen), HttpStatusCode.Conflict, Changed);
+        Guid[] saved = [b, c, a, d];
+        Assert.Equal(HttpStatusCode.NoContent, (await Order(null, seen, saved)).StatusCode);
+        await Error(await Order(null, seen, seen), HttpStatusCode.Conflict, Changed);
+        Assert.Equal(saved, await IdsAsync(Decks));
+    }
+
+    [Fact]
     public async Task Complete_orders_survive_legacy_edits_and_reject_stale_devices_and_wrong_members()
     {
         await LoginAsync();
@@ -236,7 +292,7 @@ public sealed class DeckLibraryTests : IDisposable
         Assert.Equal(folder, patched.GetProperty("folderId").GetGuid());
         Assert.Equal([c, a, b], await IdsAsync(Decks));
         (await Move(b, null)).EnsureSuccessStatusCode();
-        Assert.Equal([c, b, a], await IdsAsync(Decks));
+        Assert.Equal([b, c, a], await IdsAsync(Decks));
         (await _http.DeleteAsync($"{Folders}/{folder}")).EnsureSuccessStatusCode();
         Assert.Empty(await IdsAsync(Folders));
         var list = (await _http.GetFromJsonAsync<JsonElement>(Decks)).EnumerateArray().ToArray();
@@ -320,7 +376,9 @@ public sealed class DeckLibraryTests : IDisposable
             {
                 var clone = Assert.Single(copy.Cards, c => c.Board == row.Board);
                 Assert.NotEqual(row.Id, clone.Id);
-                foreach (var field in db.Entry(row).Properties.Where(p => p.Metadata.Name is not ("Id" or "CollectionId")))
+                Assert.NotNull(row.StorageLocationId);
+                Assert.Null(clone.StorageLocationId);
+                foreach (var field in db.Entry(row).Properties.Where(p => p.Metadata.Name is not ("Id" or "CollectionId" or "StorageLocationId")))
                     Assert.Equal(field.CurrentValue, db.Entry(clone).Property(field.Metadata.Name).CurrentValue);
             }
             return true;

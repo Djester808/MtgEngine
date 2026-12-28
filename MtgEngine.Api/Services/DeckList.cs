@@ -19,7 +19,6 @@ internal static class DeckList
     internal static async Task<DeckDto[]> ReadAsync(MtgEngineDbContext db, ICardLookup cards, string owner, CancellationToken ct)
     {
         // Avoid repeating deck notes for every joined card or fetching large finish metadata blobs.
-        var version = cards.CatalogVersion;
         var decks = await DeckLibraryService.Ordered(db.Collections.AsNoTracking().AsSingleQuery()
                 .Where(d => d.IsDeck && d.UserId == owner))
             .Select(d => new
@@ -36,20 +35,17 @@ internal static class DeckList
                     SecondaryCommanderOracleId = d.SecondaryCommanderOracleId,
                     CreatedAt = d.CreatedAt,
                     UpdatedAt = d.UpdatedAt,
-                    Cards = d.Cards.Select(c => new CollectionCard
-                    {
-                        Board = c.Board,
-                        OracleId = c.OracleId,
-                        ScryfallId = c.ScryfallId,
-                        Quantity = c.Quantity,
-                        QuantityFoil = c.QuantityFoil,
-                        QuantityEtched = c.QuantityEtched,
-                    }).ToList(),
+                    Cards = d.Cards.Select(c => new CollectionCard(c.CollectionId, c.OracleId, c.ScryfallId,
+                        c.Quantity, c.QuantityFoil, null, c.Board)
+                    { QuantityEtched = c.QuantityEtched }).ToList(),
                 },
             })
             .ToListAsync(ct);
+        var ready = decks.All(d => d.Deck.Cards.Count == 0 && d.Deck.CommanderOracleId == null && d.Deck.SecondaryCommanderOracleId == null)
+            || await cards.WaitReadyAsync(ct);
+        var version = cards.CatalogVersion;
         var cache = Caches.GetValue(cards, static _ => new MemoryCache(new MemoryCacheOptions { SizeLimit = 50_000 }));
-        var batch = new DeckTallies.Batch(cards);
+        var batch = new DeckTallies.Batch(ready ? cards : null, localOnly: true);
         var result = new List<DeckDto>(decks.Count);
         foreach (var item in decks)
         {
@@ -63,39 +59,34 @@ internal static class DeckList
             List<(CollectionCard Row, CardDefinition? Card)>? resolved = judge ? new(deck.Cards.Count) : null;
             decimal? subtotal = null;
             var priced = 0;
-            void Add(int copies, decimal? price)
-            {
-                if (copies > 0 && price.HasValue)
-                {
-                    subtotal = (subtotal ?? 0) + copies * price.Value;
-                    priced += copies;
-                }
-            }
-
+            var complete = true;
             foreach (var row in deck.Cards)
             {
                 ct.ThrowIfCancellationRequested();
                 var played = Played(row);
                 var needed = judge && row.Board != DeckTallies.Maybe && rules!.NeedsDefinition(row);
-                CardDefinition? card = null;
-                if (played || needed)
-                    card = await batch.PrintingAsync(row, ct);
-                if (played)
+                var card = played || needed ? await batch.GetAsync(row.OracleId, row.ScryfallId, ct) : null;
+                resolved?.Add((row, card));
+                complete &= !needed || card is not null;
+                if (!played || card is null)
+                    continue;
+                var prices = DomainMapper.ToDto(card.Prices);
+                foreach (var finish in CollectionFinishData.Finishes)
                 {
-                    var prices = card is null ? null : DomainMapper.ToDto(card.Prices);
-                    foreach (var finish in CollectionFinishData.Finishes)
-                        Add(CollectionFinishData.Quantity(row, finish), CollectionFinishData.PriceUsd(prices, finish));
+                    var copies = CollectionFinishData.Quantity(row, finish);
+                    if (copies > 0 && CollectionFinishData.PriceUsd(prices, finish) is { } price)
+                    {
+                        subtotal = (subtotal ?? 0) + copies * price;
+                        priced += copies;
+                    }
                 }
-                // Detail falls back to Oracle for a missing printing. Its price is still unknown.
-                if (resolved is not null)
-                    resolved.Add((row, needed && card is null ? await batch.GetAsync(row.OracleId, ct) : card));
             }
             if (resolved is not null)
             {
                 ct.ThrowIfCancellationRequested();
                 var verdict = rules!.Evaluate(deck, resolved);
                 count = verdict.Issues.Length + verdict.Cards.Sum(c => c.Issues.Length);
-                if (verdict.UnreadCopies == 0)
+                if (complete)
                     cache.Set(key, count.Value, new MemoryCacheEntryOptions { Size = 1 });
             }
             result.Add(new DeckDto

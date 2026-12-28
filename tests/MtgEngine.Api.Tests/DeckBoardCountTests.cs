@@ -55,6 +55,9 @@ public sealed class DeckBoardCountTests : IDisposable
         public List<string> Requests { get; } = [];
         public CancellationTokenSource? CancelOnLookup { get; set; }
 
+        Task<CardDefinition?> ICardLookup.GetLocalByOracleIdAsync(string oracleId, CancellationToken ct) =>
+            ((ICardLookup)this).GetByOracleIdAsync(oracleId, ct);
+
         // Let the service observe cancellation, even if it attempts another lookup.
         Task<CardDefinition?> ICardLookup.GetByOracleIdAsync(string oracleId, CancellationToken ct)
         {
