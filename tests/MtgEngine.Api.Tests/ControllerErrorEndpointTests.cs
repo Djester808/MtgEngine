@@ -310,13 +310,13 @@ public sealed class ControllerErrorEndpointTests : IDisposable
     private static readonly TimeSpan OfferedForAnHour = TimeSpan.FromHours(1);
     private static readonly TimeSpan OfferedBriefly = TimeSpan.FromSeconds(5);
 
-    private static void AssertUndo(HttpResponseMessage response, string kind, TimeSpan offeredFor, params Guid[] collections)
+    private void AssertUndo(HttpResponseMessage response, string kind, TimeSpan offeredFor, params Guid[] collections)
     {
         Assert.True(Guid.TryParse(response.Headers.GetValues("X-Compleat-Undo").Single(), out _));
         // Round-trip format, and the window the kind is offered for: an add for an hour, the rest for seconds.
         var expires = DateTime.ParseExact(response.Headers.GetValues("X-Compleat-Undo-Expires").Single(), "O",
             System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
-        Assert.InRange(expires.ToUniversalTime() - DateTime.UtcNow, offeredFor - TimeSpan.FromMinutes(1), offeredFor);
+        Assert.Equal(_api.UndoClock.GetUtcNow().UtcDateTime + offeredFor, expires.ToUniversalTime());
         Assert.Equal(string.Join(",", collections), response.Headers.GetValues("X-Compleat-Undo-Collections").Single());
         Assert.Equal(kind, response.Headers.GetValues("X-Compleat-Undo-Kind").Single());
     }

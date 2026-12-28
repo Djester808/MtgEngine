@@ -117,6 +117,22 @@ public sealed class DeckImportBoundsTests : IDisposable
     private static IEnumerable<string> Junk(int count, string prefix = "Not A Card") =>
         Enumerable.Range(1, count).Select(i => $"1 {prefix} {i}");
 
+    [Theory]
+    [InlineData("1 Sol Ring", 1, "*CMDR*")]
+    [InlineData("2x Sol Ring (LEA) 270 *F*", 2, "[Commander]")]
+    [InlineData("3 Sol Ring [LEA] 270", 3, "*cmdr* [Commander]")]
+    public async Task A_line_without_a_card_is_reported_alongside_the_imported_card(string line, int quantity, string unreadable)
+    {
+        var importer = await ImporterAsync(new Network(), perImport: 0);
+
+        var result = await importer.ImportAsync(UserId, Paste(["Deck", unreadable, line]), CancellationToken.None);
+
+        Assert.Equal((1, 2), (result.CardsResolved, result.CardsTotal));
+        Assert.Equal(unreadable, Assert.Single(result.UnresolvedCards));
+        var card = Assert.Single(result.Deck.Cards);
+        Assert.Equal((OracleId, quantity), (card.OracleId, card.Quantity));
+    }
+
     [Fact]
     public async Task An_unnamed_Arena_import_takes_its_name_from_About_and_reads_a_foil_printing_line()
     {

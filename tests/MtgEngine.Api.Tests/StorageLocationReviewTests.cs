@@ -349,7 +349,7 @@ public sealed class StorageLocationReviewTests : IDisposable
         var row = new CollectionCard(_collection.Id, "o1", "p1") { StorageLocationId = binder.Location.Id };
         _db.CollectionCards.Add(row);
         await _db.SaveChangesAsync();
-        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db));
+        var metadata = new CollectionMetadataService(_db, new ManualClock(), new CardHistoryService(_db));
         var moved = await metadata.BulkAsync(_collection.Id, Owner, new([row.Id], "location", LocationId: box.Location.Id), default);
         if (deleteOriginal)
             await _locations.DeleteAsync(Owner, binder.Location.Id, default);
@@ -369,7 +369,7 @@ public sealed class StorageLocationReviewTests : IDisposable
         var row = new CollectionCard(_collection.Id, "o1", "p1", 1) { StorageLocationId = binder.Location.Id };
         _db.CollectionCards.Add(row);
         await _db.SaveChangesAsync();
-        var mutations = new CollectionMutationUndoService(_db, TimeProvider.System, new CardHistoryService(_db));
+        var mutations = new CollectionMutationUndoService(_db, new ManualClock(), new CardHistoryService(_db));
         var removed = await mutations.RunAsync(Owner, [_collection.Id], [row.OracleId], async () =>
         {
             _db.CollectionCards.Remove(row);

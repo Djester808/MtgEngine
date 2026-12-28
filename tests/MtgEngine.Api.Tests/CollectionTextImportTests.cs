@@ -321,8 +321,17 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
     [InlineData("2x Lightning Bolt (CLB) 401 *F*", "clb#401 foil x2")]
     [InlineData("1 Demonic Tutor (CMM) 509 *E*", "cmm#509 etched x1")]
     [InlineData("1 Counterspell [LEA]", "lea#54 nonfoil x1")]
+    [InlineData("4{gap}Sol Ring [CMR] 472", "cmr#472 nonfoil x4")]
+    [InlineData("5 Sol Ring{gap}(CMR) 472 *E*", "cmr#472 etched x5")]
+    [InlineData("6 *cmdr*{gap}Sol Ring *F*", "cmr#472 foil x6")]
+    [InlineData("7 {markers}Sol Ring", "cmr#472 nonfoil x7")]
     public async Task Deck_and_mass_entry_lines_match_their_printing_and_finish(string line, string expected)
     {
+        if (line.Contains("{gap}", StringComparison.Ordinal))
+            line = line.Replace("{gap}", new string(' ', 250_000), StringComparison.Ordinal);
+        if (line.Contains("{markers}", StringComparison.Ordinal))
+            line = line.Replace("{markers}", string.Concat(Enumerable.Repeat("*cmdr*", 20_000)), StringComparison.Ordinal);
+
         var row = Assert.Single((await PreviewAsync(line)).Rows);
 
         Assert.Equal("matched", row.Status);
@@ -391,6 +400,9 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
 
         var preview = await PreviewAsync(text);
 
+        Assert.Equal(CollectionImportLimits.MaxRows, preview.Rows.Length);
+        Assert.All(preview.Rows, (row, index) =>
+            Assert.Equal((index + 1, "matched", "Sol Ring", 1), (row.Line, row.Status, row.Name, row.Quantity)));
         Assert.Equal(CollectionImportLimits.MaxRows, preview.Matched);
     }
 

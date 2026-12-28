@@ -91,7 +91,7 @@ public sealed class CollectionDeleteUndoEndpointTests : IDisposable
         Assert.Equal("delete", Header(deleted, "X-Compleat-Undo-Kind"));
         Assert.Equal(binder.ToString(), Header(deleted, "X-Compleat-Undo-Collections"));
         var expires = DateTime.Parse(Header(deleted, "X-Compleat-Undo-Expires"), null, System.Globalization.DateTimeStyles.RoundtripKind);
-        Assert.InRange(expires - DateTime.UtcNow, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(6));
+        Assert.Equal(_api.UndoClock.GetUtcNow().UtcDateTime.AddSeconds(5), expires);
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, $"/api/collections/{binder}", token)).StatusCode);
         Assert.DoesNotContain(binder, (await ListAsync(token)).Keys);
         Assert.DoesNotContain(Oracle, await (await SendAsync(HttpMethod.Get, "/api/collections/owned-oracle-ids", token)).Content.ReadFromJsonAsync<string[]>() ?? []);
