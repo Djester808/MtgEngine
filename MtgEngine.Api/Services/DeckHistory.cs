@@ -125,7 +125,7 @@ internal sealed class DeckHistory : IDisposable
 
     internal static async Task<DeckHistoryEntry?> CaptureAsync(MtgEngineDbContext db, DeckHistoryEntry change, CancellationToken ct)
     {
-        db.DiscardStaleHistory();
+        db.DiscardHistory(staleOnly: true);
         var id = change.DeckId;
         var originalKind = change.Kind;
         var group = _current.Value;

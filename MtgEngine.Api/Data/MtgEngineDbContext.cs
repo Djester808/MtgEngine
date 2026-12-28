@@ -35,7 +35,7 @@ public sealed class MtgEngineDbContext : DbContext
 
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
-        DiscardStaleHistory();
+        DiscardHistory(staleOnly: true);
         try
         {
             var changes = Services.DeckHistory.Tracked(this);
@@ -51,21 +51,16 @@ public sealed class MtgEngineDbContext : DbContext
         finally
         {
             // Never kept tracked: a retry must snapshot again, and a rollback frees the id for reuse.
-            DiscardHistory();
+            DiscardHistory(staleOnly: false);
         }
     }
 
-    // An entry staged under a transaction that has since ended belongs to a write that failed.
-    internal void DiscardStaleHistory()
+    // Stale: staged under a transaction that has since ended, so its write failed.
+    internal void DiscardHistory(bool staleOnly)
     {
-        if (HistoryStagedIn != Database.CurrentTransaction?.TransactionId)
-            DiscardHistory();
-    }
-
-    private void DiscardHistory()
-    {
-        foreach (var entry in ChangeTracker.Entries<DeckHistoryEntry>().ToArray())
-            entry.State = EntityState.Detached;
+        if (!staleOnly || HistoryStagedIn != Database.CurrentTransaction?.TransactionId)
+            foreach (var entry in ChangeTracker.Entries<DeckHistoryEntry>().ToArray())
+                entry.State = EntityState.Detached;
     }
 
     internal Guid? HistoryStagedIn { get; set; }
