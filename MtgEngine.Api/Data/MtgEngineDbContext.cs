@@ -13,6 +13,7 @@ public sealed class MtgEngineDbContext : DbContext
     public DbSet<UserAvatar> UserAvatars => Set<UserAvatar>();
     public DbSet<CollectionUndo> CollectionUndos => Set<CollectionUndo>();
     public DbSet<DeckFolder> DeckFolders => Set<DeckFolder>();
+    public DbSet<DeckHistoryEntry> DeckHistory => Set<DeckHistoryEntry>();
     public DbSet<DeckCategory> DeckCategories => Set<DeckCategory>();
     public DbSet<Collection> Collections => Set<Collection>();
     public DbSet<CollectionCard> CollectionCards => Set<CollectionCard>();
@@ -32,9 +33,49 @@ public sealed class MtgEngineDbContext : DbContext
     public DbSet<UserBlock> UserBlocks => Set<UserBlock>();
     public DbSet<ModerationAction> ModerationActions => Set<ModerationAction>();
 
-    public MtgEngineDbContext(DbContextOptions<MtgEngineDbContext> options)
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        DiscardStaleHistory();
+        try
+        {
+            var changes = Services.DeckHistory.Tracked(this);
+            await using var tx = changes.Length > 0 && Database.CurrentTransaction is null
+                ? await Database.BeginTransactionAsync(cancellationToken) : null;
+            foreach (var change in changes)
+                await Services.DeckHistory.CaptureAsync(this, change, cancellationToken);
+            var saved = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+            if (tx is not null)
+                await tx.CommitAsync(cancellationToken);
+            return saved;
+        }
+        finally
+        {
+            // Never kept tracked: a retry must snapshot again, and a rollback frees the id for reuse.
+            DiscardHistory();
+        }
+    }
+
+    // An entry staged under a transaction that has since ended belongs to a write that failed.
+    internal void DiscardStaleHistory()
+    {
+        if (HistoryStagedIn != Database.CurrentTransaction?.TransactionId)
+            DiscardHistory();
+    }
+
+    private void DiscardHistory()
+    {
+        foreach (var entry in ChangeTracker.Entries<DeckHistoryEntry>().ToArray())
+            entry.State = EntityState.Detached;
+    }
+
+    internal Guid? HistoryStagedIn { get; set; }
+
+    internal TimeProvider Clock { get; }
+
+    public MtgEngineDbContext(DbContextOptions<MtgEngineDbContext> options, TimeProvider? clock = null)
         : base(options)
     {
+        Clock = clock ?? TimeProvider.System;
     }
 
     /// <summary>
@@ -152,6 +193,17 @@ public sealed class MtgEngineDbContext : DbContext
                 .WithOne()
                 .HasForeignKey<UserAvatar>(e => e.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DeckHistoryEntry>(entity =>
+        {
+            entity.HasOne<Collection>().WithMany().HasForeignKey(e => e.DeckId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(e => new { e.DeckId, e.Id });
+            entity.Property(e => e.Kind).HasConversion<string>().HasMaxLength(16);
+            entity.Property(e => e.OracleId).HasMaxLength(128);
+            entity.Property(e => e.CardName).HasMaxLength(200);
+            entity.Property(e => e.From).HasMaxLength(200);
+            entity.Property(e => e.To).HasMaxLength(200);
         });
 
         modelBuilder.Entity<DeckCategory>(entity =>

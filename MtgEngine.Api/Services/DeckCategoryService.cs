@@ -88,6 +88,7 @@ public sealed class DeckCategoryService(MtgEngineDbContext db)
         var deck = await OwnedAsync(owner, deckId, ct);
         var category = deck.Categories.SingleOrDefault(c => c.Id == id) ?? throw new ResourceNotFoundException(Missing);
         // Remove exactly one array entry in place, promoting the next id if the main one was deleted.
+        await DeckHistory.CaptureAsync(db, new() { DeckId = deckId, Kind = DeckChange.Categories }, ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE CollectionCards SET CategoryIds = json_remove(CategoryIds,
                 (SELECT fullkey FROM json_each(CategoryIds) WHERE upper(value) = {id}))
@@ -130,6 +131,7 @@ public sealed class DeckCategoryService(MtgEngineDbContext db)
                 _ => ids,
             };
         }
+        await DeckHistory.CaptureAsync(db, new() { DeckId = deckId, Kind = DeckChange.Categories }, ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE CollectionCards SET CategoryIds = j.value
             FROM json_each({JsonSerializer.Serialize(changes)}) AS j

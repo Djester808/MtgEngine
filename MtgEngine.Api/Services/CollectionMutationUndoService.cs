@@ -105,6 +105,8 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
         var state = JsonSerializer.Deserialize<State>(undo.BeforeJson) ?? throw new InvalidResourceStateException("Undo data is unavailable.");
         if (state.Version != 2)
             throw new InvalidResourceStateException("Undo data is unavailable.");
+        foreach (var deckId in state.Collections)
+            await DeckHistory.CaptureAsync(db, new() { DeckId = deckId, Kind = DeckChange.Undo }, ct);
         if (state.Restore is { } hidden && await db.Collections.IgnoreQueryFilters().Where(c => c.Id == hidden && c.UserId == owner && c.DeletedAt != null)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(c => c.DeletedAt, (DateTime?)null), ct).ConfigureAwait(false) != 1)
             throw new InvalidResourceStateException("This collection can no longer be restored.");

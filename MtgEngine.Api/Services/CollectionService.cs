@@ -352,6 +352,16 @@ public sealed class CollectionService : ICollectionService
             return n > 0;
         }
 
+        await using var addTx = collection.IsDeck && _context.Database.CurrentTransaction is null
+            ? await _context.Database.BeginTransactionAsync(ct) : null;
+        var entry = collection.IsDeck ? await DeckHistory.CaptureAsync(_context, new()
+        {
+            DeckId = collectionId,
+            Kind = DeckChange.Add,
+            OracleId = request.OracleId,
+            Count = request.Quantity + request.QuantityFoil + (request.QuantityEtched ?? 0),
+            To = board,
+        }, ct) : null;
         var created = false;
         if (!await TryIncrementAsync() && !await TryAdoptUnpinnedAsync())
         {
@@ -420,6 +430,13 @@ public sealed class CollectionService : ICollectionService
         // ExecuteUpdate, which bypasses the change tracker, so the post-write row read is
         // the first point where the resulting copy counts are known for every path. Costs
         // one extra save on add; the alternative is a log that guesses at its own numbers.
+        if (entry is { Kind: DeckChange.Add })
+        {
+            entry.RowId = cardRecord.Id;
+            entry.CardName = DeckHistory.Label(cardDef?.Name);
+            _context.DeckHistory.Update(entry);
+            await DeckHistory.JoinAsync(_context, entry, ct);
+        }
         _history.RecordFinishes(
             collection,
             cardRecord,
@@ -432,6 +449,8 @@ public sealed class CollectionService : ICollectionService
             priceUsd: cardDef?.Prices.Usd, quantityEtchedDelta: request.QuantityEtched ?? 0, quantityEtchedAfter: cardRecord.QuantityEtched);
         await _context.SaveChangesAsync(ct);
 
+        if (addTx is not null)
+            await addTx.CommitAsync(ct);
         return (DomainMapper.ToDto(cardRecord, cardDef), created);
     }
 
@@ -537,6 +556,7 @@ public sealed class CollectionService : ICollectionService
                 qtyDelta, foilDelta, card.Quantity, card.QuantityFoil, quantityEtchedDelta: etchedDelta, quantityEtchedAfter: card.QuantityEtched);
 
         collection.UpdatedAt = DateTime.UtcNow;
+        using var edit = new DeckHistory(moving ? DeckChange.Move : DeckChange.Edit, cardId, definition?.Name, shownBoard, board);
         await _context.SaveChangesAsync(ct);
         return new CardUpdateDto(DomainMapper.ToDto(target, definition))
         {
@@ -638,6 +658,7 @@ public sealed class CollectionService : ICollectionService
             }
         }
 
+        using var bulk = new DeckHistory(DeckChange.Bulk, to: request.Board);
         if (changed.Count > 0 || removed.Count > 0)
             deck.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
@@ -691,6 +712,7 @@ public sealed class CollectionService : ICollectionService
             || incoming.Quantity < 0 || incoming.QuantityFoil < 0 || incoming.QuantityEtched < 0
             || NormalizeBoard(incoming.Board) != "main" || incoming.OracleId == outOracleId)
             throw new InvalidRequestException("A swap must add one different main-board card.");
+        using var swap = DeckHistory.SingleSwap();
         await using var transaction = await _context.Database.BeginTransactionAsync(ct);
         try
         {
@@ -908,6 +930,7 @@ public sealed class CollectionService : ICollectionService
             moveQty, moveFoil, targetRow.Quantity, targetRow.QuantityFoil, counterpart: source, quantityEtchedDelta: moveEtched, quantityEtchedAfter: targetRow.QuantityEtched);
 
         var now = DateTime.UtcNow;
+        using var transfer = new DeckHistory(DeckChange.Move, card.Id, from: source.Name, to: target.Name);
         source.UpdatedAt = now;
         target.UpdatedAt = now;
         await _context.SaveChangesAsync(ct);
@@ -967,6 +990,7 @@ public sealed class CollectionService : ICollectionService
         _context.CollectionCards.RemoveRange(cards);
 
         var now = DateTime.UtcNow;
+        using var transfer = new DeckHistory(DeckChange.Bulk, from: source.Name, to: target.Name);
         source.UpdatedAt = now;
         target.UpdatedAt = now;
         await _context.SaveChangesAsync(ct);
@@ -1021,6 +1045,7 @@ public sealed class CollectionService : ICollectionService
         _context.CollectionCards.RemoveRange(sourceCards);
 
         var now = DateTime.UtcNow;
+        using var bulk = new DeckHistory(DeckChange.Bulk, from: source.Name, to: target.Name);
         target.UpdatedAt = now;
         source.UpdatedAt = now;
         if (request.DeleteSource)

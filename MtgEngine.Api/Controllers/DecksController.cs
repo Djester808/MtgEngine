@@ -85,6 +85,28 @@ public sealed class DecksController : ControllerBase
         return NoContent();
     }
 
+    [HttpGet("{deckId:guid}/history")]
+    [ProducesResponseType(typeof(DeckHistoryDto[]), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<DeckHistoryDto[]>> History(Guid deckId, [FromServices] DeckHistoryService history,
+        [FromQuery] string? page = "1", [FromQuery] string? pageSize = "30", CancellationToken ct = default) =>
+        Ok(await history.ListAsync(UserId, deckId, page, pageSize, ct));
+
+    [HttpPost("{deckId:guid}/history/{entryId:long}/restore")]
+    [RequestSizeLimit(1024)]
+    [ProducesResponseType(StatusCodes.Status413PayloadTooLarge)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Restore(Guid deckId, long entryId, [FromBody] RestoreDeckRequest request,
+        [FromServices] DeckHistoryService history, CancellationToken ct)
+    {
+        await history.RestoreAsync(UserId, deckId, entryId, request.Seen, ct);
+        return NoContent();
+    }
+
     [HttpPost("{deckId:guid}/duplicate")]
     [ProducesResponseType(typeof(DuplicateDeckDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

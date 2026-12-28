@@ -85,6 +85,7 @@ public sealed class CommanderDeckSeeder : ICommanderSeeder
                 for (int i = 0; i < deckCount; i++)
                     await CreateDeckAsync(cmd, pool, basicLandIds, i, userId, rng);
 
+                using var action = new DeckHistory(DeckChange.Seed);
                 await _db.SaveChangesAsync(ct);
 
                 // Counted only once the save succeeds. Incrementing per staged deck made the
