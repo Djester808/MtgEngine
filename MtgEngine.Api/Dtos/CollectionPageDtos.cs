@@ -69,12 +69,18 @@ public sealed record CollectionSummaryDto(int TotalRows, CollectionValuation Val
 /// <summary>A card change on a collection page: the rows as they now stand, the rows that left,
 /// and the new whole-collection summary (#115). Summary is null when the id named a deck.</summary>
 public sealed record CollectionCardsChangedDto(CollectionCardDto[] Rows, Guid[] RemovedIds, CollectionSummaryDto? Summary);
-/// <summary>An added or edited row, plus the new whole-collection summary (#115). It keeps every
+/// <summary>An added row or an edit without removals, plus the new whole-collection summary (#115). It keeps every
 /// <see cref="CollectionCardDto"/> field, so a client that reads the row alone is unaffected.</summary>
 public sealed record CollectionCardChangedDto : CollectionCardDto
 {
     public CollectionCardChangedDto(CollectionCardDto card, CollectionSummaryDto? summary) : base(card) => Summary = summary;
     public CollectionSummaryDto? Summary { get; init; }
+}
+/// <summary>The survivor of a collection edit that removed a row (#882). Omitting summary asks the page to reload.</summary>
+public sealed record CollectionCardFoldedDto : CollectionCardDto
+{
+    public CollectionCardFoldedDto(CardUpdateDto edit) : base(edit) => RemovedIds = edit.RemovedIds;
+    public Guid[] RemovedIds { get; }
 }
 public sealed record CollectionSetOption(string Value, string Label);
 /// <summary>One mark of a chart. The card fields are set only on Most valuable and Movers points
