@@ -10,6 +10,9 @@ public static class CollectionImportLimits
     /// <summary>Card rows in one file, and lines in one commit.</summary>
     public const int MaxRows = 5000;
 
+    /// <summary>Refused lines one commit's 400 lists; the count beside the list says them all.</summary>
+    public const int MaxRefusedLines = 500;
+
     /// <summary>The largest file a preview reads: 2 MB, the figure the import sheet tells the user.</summary>
     public const long MaxFileBytes = 2 * 1024 * 1024;
 
@@ -96,6 +99,12 @@ public sealed record CollectionImportLine(
     [StringLength(CardRowLimits.Notes)] string? Notes = null,
     [StringLength(StorageLocation.NameMaxLength)] string? Location = null,
     CollectionImportCounts? Seen = null);
+
+/// <summary>
+/// One commit line whose finish its printing does not have, as the 400 lists it (#1023).
+/// Index is the line's position in the request, from 0; Finishes are those the printing has.
+/// </summary>
+public sealed record RefusedImportLine(int Index, string ScryfallId, string Finish, IReadOnlyList<string> Finishes);
 
 /// <summary>Body of <c>POST api/collections/{id}/import</c>.</summary>
 public sealed record CollectionImportRequest(

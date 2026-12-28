@@ -88,6 +88,19 @@ public sealed class SeatSignInException(int seat, string message) : Exception(me
 }
 
 /// <summary>
+/// An import commit names finishes its printings do not have (#1023). Maps to 400 with the lines
+/// as the <c>refusedLines</c> ProblemDetails extension and their total as <c>refusedLineCount</c>,
+/// so the client can mark every one from a single answer.
+/// </summary>
+/// <remarks>Same message rule as <see cref="InvalidRequestException"/>: written for the caller.</remarks>
+public sealed class RefusedImportLinesException(string message, IReadOnlyList<Dtos.RefusedImportLine> lines, int total) : Exception(message)
+{
+    public IReadOnlyList<Dtos.RefusedImportLine> Lines { get; } = lines;
+
+    public int Total { get; } = total;
+}
+
+/// <summary>
 /// The card catalogue has not been loaded yet, so a card cannot be checked. Maps to 503: the
 /// same request works once the load is done.
 /// </summary>
