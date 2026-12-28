@@ -14,7 +14,7 @@ public interface ICommanderStatsService
     Task<CommanderCardsDto> GetCommanderCardsAsync(string oracleId, int limit = 100, CancellationToken ct = default);
     Task<CommanderHistoryPointDto[]> GetCommanderHistoryAsync(string oracleId, int months = 12, CancellationToken ct = default);
     Task<SimilarCommanderDto[]> GetSimilarCommandersAsync(string oracleId, int limit = 6, CancellationToken ct = default);
-    Task<CommanderDeckDto[]> GetCommanderDecksAsync(string oracleId, int limit = 50, CancellationToken ct = default);
+    Task<CommanderDeckDto[]> GetCommanderDecksAsync(string oracleId, int limit = 50, string? viewerId = null, CancellationToken ct = default);
 }
 
 public sealed class CommanderStatsService : ICommanderStatsService
@@ -299,9 +299,10 @@ public sealed class CommanderStatsService : ICommanderStatsService
         return [.. results];
     }
 
-    public async Task<CommanderDeckDto[]> GetCommanderDecksAsync(string oracleId, int limit = 50, CancellationToken ct = default)
+    public async Task<CommanderDeckDto[]> GetCommanderDecksAsync(string oracleId, int limit = 50, string? viewerId = null, CancellationToken ct = default)
     {
         var rows = await _context.ForumPosts
+            .VisibleTo(_context, viewerId)
             .Join(
                 _context.Collections.Where(c => c.IsDeck && c.CommanderOracleId == oracleId),
                 fp => fp.DeckId,

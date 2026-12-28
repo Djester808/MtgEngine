@@ -26,10 +26,13 @@ public sealed class CardIdCanonicalTests : IDisposable
     {
         public int Calls;
         public readonly System.Collections.Concurrent.ConcurrentQueue<string> Paths = new();
+        public Dictionary<string, string> Replies { get; } = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
             Paths.Enqueue(request.RequestUri!.AbsolutePath);
+            if (request.Method == HttpMethod.Get && Replies.TryGetValue(request.RequestUri.PathAndQuery, out var json))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") });
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }
     }
@@ -71,6 +74,25 @@ public sealed class CardIdCanonicalTests : IDisposable
         Assert.Equal("Sol Ring", (await catalog.GetByScryfallIdAsync(PrintingId.ToUpperInvariant(), CancellationToken.None))!.Name);
         Assert.Equal(PrintingId, Assert.Single(await catalog.GetPrintingsAsync(upper, CancellationToken.None)).ScryfallId);
         Assert.Equal(0, network.Calls);
+    }
+
+    [Fact]
+    public async Task A_missing_printing_is_fetched_by_its_canonical_scryfall_id_even_for_a_known_card()
+    {
+        const string missing = "120e2b4b-afc7-4bf0-a09f-568e08f6bd8f";
+        var (catalog, network) = await CatalogAsync();
+        network.Replies["/cards/" + missing] = $$"""
+            {"id":"{{missing}}","oracle_id":"{{OracleId}}","name":"Sol Ring","type_line":"Artifact",
+             "set":"pfdn","collector_number":"1","finishes":["foil"]}
+            """;
+        Assert.Equal("Sol Ring", (await catalog.GetLocalByOracleIdAsync(OracleId))?.Name);
+        Assert.Null(await catalog.GetLocalByScryfallIdAsync(missing));
+
+        var card = await catalog.GetByScryfallIdAsync(missing.ToUpperInvariant());
+
+        Assert.Equal(["/cards/" + missing], network.Paths);
+        Assert.NotNull(card);
+        Assert.Equal((OracleId, "Sol Ring", "pfdn", "1"), (card.OracleId, card.Name, card.SetCode, card.CollectorNumber));
     }
 
     [Fact]

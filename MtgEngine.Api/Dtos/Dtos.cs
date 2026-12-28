@@ -281,7 +281,9 @@ public sealed record MoveCardResultDto
 /// <summary>Moves several whole card rows to another collection in one request.</summary>
 public sealed record MoveCardsRequest(
     [Required] Guid TargetCollectionId,
-    [Required][MaxLength(500)] Guid[] CardIds
+    [Required][MaxLength(500)] Guid[] CardIds,
+    // One displayed row per id in CardIds order.
+    [MaxLength(500)] SeenCollectionCard[]? Seen = null
 );
 
 public sealed record MoveCardsResultDto
@@ -328,7 +330,9 @@ public sealed record CardUpdateDto : CollectionCardDto
 public sealed record DeckBulkRequest(
     [Required, MinLength(1), MaxLength(500)] Guid[] CardIds,
     [Required, AllowedValues("move", "remove")] string Action,
-    [AllowedValues(null, "main", "side", "maybe")] string? Board = null);
+    [AllowedValues(null, "main", "side", "maybe")] string? Board = null,
+    // For remove, one displayed row per id in CardIds order.
+    [MaxLength(500)] SeenCollectionCard[]? Seen = null);
 
 public sealed record DeckBulkResultDto(CollectionCardDto[] Rows, Guid[] RemovedIds, string[] ClearedCommanders);
 

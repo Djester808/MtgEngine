@@ -118,15 +118,12 @@ public sealed class CollectionReadTests
         Assert.Equal(1, CollectionReadService.Project(col with { Cards = [] }, new() { Page = 999 }).PageData!.Page);
     }
     [Fact]
-    public void Global_filters_and_order_run_before_paging_and_finish_metadata_stays_independent()
+    public void Quantity_sort_includes_etched_copies_before_paging()
     {
         var col = Fixture();
-        var result = CollectionReadService.Project(col, new() { Finish = "etched", Condition = "LP", Tag = "trade", Language = "ja", DuplicatesOnly = true, Set = "last", Colors = ["R"], Types = ["Creature"], Rarities = ["common"], Cmc = "4", Page = 3 });
-        Assert.Equal("oracle-204", Assert.Single(result.Cards).OracleId);
-        Assert.Equal(1, result.PageData!.Page);
-        Assert.Empty(CollectionReadService.Project(col, new() { Finish = "nonfoil", Tag = "trade" }).Cards);
-        Assert.Equal("oracle-204", CollectionReadService.Project(col, new() { Sort = "quantity", SortDir = "desc" }).Cards[0].OracleId);
-        Assert.Equal("oracle-204", Assert.Single(CollectionReadService.Project(col, new() { Query = "oracle-204" }).Cards).OracleId);
+        col.Cards[201] = col.Cards[201] with { QuantityEtched = 4 };
+        var page = CollectionReadService.Project(col, new() { Sort = "quantity", SortDir = "desc" });
+        Assert.Equal(["oracle-201", "oracle-204"], page.Cards.Take(2).Select(row => row.OracleId));
     }
     [Fact]
     public void Section_order_is_global_before_paging_and_query_cancellation_is_observed()

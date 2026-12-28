@@ -14,6 +14,9 @@ public sealed record UserProfileDto
 {
     public string Username { get; init; } = string.Empty;
 
+    /// <summary>Only the viewer's own block of this account, never the reverse.</summary>
+    public bool BlockedByViewer { get; init; }
+
     /// <summary>Self-chosen display name, or null when they never set one — render the username then.</summary>
     public string? DisplayName { get; init; }
 
@@ -30,10 +33,10 @@ public sealed record UserProfileDto
     /// <summary>Account creation, not first post — a lurker has a join date too.</summary>
     public DateTime JoinedAt { get; init; }
 
-    /// <summary>Published deck count. Kept alongside <see cref="Stats"/> because callers bind to it.</summary>
+    /// <summary>Visible published deck count. Kept alongside <see cref="Stats"/> because callers bind to it.</summary>
     public int DeckCount { get; init; }
 
-    /// <summary>Comments this user has written.</summary>
+    /// <summary>This user's comments visible to the viewer.</summary>
     public int CommentCount { get; init; }
 
     public ProfileStatsDto Stats { get; init; } = new();

@@ -92,7 +92,8 @@ public sealed class ContentSafetyService(MtgEngineDbContext db, TimeProvider clo
         {
             author = kind == ContentKind.Post
                 ? await db.ForumPosts.AsNoTracking().Where(p => p.Id == id).Select(p => p.AuthorId).FirstOrDefaultAsync(ct)
-                : await db.ForumComments.AsNoTracking().Where(c => c.Id == id).Select(c => c.AuthorId).FirstOrDefaultAsync(ct);
+                : await db.ForumComments.AsNoTracking().AllowedByDeckAuthor(db)
+                    .Where(c => c.Id == id).Select(c => c.AuthorId).FirstOrDefaultAsync(ct);
             stored = id.ToString();
         }
 
@@ -158,12 +159,14 @@ public sealed class ContentSafetyService(MtgEngineDbContext db, TimeProvider clo
 
         var postIds = hidden.Where(h => h.Kind == ContentKind.Post).Select(h => h.TargetId).ToList();
         var commentIds = hidden.Where(h => h.Kind == ContentKind.Comment).Select(h => h.TargetId).ToList();
-        // Filtered reads: a target that was deleted or hidden by a moderator is not listed.
+        // A personal hide can be undone here, but must not reveal content withheld by the
+        // deck author, hidden by a moderator or deleted.
         var posts = await db.ForumPosts.AsNoTracking()
             .Where(p => postIds.Contains(p.Id))
             .Select(p => new { p.Id, p.AuthorUsername, DeckName = db.Collections.Where(c => c.Id == p.DeckId).Select(c => c.Name).FirstOrDefault() })
             .ToDictionaryAsync(p => p.Id, ct);
         var comments = await db.ForumComments.AsNoTracking()
+            .AllowedByDeckAuthor(db)
             .Where(c => commentIds.Contains(c.Id))
             .Select(c => new { c.Id, c.ForumPostId, c.AuthorUsername, c.Content })
             .ToDictionaryAsync(c => c.Id, ct);
@@ -200,7 +203,7 @@ public sealed class ContentSafetyService(MtgEngineDbContext db, TimeProvider clo
         var exists = kind switch
         {
             ContentKind.Post => await db.ForumPosts.AnyAsync(p => p.Id == targetId, ct),
-            ContentKind.Comment => await db.ForumComments.AnyAsync(c => c.Id == targetId, ct),
+            ContentKind.Comment => await db.ForumComments.AllowedByDeckAuthor(db).AnyAsync(c => c.Id == targetId, ct),
             _ => throw new InvalidRequestException("Only posts and comments can be hidden."),
         };
         if (!exists)

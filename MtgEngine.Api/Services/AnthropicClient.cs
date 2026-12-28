@@ -78,7 +78,7 @@ public interface IAnthropicClient
     /// Returns the unparsed body on purpose: callers each want a different shape out of
     /// it and already share <see cref="AnthropicResponse"/> for the parsing.
     /// </remarks>
-    /// <exception cref="AiUpstreamException">The connection failed or the API returned a non-success status.</exception>
+    /// <exception cref="AiUpstreamException">The provider failed, refused or cut off the answer.</exception>
     /// <exception cref="TimeoutException">The provider stopped sending response bytes.</exception>
     Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default);
 
@@ -107,7 +107,7 @@ public interface IAnthropicClient
     /// minutes of a progress bar with nothing to report — so a caller that wants to show
     /// liveness from the first second has to watch this instead.
     /// </param>
-    /// <exception cref="AiUpstreamException">The connection failed or the API reported an error.</exception>
+    /// <exception cref="AiUpstreamException">The provider failed, refused or cut off the answer.</exception>
     /// <exception cref="TimeoutException">The provider stopped sending complete lines or the call deadline elapsed.</exception>
     Task<string> StreamTextAsync(
         AnthropicRequest request,
@@ -221,21 +221,18 @@ public sealed class AnthropicClient : IAnthropicClient
         var body = await ReadBodyAsync(resp.Content, ct);
 
         if (!resp.IsSuccessStatusCode)
-        {
-            LogFailedStatus(request, resp.StatusCode, body);
-            throw new AiUpstreamException("Anthropic", resp.StatusCode, body);
-        }
+            throw ProviderFailure(request, resp, body);
 
+        LogCacheUsage(request.Operation, body);
+        CheckStopReason(request, body);
         _logger.LogInformation(
             "Anthropic {Operation} completed in {Elapsed}ms", request.Operation,
             callWatch.ElapsedMilliseconds);
-        LogCacheUsage(request.Operation, body);
-        WarnIfIncomplete(request, body);
         return body;
     }
 
     /// <summary>
-    /// Logs a warning when the model stopped before giving a usable answer: it ran out of
+    /// Rejects a buffered answer when the model stopped before giving a usable answer: it ran out of
     /// budget, or it refused.
     /// </summary>
     /// <remarks>
@@ -245,26 +242,15 @@ public sealed class AnthropicClient : IAnthropicClient
     /// as the model having found nothing. Naming it at the point it happens keeps the
     /// diagnosis from having to start three layers away.
     /// </remarks>
-    private void WarnIfIncomplete(AnthropicRequest request, string body)
+    private void CheckStopReason(AnthropicRequest request, string body)
     {
         try
         {
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
-            if (!root.TryGetProperty("stop_reason", out var sr) || sr.ValueKind != JsonValueKind.String)
-                return;
-
-            if (sr.ValueEquals("max_tokens"))
-            {
-                _logger.LogWarning(
-                    "Anthropic {Operation} truncated at max_tokens (budget {Budget}, "
-                    + "effort {Effort}). The answer is incomplete.",
-                    request.Operation, request.MaxTokens, request.Effort);
-            }
-            else if (sr.ValueEquals("refusal"))
-            {
-                WarnRefused(request, RefusalCategory(StopDetails(root)));
-            }
+            if (root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("stop_reason", out var sr) && sr.ValueKind == JsonValueKind.String)
+                CheckStopReason(request, sr.GetString(), StopDetails(root));
         }
         catch (JsonException)
         {
@@ -285,20 +271,75 @@ public sealed class AnthropicClient : IAnthropicClient
             ? category.GetString()
             : null;
 
-    /// <summary>A failed status or terminal stream error, logged the same as a buffered failure.</summary>
+    /// <summary>A failed status or terminal stream error, logged once with the operation.</summary>
     /// <remarks>
-    /// A 429 is the provider asking for less traffic, not a fault here, so it is a warning.
+    /// A rate limit is the provider asking for less traffic, not a fault here, so it is a warning.
     /// </remarks>
-    private void LogFailedStatus(AnthropicRequest request, HttpStatusCode status, string body) =>
+    private AiUpstreamException ProviderFailure(
+        AnthropicRequest request,
+        HttpResponseMessage response,
+        string body,
+        string? errorType = null)
+    {
+        var status = response.StatusCode;
+        bool limited = status == HttpStatusCode.TooManyRequests || errorType == "rate_limit_error";
         _logger.Log(
-            status == HttpStatusCode.TooManyRequests ? LogLevel.Warning : LogLevel.Error,
-            "Anthropic {Operation} {Status}: {Body}", request.Operation, status, body);
+            limited ? LogLevel.Warning : LogLevel.Error,
+            "Anthropic {Operation} {Status}: {Diagnostic}",
+            request.Operation,
+            status,
+            AiExceptionHandler.ProviderDiagnostic(body, response.Content.Headers.ContentType?.MediaType, _apiKey));
+        return new AiUpstreamException("Anthropic", status, body) { Logged = true };
+    }
 
-    /// <summary>One warning for a refusal, the same from the buffered and streaming paths.</summary>
-    private void WarnRefused(AnthropicRequest request, string? category) =>
-        _logger.LogWarning(
-            "Anthropic {Operation} was refused (category {Category}). There is no answer to use.",
-            request.Operation, category ?? "(none)");
+    /// <summary>One warning and one typed failure for either kind of incomplete answer.</summary>
+    private void CheckStopReason(
+        AnthropicRequest request,
+        string? reason,
+        JsonElement? details,
+        int? outputTokens = null,
+        int chars = 0,
+        int thinking = 0)
+    {
+        if (reason == "refusal")
+        {
+            _logger.LogWarning(
+                "Anthropic {Operation} was refused (category {Category}). There is no answer to use.",
+                request.Operation,
+                AiExceptionHandler.SafeField(RefusalCategory(details) ?? "(none)", _apiKey));
+        }
+        else if (reason is "max_tokens" or "model_context_window_exceeded")
+        {
+            if (outputTokens is null)
+            {
+                _logger.LogWarning(
+                    "Anthropic {Operation} truncated at {Reason} (budget {Budget}, "
+                    + "effort {Effort}). The answer is incomplete.",
+                    request.Operation,
+                    reason,
+                    request.MaxTokens,
+                    request.Effort);
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Anthropic {Operation} truncated at {Reason}: {Output} output tokens "
+                    + "(budget {Budget}), {Chars} chars of text, {Thinking} chars of thinking",
+                    request.Operation,
+                    reason,
+                    outputTokens,
+                    request.MaxTokens,
+                    chars,
+                    thinking);
+            }
+        }
+        else
+        {
+            return;
+        }
+
+        throw new AiUpstreamException("Anthropic", HttpStatusCode.OK, reason) { Logged = true };
+    }
 
     // The interface default adapts clients that only implement the callback overload.
     // Here we need to distinguish an unobserved answer from text already handed off.
@@ -351,6 +392,7 @@ public sealed class AnthropicClient : IAnthropicClient
         CancellationToken ct)
     {
         int thinkingChars = 0;
+        bool sawThinking = false;
         var http = _httpFactory.CreateClient("AnthropicApi");
         using var httpReq = new HttpRequestMessage(HttpMethod.Post, "v1/messages")
         {
@@ -367,8 +409,7 @@ public sealed class AnthropicClient : IAnthropicClient
         if (!resp.IsSuccessStatusCode)
         {
             var error = await ReadBodyAsync(resp.Content, ct);
-            LogFailedStatus(request, resp.StatusCode, error);
-            throw new AiUpstreamException("Anthropic", resp.StatusCode, error);
+            throw ProviderFailure(request, resp, error);
         }
 
         var assembled = new StringBuilder();
@@ -411,17 +452,15 @@ public sealed class AnthropicClient : IAnthropicClient
                 // deck as if the model had finished.
                 if (frameType == "error")
                 {
-                    bool overloaded = root.TryGetProperty("error", out var error)
+                    var errorType = root.TryGetProperty("error", out var error)
                         && error.ValueKind == JsonValueKind.Object
                         && error.TryGetProperty("type", out var code)
                         && code.ValueKind == JsonValueKind.String
-                        && code.ValueEquals("overloaded_error");
-                    if (overloaded && budget.CanRetry && (onText is null || assembled.Length == 0))
+                        ? code.GetString() : "stream_error";
+                    if (errorType == "overloaded_error" && budget.CanRetry && (onText is null || assembled.Length == 0))
                         return null;
 
-                    // As in SendAsync, the provider body may echo the prompt and is for logs only.
-                    LogFailedStatus(request, resp.StatusCode, json);
-                    throw new AiUpstreamException("Anthropic", resp.StatusCode, json);
+                    throw ProviderFailure(request, resp, json, errorType);
                 }
 
                 if (frameType == "message_stop")
@@ -452,6 +491,7 @@ public sealed class AnthropicClient : IAnthropicClient
                     && dt2.GetString() == "thinking_delta"
                     && d2.TryGetProperty("thinking", out var think))
                 {
+                    sawThinking = true;
                     thinking = think.GetString();
                 }
 
@@ -467,9 +507,10 @@ public sealed class AnthropicClient : IAnthropicClient
                     delta = text.GetString();
                 }
             }
-            catch (JsonException)
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
             {
-                continue; // a partial or unexpected frame is not worth failing the call over
+                // Skipping a corrupt delta can leave valid JSON with part of the answer missing.
+                throw new AiUpstreamException("Anthropic", resp.StatusCode, "Unreadable stream event.") { OwnReason = true };
             }
 
             if (!string.IsNullOrEmpty(thinking))
@@ -493,42 +534,31 @@ public sealed class AnthropicClient : IAnthropicClient
 
         ct.ThrowIfCancellationRequested();
         if (!messageStopped && string.IsNullOrWhiteSpace(stopReason))
-            throw new AiUpstreamException("Anthropic", resp.StatusCode, "Stream ended without a stop signal.");
+            throw new AiUpstreamException("Anthropic", resp.StatusCode, "Stream ended without a stop signal.") { OwnReason = true };
 
         var full = assembled.ToString();
         int outputTokens = usage.GetValueOrDefault("output_tokens");
         if (usage.Count > 0)
             LogCacheUsage(request.Operation, name => usage.GetValueOrDefault(name));
 
-        if (stopReason == "max_tokens")
-        {
-            // The answer is cut mid-token. Nothing downstream can salvage it -- the JSON
-            // object never closes -- so it is reported here rather than surfacing as an
-            // empty result three layers up.
-            _logger.LogWarning(
-                "Anthropic {Operation} truncated at max_tokens: {Output} output tokens "
-                + "(budget {Budget}), {Chars} chars of text, {Thinking} chars of thinking",
-                request.Operation, outputTokens, request.MaxTokens, full.Length, thinkingChars);
-        }
-        else if (stopReason == "refusal")
-        {
-            WarnRefused(request, RefusalCategory(stopDetails));
-        }
-        else
-        {
-            _logger.LogInformation(
-                "Anthropic {Operation} stream complete in {Elapsed}ms: stop={Stop}, {Output} "
-                + "output tokens (budget {Budget}), {Chars} chars of text, {Thinking} chars "
-                + "of thinking",
-                request.Operation, callWatch.ElapsedMilliseconds, stopReason ?? "(none)", outputTokens,
-                request.MaxTokens, full.Length, thinkingChars);
-        }
+        CheckStopReason(request, stopReason, stopDetails, outputTokens, full.Length, thinkingChars);
+        _logger.LogInformation(
+            "Anthropic {Operation} stream complete in {Elapsed}ms: stop={Stop}, {Output} "
+            + "output tokens (budget {Budget}), {Chars} chars of text, {Thinking} chars "
+            + "of thinking",
+            request.Operation,
+            callWatch.ElapsedMilliseconds,
+            stopReason ?? "(none)",
+            outputTokens,
+            request.MaxTokens,
+            full.Length,
+            thinkingChars);
 
         // Re-shaped into the same envelope a buffered call returns, so every existing
         // parser works against a streamed response without knowing the difference.
         return JsonSerializer.Serialize(new
         {
-            content = new[] { new { type = "text", text = full } },
+            content = new[] { new { type = sawThinking && full.Length == 0 ? "thinking" : "text", text = full } },
             stop_reason = stopReason,
             stop_details = stopDetails,
             usage,
@@ -578,11 +608,12 @@ public sealed class AnthropicClient : IAnthropicClient
         try
         {
             using var doc = JsonDocument.Parse(responseJson);
-            if (!doc.RootElement.TryGetProperty("usage", out var usage))
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
                 return;
 
             int Read(string name) =>
-                usage.TryGetProperty(name, out var v) && v.TryGetInt32(out var i) ? i : 0;
+                usage.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : 0;
 
             LogCacheUsage(operation, Read);
         }

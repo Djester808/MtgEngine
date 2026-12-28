@@ -82,6 +82,7 @@ public interface ICollectionService : ICollectionReader
 public sealed class CollectionService : ICollectionService
 {
     private const string PrintingConflict = "That printing is already saved under a different card.";
+    private const string BulkRemovalConflict = "Some cards changed. Reload and try again.";
     private readonly MtgEngineDbContext _context;
     private readonly ICardLookup _scryfallService;
     private readonly ICardHistoryService _history;
@@ -486,9 +487,9 @@ public sealed class CollectionService : ICollectionService
 
     // A tracking query does not refresh an entity loaded earlier in this context. Forget clean
     // copies at both ends, including possible fold targets, before the undo runner loads them.
-    private void ForgetStoredRows(params Guid[] ids)
+    internal static void ForgetStoredRows(MtgEngineDbContext db, params Guid[] ids)
     {
-        foreach (var entry in _context.ChangeTracker.Entries().Where(e => e.State == EntityState.Unchanged).ToArray())
+        foreach (var entry in db.ChangeTracker.Entries().Where(e => e.State == EntityState.Unchanged).ToArray())
         {
             if (entry.Entity is CollectionCard row && ids.Contains(row.CollectionId)
                 || entry.Entity is Collection collection && ids.Contains(collection.Id))
@@ -514,7 +515,7 @@ public sealed class CollectionService : ICollectionService
         }
 
         var selection = (card.OracleId, card.ScryfallId);
-        ForgetStoredRows(collectionId);
+        ForgetStoredRows(_context, collectionId);
         return () => UpdatePreparedCardAsync(collectionId, cardId, userId, request, selection, pinned, definition, remainder, ct);
     }
 
@@ -537,19 +538,30 @@ public sealed class CollectionService : ICollectionService
     private sealed record CardEdit(string ShownBoard, string Board, bool Moving, string? Printing, bool RePinned,
         int Etched, int QtyDelta, int FoilDelta, int EtchedDelta, bool Whole);
 
-    private static void CheckSelection(CollectionCard card, (string, string?) selection)
+    private static void CheckSelection(CollectionCard card, (string, string?) selection, bool checkedRemoval = false)
     {
         if ((card.OracleId, card.ScryfallId) != selection)
-            throw new InvalidResourceStateException("This card changed. Reload and try again.");
+            throw new InvalidResourceStateException(checkedRemoval ? BulkRemovalConflict : "This card changed. Reload and try again.");
     }
 
-    private static string CheckSeen(CollectionCard card, SeenCollectionCard? seen)
+    internal static string CheckSeen(CollectionCard card, SeenCollectionCard? seen, string detail = "This card changed. Reload and try again.")
     {
         var shownBoard = NormalizeBoard(card.Board);
         if (seen is not null && (seen.Board != shownBoard || seen.Quantity != card.Quantity
             || seen.QuantityFoil != card.QuantityFoil || seen.QuantityEtched != card.QuantityEtched))
-            throw new InvalidResourceStateException("This card changed. Reload and try again.");
+            throw new InvalidResourceStateException(detail);
         return shownBoard;
+    }
+
+    // Both writers have already verified that every distinct id exists under the write lock.
+    // SQLite need not return rows in request order. Check even repeated ids against each snapshot.
+    internal static void CheckBulkSeen(IEnumerable<CollectionCard> rows, Guid[] ids, SeenCollectionCard[] seen)
+    {
+        if (seen.Length != ids.Length || seen.Any(s => s is null))
+            throw new InvalidRequestException("Include one snapshot per selected card.");
+        var byId = rows.ToDictionary(c => c.Id);
+        for (var i = 0; i < ids.Length; i++)
+            CheckSeen(byId[ids[i]], seen[i], BulkRemovalConflict);
     }
 
     private static CardEdit CheckEdit(Collection collection, CollectionCard card, UpdateCollectionCardRequest request)
@@ -752,7 +764,7 @@ public sealed class CollectionService : ICollectionService
                 definitions[(oracle, printing)] = await PrepareDisplayAsync(oracle, pinned, defaults, ct);
             }
         }
-        ForgetStoredRows(deckId);
+        ForgetStoredRows(_context, deckId);
         return () => EditPreparedDeckCardsAsync(deckId, userId, request, selections, definitions, ct);
     }
 
@@ -773,8 +785,11 @@ public sealed class CollectionService : ICollectionService
         Dictionary<Guid, (string, string?)> selections, Dictionary<(string, string?), CardDefinition?> definitions, CancellationToken ct)
     {
         var (deck, cards) = await ReadDeckEditAsync(deckId, userId, request, QueryTrackingBehavior.TrackAll, ct);
+        var seen = request.Action == "remove" ? request.Seen : null;
+        if (seen is not null)
+            CheckBulkSeen(cards, request.CardIds, seen);
         foreach (var card in cards)
-            CheckSelection(card, selections[card.Id]);
+            CheckSelection(card, selections[card.Id], checkedRemoval: seen is not null);
         // A row that left the target board during the lookup has no details resolved for it.
         if (request.Action == "move"
             && cards.Any(c => NormalizeBoard(c.Board) != request.Board && !definitions.ContainsKey(selections[c.Id])))
@@ -832,7 +847,7 @@ public sealed class CollectionService : ICollectionService
         Guid collectionId, Guid cardId, string userId, SeenCollectionCard? seen, CancellationToken ct)
     {
         if (seen is not null)
-            ForgetStoredRows(collectionId);
+            ForgetStoredRows(_context, collectionId);
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
             .FirstOrDefaultAsync(ct);
@@ -1085,7 +1100,7 @@ public sealed class CollectionService : ICollectionService
         await CheckFoldAsync(target.Id, card, card.ScryfallId, card.Board, ct);
         var definition = await _scryfallService.ResolveForEntryAsync(card, ct);
         var selection = (card.OracleId, card.ScryfallId);
-        ForgetStoredRows(collectionId, request.TargetCollectionId);
+        ForgetStoredRows(_context, collectionId, request.TargetCollectionId);
         return () => MovePreparedCardAsync(collectionId, cardId, userId, request, selection, definition, ct);
     }
 
@@ -1171,6 +1186,9 @@ public sealed class CollectionService : ICollectionService
             throw new InvalidResourceStateException("A card cannot be moved into the collection it is already in.");
         if (request.CardIds.Length == 0)
             throw new InvalidResourceStateException("Select at least one card to move.");
+        // Before the source is read: forgetting it later would lose its new date.
+        if (request.Seen is not null)
+            ForgetStoredRows(_context, collectionId);
 
         var source = await OwnedCollectionAsync(collectionId, userId, "Source", ct);
         var target = await OwnedCollectionAsync(request.TargetCollectionId, userId, "Target", ct);
@@ -1183,6 +1201,8 @@ public sealed class CollectionService : ICollectionService
         // Silence here would move some cards and quietly skip others — say which are gone.
         if (cards.Count != ids.Length)
             throw new ResourceNotFoundException("One or more selected cards are no longer in this collection.");
+        if (request.Seen is { } seen)
+            CheckBulkSeen(cards, request.CardIds, seen);
 
         var targets = new FoldTargets(await _context.CollectionCards.Where(c => c.CollectionId == target.Id).ToListAsync(ct), ct);
         var moved = 0;

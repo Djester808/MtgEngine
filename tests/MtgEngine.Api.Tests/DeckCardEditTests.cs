@@ -1186,6 +1186,26 @@ public sealed partial class DeckCardEditTests : IDisposable
             await db.DeckHistory.CountAsync(), await db.CollectionUndos.CountAsync()));
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Bulk_remove_rejects_an_intervening_add_and_accepts_the_refreshed_selection(bool deck)
+    {
+        var path = deck ? await DeckAsync() : await BinderAsync();
+        var id = Id(await AddAsync(path, printing: AllFinishesA));
+        var other = Id(await AddAsync(path, printing: Other, oracleId: Ring));
+        var body = new { action = "remove", cardIds = new[] { other, id }, seen = new[] { Seen(), Seen() } };
+        Assert.Equal(id, Id(await AddAsync(path, 0, 0, 1, printing: AllFinishesA)));
+        var before = await ChangeCountsAsync();
+        var url = $"{path}/cards/bulk";
+        await ErrorAsync(await _http.PostAsJsonAsync(url, body), HttpStatusCode.Conflict, "Some cards changed. Reload and try again.");
+        Assert.Equal(before, await ChangeCountsAsync());
+        Assert.Equal(1, (await StoredRowsAsync(path)).Single(c => c.Id == id).QuantityEtched);
+        using var retry = await _http.PostAsJsonAsync(url, body with { seen = new[] { Seen(), Seen(1, 0, 1) } });
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Empty(await StoredRowsAsync(path));
+    }
+
+    [Theory]
     [InlineData(true, 1, 0, 0)]
     [InlineData(false, 1, 0, 0)]
     [InlineData(true, 0, 1, 0)]

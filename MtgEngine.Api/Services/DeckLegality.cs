@@ -19,13 +19,22 @@ internal sealed partial record DeckLegality(string Key, int? MinCards, int? MaxC
 
     internal static DeckLegality? ForFormat(string? format) => format switch
     {
+        "oathbreaker" => new(format, null, null, null),
+        "historic" or "timeless" => Constructed(format),
+        _ => ForSearchFormat(format),
+    };
+
+    /// <summary>The deck formats exposed by catalogue search, with their Scryfall pool keys.</summary>
+    internal static DeckLegality? ForSearchFormat(string? format) => format switch
+    {
         "commander" => Commander,
         "brawl" => new(StandardBrawl, 60, 60, null),
-        "oathbreaker" => new(format, null, null, null),
-        "standard" or "pioneer" or "modern" or "legacy" or "vintage" or "pauper" or "historic" or "timeless"
-            => new(format, 60, null, 15),
+        "standard" or "pioneer" or "modern" or "legacy" or "vintage" or "pauper"
+            => Constructed(format),
         _ => null,
     };
+
+    private static DeckLegality Constructed(string format) => new(format, 60, null, 15);
 
     private bool IsConstructed => SideboardLimit.HasValue;
     private bool JudgesConstruction => Key != "oathbreaker";
@@ -118,18 +127,27 @@ internal sealed partial record DeckLegality(string Key, int? MinCards, int? MaxC
         return [.. cards];
     }
 
+    private static bool IsLegal(string? status) => string.Equals(status, "legal", StringComparison.OrdinalIgnoreCase);
+    private static bool IsRestricted(string? status) => string.Equals(status, "restricted", StringComparison.OrdinalIgnoreCase);
+
+    internal bool InCardPool(CardDefinition card)
+    {
+        var status = card.Legalities.GetValueOrDefault(Key);
+        return IsLegal(status) || IsRestricted(status);
+    }
+
     /// <summary>Format lists override copy permissions (CR 100.6, 113.6n). Return only a violated limit.</summary>
     private int? CheckPoolAndCopies(CardDefinition card, int copies, List<CardLegalityIssue> issues)
     {
         var status = card.Legalities.GetValueOrDefault(Key);
-        if (IsConstructed && string.Equals(status, "restricted", StringComparison.OrdinalIgnoreCase))
+        if (IsConstructed && IsRestricted(status))
         {
             if (copies <= 1)
                 return null;
             issues.Add(CardLegalityIssue.Restricted);
             return 1;
         }
-        if (!string.Equals(status, "legal", StringComparison.OrdinalIgnoreCase))
+        if (!IsLegal(status))
             issues.Add(string.Equals(status, "banned", StringComparison.OrdinalIgnoreCase)
                 ? CardLegalityIssue.Banned : CardLegalityIssue.NotLegal);
 

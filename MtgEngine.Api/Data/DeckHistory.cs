@@ -57,18 +57,59 @@ internal sealed class DeckHistory : IDisposable
     internal sealed record State(string Name, string? Format, string? CommanderOracleId, string? SecondaryCommanderOracleId,
         string? Notes, string? Description, string? CoverUri, List<string> Tags, DeckCategory[] Categories, Snapshot[] Rows);
 
-    private static byte[] Pack(Collection deck, CancellationToken ct)
+    // Read the stored rows even for a tracked edit: the tracker already has the new counts.
+    // Undo can capture a hidden deck. Restore has already checked ownership under the lock.
+    internal sealed record Contents(Collection Deck, CollectionCard[] Cards, DeckCategory[] Categories);
+
+    internal static async Task<Contents> LoadContentsAsync(MtgEngineDbContext db, Collection deck, CancellationToken ct)
     {
+        var cards = await db.CollectionCards.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => c.CollectionId == deck.Id).ToArrayAsync(ct);
+        var categories = await db.DeckCategories.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => c.DeckId == deck.Id).OrderBy(c => c.Position).ToArrayAsync(ct);
+        return new(deck, cards, categories);
+    }
+
+    private static async Task<Contents?> LoadAsync(MtgEngineDbContext db, Guid id, CancellationToken ct)
+    {
+        var deck = await db.Collections.IgnoreQueryFilters().AsNoTracking().Where(d => d.Id == id && d.IsDeck)
+            .Select(d => new Collection
+            {
+                Id = d.Id,
+                Name = d.Name,
+                Format = d.Format,
+                CommanderOracleId = d.CommanderOracleId,
+                SecondaryCommanderOracleId = d.SecondaryCommanderOracleId,
+                Notes = d.Notes,
+                Description = d.Description,
+                CoverUri = d.CoverUri,
+                Tags = d.Tags,
+            }).SingleOrDefaultAsync(ct);
+        return deck is null ? null : await LoadContentsAsync(db, deck, ct);
+    }
+
+    private static byte[] Pack(Contents contents, CancellationToken ct)
+    {
+        var deck = contents.Deck;
         using var buffer = new MemoryStream();
         using (var zip = new BrotliStream(buffer, CompressionLevel.Fastest, leaveOpen: true))
         {
-            var rows = deck.Cards.Select(c =>
+            var rows = contents.Cards.Select(c =>
             {
                 ct.ThrowIfCancellationRequested();
                 return Snapshot.From(c);
             }).ToArray();
-            JsonSerializer.Serialize(zip, new State(deck.Name, deck.Format, deck.CommanderOracleId, deck.SecondaryCommanderOracleId,
-                deck.Notes, deck.Description, deck.CoverUri, deck.Tags, [.. deck.Categories.OrderBy(c => c.Position)], rows));
+            JsonSerializer.Serialize(zip, new State(
+                deck.Name,
+                deck.Format,
+                deck.CommanderOracleId,
+                deck.SecondaryCommanderOracleId,
+                deck.Notes,
+                deck.Description,
+                deck.CoverUri,
+                deck.Tags,
+                contents.Categories,
+                rows));
         }
         return buffer.ToArray();
     }
@@ -158,7 +199,10 @@ internal sealed class DeckHistory : IDisposable
         return true;
     }
 
-    internal static async Task<DeckHistoryEntry?> CaptureAsync(MtgEngineDbContext db, DeckHistoryEntry change, CancellationToken ct)
+    internal static Task<DeckHistoryEntry?> CaptureAsync(MtgEngineDbContext db, DeckHistoryEntry change, CancellationToken ct) =>
+        CaptureAsync(db, change, null, ct);
+
+    internal static async Task<DeckHistoryEntry?> CaptureAsync(MtgEngineDbContext db, DeckHistoryEntry change, Contents? before, CancellationToken ct)
     {
         db.DiscardHistory(staleOnly: true);
         var id = change.DeckId;
@@ -187,12 +231,13 @@ internal sealed class DeckHistory : IDisposable
         }
         else if (change.Kind is not (DeckChange.Edit or DeckChange.Move) || !await JoinAsync(db, change, ct))
         {
-            var deck = originalKind == DeckChange.Create ? new Collection { Name = change.To! } :
-                await db.Collections.IgnoreQueryFilters().AsNoTracking().AsSplitQuery().Include(d => d.Cards).Include(d => d.Categories)
-                    .SingleOrDefaultAsync(d => d.Id == id && d.IsDeck, ct);
-            if (deck is null)
+            before ??= originalKind == DeckChange.Create
+                ? new Contents(new Collection { Name = change.To! }, [], [])
+                : await LoadAsync(db, id, ct);
+            if (before is null)
                 return null;
-            change.Before = Pack(deck, ct);
+            var deck = before.Deck;
+            change.Before = Pack(before, ct);
             if (change.Kind is DeckChange.Commander or DeckChange.Name or DeckChange.Format)
                 change.From = change.Kind == DeckChange.Name ? deck.Name : change.Kind == DeckChange.Format ? deck.Format : Commanders(deck);
         }
