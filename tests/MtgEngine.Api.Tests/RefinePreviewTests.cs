@@ -179,17 +179,22 @@ public sealed class RefinePreviewTests
         }
     }
 
+    private static AiBuildService Service(CountingDeck deck, IAnthropicClient client)
+    {
+        var cards = new Cards { Known = [Card("Weak Card"), Card("Strong Card")] };
+        return new AiBuildService(cards, deck, new NoEdhrec(), client, TestModels.Options, new Doctrine(), new NoAnalysis(),
+            NullLogger<AiBuildService>.Instance);
+    }
+
+    internal static Task<AiRefineResultDto> PreviewWithAsync(
+        IAnthropicClient client, Guid deckId, CancellationToken ct = default) =>
+        Service(new CountingDeck(), client).RefineDeckAsync(deckId, UserId, new AiRefineRequest { Preview = true }, ct);
+
     private static (AiBuildService Sut, CountingDeck Deck, OneSwap Model) Build()
     {
         var deck = new CountingDeck();
         var model = new OneSwap();
-        var cards = new Cards { Known = [Card("Weak Card"), Card("Strong Card")] };
-
-        return (
-            new AiBuildService(cards, deck, new NoEdhrec(), model, TestModels.Options, new Doctrine(), new NoAnalysis(),
-                NullLogger<AiBuildService>.Instance),
-            deck,
-            model);
+        return (Service(deck, model), deck, model);
     }
 
     [Fact]
