@@ -38,11 +38,11 @@ public sealed class MtgEngineDbContext : DbContext
         DiscardHistory(staleOnly: true);
         try
         {
-            var changes = Services.DeckHistory.Tracked(this);
+            var changes = Data.DeckHistory.Tracked(this);
             await using var tx = changes.Length > 0 && Database.CurrentTransaction is null
                 ? await Database.BeginTransactionAsync(cancellationToken) : null;
             foreach (var change in changes)
-                await Services.DeckHistory.CaptureAsync(this, change, cancellationToken);
+                await Data.DeckHistory.CaptureAsync(this, change, cancellationToken);
             var saved = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
             if (tx is not null)
                 await tx.CommitAsync(cancellationToken);

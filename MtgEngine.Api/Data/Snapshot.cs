@@ -1,9 +1,7 @@
 using System.Text.Json.Serialization;
 using MtgEngine.Domain.Models;
 
-namespace MtgEngine.Api.Services;
-
-public sealed partial class CollectionMetadataService
+namespace MtgEngine.Api.Data
 {
     internal sealed record Snapshot(Guid Id, Guid CollectionId, string OracleId, string? ScryfallId, int Quantity, int QuantityFoil,
         string? Notes, string Board, DateTime AddedAt, decimal? PriceUsdAtAdd, decimal? PriceUsdFoilAtAdd,

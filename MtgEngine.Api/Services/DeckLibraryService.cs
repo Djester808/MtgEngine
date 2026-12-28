@@ -137,7 +137,7 @@ public sealed class DeckLibraryService(MtgEngineDbContext db, ICardHistoryServic
         foreach (var row in source.Cards)
         {
             ct.ThrowIfCancellationRequested();
-            var clone = (CollectionMetadataService.Snapshot.From(row) with { Id = Guid.NewGuid(), CollectionId = copy.Id }).ToCard();
+            var clone = (Snapshot.From(row) with { Id = Guid.NewGuid(), CollectionId = copy.Id }).ToCard();
             clone.StorageLocationId = null;
             clone.CategoryIds = [.. row.CategoryIds.Select(id => categories[id].Id)];
             copy.Cards.Add(clone);

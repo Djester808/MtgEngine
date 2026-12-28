@@ -307,9 +307,14 @@ public sealed class CollectionService : ICollectionService
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection not found");
         await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
-        if (!collection.IsDeck && request.ScryfallId is { } printing)
-            EnsurePrintingHasFinishes(await _scryfallService.GetByScryfallIdAsync(printing, ct),
-                request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0);
+        // Import and build can miss the local catalogue. Finish both lookups before taking
+        // the write lock. A fallback supplies display details, never a missing pin's price.
+        var pinned = request.ScryfallId is { } printing
+            ? await _scryfallService.GetByScryfallIdAsync(printing, ct) : null;
+        if (!collection.IsDeck)
+            EnsurePrintingHasFinishes(pinned, request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0);
+        var cardDef = pinned is not null && string.Equals(pinned.OracleId, request.OracleId, StringComparison.OrdinalIgnoreCase)
+            ? pinned : await _scryfallService.GetByOracleIdAsync(request.OracleId, ct);
 
         var board = NormalizeBoard(request.Board);
         var language = CollectionMetadataService.NormalizeLanguage(request.Language);
@@ -354,6 +359,7 @@ public sealed class CollectionService : ICollectionService
 
         await using var addTx = collection.IsDeck && _context.Database.CurrentTransaction is null
             ? await _context.Database.BeginTransactionAsync(ct) : null;
+        using var step = addTx is null ? null : new DeckHistory.BatchStep(_context);
         var entry = collection.IsDeck ? await DeckHistory.CaptureAsync(_context, new()
         {
             DeckId = collectionId,
@@ -376,9 +382,7 @@ public sealed class CollectionService : ICollectionService
             { Language = language, QuantityEtched = request.QuantityEtched ?? 0, StorageLocationId = request.StorageLocationId };
             // Baseline for the price-change display: snapshot today's market price once,
             // on the row's creation. Increments to an existing row keep the original.
-            var defAtAdd = request.ScryfallId is not null
-                ? await _scryfallService.GetByScryfallIdAsync(request.ScryfallId, ct)
-                : await _scryfallService.GetByOracleIdAsync(request.OracleId, ct);
+            var defAtAdd = request.ScryfallId is null ? cardDef : pinned;
             fresh.PriceUsdAtAdd = defAtAdd?.Prices.Usd;
             fresh.PriceUsdFoilAtAdd = defAtAdd?.Prices.UsdFoil;
             fresh.PriceUsdEtchedAtAdd = defAtAdd?.Prices.UsdEtched;
@@ -417,9 +421,6 @@ public sealed class CollectionService : ICollectionService
                            && cc.ScryfallId == request.ScryfallId
                            && cc.Board == board && cc.Language == language, ct);
 
-        // Pinned printing first — resolving by oracle id here made the added card render
-        // with the default printing's art until the next full reload.
-        var cardDef = await _scryfallService.ResolveForEntryAsync(cardRecord, ct);
         CollectionFinishData.Initialize(cardRecord, request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0, cardDef, DateTime.UtcNow);
         cardRecord.StorageLocationId = request.StorageLocationId ?? cardRecord.StorageLocationId;
         await _context.CollectionCards.Where(c => c.Id == cardRecord.Id).ExecuteUpdateAsync(setters => setters
@@ -432,10 +433,11 @@ public sealed class CollectionService : ICollectionService
         // one extra save on add; the alternative is a log that guesses at its own numbers.
         if (entry is { Kind: DeckChange.Add })
         {
+            _context.DeckHistory.Attach(entry);
             entry.RowId = cardRecord.Id;
             entry.CardName = DeckHistory.Label(cardDef?.Name);
-            _context.DeckHistory.Update(entry);
             await DeckHistory.JoinAsync(_context, entry, ct);
+            await DeckHistory.TrimAsync(_context, entry, ct);
         }
         _history.RecordFinishes(
             collection,
@@ -451,6 +453,7 @@ public sealed class CollectionService : ICollectionService
 
         if (addTx is not null)
             await addTx.CommitAsync(ct);
+        step?.Committed();
         return (DomainMapper.ToDto(cardRecord, cardDef), created);
     }
 
@@ -728,6 +731,7 @@ public sealed class CollectionService : ICollectionService
             var normal = row.Quantity > 0 ? 1 : 0;
             var foil = normal == 0 && row.QuantityFoil > 0 ? 1 : 0;
             var etched = normal + foil == 0 ? 1 : 0;
+            using var step = new DeckHistory.BatchStep(_context);
             await AddCardToCollectionAsync(deckId, userId, incoming, ct);
             ct.ThrowIfCancellationRequested();
             row.Quantity -= normal;
@@ -741,6 +745,7 @@ public sealed class CollectionService : ICollectionService
                 _context.CollectionCards.Remove(row);
             await _context.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            step.Committed();
             return true;
         }
         catch
@@ -930,7 +935,9 @@ public sealed class CollectionService : ICollectionService
             moveQty, moveFoil, targetRow.Quantity, targetRow.QuantityFoil, counterpart: source, quantityEtchedDelta: moveEtched, quantityEtchedAfter: targetRow.QuantityEtched);
 
         var now = DateTime.UtcNow;
-        using var transfer = new DeckHistory(DeckChange.Move, card.Id, from: source.Name, to: target.Name);
+        // A transfer always lands on a different row. Its labels can even be identical,
+        // so never offer the source id as a continuing board move.
+        using var transfer = new DeckHistory(DeckChange.Move, from: source.Name, to: target.Name);
         source.UpdatedAt = now;
         target.UpdatedAt = now;
         await _context.SaveChangesAsync(ct);
