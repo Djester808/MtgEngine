@@ -151,6 +151,7 @@ public sealed class RefinePreviewTests
     {
         public int Calls { get; private set; }
         public AnthropicRequest? Last { get; private set; }
+        public CancellationToken StreamToken { get; private set; }
 
         public Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
         {
@@ -171,8 +172,11 @@ public sealed class RefinePreviewTests
 
         public Task<string> StreamTextAsync(
             AnthropicRequest request, Func<string, Task> onText,
-            Func<int, Task>? onThinking = null, CancellationToken ct = default) =>
-            SendAsync(request, ct);
+            Func<int, Task>? onThinking = null, CancellationToken ct = default)
+        {
+            StreamToken = ct;
+            return SendAsync(request, ct);
+        }
     }
 
     private static (AiBuildService Sut, CountingDeck Deck, OneSwap Model) Build()
@@ -191,10 +195,12 @@ public sealed class RefinePreviewTests
     [Fact]
     public async Task A_preview_writes_nothing()
     {
-        var (sut, deck, _) = Build();
+        var (sut, deck, model) = Build();
+        using var cancel = new CancellationTokenSource();
 
-        var result = await sut.RefineDeckAsync(DeckId, UserId, new AiRefineRequest { Preview = true });
+        var result = await sut.RefineDeckAsync(DeckId, UserId, new AiRefineRequest { Preview = true }, cancel.Token);
 
+        Assert.Equal(cancel.Token, model.StreamToken);
         Assert.Equal(0, deck.Adds);
         Assert.Equal(0, deck.Removes);
         Assert.Single(result.Swaps);

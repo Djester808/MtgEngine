@@ -83,6 +83,12 @@ public interface IAnthropicClient
     Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default);
 
     /// <summary>
+    /// Read provider events during long calls even when the caller only needs the final answer.
+    /// </summary>
+    Task<string> StreamTextAsync(AnthropicRequest request, CancellationToken ct) =>
+        StreamTextAsync(request, static _ => Task.CompletedTask, ct: ct);
+
+    /// <summary>
     /// Sends the request with <c>stream: true</c>, reporting text as it arrives.
     /// </summary>
     /// <remarks>
@@ -94,7 +100,7 @@ public interface IAnthropicClient
     /// cheap and must not throw — it is called from inside the read loop.
     /// </para>
     /// </remarks>
-    /// <returns>The complete assembled text, as if the call had been buffered.</returns>
+    /// <returns>The assembled text, stop details and usage in a Messages response envelope.</returns>
     /// <param name="onThinking">
     /// Called as the model reasons, with the running count of thinking characters. Thinking
     /// happens before a single visible token exists — on a deck build that is over two
@@ -119,8 +125,9 @@ public sealed class AnthropicClient : IAnthropicClient
 
     private const string ApiVersion = "2023-06-01";
 
-    // A healthy build took 161 seconds to produce text. Allow a full five minutes
-    // of thinking even if the provider sends no pings during that time.
+    // A healthy build took 161 seconds to produce text. Pings and empty thinking
+    // deltas still count as activity. Allow five minutes between complete lines.
+    // https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks
     private static readonly TimeSpan BodyIdleTimeout = TimeSpan.FromMinutes(5);
 
     public AnthropicClient(
@@ -249,7 +256,7 @@ public sealed class AnthropicClient : IAnthropicClient
             }
             else if (sr.ValueEquals("refusal"))
             {
-                WarnRefused(request, RefusalCategory(root));
+                WarnRefused(request, RefusalCategory(StopDetails(root)));
             }
         }
         catch (JsonException)
@@ -258,12 +265,15 @@ public sealed class AnthropicClient : IAnthropicClient
         }
     }
 
-    /// <summary>The <c>stop_details.category</c> a refusal carries, if any.</summary>
+    /// <summary>The provider's stop details, if present.</summary>
     /// <param name="holder">The element holding <c>stop_details</c>: the response, or a stream delta.</param>
-    private static string? RefusalCategory(JsonElement holder) =>
-        holder.TryGetProperty("stop_details", out var details)
-        && details.ValueKind == JsonValueKind.Object
-        && details.TryGetProperty("category", out var category)
+    private static JsonElement? StopDetails(JsonElement holder) =>
+        holder.TryGetProperty("stop_details", out var details) && details.ValueKind == JsonValueKind.Object
+            ? details : null;
+
+    /// <summary>The <c>stop_details.category</c> a refusal carries, if any.</summary>
+    private static string? RefusalCategory(JsonElement? details) =>
+        details is { } value && value.TryGetProperty("category", out var category)
         && category.ValueKind == JsonValueKind.String
             ? category.GetString()
             : null;
@@ -316,14 +326,14 @@ public sealed class AnthropicClient : IAnthropicClient
 
         var assembled = new StringBuilder();
 
-        // Why the answer stopped, and how much of the budget it cost. Both arrive on the
-        // message_delta frame at the end of the stream. Without them a response truncated
+        // The stop reason and final output count arrive on message_delta. Input and
+        // cache counts arrive earlier on message_start. Without the stop reason an answer cut
         // at max_tokens is indistinguishable from a short one: the JSON never closes, the
         // caller's deserialiser returns default, and the build reports "0 candidates" with
         // nothing anywhere saying why.
-        string stopReason = "(none)";
-        string? refusalCategory = null;
-        int outputTokens = 0;
+        string? stopReason = null;
+        JsonElement? stopDetails = null;
+        var usage = new Dictionary<string, int>();
         using var stream = await ReadWithIdleTimeoutAsync(resp.Content.ReadAsStreamAsync, ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
@@ -344,34 +354,36 @@ public sealed class AnthropicClient : IAnthropicClient
             {
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
+                if (!root.TryGetProperty("type", out var type))
+                    continue;
+                var frameType = type.GetString();
 
                 // The provider failed after the 200 (overloaded, an internal error). What was
                 // assembled so far is not an answer: returning it would hand the caller half a
                 // deck as if the model had finished.
-                if (root.TryGetProperty("type", out var ft) && ft.GetString() == "error")
+                if (frameType == "error")
                     throw new AiUpstreamException("Anthropic", resp.StatusCode, json);
 
-                if (root.TryGetProperty("type", out var mt)
-                    && mt.GetString() == "message_delta")
+                if (frameType == "message_start" && root.TryGetProperty("message", out var message))
+                    ReadUsage(message);
+
+                if (frameType == "message_delta")
                 {
+                    ReadUsage(root);
                     if (root.TryGetProperty("delta", out var md)
                         && md.TryGetProperty("stop_reason", out var sr)
                         && sr.ValueKind == JsonValueKind.String)
                     {
-                        stopReason = sr.GetString() ?? stopReason;
+                        stopReason = sr.GetString();
                         // Read from the delta, and from the frame itself in case it rides there.
-                        refusalCategory = RefusalCategory(md) ?? RefusalCategory(root);
-                    }
-                    if (root.TryGetProperty("usage", out var us)
-                        && us.TryGetProperty("output_tokens", out var ot)
-                        && ot.TryGetInt32(out var otv))
-                    {
-                        outputTokens = otv;
+                        var details = StopDetails(md);
+                        if (RefusalCategory(details) is null)
+                            details = StopDetails(root) ?? details;
+                        stopDetails = details?.Clone();
                     }
                 }
 
-                if (root.TryGetProperty("type", out var t2)
-                    && t2.GetString() == "content_block_delta"
+                if (frameType == "content_block_delta"
                     && root.TryGetProperty("delta", out var d2)
                     && d2.TryGetProperty("type", out var dt2)
                     && dt2.GetString() == "thinking_delta"
@@ -383,8 +395,7 @@ public sealed class AnthropicClient : IAnthropicClient
                 // Only content_block_delta carries visible text. Thinking deltas arrive on
                 // the same stream and are deliberately not surfaced: they are not the answer,
                 // and a caller counting the answer's shape would be misled by them.
-                if (root.TryGetProperty("type", out var type)
-                    && type.GetString() == "content_block_delta"
+                if (frameType == "content_block_delta"
                     && root.TryGetProperty("delta", out var d)
                     && d.TryGetProperty("type", out var dt)
                     && dt.GetString() == "text_delta"
@@ -417,6 +428,9 @@ public sealed class AnthropicClient : IAnthropicClient
         }
 
         var full = assembled.ToString();
+        int outputTokens = usage.GetValueOrDefault("output_tokens");
+        if (usage.Count > 0)
+            LogCacheUsage(request.Operation, name => usage.GetValueOrDefault(name));
 
         if (stopReason == "max_tokens")
         {
@@ -430,7 +444,7 @@ public sealed class AnthropicClient : IAnthropicClient
         }
         else if (stopReason == "refusal")
         {
-            WarnRefused(request, refusalCategory);
+            WarnRefused(request, RefusalCategory(stopDetails));
         }
         else
         {
@@ -438,7 +452,7 @@ public sealed class AnthropicClient : IAnthropicClient
                 "Anthropic {Operation} stream complete in {Elapsed}ms: stop={Stop}, {Output} "
                 + "output tokens (budget {Budget}), {Chars} chars of text, {Thinking} chars "
                 + "of thinking",
-                request.Operation, callWatch.ElapsedMilliseconds, stopReason, outputTokens,
+                request.Operation, callWatch.ElapsedMilliseconds, stopReason ?? "(none)", outputTokens,
                 request.MaxTokens, full.Length, thinkingChars);
         }
 
@@ -447,7 +461,22 @@ public sealed class AnthropicClient : IAnthropicClient
         return JsonSerializer.Serialize(new
         {
             content = new[] { new { type = "text", text = full } },
+            stop_reason = stopReason,
+            stop_details = stopDetails,
+            usage,
         });
+
+        // Counts are cumulative. Replace only the fields present in each update.
+        void ReadUsage(JsonElement holder)
+        {
+            if (!holder.TryGetProperty("usage", out var update) || update.ValueKind != JsonValueKind.Object)
+                return;
+            foreach (var field in update.EnumerateObject())
+            {
+                if (field.Value.ValueKind == JsonValueKind.Number && field.Value.TryGetInt32(out var count))
+                    usage[field.Name] = count;
+            }
+        }
     }
 
     /// <summary>The request body, shared by the buffered and streaming paths.</summary>
@@ -487,17 +516,20 @@ public sealed class AnthropicClient : IAnthropicClient
             int Read(string name) =>
                 usage.TryGetProperty(name, out var v) && v.TryGetInt32(out var i) ? i : 0;
 
-            _logger.LogInformation(
-                "{Operation} tokens: cache_read={Hit} cache_write={Write} uncached_input={In} output={Out}",
-                operation,
-                Read("cache_read_input_tokens"),
-                Read("cache_creation_input_tokens"),
-                Read("input_tokens"),
-                Read("output_tokens"));
+            LogCacheUsage(operation, Read);
         }
         catch (JsonException)
         {
             // Usage reporting must never break a call whose content parsed fine.
         }
     }
+
+    private void LogCacheUsage(string operation, Func<string, int> read) =>
+        _logger.LogInformation(
+            "{Operation} tokens: cache_read={Hit} cache_write={Write} uncached_input={In} output={Out}",
+            operation,
+            read("cache_read_input_tokens"),
+            read("cache_creation_input_tokens"),
+            read("input_tokens"),
+            read("output_tokens"));
 }

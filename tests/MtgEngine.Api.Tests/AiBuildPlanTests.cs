@@ -128,7 +128,8 @@ public sealed class AiBuildPlanTests
     {
         private readonly string[] _main;
         public AnthropicRequest? Last { get; private set; }
-        public CancellationToken LastToken { get; private set; }
+        public List<CancellationToken> StreamTokens { get; } = [];
+        public bool FailAssessment { get; set; }
 
         public ScriptedModel(params string[] main) => _main = main;
 
@@ -138,12 +139,15 @@ public sealed class AiBuildPlanTests
         public Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
         {
             Last = request;
-            LastToken = ct;
 
             // Two passes share this stub: the build, then the assessment of what it built.
             bool assessing = request.Operation.Contains("assessment", StringComparison.OrdinalIgnoreCase);
             if (assessing)
+            {
                 LastAssessment = request;
+                if (FailAssessment)
+                    throw new TimeoutException();
+            }
             else
                 LastBuild = request;
 
@@ -174,6 +178,7 @@ public sealed class AiBuildPlanTests
             AnthropicRequest request, Func<string, Task> onText,
             Func<int, Task>? onThinking = null, CancellationToken ct = default)
         {
+            StreamTokens.Add(ct);
             var envelope = await SendAsync(request, ct);
             var text = System.Text.Json.JsonDocument.Parse(envelope)
                 .RootElement.GetProperty("content")[0].GetProperty("text").GetString() ?? string.Empty;
@@ -203,6 +208,15 @@ public sealed class AiBuildPlanTests
         CommanderOracleId = CommanderOracleId,
         Bracket = 3,
     };
+
+    // Exercise the plain plan with a real AnthropicClient and a stub HTTP provider.
+    internal static Task<AiBuildPlanDto> PlanWithAsync(IAnthropicClient client)
+    {
+        var cards = new Cards { Known = [Card("Forest Friend", ManaColor.Green)] };
+        var sut = new AiBuildService(cards, new ReadOnlyDeck(), new NoEdhrec(), client, TestModels.Options,
+            new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
+        return sut.PlanDeckAsync(DeckId, UserId, Request());
+    }
 
     // ---- The point of the feature -------------------------------------------
 
@@ -384,14 +398,17 @@ public sealed class AiBuildPlanTests
     public async Task A_failed_assessment_does_not_lose_the_deck()
     {
         // The build is the expensive half and is perfectly usable unassessed.
-        var (sut, _, _) = Build("Forest Friend", "Elf Helper");
+        var (sut, _, model) = Build("Forest Friend", "Elf Helper");
+        model.FailAssessment = true;
 
-        var plan = await sut.PlanDeckAsync(DeckId, UserId, RequestWithBrokenAssessment());
+        var plan = await sut.PlanDeckAsync(DeckId, UserId, Request());
 
+        Assert.NotNull(model.LastAssessment);
         Assert.Equal(2, plan.Cards.Length);
+        Assert.Equal(2, plan.Assessment.Facts.Cards);
+        Assert.Empty(plan.Assessment.Verdict);
+        Assert.Empty(plan.Assessment.Findings);
     }
-
-    private static AiBuildRequest RequestWithBrokenAssessment() => Request();
 
     private static string PromptOf(AnthropicRequest request)
     {
@@ -535,13 +552,9 @@ public sealed class AiBuildPlanTests
         // to fall through as zero candidates: the player was shown a deck with "0 of 99
         // slots filled" and no error, which reads as the model having nothing to suggest.
         // A build that could not be read is a failure and has to say so.
-        var cards = new Cards { Known = [Card("Forest Friend", ManaColor.Green)] };
-        var sut = new AiBuildService(
-            cards, new ReadOnlyDeck(), new NoEdhrec(), new TruncatedModel(), TestModels.Options, new Doctrine(),
-            new NoAnalysis(), NullLogger<AiBuildService>.Instance);
-
-        await Assert.ThrowsAsync<AiUpstreamException>(
-            () => sut.PlanDeckAsync(DeckId, UserId, Request()));
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => PlanWithAsync(new TruncatedModel()));
+        Assert.Equal("Build response was not usable JSON.", failure.UpstreamBody);
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
     }
     [Fact]
     public async Task PlanningCountsEveryFinishAndAssessesExistingCards()
@@ -606,7 +619,7 @@ public sealed class AiBuildPlanTests
         var (sut, _, model) = Build("New");
         using var cancellation = new CancellationTokenSource();
         await sut.PlanDeckAsync(DeckId, UserId, Request(), cancellation.Token);
-        Assert.Equal(cancellation.Token, model.LastToken);
+        Assert.Equal([cancellation.Token, cancellation.Token], model.StreamTokens);
     }
 
 }
