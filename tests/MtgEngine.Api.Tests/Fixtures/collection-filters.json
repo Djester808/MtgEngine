@@ -145,6 +145,7 @@
     {"query": {"condition": "NM", "tag": "Trade"}, "keep": ["Beacon", "Hydra"], "hide": ["Unknown", "Whale", "Fire", "Grove", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 2},
     {"query": {"types": ["Artifact", "Instant"], "rarities": ["rare", "common"]}, "keep": ["Beacon", "Whale", "Bolt"], "hide": ["Unknown", "Fire", "Grove", "Hydra", "King", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 3},
     {"query": {"colors": ["B", "G"], "colorMode": "only", "types": ["Creature"]}, "keep": ["Hydra", "Mage", "Warg"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "King", "Bolt", "BoltAlt", "Wind", "Zephyr"], "copies": 4},
+    {"query": {"colors": ["B", "G"], "colorMode": "exactly"}, "keep": ["Warg"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Wind", "Zephyr"], "copies": 2},
     {"query": {"colors": ["G"], "colorMode": "exactly", "finish": "foil"}, "keep": ["Zephyr"], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind"], "copies": 1},
     {"query": {"set": "one", "types": ["Creature"], "colors": ["R"], "colorMode": "includes"}, "keep": [], "hide": ["Unknown", "Beacon", "Whale", "Fire", "Grove", "Hydra", "King", "Bolt", "BoltAlt", "Mage", "Warg", "Wind", "Zephyr"], "copies": 0}
   ]

@@ -7,7 +7,7 @@ namespace MtgEngine.Api.Tests;
 
 public sealed class CollectionFilterTests
 {
-    // Playwright can send each query verbatim. The keys distinguish printings even when names match.
+    // The keys distinguish printings even when names match.
     private sealed record Example(JsonElement Query, string[] Keep, string[] Hide, int Copies);
     private sealed record Binder(
         StorageLocationDto[] Locations,
@@ -136,6 +136,15 @@ public sealed class CollectionFilterTests
             yield return new() { DuplicatesOnly = true };
     }
 
+    private static Guid[] Rows(JsonElement request, string? without = null)
+    {
+        var kept = request.EnumerateObject().Where(property => property.Name != without)
+            .ToDictionary(property => property.Name, property => property.Value);
+        var query = JsonSerializer.SerializeToElement(kept).Deserialize<CollectionPageQuery>(_json)!;
+        return [.. CollectionReadService.Project(_binder, query).Cards.Select(row => row.Id)];
+    }
+
+    // An empty value cannot stand in for an example: taking the field out must change the rows.
     [Fact]
     public void Every_query_filter_has_a_selective_example_outside_the_combinations()
     {
@@ -144,7 +153,9 @@ public sealed class CollectionFilterTests
             .Where(property => !presentation.Contains(property.Name))
             .Select(property => JsonNamingPolicy.CamelCase.ConvertName(property.Name));
         var covered = _data.Choices.Concat(_data.Searches)
-            .SelectMany(example => example.Query.EnumerateObject()).Select(property => property.Name);
+            .SelectMany(example => example.Query.EnumerateObject()
+                .Select(property => property.Name)
+                .Where(name => !Rows(example.Query, without: name).SequenceEqual(Rows(example.Query))));
         Assert.Equal(fields.Order(), covered.Distinct().Order());
     }
 }
