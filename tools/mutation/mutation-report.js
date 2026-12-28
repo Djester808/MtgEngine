@@ -1,7 +1,8 @@
 // Turns Stryker's JSON report(s) into the mutation gate's verdict and its PR comment.
 //
-// Kept identical in MtgEngine and mtg-client (tools/mutation/). Stryker.NET and StrykerJS
-// both write the mutation-testing-elements schema, so one reader serves both.
+// Shared with mtg-client#331: schema reader, scoring, comment checks, summary and annotations.
+// Only the ConfigureAwait hook and its helper are API-specific (MtgEngine#348).
+// mutation-report.test.js checks the shared text against the pinned client revision.
 //
 // The score counts only mutants that start on a line the change added or edited:
 //   score = (Killed + Timeout) / (Killed + Timeout + Survived + NoCoverage)
@@ -29,7 +30,9 @@ const { inRanges } = require('./changed-lines');
 const MARKER = '<!-- mutation-gate -->';
 const DETECTED = new Set(['Killed', 'Timeout']);
 const UNDETECTED = new Set(['Survived', 'NoCoverage']);
-const LIST_LIMIT = 50;
+const ANNOTATION_LIMIT = 50;
+// Leave room under GitHub's 65,536 characters for the workflow's run link.
+const SUMMARY_LIMIT = 60000;
 // Stryker.NET's own bookkeeping, not a reviewer's claim: a mutant outside the span, and a block
 // removal it skips because the statements inside the block are mutated already.
 const STRYKER_FILTER = /mutate filter|block already covered filter/i;
@@ -61,7 +64,7 @@ function matchChanged(reportPath, changedPaths) {
  * a mutant any run detected stays detected; otherwise the later run's status wins, so a
  * second pass with wider coverage can correct the first.
  */
-function collectMutants(reports, changedFiles) {
+function collectMutants(reports, changedFiles, applyEquivalents = true) {
   const changedPaths = Object.keys(changedFiles);
   const byKey = new Map();
   const sources = {};
@@ -91,6 +94,7 @@ function collectMutants(reports, changedFiles) {
           path,
           line,
           column: start.column,
+          endColumn: end.column,
           endLine: end.line,
           mutator: m.mutatorName,
           replacement: m.replacement ?? '',
@@ -105,7 +109,7 @@ function collectMutants(reports, changedFiles) {
     (a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.column - b.column,
   );
   excuseConfigureAwaitFlips(mutants, sources);
-  excuseEquivalents(mutants, sources);
+  if (applyEquivalents) excuseEquivalents(mutants, sources);
   return mutants;
 }
 
@@ -214,11 +218,23 @@ function wideDisables(changedFiles, readSource) {
 }
 
 /**
- * The verdict. `runner` is how the Stryker run ended: 'ok', 'none' (no changed source
- * lines, nothing to run), 'too-large', 'timeout' or 'failed'.
+ * Score completed reports even when a later run timed out or failed. The caller supplies
+ * the lines fully tested and the missing spans. Only a change with no source lines can
+ * skip the check. A mutant left out of a required second pass also fails the check.
  */
-function evaluate({ changed, reports, threshold, maxLines, timeoutMinutes, runner, readSource }) {
-  const mutants = runner === 'ok' ? collectMutants(reports, changed.files) : [];
+function evaluate({
+  changed,
+  reports,
+  threshold,
+  maxLines,
+  timeoutMinutes,
+  runner,
+  readSource,
+  notRerun = [],
+  testedLines = runner === 'ok' ? changed.lineCount : 0,
+  missing = [],
+}) {
+  const mutants = collectMutants(reports, changed.files);
   const count = (set) => mutants.filter((m) => set.has(m.status)).length;
   const detected = count(DETECTED);
   const undetected = count(UNDETECTED);
@@ -227,18 +243,23 @@ function evaluate({ changed, reports, threshold, maxLines, timeoutMinutes, runne
   const disables = unreasonedDisables(changed.files, readSource);
 
   const problems = [];
-  if (runner === 'too-large') {
+  if (runner === 'timeout') problems.push(`Stryker timeout after ${timeoutMinutes} minutes.`);
+  if (runner === 'failed')
+    problems.push('Stryker failed before it produced a report for a pass. See the job log.');
+  if (missing.length || testedLines !== changed.lineCount || notRerun.length)
     problems.push(
-      `The change edits ${changed.lineCount} source lines; the gate runs on at most ${maxLines}. ` +
-        'Split the pull request, or raise MUTATION_MAX_LINES in the workflow in this PR and say why.',
+      score === null
+        ? 'The run is incomplete and nothing was measured.'
+        : 'The change was partly measured. The gate requires a complete run.',
     );
-  } else if (runner === 'timeout') {
+  if (notRerun.length) {
+    const first = notRerun[0];
     problems.push(
-      `Stryker did not finish inside ${timeoutMinutes} minutes, so nothing was measured. ` +
-        'Split the pull request or find the slow test in the job log.',
+      `Pass 2 did not run ${notRerun.length} mutant(s) pass 1 left alive, first ` +
+        `${code(`${first.path}:${first.line}:${first.column}`, 200)} ${code(first.replacement)}, so ` +
+        'they were never measured with every spec. Its spans selected nothing for them: that is a ' +
+        'fault in tools/mutation/gate.js, not in this change.',
     );
-  } else if (runner === 'failed') {
-    problems.push('Stryker failed before it produced a report. The job log has its error.');
   }
   if (score !== null && score < threshold) {
     problems.push(
@@ -250,15 +271,19 @@ function evaluate({ changed, reports, threshold, maxLines, timeoutMinutes, runne
     );
   }
   const excused = count(new Set(['Ignored']));
-  if (runner === 'ok' && score === null && excused > 0) {
+  if (excused > 0 && excused === mutants.length) {
     problems.push(
       `Every mutant on the changed lines is excused (${excused}), so nothing was measured. ` +
         'Add a test that kills at least one of them, or have a reviewer accept the excuses below ' +
         'and merge over this check.',
     );
+  } else if (mutants.length && score === null) {
+    problems.push('No known mutant was scored, so nothing was measured.');
   }
   for (const d of disables) {
-    problems.push(`${code(`${d.path}:${d.line}`, 200)} has a \`${d.kind}\` comment with no reason after a colon.`);
+    problems.push(
+      `${code(`${d.path}:${d.line}`, 200)} has a \`${d.kind}\` comment with no reason after a colon.`,
+    );
   }
   for (const w of wideDisables(changed.files, readSource)) {
     problems.push(
@@ -269,6 +294,10 @@ function evaluate({ changed, reports, threshold, maxLines, timeoutMinutes, runne
 
   const result = {
     pass: problems.length === 0,
+    testedLines,
+    known: mutants.length,
+    scored,
+    missing,
     score,
     counts: {
       killed: count(new Set(['Killed'])),
@@ -282,8 +311,7 @@ function evaluate({ changed, reports, threshold, maxLines, timeoutMinutes, runne
     ignored: mutants.filter((m) => m.status === 'Ignored'),
     problems,
   };
-  result.markdown = toMarkdown(result, { changed, threshold, runner });
-  return result;
+  return { ...result, ...toMarkdown(result, { changed, threshold, runner, maxLines }) };
 }
 
 function formatScore(score) {
@@ -296,59 +324,73 @@ function code(text, limit = 80) {
   return '`' + (flat.length > limit ? flat.slice(0, limit - 1) + '…' : flat) + '`';
 }
 
-function toMarkdown(result, { changed, threshold, runner }) {
+// Each row includes its newline and, for the first row, its section heading.
+function renderReport(header, rows) {
+  const fullMarkdown = header + rows.join('');
+  let length = fullMarkdown.length;
+  if (length <= SUMMARY_LIMIT) return { markdown: fullMarkdown, fullMarkdown };
+
+  let omitted = 0;
+  let note;
+  do {
+    omitted++;
+    length -= rows[rows.length - omitted].length;
+    note = `\n${omitted} ${omitted === 1 ? 'row' : 'rows'} omitted. See \`full.md\` in the \`mutation-report\` artifact for all rows.\n`;
+  } while (length + note.length > SUMMARY_LIMIT);
+  return { markdown: fullMarkdown.slice(0, length) + note, fullMarkdown };
+}
+
+function toMarkdown(result, { changed, threshold, runner, maxLines }) {
   const out = [MARKER];
   out.push(`## Mutation gate: ${result.pass ? 'PASS' : 'FAIL'}`, '');
   const fileCount = Object.keys(changed.files).length;
   if (runner === 'none') {
     out.push('No changed source lines to mutate.');
-    return out.join('\n') + '\n';
+    return renderReport(out.join('\n') + '\n', []);
   }
   out.push(
     `Scope: ${changed.lineCount} changed source lines in ${fileCount} file(s), against \`${changed.base.slice(0, 7)}\`.`,
   );
-  if (runner === 'ok') {
-    const c = result.counts;
-    const score =
-      result.score === null ? 'n/a (no mutant on the changed lines)' : formatScore(result.score);
-    out.push(
-      '',
-      `**Mutation score: ${score}** (threshold ${threshold}%). ` +
-        `${c.killed} killed, ${c.timeout} timed out, ${c.survived} survived, ${c.noCoverage} no coverage; ` +
-        `${c.ignored} excused, ${c.notRun} not compiled or not run.`,
-    );
-  }
-  if (result.problems.length) {
-    out.push('', ...result.problems.map((p) => `- ${p}`));
-  }
-  const table = (title, rows, last) => {
-    if (!rows.length) return;
-    out.push(
-      '',
-      `### ${title} (${rows.length})`,
-      '',
-      `| Where | Mutator | Line | Mutant | ${last[0]} |`,
-      '|---|---|---|---|---|',
-    );
-    for (const m of rows.slice(0, LIST_LIMIT)) {
-      out.push(
+  if (changed.lineCount > maxLines)
+    out.push(`Over ${maxLines} lines. Consider whether to split the pull request.`);
+  const c = result.counts;
+  const unscored = result.pass ? 'n/a (no mutant on the changed lines)' : 'n/a';
+  const score = result.score === null ? unscored : formatScore(result.score);
+  out.push(
+    '',
+    `${result.testedLines} of ${changed.lineCount} changed lines tested, ` +
+      `${result.scored} of ${result.known} known mutants tested.`,
+    '',
+    `**Mutation score: ${score}** (threshold ${threshold}%). ` +
+      `${c.killed} killed, ${c.timeout} timed out, ${c.survived} survived, ${c.noCoverage} no coverage; ` +
+      `${c.ignored} excused, ${c.notRun} not compiled or not run.`,
+  );
+  const rows = [];
+  const section = (heading, items, format) => {
+    items.forEach((item, i) => rows.push((i === 0 ? heading : '') + format(item) + '\n'));
+  };
+  section('\n', result.problems, (problem) => '- ' + problem);
+  section('\n### Not measured\n\n', result.missing, (span) => '- ' + code(span, Infinity));
+  const table = (title, mutants, last) => {
+    section(
+      `\n### ${title} (${mutants.length})\n\n` +
+        `| Where | Mutator | Line | Mutant | ${last[0]} |\n|---|---|---|---|---|\n`,
+      mutants,
+      (m) =>
         `| ${code(`${m.path}:${m.line}`, 200)} | ${code(m.mutator)} | ${code(m.original)} | ${code(m.replacement)} | ${last[1](m)} |`,
-      );
-    }
-    if (rows.length > LIST_LIMIT)
-      out.push('', `…and ${rows.length - LIST_LIMIT} more in the job's report artifact.`);
+    );
   };
   table('Surviving mutants', result.undetected, ['Status', (m) => m.status]);
   table('Excused mutants (check each reason)', result.ignored, [
     'Reason',
     (m) => code(m.reason, 120),
   ]);
-  return out.join('\n') + '\n';
+  return renderReport(out.join('\n') + '\n', rows);
 }
 
 /** GitHub annotations that put each surviving mutant on its line in the PR's Files view. */
 function annotations(result) {
-  return result.undetected.slice(0, LIST_LIMIT).map((m) => {
+  return result.undetected.slice(0, ANNOTATION_LIMIT).map((m) => {
     const message = `${m.status}: ${m.mutator} -> ${String(m.replacement).replace(/\s+/g, ' ').slice(0, 120)}`;
     return `::warning file=${m.path},line=${m.line},title=Mutant not killed::${message.replace(/%/g, '%25')}`;
   });

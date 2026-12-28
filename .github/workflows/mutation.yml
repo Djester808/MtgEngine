@@ -6,7 +6,7 @@ name: mutation
 #   dotnet tool restore
 #   node tools/mutation/gate.js --base origin/master
 #
-# This check is not required. Making it required is a change to the "master gates" ruleset,
+# This check is advisory. Making it required is a change to the "master gates" ruleset,
 # which is the owner's decision.
 on:
   pull_request:
@@ -23,41 +23,94 @@ env:
   # this gate; an equivalent mutant gets a `mutation-gate equivalent` comment with its reason
   # rather than a lower number here. No floor for small diffs (see CLAUDE.md). Ratchet up, never down.
   MUTATION_THRESHOLD: '80'
-  # A change bigger than this is split, or raises the cap here with a reason in the PR.
+  # Suggest splitting larger changes, but measure them too.
   MUTATION_MAX_LINES: '400'
-  # Every Stryker.NET run together. The job's own timeout is the backstop.
-  MUTATION_TIMEOUT_MIN: '15'
+  # Up to three parallel jobs targeting 85 changed lines each, one Stryker start
+  # per job. Build, initial tests, compilation and coverage on windows-latest
+  # take about 14 minutes before any mutant is tested. Allow 21 more for testing.
+  MUTATION_TIMEOUT_MIN: '35'
   DOTNET_NOLOGO: '1'
   DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: '1'
 
 jobs:
-  mutation:
-    # Windows, like build-test: the C# files are CRLF, and the mutate spans count characters.
+  plan:
     runs-on: windows-latest
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
+    outputs:
+      empty: ${{ steps.matrix.outputs.empty }}
+      shards: ${{ steps.matrix.outputs.shards }}
     steps:
-      # The test merge and its first parent, the target tip the change is measured against.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: global.json
-
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+      - id: matrix
+        shell: bash
+        run: node tools/mutation/gate.js --matrix --base HEAD^1
 
-      # dotnet-stryker, pinned in .config/dotnet-tools.json.
-      - name: Restore tools
-        run: dotnet tool restore
+  shard:
+    needs: plan
+    # Windows throughout so the spans count the same CRLFs in every checkout.
+    runs-on: windows-latest
+    # Leave five minutes for setup and artifact upload outside the Stryker budget.
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-dotnet@v4
+        if: needs.plan.outputs.empty != 'true'
+        with:
+          global-json-file: global.json
+      - run: dotnet tool restore
+        if: needs.plan.outputs.empty != 'true'
 
-      - name: Mutation gate
-        run: node tools/mutation/gate.js --base "$(git rev-parse HEAD^1)" --out "$RUNNER_TEMP/mutation-gate"
+      - name: Measure the shard
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: node tools/mutation/gate.js --base HEAD^1 --shard "$SHARD" --out "$RUNNER_TEMP/part"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mutation-shard-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/part/*.json
+            ${{ runner.temp }}/part/*/reports/mutation-report.json
+          retention-days: 14
+
+  mutation:
+    needs: [plan, shard]
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: mutation-shard-*
+          path: ${{ runner.temp }}/parts
+
+      # Recompute the scope from the same merge, even if an artifact never arrived.
+      - name: Score the changed code
+        shell: bash
+        env:
+          SHARD_RESULT: ${{ needs.shard.result }}
+        run: node tools/mutation/gate.js --base HEAD^1 --merge "$RUNNER_TEMP/parts" --out "$RUNNER_TEMP/mutation-gate"
 
       - name: Keep the report
         if: ${{ !cancelled() }}
@@ -92,6 +145,9 @@ jobs:
           set -euo pipefail
           if [ ! -f summary.md ]; then
             printf '<!-- mutation-gate -->\n## Mutation gate: FAIL\n\nThe mutation job ended before it wrote a summary. See %s.\n' "$RUN" >summary.md
+          fi
+          if compgen -G '*-rerun.config.json' >/dev/null; then
+            printf '\nCI tested each survivor with only the tests that cover it according to Stryker. Missed coverage can produce a false survivor or a false `NoCoverage`. The merge log gives the local full-suite command.\n' >>summary.md
           fi
           printf '\n[Run log](%s)\n' "$RUN" >>summary.md
           id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
