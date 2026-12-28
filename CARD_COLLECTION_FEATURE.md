@@ -629,17 +629,22 @@ edits. The deck id breaks ties. Existing accounts start with all decks unfiled a
 | `commanderName`, `secondaryCommanderName` | Name for the corresponding oracle id, null if absent or unresolved. |
 | `priceUsd` | USD subtotal of priced Main copies, including seeded commanders. Null if there are no priced copies. An absent or unavailable pin uses the default printing. Each finish uses its own price on the selected printing. |
 | `unpricedCount` | Main copies still missing a price after printing selection. A positive count means the subtotal is incomplete. |
-| `brokenRuleCount` | Number of deck issues plus the number of issues on each flagged card in the detail verdict. Null for an unsupported or missing format. Zero covers only the rules checked. See detail for completeness. |
+| `brokenRuleCount` | Number of deck issues plus the number of issues on each flagged card. Null for an unsupported or missing format. Show Legal only when this is zero and `legalityComplete` is true. |
+| `legalityComplete` | The verdict's `isComplete`. False for Oathbreaker, for unread copies on judged boards, or when there is no verdict. A complete check can still report violations. |
+| `unreadCopies` | Copies across all finishes the catalogue could not resolve on judged boards. Includes Side for constructed and Oathbreaker, never Maybe. Zero when there is no verdict. |
 
 The list reads decks, publication and rows in one SQL query. It waits for the local
 catalogue before looking up commanders, oracle ids or pins and never calls live Scryfall.
 If startup takes longer than 30 seconds, the list still returns board counts, leaves
 card data unresolved and retries on the next read.
-Lookups are shared within the batch. Board totals and colours use `DeckTallies`. The process caches
-the count from `DeckLegality` by deck id, `updatedAt`, catalog instance and version, and
-rules version. A count is kept only when every card the rules needed was read, including
-rows with zero copies. Restarting clears the cache because catalog versions restart too. Prices
-are calculated on every read. These fields are private to the owner's list.
+Lookups are shared within the batch. Board totals and colours use `DeckTallies`. The list
+and detail use the same `DeckLegality` verdict (#945). Detail can resolve a local miss
+through Scryfall, so it can have fewer unread copies than the list.
+The process caches all three verdict fields together by deck id, `updatedAt`, catalogue
+instance and version, and rules version. A deck edit or catalogue rebuild changes the key.
+Only decks with every required definition resolved are cached, including Oathbreaker.
+An unread row, even with zero copies, gets another lookup on the next read. Restarting
+clears the cache. Prices are calculated on every read. These fields are private to the owner's list.
 
 | Method and route | Request and result |
 |---|---|
