@@ -561,6 +561,20 @@ A hidden deck retains its history subject to this policy until physical deletion
   removes them. A missing deck, wrong owner or missing row rejects the batch with 404.
   The 200 response contains `rows` (each changed survivor once), `removedIds` and `clearedCommanders`.
 
+**Bulk remove on decks and binders (#962).** Both the deck route above and
+`POST /api/collections/{collectionId}/cards/bulk` accept an optional `seen` array for `remove`.
+Send one displayed board and all three counts per id, in `cardIds` order, including zeroes.
+
+```json
+{"action":"remove","cardIds":["550e8400-e29b-41d4-a716-446655440000"],"seen":[{"board":"main","quantity":4,"quantityFoil":2,"quantityEtched":1}]}
+```
+
+The limit is 500 entries. With 500 GUIDs, `maybe` and three four-digit counts on every row,
+the compact body is 57,540 bytes of the 2 MiB limit. A different array length or a null entry
+returns 400. A missing row still returns 404. The server checks all rows inside the removal
+transaction. A changed board or count returns one 409 (`Some cards changed. Reload and try again.`)
+and writes no removals, history or Undo. Omitting `seen` keeps the previous behavior.
+
 Single and bulk removals keep commander designations. Only a single or bulk move to
 `side` or `maybe` clears a primary or secondary commander and reports it in
 `clearedCommanders`, and only when it takes the last copy off `main` and the seeded
@@ -995,11 +1009,20 @@ The server reads the uploaded file only. It never calls those services. There ar
    collection at preview time, before applying any lines. Sum kept lines by finish to replace
    the stated quantities and leave other finishes alone. A parsed text line that omits the finish
    has `finishAssumed: true` even if a location error replaces its reason.
-2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes?, location? }] }` is the
+2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes?, location?, seen? }] }` is the
    rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
    and unmatched rows). Lines for one printing and language are summed per finish.
 
-**The import is idempotent, not additive.** Each printing, language and finish the lines name is
+**Checking the preview (#962).** Copy the chosen match or candidate's `owned` into each kept
+line as `"seen":{"nonfoil":4,"foil":2,"etched":1}`. Include all three counts, even for a new
+row (all zeroes). The server checks every supplied snapshot against the same pre-import state
+for that printing, language and board inside the Undo transaction. A change to any finish,
+including one the file omits, rejects the entire file with 409 (`Preview the file again.`).
+Preview again before retrying a checked import that changed counts. Older clients and manually
+resolved lines without `owned` can omit `seen`. A row with no snapshot keeps the previous
+unchecked behavior. The server stores no previews.
+
+**All CSV and text sources set totals.** Each printing, language and finish the lines name is
 **set** to the lines' total on the line's board (main unless the full CSV names one); the finishes and cards the file does not name are
 left alone. Importing the same file again changes nothing (`unchanged` in the result counts those
 rows). A new row gets today's price-at-add; a condition in the file sets that finish's condition.
