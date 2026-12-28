@@ -26,7 +26,7 @@ public sealed class CollectionMetadataTests : IDisposable
         _db.Collections.Add(_collection);
         _db.CollectionCards.Add(_row);
         _db.SaveChanges();
-        _metadata = new(_db, _clock, new CardHistoryService(_db));
+        _metadata = new(_db, _clock, new CardHistoryService(_db), new ImportCatalog());
     }
     private Task SaveLocationAsync(string? finish, Guid? location, bool clear = false, string language = "en") =>
         _metadata.UpdateAsync(_collection.Id, _row.Id, "owner",

@@ -77,7 +77,7 @@ public sealed class BulkAndImportSeenTests(ITestOutputHelper output)
             var history = new CardHistoryService(db);
             _importer = new(db, catalog, history, clock, NullLogger<CollectionImportService>.Instance);
             Undo = new(db, clock, history);
-            Metadata = new(db, clock, history);
+            Metadata = new(db, clock, history, catalog);
             Changes = new(new CollectionService(db, catalog, history), Undo, _importer);
         }
 

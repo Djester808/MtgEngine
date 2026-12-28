@@ -6,9 +6,11 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using MtgEngine.Api.Services;
+using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Tests;
 
@@ -174,6 +176,60 @@ public sealed class CollectionImportEndpointTests : IDisposable
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal(("manabox", 6), (body.RootElement.GetProperty("source").GetString(), body.RootElement.GetProperty("matched").GetInt32()));
         Assert.Equal(0, await CardCountAsync(token));
+    }
+
+    private async Task<CollectionCard> SeedBoltAsync(Guid collection, string note)
+    {
+        var row = new CollectionCard(collection, ImportCatalog.Oracle(5), ImportCatalog.Bolt, quantity: 1, notes: note);
+        await _api.WithDbAsync(db =>
+        {
+            db.CollectionCards.Add(row);
+            return db.SaveChangesAsync();
+        });
+        return await _api.WithDbAsync(db => db.CollectionCards.SingleAsync());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task A_blank_import_note_changes_the_count_and_preserves_the_stored_note_verbatim(string notes)
+    {
+        var token = await SignInAsync("liliana");
+        var collection = await CreateCollectionAsync(token);
+        // A migrated note may already exceed the edit limit. A blank cell must leave it alone.
+        var note = " " + new string('a', 4000) + "\nBinder 3 ";
+        var row = await SeedBoltAsync(collection, note);
+        var line = new { scryfallId = ImportCatalog.Bolt, language = "en", finish = "nonfoil", quantity = 3, notes };
+        var body = JsonContent.Create(new { lines = new[] { line } });
+        var response = await SendAsync(HttpMethod.Post, $"/api/collections/{collection}/import", token, body);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var saved = await _api.WithDbAsync(db => db.CollectionCards.SingleAsync());
+        Assert.Equal(row.Id, saved.Id);
+        Assert.Equal(3, saved.Quantity);
+        Assert.Equal(note, saved.Notes);
+    }
+
+    [Theory]
+    [InlineData(false, "Sol Ring")]
+    [InlineData(true, "Lightning Bolt")]
+    public async Task Import_rejects_an_overflow_between_file_lines_or_with_a_stored_note_without_saving_any_line(bool stored, string name)
+    {
+        var token = await SignInAsync("liliana");
+        var collection = await CreateCollectionAsync(token);
+        var row = await SeedBoltAsync(collection, "binder");
+        var first = new { scryfallId = ImportCatalog.Id(91), language = "en", finish = "nonfoil", quantity = 2, notes = "ring" };
+        var addition = first with { scryfallId = stored ? ImportCatalog.Bolt : first.scryfallId, finish = "foil", notes = new string('x', 4000) };
+        var body = JsonContent.Create(new { lines = new[] { first, addition } });
+
+        var response = await SendAsync(HttpMethod.Post, $"/api/collections/{collection}/import", token, body);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal($"The joined note of {name} is longer than 4,000 characters. Shorten one of them.", await DetailAsync(response));
+        Assert.False(response.Headers.Contains("X-Compleat-Undo"));
+        Assert.Equivalent(row, await _api.WithDbAsync(db => db.CollectionCards.SingleAsync()), strict: true);
+        Assert.False(await _api.WithDbAsync(db => db.CollectionUndos.AnyAsync()));
+        Assert.False(await _api.WithDbAsync(db => db.CollectionCardEvents.AnyAsync()));
     }
 
     [Fact]
