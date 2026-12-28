@@ -21,17 +21,19 @@ namespace MtgEngine.Api.Tests;
 /// </remarks>
 public sealed class AnthropicStopReasonTests
 {
-    private sealed class StubHandler(string body, HttpStatusCode status = HttpStatusCode.OK) : HttpMessageHandler
+    private sealed class StubHandler(string body, HttpStatusCode status = HttpStatusCode.OK, string? retryBody = null)
+        : HttpMessageHandler
     {
-        public string? SentBody { get; private set; }
+        public List<string> Requests { get; } = [];
+        public string SentBody => Requests[^1];
 
         public TrackedContent? Sent { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            SentBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
-            Sent = new TrackedContent(body);
+            Requests.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            Sent = new TrackedContent(Requests.Count == 1 ? body : retryBody ?? body);
             return new HttpResponseMessage(status) { Content = Sent };
         }
     }
@@ -83,14 +85,17 @@ public sealed class AnthropicStopReasonTests
         return (Client(http, log), log, http);
     }
 
-    private static AnthropicClient Client(HttpMessageHandler http, ILogger<AnthropicClient> log, TimeProvider? clock = null)
+    private static AnthropicClient Client(HttpMessageHandler http, ILogger<AnthropicClient> log, TimeProvider? clock = null) =>
+        Client(new Factory(http), log, clock);
+
+    private static AnthropicClient Client(IHttpClientFactory factory, ILogger<AnthropicClient> log, TimeProvider? clock)
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Anthropic:ApiKey"] = "test-key" })
             .Build();
         // Resolve the clock through DI so the regression tests also run against the old constructor.
         using var services = new ServiceCollection().AddSingleton(clock ?? TimeProvider.System).BuildServiceProvider();
-        return ActivatorUtilities.CreateInstance<AnthropicClient>(services, new Factory(http), config, log);
+        return ActivatorUtilities.CreateInstance<AnthropicClient>(services, factory, config, log);
     }
 
     private static AnthropicRequest Request() =>
@@ -108,6 +113,186 @@ public sealed class AnthropicStopReasonTests
 
     private const string FirstDelta =
         "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\n\n";
+    private const string Stop = "data: {\"type\":\"message_stop\"}\n\n";
+    private const string Ping = "data: {\"type\":\"ping\"}\n\n";
+    private const string BusyBody =
+        """{"type":"error","error":{"type":"overloaded_error","message":"private upstream echo"}}""";
+    private const string Busy = "data: " + BusyBody + "\n\n";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Overload_before_visible_text_replays_the_request_and_keeps_only_the_finished_attempt(bool progress)
+    {
+        const string start = """
+            data: {"type":"message_start","message":{"usage":{"input_tokens":99,"cache_read_input_tokens":71}}}
+            data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"abc"}}
+            data: {"type":"content_block_delta","delta":{"type":"text_delta","text":""}}
+            """;
+        const string finish = """
+            data: {"type":"message_start","message":{"usage":{"input_tokens":4}}}
+            data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"final answer"}}
+            data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}
+            """;
+        var clock = new ManualClock();
+        var log = new ListLogger();
+        using var http = new StubHandler(start + "\n\n" + Ping + (progress ? "" : FirstDelta) + Busy, retryBody: finish);
+        IAnthropicClient client = Client(http, log, clock);
+        var seen = new List<string>();
+        var thinking = new List<int>();
+        var call = progress
+            ? client.StreamTextAsync(Request(), text =>
+            {
+                seen.Add(text);
+                return Task.CompletedTask;
+            }, count =>
+            {
+                thinking.Add(count);
+                return Task.CompletedTask;
+            })
+            : client.StreamTextAsync(Request(), CancellationToken.None);
+
+        Assert.False(call.IsCompleted);
+        Assert.True(http.Sent!.Disposed);
+        clock.Advance(TimeSpan.FromMilliseconds(2500));
+        var answer = await call.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("final answer", AnthropicResponse.ExtractText(answer));
+        Assert.Equal(progress ? new[] { "final answer" } : Array.Empty<string>(), seen);
+        Assert.Equal(progress ? new[] { 3 } : Array.Empty<int>(), thinking);
+        Assert.Equal(2, http.Requests.Count);
+        Assert.Equal(http.Requests[0], http.Requests[1]);
+        using var sent = JsonDocument.Parse(http.SentBody);
+        Assert.True(JsonElement.DeepEquals(sent.RootElement, JsonSerializer.SerializeToElement(new
+        {
+            model = "fake-synergy",
+            max_tokens = 2048,
+            messages = new[] { new { role = "user", content = "hi" } },
+            output_config = new { effort = "low" },
+            stream = true,
+        })));
+        using var doc = JsonDocument.Parse(answer);
+        var usage = doc.RootElement.GetProperty("usage");
+        Assert.Equal(4, usage.GetProperty("input_tokens").GetInt32());
+        Assert.Equal(7, usage.GetProperty("output_tokens").GetInt32());
+        Assert.False(usage.TryGetProperty("cache_read_input_tokens", out _));
+        Assert.Equal("probe tokens: cache_read=0 cache_write=0 uncached_input=4 output=7",
+            Assert.Single(log.Entries, e => e.Message.Contains("tokens:", StringComparison.Ordinal)).Message);
+        Assert.DoesNotContain(log.Entries, e => e.Message.Contains("private upstream echo", StringComparison.Ordinal)
+            || e.Message.Contains("final answer", StringComparison.Ordinal)
+            || e.Message.Contains("\"hi\"", StringComparison.Ordinal));
+        Assert.False(clock.HasTimers);
+    }
+
+    [Theory]
+    [InlineData(null, 3)]
+    [InlineData(8, 3)]
+    [InlineData(1, 1)]
+    [InlineData(0, 0)]
+    public async Task Repeated_overload_waits_for_each_backoff_then_returns_502(int? cap, int retries)
+    {
+        var clock = new ManualClock();
+        using var http = new StubHandler(Busy);
+        IAnthropicClient client = Client(http, new ListLogger(), clock);
+        var call = client.StreamTextAsync(Request() with { MaxRetries = cap }, CancellationToken.None);
+        int[] delays = [2000, 4000, 8000];
+        for (int i = 0; i < retries; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(delays[i] - 1));
+            Assert.False(call.IsCompleted);
+            Assert.Equal(i + 1, http.Requests.Count);
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+        }
+
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(retries + 1, http.Requests.Count);
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
+        Assert.Equal(BusyBody, failure.UpstreamBody);
+        Assert.False(clock.HasTimers);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_529_and_a_stream_overload_share_one_retry_allowance(bool headersFirst)
+    {
+        int calls = 0;
+        using var http = new Provider(() =>
+        {
+            calls++;
+            bool send529 = calls == 1 ? headersFirst : !headersFirst;
+            if (send529)
+            {
+                var response = new HttpResponseMessage((HttpStatusCode)529);
+                response.Headers.RetryAfter = new(TimeSpan.Zero);
+                response.Content = new StringContent("private upstream echo");
+                return response;
+            }
+            return new HttpResponseMessage { Content = new StringContent(Busy) };
+        });
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHttpClient("AnthropicApi", c => c.BaseAddress = new Uri("https://example.invalid/"))
+            .ConfigurePrimaryHttpMessageHandler(() => http)
+            .AddAnthropicResilience();
+        using var container = services.BuildServiceProvider();
+        var clock = new ManualClock();
+        IAnthropicClient client = Client(container.GetRequiredService<IHttpClientFactory>(), new ListLogger(), clock);
+        var call = client.StreamTextAsync(Request() with { MaxRetries = 1 }, CancellationToken.None);
+        if (!headersFirst)
+            clock.Advance(TimeSpan.FromMilliseconds(2500));
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(headersFirst ? HttpStatusCode.OK : (HttpStatusCode)529, failure.UpstreamStatus);
+        Assert.Equal(headersFirst ? BusyBody : "private upstream echo", failure.UpstreamBody);
+        Assert.Equal(2, calls);
+        Assert.False(clock.HasTimers);
+    }
+
+    [Fact]
+    public async Task Cancelling_backoff_releases_the_deck_for_the_next_refine_without_advancing_time()
+    {
+        var clock = new ManualClock();
+        using var cancel = new CancellationTokenSource();
+        using var http = new StubHandler(Busy, retryBody:
+            """data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"swaps\":[]}"}}""" + "\n\n" + Stop);
+        var client = Client(http, new ListLogger(), clock);
+        var deck = Guid.NewGuid();
+        var first = RefinePreviewTests.PreviewWithAsync(client, deck, cancel.Token);
+        Assert.False(first.IsCompleted);
+        Assert.True(http.Sent!.Disposed);
+        var next = RefinePreviewTests.PreviewWithAsync(client, deck);
+        Assert.False(next.IsCompleted);
+        Assert.Single(http.Requests);
+        cancel.Cancel();
+
+        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(cancel.Token, failure.CancellationToken);
+        Assert.Empty((await next.WaitAsync(TimeSpan.FromSeconds(5))).Swaps);
+        Assert.Equal(2, http.Requests.Count);
+        Assert.False(clock.HasTimers);
+    }
+
+    [Theory]
+    [InlineData(true, """data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"swaps\":["}}""")]
+    [InlineData(false, """data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"main\":[\"Forest Friend\"]}"}}""")]
+    public async Task Eof_without_a_stop_is_a_safe_502_even_for_parseable_text(bool refine, string frame)
+    {
+        var clock = new ManualClock();
+        using var http = new StubHandler(frame + "\n\n" + """data: {"type":"message_delta","delta":{"stop_reason":null}}""");
+        using var log = new LogCapture();
+        var client = Client(http, log.For<AnthropicClient>(), clock);
+        Task call = refine ? RefinePreviewTests.PreviewWithAsync(client, Guid.NewGuid()) : AiBuildPlanTests.PlanWithAsync(client);
+
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("Stream ended without a stop signal.", failure.UpstreamBody);
+        var problem = await ProblemAsync(log, failure, 502);
+        Assert.Equal("The AI provider could not be reached or returned an error. Please retry.",
+            problem.GetProperty("detail").GetString());
+        using var sent = JsonDocument.Parse(Assert.Single(http.Requests));
+        Assert.Equal(refine ? "fake-refine" : "fake-build", sent.RootElement.GetProperty("model").GetString());
+        Assert.Equal(refine ? 12000 : 32000, sent.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.True(sent.RootElement.GetProperty("stream").GetBoolean());
+        Assert.False(clock.HasTimers);
+    }
 
     private sealed class BrokenStream(Exception failure, CancellationTokenSource? cancel = null)
         : MemoryStream(Encoding.UTF8.GetBytes(FirstDelta))
@@ -155,6 +340,93 @@ public sealed class AnthropicStopReasonTests
                 throw;
             }
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_stream_deadline_also_bounds_a_pending_progress_write(bool thinking)
+    {
+        var clock = new ManualClock();
+        const string thought =
+            """data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"abc"}}""" + "\n\n";
+        using var http = new StubHandler((thinking ? thought : FirstDelta) + Stop);
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var call = Client(http, new ListLogger(), clock).StreamTextAsync(Request(),
+            _ => thinking ? Task.CompletedTask : writing.Task,
+            _ => thinking ? writing.Task : Task.CompletedTask);
+        clock.Advance(TimeSpan.FromSeconds(1199));
+        Assert.False(call.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var failure = await Assert.ThrowsAsync<TimeoutException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(504, AiExceptionHandler.Describe(failure).Status);
+        writing.SetResult();
+        Assert.False(clock.HasTimers);
+    }
+
+    [Fact]
+    public async Task Pings_do_not_extend_the_deadline_across_headers_backoff_and_a_second_stream()
+    {
+        var clock = new ManualClock();
+        using var input = new SlowBody(clock, Ping, Ping, Ping, Ping);
+        int calls = 0;
+        using var http = new Provider(() =>
+        {
+            if (++calls == 1)
+            {
+                clock.Advance(TimeSpan.FromSeconds(197));
+                return new HttpResponseMessage { Content = new StringContent(Busy) };
+            }
+            return new HttpResponseMessage { Content = new StreamContent(input) };
+        });
+        var call = Client(http, new ListLogger(), clock).StreamTextAsync(Request(), _ => Task.CompletedTask);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        var stall = input.WaitForStallAsync();
+        if (await Task.WhenAny(call, stall) == call)
+            await call;
+        var pending = await stall;
+        clock.Advance(TimeSpan.FromSeconds(199));
+        Assert.False(pending.IsCancellationRequested);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(pending.IsCancellationRequested);
+        var failure = await Assert.ThrowsAsync<TimeoutException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal((504, "AI provider timed out", "The AI provider did not respond in time. Please retry."),
+            AiExceptionHandler.Describe(failure));
+        Assert.Equal(2, calls);
+        Assert.False(clock.HasTimers);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task One_second_before_the_deadline_an_answer_succeeds_but_backoff_cannot_overrun_it(bool busy)
+    {
+        var clock = new ManualClock();
+        var start = clock.GetUtcNow();
+        using var input = new SlowBody(clock, Ping, Ping, Ping, Ping, busy ? Busy : FirstDelta + Stop, "");
+        int calls = 0;
+        using var http = new Provider(() =>
+        {
+            calls++;
+            clock.Advance(TimeSpan.FromSeconds(199));
+            return new HttpResponseMessage { Content = new StreamContent(input) };
+        });
+        IAnthropicClient client = Client(http, new ListLogger(), clock);
+        var call = client.StreamTextAsync(Request(), CancellationToken.None);
+        Assert.Equal(TimeSpan.FromSeconds(1199), clock.GetUtcNow() - start);
+        if (busy)
+        {
+            Assert.False(call.IsCompleted);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            var failure = await Assert.ThrowsAsync<TimeoutException>(() => call).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(504, AiExceptionHandler.Describe(failure).Status);
+        }
+        else
+        {
+            Assert.Equal("first", AnthropicResponse.ExtractText(await call));
+        }
+        Assert.Equal(1, calls);
+        Assert.False(clock.HasTimers);
     }
 
     // Only a streaming request can receive events. Reject a buffered request even
@@ -274,7 +546,7 @@ public sealed class AnthropicStopReasonTests
     {
         var clock = new ManualClock();
         using var input = new SlowBody(clock, "data: {\"type\":\"ping\"}\n", "data: {\"type\":\"ping\"}\n",
-            "\n", "event: content_block_delta\n", FirstDelta, "");
+            "\n", "event: content_block_delta\n", FirstDelta + Stop, "");
         using var provider = new Provider(() => new HttpResponseMessage { Content = new StreamContent(input) });
         var client = Client(provider, new ListLogger(), clock);
         var seen = new List<string>();
@@ -314,7 +586,7 @@ public sealed class AnthropicStopReasonTests
     }
 
     [Fact]
-    public async Task A_stalled_buffered_build_releases_the_deck_lock_and_returns_a_safe_504()
+    public async Task A_stalled_buffered_call_inside_the_deck_lock_releases_it_and_returns_a_safe_504()
     {
         var clock = new ManualClock();
         using var input = new SlowBody(clock, "{");
@@ -589,6 +861,7 @@ public sealed class AnthropicStopReasonTests
             data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"private"}}
             data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"in\":[\"Sol Ring\""}}
             data: {"type":"content_block_delta","delta":{"type":"text_delta","text":",\"Arcane Signet\"]}"}}
+            data: {"type":"message_stop"}
             """);
         var seen = new List<string>();
         var result = await client.StreamTextAsync(Request(), delta =>
@@ -615,19 +888,69 @@ public sealed class AnthropicStopReasonTests
             "",
             """data: {"type":"content_block_delta","delta":{"type":"text_delta","text":",\"Arcane Signet\"]}"}}""",
             "");
-        var (client, _, _) = Client(sse);
+        var clock = new ManualClock();
+        using var http = new StubHandler(sse);
+        var client = Client(http, new ListLogger(), clock);
         var seen = new List<string>();
 
-        var thrown = await Assert.ThrowsAsync<AiUpstreamException>(() =>
-            client.StreamTextAsync(Request(), delta =>
-            {
-                seen.Add(delta);
-                return Task.CompletedTask;
-            }));
+        var call = client.StreamTextAsync(Request(), delta =>
+        {
+            seen.Add(delta);
+            return Task.CompletedTask;
+        });
 
+        Assert.True(call.IsCompleted);
+        var thrown = await Assert.ThrowsAsync<AiUpstreamException>(() => call);
+        Assert.Equal(502, AiExceptionHandler.Describe(thrown).Status);
+        Assert.Single(http.Requests);
         Assert.Contains("overloaded_error", thrown.UpstreamBody, StringComparison.Ordinal);
         // It stopped at the error frame: nothing after it was read as part of the answer.
         Assert.Equal(["{\"main\":[\"Sol Ring\""], seen);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"error","error":{"type":"api_error","message":"overloaded_error"}}""")]
+    [InlineData("""{"type":"error","error":{"type":42}}""")]
+    [InlineData("""{"type":"error","error":null}""")]
+    [InlineData("""{"type":"error"}""")]
+    public async Task Other_stream_errors_fail_immediately_and_preserve_the_error_frame(string frame)
+    {
+        var clock = new ManualClock();
+        using var http = new StubHandler("data: " + frame + "\n\n" + Stop);
+        IAnthropicClient client = Client(http, new ListLogger(), clock);
+        var call = client.StreamTextAsync(Request(), CancellationToken.None);
+        Assert.True(call.IsCompleted);
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => call);
+        Assert.Equal(frame, failure.UpstreamBody);
+        Assert.Single(http.Requests);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "invalid_request_error", "Unknown model")]
+    [InlineData(HttpStatusCode.OK, "api_error", "Generation failed")]
+    public async Task Stream_failures_log_the_provider_error_but_return_a_fixed_502_detail(
+        HttpStatusCode status, string type, string message)
+    {
+        var body = JsonSerializer.Serialize(new
+        {
+            type = "error",
+            request_id = "req_probe",
+            error = new { type, message = message + new string('x', 2000) },
+        });
+        var reply = status == HttpStatusCode.OK ? FirstDelta + "event: error\ndata: " + body + "\n\n" : body;
+        var (client, log, _) = Client(reply, status);
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
+            client.StreamTextAsync(Request(), _ => Task.CompletedTask));
+
+        Assert.Equal((LogLevel.Error, $"Anthropic probe {status}: {body}"), Assert.Single(log.Entries));
+        using var handlerLog = new LogCapture();
+        var problem = await ProblemAsync(handlerLog, failure, 502);
+        Assert.EndsWith($"{(int)status} {body[..2000]}...", Assert.Single(handlerLog.Entries).Message, StringComparison.Ordinal);
+        Assert.Equal("The AI provider could not be reached or returned an error. Please retry.",
+            problem.GetProperty("detail").GetString());
+        Assert.DoesNotContain("req_probe", problem.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(type, problem.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(message, problem.GetRawText(), StringComparison.Ordinal);
     }
 
     [Fact]

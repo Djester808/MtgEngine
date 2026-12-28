@@ -56,8 +56,8 @@ public sealed record AnthropicRequest(string Model, int MaxTokens, IReadOnlyList
     /// <remarks>
     /// Every retry is a billed call. A caller whose user can simply try again (the card
     /// scanner) caps its retries here rather than inherit the budget sized for a deck build.
-    /// Not sent to the provider; <see cref="AnthropicClient.SendAsync"/> hands it to
-    /// <see cref="AnthropicResilience"/>. The streaming path does not take it.
+    /// Not sent to the provider. <see cref="AnthropicClient"/> shares it with
+    /// <see cref="AnthropicResilience"/> across HTTP retries and stream overloads.
     /// </remarks>
     public int? MaxRetries { get; init; }
 }
@@ -108,7 +108,7 @@ public interface IAnthropicClient
     /// liveness from the first second has to watch this instead.
     /// </param>
     /// <exception cref="AiUpstreamException">The connection failed or the API reported an error.</exception>
-    /// <exception cref="TimeoutException">The provider stopped sending complete lines.</exception>
+    /// <exception cref="TimeoutException">The provider stopped sending complete lines or the call deadline elapsed.</exception>
     Task<string> StreamTextAsync(
         AnthropicRequest request,
         Func<string, Task> onText,
@@ -129,6 +129,13 @@ public sealed class AnthropicClient : IAnthropicClient
     // deltas still count as activity. Allow five minutes between complete lines.
     // https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks
     private static readonly TimeSpan BodyIdleTimeout = TimeSpan.FromMinutes(5);
+
+    // AnthropicResilience records a 161 + 8 s build (assessment is a separate 118 s call).
+    // Allow its full 900 s header budget plus one 300 s idle window. This also preserves
+    // the 1,000 s active stream in AnthropicStopReasonTests. AiBuildService caps thinking
+    // and output together at 32,000 tokens. No minimum token rate is known, so this is
+    // a policy limit, not a prediction of how long a full-budget answer will take.
+    private static readonly TimeSpan StreamDeadline = TimeSpan.FromMinutes(20);
 
     public AnthropicClient(
         IHttpClientFactory httpFactory, IConfiguration config, ILogger<AnthropicClient> logger, TimeProvider clock)
@@ -206,7 +213,7 @@ public sealed class AnthropicClient : IAnthropicClient
         httpReq.Headers.Add("x-api-key", _apiKey);
         httpReq.Headers.Add("anthropic-version", ApiVersion);
         if (request.MaxRetries is { } maxRetries)
-            httpReq.Options.Set(AnthropicResilience.MaxRetriesKey, maxRetries);
+            httpReq.Options.Set(AnthropicResilience.BudgetKey, new AnthropicResilience.RetryBudget(maxRetries));
 
         // Default ResponseContentRead would buffer outside the handler's timeouts.
         using var resp = await FromProviderAsync(
@@ -278,7 +285,7 @@ public sealed class AnthropicClient : IAnthropicClient
             ? category.GetString()
             : null;
 
-    /// <summary>A non-success status, logged the same from the buffered and streaming paths.</summary>
+    /// <summary>A failed status or terminal stream error, logged the same as a buffered failure.</summary>
     /// <remarks>
     /// A 429 is the provider asking for less traffic, not a fault here, so it is a warning.
     /// </remarks>
@@ -293,23 +300,63 @@ public sealed class AnthropicClient : IAnthropicClient
             "Anthropic {Operation} was refused (category {Category}). There is no answer to use.",
             request.Operation, category ?? "(none)");
 
+    // The interface default adapts clients that only implement the callback overload.
+    // Here we need to distinguish an unobserved answer from text already handed off.
+    public Task<string> StreamTextAsync(AnthropicRequest request, CancellationToken ct) =>
+        StreamTextAsync(request, null, ct: ct);
+
     public async Task<string> StreamTextAsync(
         AnthropicRequest request,
-        Func<string, Task> onText,
+        Func<string, Task>? onText,
         Func<int, Task>? onThinking = null,
         CancellationToken ct = default)
     {
-        int thinkingChars = 0;
+        using var deadline = new CancellationTokenSource(StreamDeadline, _clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
         var callWatch = System.Diagnostics.Stopwatch.StartNew();
         var payload = BuildPayload(request);
         payload["stream"] = true;
+        var body = JsonSerializer.Serialize(payload);
+        var budget = new AnthropicResilience.RetryBudget(request.MaxRetries);
+        try
+        {
+            while (true)
+            {
+                linked.Token.ThrowIfCancellationRequested();
+                var answer = await StreamAttemptAsync(request, body, budget, callWatch, onText, onThinking, linked.Token);
+                if (answer is not null)
+                    return answer;
 
+                var delay = AnthropicResilience.BackoffFor(budget.Used);
+                budget.RecordRetry();
+                _logger.LogWarning("Anthropic {Operation} stream overloaded, retry {Attempt}/{Max} in {Delay}",
+                    request.Operation, budget.Used, budget.Limit, delay);
+                await Task.Delay(delay, _clock, linked.Token);
+            }
+        }
+        catch (OperationCanceledException ex)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (deadline.IsCancellationRequested)
+                throw new TimeoutException("Anthropic stream deadline elapsed.", ex);
+            throw;
+        }
+    }
+
+    // Null means an overload we can replay. Dispose this response before waiting and
+    // keep text, thinking, stop details and usage local to this attempt.
+    private async Task<string?> StreamAttemptAsync(
+        AnthropicRequest request, string body, AnthropicResilience.RetryBudget budget,
+        System.Diagnostics.Stopwatch callWatch, Func<string, Task>? onText, Func<int, Task>? onThinking,
+        CancellationToken ct)
+    {
+        int thinkingChars = 0;
         var http = _httpFactory.CreateClient("AnthropicApi");
         using var httpReq = new HttpRequestMessage(HttpMethod.Post, "v1/messages")
         {
-            Content = new StringContent(
-                JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
         };
+        httpReq.Options.Set(AnthropicResilience.BudgetKey, budget);
         httpReq.Headers.Add("x-api-key", _apiKey);
         httpReq.Headers.Add("anthropic-version", ApiVersion);
 
@@ -332,6 +379,7 @@ public sealed class AnthropicClient : IAnthropicClient
         // caller's deserialiser returns default, and the build reports "0 candidates" with
         // nothing anywhere saying why.
         string? stopReason = null;
+        bool messageStopped = false;
         JsonElement? stopDetails = null;
         var usage = new Dictionary<string, int>();
         using var stream = await ReadWithIdleTimeoutAsync(resp.Content.ReadAsStreamAsync, ct);
@@ -362,7 +410,22 @@ public sealed class AnthropicClient : IAnthropicClient
                 // assembled so far is not an answer: returning it would hand the caller half a
                 // deck as if the model had finished.
                 if (frameType == "error")
+                {
+                    bool overloaded = root.TryGetProperty("error", out var error)
+                        && error.ValueKind == JsonValueKind.Object
+                        && error.TryGetProperty("type", out var code)
+                        && code.ValueKind == JsonValueKind.String
+                        && code.ValueEquals("overloaded_error");
+                    if (overloaded && budget.CanRetry && (onText is null || assembled.Length == 0))
+                        return null;
+
+                    // As in SendAsync, the provider body may echo the prompt and is for logs only.
+                    LogFailedStatus(request, resp.StatusCode, json);
                     throw new AiUpstreamException("Anthropic", resp.StatusCode, json);
+                }
+
+                if (frameType == "message_stop")
+                    messageStopped = true;
 
                 if (frameType == "message_start" && root.TryGetProperty("message", out var message))
                     ReadUsage(message);
@@ -416,7 +479,7 @@ public sealed class AnthropicClient : IAnthropicClient
                 // problem look like the model had not thought at all.
                 thinkingChars += thinking.Length;
                 if (onThinking is not null)
-                    await onThinking(thinkingChars);
+                    await onThinking(thinkingChars).WaitAsync(ct);
                 continue;
             }
 
@@ -424,8 +487,13 @@ public sealed class AnthropicClient : IAnthropicClient
                 continue;
 
             assembled.Append(delta);
-            await onText(delta);
+            if (onText is not null)
+                await onText(delta).WaitAsync(ct);
         }
+
+        ct.ThrowIfCancellationRequested();
+        if (!messageStopped && string.IsNullOrWhiteSpace(stopReason))
+            throw new AiUpstreamException("Anthropic", resp.StatusCode, "Stream ended without a stop signal.");
 
         var full = assembled.ToString();
         int outputTokens = usage.GetValueOrDefault("output_tokens");

@@ -14,10 +14,11 @@ namespace MtgEngine.Api.Services;
 internal static class AnthropicResilience
 {
     /// <summary>
-    /// Per-attempt ceiling, sized for the slowest caller — the deck build and the commander
-    /// suggestion, both on a thinking model.
+    /// Per-attempt ceiling for receiving response headers, sized for the slowest callers —
+    /// the deck build and commander suggestion, both on a thinking model.
     /// </summary>
     /// <remarks>
+    /// For a stream the 300 seconds end at the headers. Reading events happens outside Polly.
     /// Sixty seconds was right when every call was a non-thinking model answering from a
     /// fixed prompt. Adaptive thinking spends real time before the first output token, and a
     /// 99-card build reasons through a large candidate pool — a run that lands well inside
@@ -31,6 +32,9 @@ internal static class AnthropicResilience
     /// <see cref="AnthropicClient"/> limits idle time while reading the body.
     /// </summary>
     /// <remarks>
+    /// The 900 seconds cover one SendAsync through headers, including HTTP retries and
+    /// their delays. A retry prompted by a stream event starts another send, still inside
+    /// the original stream deadline enforced by <see cref="AnthropicClient"/>.
     /// Raised from 360s after a measured build blew through it: the model produced nothing
     /// for 161 seconds, wrote the deck in 8, and the assessment pass took another 118 — and
     /// that is one healthy run, before a single retry. At 360 the pipeline was timing out on
@@ -42,9 +46,22 @@ internal static class AnthropicResilience
 
     /// <summary>
     /// A per-request retry budget (<see cref="AnthropicRequest.MaxRetries"/>), carried on the
-    /// <see cref="HttpRequestMessage"/> so one pipeline serves every caller.
+    /// <see cref="HttpRequestMessage"/> so one pipeline serves every caller. HTTP retries
+    /// and stream overloads spend the same budget, even across multiple sends.
     /// </summary>
-    public static readonly HttpRequestOptionsKey<int> MaxRetriesKey = new("Anthropic.MaxRetries");
+    public static readonly HttpRequestOptionsKey<RetryBudget> BudgetKey = new("Anthropic.RetryBudget");
+
+    /// <summary>
+    /// The retries this request may spend. A budget above <see cref="MaxRetryAttempts"/>
+    /// changes nothing. Attempts are sequential, so only one retry can spend a slot at a time.
+    /// </summary>
+    public sealed class RetryBudget(int? cap)
+    {
+        public int Limit { get; } = Math.Min(cap ?? MaxRetryAttempts, MaxRetryAttempts);
+        public int Used { get; private set; }
+        public bool CanRetry => Used < Limit;
+        public void RecordRetry() => Used++;
+    }
 
     public static IHttpClientBuilder AddAnthropicResilience(this IHttpClientBuilder builder)
     {
@@ -67,7 +84,7 @@ internal static class AnthropicResilience
                 Delay = TimeSpan.FromSeconds(2),
 
                 ShouldHandle = args => ValueTask.FromResult(
-                    IsTransient(args.Outcome) && args.AttemptNumber < RetryBudget(args.Context)),
+                    IsTransient(args.Outcome) && (Budget(args.Context)?.CanRetry ?? true)),
 
                 // Anthropic sends Retry-After on 429. Honour it rather than guessing.
                 DelayGenerator = args =>
@@ -87,17 +104,20 @@ internal static class AnthropicResilience
                     // while the service was merely busy — which is the one status where
                     // waiting is the entire remedy. Measured before this: four attempts in
                     // 5.06s against a configured 2s base.
-                    return ValueTask.FromResult<TimeSpan?>(BackoffFor(args.AttemptNumber));
+                    return ValueTask.FromResult<TimeSpan?>(BackoffFor(Budget(args.Context)?.Used ?? args.AttemptNumber));
                 },
 
                 OnRetry = args =>
                 {
+                    var budget = Budget(args.Context);
+                    int attempt = budget?.Used ?? args.AttemptNumber;
+                    budget?.RecordRetry();
                     var reason = args.Outcome.Exception?.GetType().Name
                                  ?? ((int?)args.Outcome.Result?.StatusCode)?.ToString()
                                  ?? "unknown";
                     logger.LogWarning(
                         "Anthropic call failed ({Reason}); retry {Attempt}/{Max} in {Delay}",
-                        reason, args.AttemptNumber + 1, MaxRetryAttempts, BackoffFor(args.AttemptNumber));
+                        reason, attempt + 1, budget?.Limit ?? MaxRetryAttempts, BackoffFor(attempt));
                     return default;
                 },
             });
@@ -117,18 +137,12 @@ internal static class AnthropicResilience
     /// every retry logged "in 00:00:00" regardless of how long it actually waited — which
     /// reads exactly like a backoff that is not working.
     /// </remarks>
-    private static TimeSpan BackoffFor(int attemptNumber) =>
+    public static TimeSpan BackoffFor(int attemptNumber) =>
         TimeSpan.FromSeconds(Math.Pow(2, attemptNumber + 1))
         + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 500));
 
-    /// <summary>
-    /// The retries this request may spend. A budget above <see cref="MaxRetryAttempts"/> changes
-    /// nothing, because the retry strategy stops there whatever this says.
-    /// </summary>
-    private static int RetryBudget(ResilienceContext context) =>
-        context.GetRequestMessage()?.Options.TryGetValue(MaxRetriesKey, out var budget) == true
-            ? budget
-            : MaxRetryAttempts;
+    private static RetryBudget? Budget(ResilienceContext context) =>
+        context.GetRequestMessage()?.Options.TryGetValue(BudgetKey, out var budget) == true ? budget : null;
 
     private static bool IsTransient(Outcome<HttpResponseMessage> outcome)
     {
