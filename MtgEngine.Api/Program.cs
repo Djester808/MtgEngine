@@ -92,6 +92,7 @@ builder.Services.AddDbContext<MtgEngineDbContext>(options =>
 builder.Services.AddScoped<ICollectionService, CollectionService>();
 builder.Services.AddScoped<DeckLibraryService>();
 builder.Services.AddScoped<DeckCategoryService>();
+builder.Services.AddScoped<DeckHistoryService>();
 builder.Services.AddScoped<IForumService, ForumService>();
 // Report, hide and block, and the moderation queue behind the Moderator policy (MtgEngine#139).
 builder.Services.AddScoped<IContentSafetyService, ContentSafetyService>();

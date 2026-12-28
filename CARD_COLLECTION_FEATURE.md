@@ -429,6 +429,75 @@ DELETE /api/collections/550e8400-e29b-41d4-a716-446655440000/cards/by-oracle/e95
 
 ### Deck Building
 
+#### Deck history (#866)
+
+Writer inventory on origin/master, under `MtgEngine.Api/Services`. Method names below omit the
+`Async` suffix. Each affected deck owns its own history, including both ends of a transfer.
+
+| File | Writers and callers |
+|---|---|
+| CollectionService.cs | CreateDeck, UpdateDeck (name, format, commander pair, notes, cover and tags), UpdateCollection (also accepts deck ids), DeleteDeck and DeleteCollection via SoftDelete |
+| CollectionService.cs | AddCardToCollection (insert, SQL increment or adopt unpinned, then finish and location SQL), UpdateCollectionCard (including board moves, printing, split and fold via TransferCopies and FoldInto), RemoveCardFromCollection, EditDeckCards (bulk, including client-applied swaps). RemoveRow and ClearDepartingCommanders participate in the same action. |
+| CollectionService.cs | MoveCard, MoveCards and MergeCollections via FoldInto. ReplaceCardCopies adds and removes in one swap. |
+| UndoableCollectionChanges.cs, CollectionMutationUndoService.cs | Add, Update, Remove, DeckBulk, Move, MoveMany, Merge, DeleteDeck and DeleteCollection wrap the writers above via Record. TryUndo restores rows, visibility and commanders. |
+| DeckCategoryService.cs | Save (create or rename), Order, Delete and Assign. Delete and Assign write row choices directly in SQL. |
+| StorageLocationService.cs | Delete clears locations across decks, including hidden decks, in SQL. |
+| DeckImportService.cs, Community/ExploreDeckCopyService.cs | Import and Copy create a deck and add its cards. Import may also set the commander. |
+| DeckLibraryService.cs, CommanderDeckSeeder.cs | Duplicate copies rows and categories. Seed calls CreateDeck and saves several decks together. |
+| AiBuildService.cs | BuildDeckCore and ApplyPlanCore call EnsureCommanderCards, EnsureCommanderCard and WritePlan. RefineDeckCore and ApplySwapsCore use ApplyProposedSwaps and ReplaceCardCopies. |
+
+Folder placement and rank (UpdateDeck, DeckLibraryService.Delete and OrderDecks) organize the
+library separately. CollectionMetadataService and CollectionImportService target binders.
+DeletedCollectionPurge.Purge, AccountManagementService.Credentials.cs Delete and
+CommanderDeckSeeder.ClearSeed physically delete decks and cascade their history.
+
+**Private API.** `GET /api/decks/{deckId}/history?page=1&pageSize=30` returns an array in
+descending revision id order. Pages start at 1 and stop at 10000. Sizes are 1–100.
+A page past the end is empty. Each item carries `id`, UTC `createdAt`, `kind`, nullable
+`cardName`, `count`, `from` and `to`. Names can be unavailable when the local catalogue
+has no match. Text labels are limited to 200 UTF-16 units. A page never loads the snapshot.
+
+- `Add` counts copies added and a simple `Edit` reports the new copy total. `Remove`,
+  `Move` and `Bulk` describe row changes. Boards or transfer names identify the ends.
+  `Categories`, `Name`, `Format`, `Commander` and `Details` cover category and header edits.
+- `Create`, `Copy`, `Seed`, `Import`, `Build`, `Swaps`, `Delete`, `Undo` and `Restore` are
+  distinct actions. Creation starts from an empty deck with the new name. The bin and
+  folder order remain separate. Restore never deletes the deck or moves it between folders.
+- Consecutive adds, edits or moves of the same kind on the same owner's row within
+  60 seconds (inclusive) share the first snapshot and receive a fresh revision id.
+  An intervening action ends the group. Imports, builds and swaps group successful
+  writes from that operation only. Each incremental commit includes its history. An
+  interrupted import can still leave a partially populated deck.
+
+**Restore.** POST `/api/decks/{deckId}/history/{entryId}/restore` with JSON
+`{"seen":123}` (the newest id on page one, positive signed 64-bit, body up to 1024 bytes).
+A 204 means the deck now holds the state immediately before the selected entry.
+Reload page one after any change, and after a 404 or 409: a quick change joins the newest
+entry under a new id, so the old id is gone. Restoring the new `Restore` entry reverses the restore.
+The deck lock and SQLite write transaction cover the revision check, replacement and
+new history entry. Restore affects just this deck, even for a two-deck transfer.
+Rows and categories return with their original ids and ordered assignments. Missing
+catalogue entries retain their oracle and printing ids. Deleted physical locations
+become null. A card moved to another deck or binder arrived there as a new row, so restoring
+the deck it left brings its row back with the old id and leaves the moved copy where it is:
+the owner then holds both. Restore writes no `CollectionCardEvent`, so the card's own trail
+does not show it. Outstanding Undo tokens keep their expiry and existing row and commander
+checks. An incompatible restore makes Undo return 409.
+
+| Status | Detail or validation message |
+|---|---|
+| 400 | `Choose page 1 to 10000 and size 1 to 100.` or `Choose the latest revision.` |
+| 404 | `Deck not found` for a binder, foreign, hidden or missing deck, or an entry outside this deck |
+| 409 | `The deck changed. Reload its history.` or `The deck could not be restored.` |
+
+**Storage.** The async save hook detects tracked changes. Set-based writers capture
+before their SQL in the same transaction. The private Brotli-compressed JSON uses
+the Undo row snapshot plus ordered categories, both commanders, format, name, notes,
+description, cover and tags. The card modal's separate `CollectionCardEvent` trail
+cannot supply these values. There is no backfill. CacheCleanupWorker removes entries
+older than 90 days and all but the newest 200 per deck on its daily sweep. A hidden
+deck retains its history subject to this policy until physical deletion.
+
 #### Editing deck cards (#849)
 
 - `PUT /api/decks/{deckId}/cards/{cardId}` takes `quantity`, `quantityFoil`, optional

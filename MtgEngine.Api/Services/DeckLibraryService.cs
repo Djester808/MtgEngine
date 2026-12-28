@@ -144,6 +144,7 @@ public sealed class DeckLibraryService(MtgEngineDbContext db, ICardHistoryServic
             history.RecordFinishes(copy, clone, CollectionCardEventType.Added, clone.Quantity, clone.QuantityFoil,
                 clone.Quantity, clone.QuantityFoil, quantityEtchedDelta: clone.QuantityEtched, quantityEtchedAfter: clone.QuantityEtched);
         }
+        using var action = new DeckHistory(DeckChange.Copy);
         db.Collections.Add(copy);
         try
         {

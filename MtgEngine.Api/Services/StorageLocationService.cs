@@ -66,6 +66,10 @@ public sealed class StorageLocationService(MtgEngineDbContext db, TimeProvider c
         // The page read caches a collection by its UpdatedAt, so every collection that loses the
         // location gets a new one; otherwise its cached rows would still name the deleted location.
         var now = clock.GetUtcNow().UtcDateTime;
+        var decks = await db.Collections.IgnoreQueryFilters().Where(d => d.IsDeck && d.UserId == userId
+            && d.Cards.Any(c => c.StorageLocationId == locationId)).Select(d => d.Id).ToArrayAsync(ct);
+        foreach (var id in decks)
+            await DeckHistory.CaptureAsync(db, new() { DeckId = id, Kind = DeckChange.Bulk }, ct);
         await db.Collections.IgnoreQueryFilters()
             .Where(c => c.UserId == userId && c.Cards.Any(card => card.StorageLocationId == locationId))
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, now), ct).ConfigureAwait(false);
@@ -78,6 +82,8 @@ public sealed class StorageLocationService(MtgEngineDbContext db, TimeProvider c
             .ExecuteDeleteAsync(ct).ConfigureAwait(false);
         if (deleted == 0)
             throw new ResourceNotFoundException("Location not found");
+        if (decks.Length > 0)
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
     }
 

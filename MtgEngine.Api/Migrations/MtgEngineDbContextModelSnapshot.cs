@@ -660,6 +660,56 @@ namespace MtgEngine.Api.Migrations
                     b.ToTable("DeckFolders");
                 });
 
+            modelBuilder.Entity("MtgEngine.Domain.Models.DeckHistoryEntry", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<byte[]>("Before")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<string>("CardName")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Count")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DeckId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("From")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("OracleId")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("RowId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("To")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeckId", "Id");
+
+                    b.ToTable("DeckHistory");
+                });
+
             modelBuilder.Entity("MtgEngine.Domain.Models.ForumComment", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1136,6 +1186,15 @@ namespace MtgEngine.Api.Migrations
                 {
                     b.HasOne("MtgEngine.Domain.Models.Collection", null)
                         .WithMany("Categories")
+                        .HasForeignKey("DeckId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MtgEngine.Domain.Models.DeckHistoryEntry", b =>
+                {
+                    b.HasOne("MtgEngine.Domain.Models.Collection", null)
+                        .WithMany()
                         .HasForeignKey("DeckId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
