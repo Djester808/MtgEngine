@@ -16,7 +16,10 @@ namespace MtgEngine.Api.Tests;
 /// </remarks>
 internal sealed class ImportCatalog : ICardLookup
 {
-    public sealed record Printing(string ScryfallId, string SetCode, string SetName, string CollectorNumber);
+    public sealed record Printing(string ScryfallId, string SetCode, string SetName, string CollectorNumber)
+    {
+        public string[] Finishes { get; init; } = CollectionFinishData.Finishes;
+    }
 
     private readonly Dictionary<string, CardDefinition> _byOracle = [];
     private readonly Dictionary<string, (string Oracle, Printing Printing)> _byPrinting = [];
@@ -27,7 +30,15 @@ internal sealed class ImportCatalog : ICardLookup
     public ImportCatalog Add(string name, string oracleId, params Printing[] printings)
     {
         _byOracle[oracleId] = new CardDefinition { OracleId = oracleId, Name = name, Prices = new CardPrices { Usd = 1.5m, UsdFoil = 3m, UsdEtched = 4m } };
-        _printings[oracleId] = [.. printings.Select(p => new PrintingDto { ScryfallId = p.ScryfallId, SetCode = p.SetCode, SetName = p.SetName, CollectorNumber = p.CollectorNumber, ImageUriSmall = "https://img.test/" + p.ScryfallId })];
+        _printings[oracleId] = [.. printings.Select(p => new PrintingDto
+        {
+            ScryfallId = p.ScryfallId,
+            SetCode = p.SetCode,
+            SetName = p.SetName,
+            CollectorNumber = p.CollectorNumber,
+            ImageUriSmall = "https://img.test/" + p.ScryfallId,
+            Finishes = p.Finishes,
+        })];
         foreach (var printing in printings)
             _byPrinting[printing.ScryfallId] = (oracleId, printing);
         return this;
@@ -72,7 +83,7 @@ internal sealed class ImportCatalog : ICardLookup
 
     public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct) =>
         Answer(_byPrinting.TryGetValue(scryfallId, out var hit)
-            ? CardParser.WithPrinting(_byOracle[hit.Oracle], null, null, null, null, hit.Printing.SetCode, null, _byOracle[hit.Oracle].Prices, hit.Printing.CollectorNumber)
+            ? CardParser.WithPrinting(_byOracle[hit.Oracle], null, null, null, null, hit.Printing.SetCode, null, _byOracle[hit.Oracle].Prices, hit.Printing.CollectorNumber, hit.Printing.Finishes)
             : null, ct);
 
     public Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct) =>

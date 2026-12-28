@@ -153,7 +153,7 @@ public sealed class CollectionExportLimitsTests
 
         var limits = Limits();
 
-        Assert.Equal(["1 foil card will be written without its finish. Imported back here, it counts as nonfoil."],
+        Assert.Equal(["1 foil card will be written without its finish. Import uses nonfoil when available."],
             limits[CollectionExportPresets.MassEntry].Warnings);
         Assert.All(CollectionExportPresets.Names, preset => Assert.Empty(limits[preset].Warnings));
     }
@@ -161,10 +161,10 @@ public sealed class CollectionExportLimitsTests
     // The Mass Entry warning names only the finishes this collection holds (#412): a foil-only
     // collection must not be told about etched copies, nor an etched-only one about foil.
     [Theory]
-    [InlineData(2, 0, "2 foil cards will be written without their finish. Imported back here, they count as nonfoil.")]
-    [InlineData(0, 1, "1 etched card will be written without its finish. Imported back here, it counts as nonfoil.")]
-    [InlineData(0, 4, "4 etched cards will be written without their finish. Imported back here, they count as nonfoil.")]
-    [InlineData(1, 1, "1 foil and 1 etched cards will be written without their finish. Imported back here, they count as nonfoil.")]
+    [InlineData(2, 0, "2 foil cards will be written without their finish. Import uses nonfoil when available.")]
+    [InlineData(0, 1, "1 etched card will be written without its finish. Import uses nonfoil when available.")]
+    [InlineData(0, 4, "4 etched cards will be written without their finish. Import uses nonfoil when available.")]
+    [InlineData(1, 1, "1 foil and 1 etched cards will be written without their finish. Import uses nonfoil when available.")]
     public void Mass_entry_names_only_the_finishes_the_collection_holds(int foil, int etched, string warning)
     {
         Add(quantity: 5, foil: foil);
@@ -182,7 +182,7 @@ public sealed class CollectionExportLimitsTests
 
         Assert.Equal(
         [
-            "2 foil and 3 etched cards will be written without their finish. Imported back here, they count as nonfoil.",
+            "2 foil and 3 etched cards will be written without their finish. Import uses nonfoil when available.",
             "4 cards have no chosen printing and will be matched by name only.",
             "Notes on 4 cards will not be included.",
         ], Limits()[CollectionExportPresets.MassEntry].Warnings);

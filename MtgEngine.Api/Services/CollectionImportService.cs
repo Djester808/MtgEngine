@@ -118,13 +118,18 @@ public sealed class CollectionImportService(
                 rows.Add(Invalid(line, error!, name));
                 continue;
             }
-            var row = await MatchAsync(line, cells, names, ct).ConfigureAwait(false);
-            // A text line with no finish is counted as nonfoil; the preview says so before the commit.
-            rows.Add(finishGiven ? row : row with
+            var row = await MatchAsync(line, cells, finishGiven, names, ct).ConfigureAwait(false);
+            if (!finishGiven)
             {
-                FinishAssumed = true,
-                Reason = row.Reason is null ? CollectionTextList.NoFinish : $"{row.Reason} {CollectionTextList.NoFinish}"
-            });
+                var note = row.Finish == "nonfoil" ? CollectionTextList.NoFinish : $"Finish not given; counted as {row.Finish}.";
+                row = row with
+                {
+                    FinishAssumed = true,
+                    Reason = row.Status == "invalid" ? row.Reason
+                        : row.Reason is null ? note : $"{row.Reason} {note}"
+                };
+            }
+            rows.Add(row);
         }
 
         var newLocations = await FlagLocationsAsync(collectionId, owner, rows, ct).ConfigureAwait(false);
@@ -235,12 +240,48 @@ public sealed class CollectionImportService(
     }
 
     private async Task<CollectionImportRowDto> MatchAsync(
-        int line, CollectionImportCells cells, Dictionary<string, CardDefinition?> names, CancellationToken ct)
+        int line, CollectionImportCells cells, bool finishGiven, Dictionary<string, CardDefinition?> names, CancellationToken ct)
     {
-        CollectionImportRowDto Row(string status, string? reason, string? oracleId, CollectionImportPrintingDto? match, CollectionImportPrintingDto[] candidates) =>
-            new(line, status, reason, Cap(cells.Name), cells.SetCode is { } s ? Cap(s) : null, cells.CollectorNumber is { } n ? Cap(n) : null,
-                cells.Finish, cells.Quantity, cells.Language, cells.Condition, oracleId, match, candidates,
-                cells.Board, cells.PurchasePrice, cells.Currency, cells.Tags, cells.Notes, cells.Location);
+        CollectionImportRowDto Row(
+            string status,
+            string? reason,
+            string finish,
+            string? oracleId,
+            CollectionImportPrintingDto? match,
+            CollectionImportPrintingDto[] candidates) =>
+            new(
+                line,
+                status,
+                reason,
+                Cap(cells.Name),
+                cells.SetCode is { } s ? Cap(s) : null,
+                cells.CollectorNumber is { } n ? Cap(n) : null,
+                finish,
+                cells.Quantity,
+                cells.Language,
+                cells.Condition,
+                oracleId,
+                match,
+                candidates,
+                cells.Board,
+                cells.PurchasePrice,
+                cells.Currency,
+                cells.Tags,
+                cells.Notes,
+                cells.Location);
+
+        // Check only a resolved printing, never the name's default or an unchosen candidate.
+        CollectionImportRowDto Matched(CardDefinition definition, PrintingDto? printing, string scryfallId, IReadOnlyList<string>? finishes)
+        {
+            // Only an omitted finish follows the collection order (nonfoil, foil, etched).
+            // With no supported finish, validate the parser's default so an empty list still fails.
+            var finish = finishGiven || finishes is null
+                ? cells.Finish
+                : CollectionFinishData.Finishes.FirstOrDefault(f => finishes.Contains(f)) ?? cells.Finish;
+            return CollectionService.PrintingFinishError(finishes, finish) is { } error
+                ? Invalid(line, error, cells.Name)
+                : Row("matched", null, finish, definition.OracleId, Printing(definition, printing, scryfallId), []);
+        }
 
         // The Scryfall id names one English printing. Other languages have ids of their own that
         // the catalogue does not hold, so those rows fall through to the name, set and number.
@@ -249,13 +290,13 @@ public sealed class CollectionImportService(
             && await cards.GetLocalByScryfallIdAsync(CardId.Canonical(id), ct).ConfigureAwait(false) is { } pinned)
         {
             var printing = await cards.GetLocalPrintingAsync(CardId.Canonical(id), ct).ConfigureAwait(false);
-            return Row("matched", null, pinned.OracleId, Printing(pinned, printing, CardId.Canonical(id)), []);
+            return Matched(pinned, printing, CardId.Canonical(id), pinned.Finishes);
         }
 
         if (cells.Name.Length > 0 && !names.ContainsKey(cells.Name))
             names[cells.Name] = await cards.GetLocalByNameAsync(cells.Name, ct).ConfigureAwait(false);
         if (names.GetValueOrDefault(cells.Name) is not { } card)
-            return Row("unmatched", "No card has this name.", null, null, []);
+            return Row("unmatched", "No card has this name.", cells.Finish, null, null, []);
 
         var printings = await cards.GetPrintingsAsync(card.OracleId, ct).ConfigureAwait(false);
         var inSet = cells.SetCode is { } code
@@ -267,15 +308,15 @@ public sealed class CollectionImportService(
             ? inSet.Where(p => string.Equals(p.CollectorNumber, number, StringComparison.OrdinalIgnoreCase)).ToArray()
             : inSet;
         if (exact.Length == 1)
-            return Row("matched", null, card.OracleId, Printing(card, exact[0], exact[0].ScryfallId), []);
+            return Matched(card, exact[0], exact[0].ScryfallId, exact[0].Finishes);
         var options = exact.Length > 1 ? exact : inSet.Length > 0 ? inSet : printings;
         // Without a collector number exact is inSet, so more than one in the set lands here too.
         var reason = exact.Length > 1 ? "Choose which printing."
             : inSet.Length > 0 ? "No printing in that set has this collector number. Choose one."
             : cells.SetCode is not null || cells.SetName is not null ? "No printing in that set. Choose one."
             : "Choose which printing.";
-        return Row("ambiguous", reason, card.OracleId, null,
-            [.. options.Take(CollectionImportLimits.MaxCandidates).Select(p => Printing(card, p, p.ScryfallId))]);
+        var candidates = options.Take(CollectionImportLimits.MaxCandidates).Select(p => Printing(card, p, p.ScryfallId));
+        return Row("ambiguous", reason, cells.Finish, card.OracleId, null, [.. candidates]);
     }
 
     private static CollectionImportPrintingDto Printing(CardDefinition card, PrintingDto? printing, string scryfallId) =>
@@ -306,6 +347,8 @@ public sealed class CollectionImportService(
                     ?? throw new InvalidRequestException("A card in the import is not in the catalogue. Preview the file again.");
                 groups[(scryfallId, language, line.Board)] = group = new Group(scryfallId, language, line.Board, card, []);
             }
+            if (CollectionService.PrintingFinishError(group.Card.Finishes, line.Finish) is { } error)
+                throw new InvalidRequestException(error);
             if (line.Seen is { } seen)
                 group.Seen.Add(new(line.Board, seen.Nonfoil, seen.Foil, seen.Etched));
             var finish = group.Finishes.GetValueOrDefault(line.Finish) ?? new Finish(0, null, null, null, null);

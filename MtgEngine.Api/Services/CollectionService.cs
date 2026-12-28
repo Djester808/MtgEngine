@@ -284,15 +284,16 @@ public sealed class CollectionService : ICollectionService
     /// </summary>
     private static void EnsurePrintingHasFinishes(CardDefinition? printing, int nonfoil, int foil, int etched)
     {
-        var finishes = printing?.Finishes;
-        if (finishes is null)
-            return;
         foreach (var (finish, added) in new[] { ("nonfoil", nonfoil), ("foil", foil), ("etched", etched) })
         {
-            if (added > 0 && !finishes.Contains(finish))
-                throw new InvalidRequestException($"This printing doesn't come in {finish}.");
+            if (added > 0 && PrintingFinishError(printing?.Finishes, finish) is { } error)
+                throw new InvalidRequestException(error);
         }
     }
+
+    // Add, edit and import share the same reason. Only null means the finishes are unknown.
+    internal static string? PrintingFinishError(IReadOnlyList<string>? finishes, string finish) =>
+        finishes is not null && !finishes.Contains(finish) ? $"This printing doesn't come in {finish}." : null;
 
     public async Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(
         Guid collectionId,
