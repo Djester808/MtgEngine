@@ -152,7 +152,7 @@ public sealed partial class DeckCardEditTests : IDisposable
         var stamp = await UpdatedAtAsync(deck);
         var count = await _api.WithDbAsync(db => db.CollectionUndos.CountAsync());
 
-        await ErrorAsync(await _http.PutAsJsonAsync(path, request), HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+        await ErrorAsync(await _http.PutAsJsonAsync(path, request), HttpStatusCode.Conflict, "This card changed. Reload and try again.");
         Assert.Equal(count, await _api.WithDbAsync(db => db.CollectionUndos.CountAsync()));
         Assert.Equal(stamp, await UpdatedAtAsync(deck));
         var rows = Rows(await ReadAsync(deck));
@@ -178,7 +178,7 @@ public sealed partial class DeckCardEditTests : IDisposable
             await JsonAsync(await _http.PutAsJsonAsync(path, new { board = "side", seen, quantity = 4, quantityFoil = 2, quantityEtched = 1 }));
 
         await ErrorAsync(await _http.PutAsJsonAsync(path, new { board = "side", seen, quantity = 1, quantityEtched = 0 }),
-            HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+            HttpStatusCode.Conflict, "This card changed. Reload and try again.");
         var row = Assert.Single(Rows(await ReadAsync(deck)));
         Assert.Equal(id, Id(row));
         AssertRow(row, "side", First, 4, 2, 1);
@@ -194,7 +194,7 @@ public sealed partial class DeckCardEditTests : IDisposable
         var deck = await DeckAsync();
         var path = $"{deck}/cards/{Id(await AddAsync(deck, 4, 2, 1))}";
         await ErrorAsync(await _http.PutAsJsonAsync(path, new { quantity = 9, seen = Seen(normal, foil, etched, board) }),
-            HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+            HttpStatusCode.Conflict, "This card changed. Reload and try again.");
         AssertRow(Assert.Single(Rows(await ReadAsync(deck))), "main", First, 4, 2, 1);
     }
 
@@ -1090,7 +1090,7 @@ public sealed partial class DeckCardEditTests : IDisposable
         var before = await ChangeCountsAsync();
 
         var url = $"{path}/cards/{id}?seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=0";
-        await ErrorAsync(await _http.DeleteAsync(url), HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+        await ErrorAsync(await _http.DeleteAsync(url), HttpStatusCode.Conflict, "This card changed. Reload and try again.");
         Assert.Equal(before, await ChangeCountsAsync());
         var saved = Assert.Single(await StoredRowsAsync(path));
         Assert.Equal((id, 1 + normal, foil, etched), (saved.Id, saved.Quantity, saved.QuantityFoil, saved.QuantityEtched));
@@ -1111,7 +1111,7 @@ public sealed partial class DeckCardEditTests : IDisposable
             await SeedCommanderAsync(id);
         var url = $"{path}/cards/{id}?seen.quantity=9999&seen.quantityFoil=9999&seen.quantityEtched=9999";
         await ErrorAsync(await _http.DeleteAsync(url + "&seen.board=side"),
-            HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+            HttpStatusCode.Conflict, "This card changed. Reload and try again.");
 
         var response = await _http.DeleteAsync(url + "&seen.board=main");
         Assert.Equal(deck ? HttpStatusCode.NoContent : HttpStatusCode.OK, response.StatusCode);
@@ -1134,9 +1134,13 @@ public sealed partial class DeckCardEditTests : IDisposable
     [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=10000&seen.quantityEtched=0")]
     [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=-1")]
     [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=10000")]
-    public async Task Partial_or_invalid_delete_check_never_defaults_to_a_removal(string query)
+    [InlineData("seen=%7B%22board%22:%22main%22%7D")]
+    [InlineData("SEEN.qty=1")]
+    [InlineData("query=x&seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=0")]
+    [InlineData("seen=x", true)]
+    public async Task Partial_or_invalid_delete_check_never_defaults_to_a_removal(string query, bool deck = false)
     {
-        var path = await BinderAsync();
+        var path = deck ? await DeckAsync() : await BinderAsync();
         var id = Id(await AddAsync(path));
         var before = await ChangeCountsAsync();
         var response = await _http.DeleteAsync($"{path}/cards/{id}?{query}");
@@ -1157,7 +1161,7 @@ public sealed partial class DeckCardEditTests : IDisposable
         var url = $"{source}/cards/{id}/move";
         var before = await ChangeCountsAsync();
         await ErrorAsync(await _http.PostAsJsonAsync(url, new { targetCollectionId, seen = Seen(1) }),
-            HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+            HttpStatusCode.Conflict, "This card changed. Reload and try again.");
         Assert.Equal(before, await ChangeCountsAsync());
         Assert.Equal(2, Assert.Single(await StoredRowsAsync(source)).Quantity);
         Assert.Empty(await StoredRowsAsync(target));
@@ -1363,7 +1367,7 @@ public sealed partial class DeckCardEditTests : IDisposable
             var moves = answers.Where((_, i) => i % 2 == 0).ToArray();
             Assert.Single(moves, answer => answer.StatusCode == HttpStatusCode.OK);
             foreach (var rejected in moves.Where(answer => answer.StatusCode != HttpStatusCode.OK))
-                await ErrorAsync(rejected, HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+                await ErrorAsync(rejected, HttpStatusCode.Conflict, "This card changed. Reload and try again.");
             Assert.All(answers.Where((_, i) => i % 2 != 0), answer => Assert.True(answer.IsSuccessStatusCode, answer.StatusCode.ToString()));
             var rows = Rows(await http.GetFromJsonAsync<JsonElement>($"/api/decks/{deck}"));
             Assert.Equal(2, rows.Length);
@@ -1402,7 +1406,7 @@ public sealed partial class DeckCardEditTests : IDisposable
                 AssertRow(row, "side", First, 4, 2, 1);
                 Assert.Equal(HttpStatusCode.OK, answers[0].StatusCode);
                 if (Id(row) == id)
-                    await ErrorAsync(answers[1], HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+                    await ErrorAsync(answers[1], HttpStatusCode.Conflict, "This card changed. Reload and try again.");
                 else
                 {
                     var moved = await JsonAsync(answers[1]);

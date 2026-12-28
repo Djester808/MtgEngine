@@ -348,7 +348,7 @@ Send all four fields, including zeroes, with no body. Use the displayed `seen.bo
 (`main`, `side` or `maybe`, with seeded commanders shown as `main`) and `seen.quantity`,
 `seen.quantityFoil` and `seen.quantityEtched` (each 0–9999). A partial or invalid check
 returns 400. The server compares the snapshot under the write lock. A mismatch returns
-409 (`This card changed. Reload the deck.`) and leaves the row, history and Undo unchanged.
+409 (`This card changed. Reload and try again.`) and leaves the row, history and Undo unchanged.
 Omitting the snapshot still removes the entire current row.
 
 #### Card changes answer with the page's totals (#115)
@@ -538,7 +538,7 @@ A hidden deck retains its history subject to this policy until physical deletion
   `"seen": { "board": "main", "quantity": 4, "quantityFoil": 2, "quantityEtched": 1 }`.
   Omitting `seen` with a board returns 400 (`Include the board and counts you saw in 'seen'.`).
   Even without a destination board, a supplied `seen` must match the displayed board and
-  all three counts. A mismatch returns 409 (`This card changed. Reload the deck.`) without
+  all three counts. A mismatch returns 409 (`This card changed. Reload and try again.`) without
   changing the deck or issuing Undo. Unknown or unowned rows return 404.
 - Omit the board or repeat the displayed board to set counts. Omitting `quantityEtched`
   keeps the row's etched count. A different board moves the requested copies and leaves

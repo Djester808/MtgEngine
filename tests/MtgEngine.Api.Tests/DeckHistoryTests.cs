@@ -667,7 +667,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
         race.Pending = true;
         var error = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
             changes.RemoveAsync(deck.Id, row.Id, "owner", new("main", 1, 0, 0), default));
-        Assert.Equal("This card changed. Reload the deck.", error.Message);
+        Assert.Equal("This card changed. Reload and try again.", error.Message);
         Assert.Equal(2, await db.CollectionCards.Select(c => c.Quantity).SingleAsync());
         Assert.Equal(["Create"], await Kinds(db, deck.Id));
         Assert.False(await db.CollectionUndos.AnyAsync());
@@ -692,7 +692,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             var (changes, _) = Writers(db, lookup);
             var error = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
                 changes.MoveAsync(source.Id, row.Id, "owner", new(target.Id, Seen: new("main", 1, 0, 0)), default));
-            Assert.Equal("This card changed. Reload the deck.", error.Message);
+            Assert.Equal("This card changed. Reload and try again.", error.Message);
             Assert.Equal(["ring"], lookup.Calls);
             Assert.Empty(lookup.LockedCalls);
             var saved = await db.CollectionCards.AsNoTracking().SingleAsync();
@@ -818,7 +818,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             Assert.Equal("Collection not found.", denied.Message);
             var stale = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
                 changes.UpdateAsync(deck.Id, row.Id, "owner", new(1, 0, Board: "side", Seen: new("main", 2, 0, 0)), default));
-            Assert.Equal("This card changed. Reload the deck.", stale.Message);
+            Assert.Equal("This card changed. Reload and try again.", stale.Message);
             var excess = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
                 changes.MoveAsync(deck.Id, row.Id, "owner", new(other.Id, 2), default));
             Assert.Equal("Cannot move more copies than the collection holds.", excess.Message);
@@ -893,7 +893,7 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             var (changes, _) = Writers(db, lookup);
             var error = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
                 changes.DeckBulkAsync(deck.Id, "owner", new([mover.Id, parked.Id], "move", "side"), default));
-            Assert.Equal("This card changed. Reload the deck.", error.Message);
+            Assert.Equal("This card changed. Reload and try again.", error.Message);
             Assert.Equal(["main", "main"], await db.CollectionCards.AsNoTracking().Select(c => c.Board).ToArrayAsync());
             Assert.False(await db.CollectionUndos.AnyAsync());
             return true;

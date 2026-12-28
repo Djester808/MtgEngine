@@ -548,7 +548,7 @@ public sealed class CollectionService : ICollectionService
         var shownBoard = NormalizeBoard(card.Board);
         if (seen is not null && (seen.Board != shownBoard || seen.Quantity != card.Quantity
             || seen.QuantityFoil != card.QuantityFoil || seen.QuantityEtched != card.QuantityEtched))
-            throw new InvalidResourceStateException("This card changed. Reload the deck.");
+            throw new InvalidResourceStateException("This card changed. Reload and try again.");
         return shownBoard;
     }
 
@@ -764,7 +764,7 @@ public sealed class CollectionService : ICollectionService
         // A row that left the target board during the lookup has no details resolved for it.
         if (request.Action == "move"
             && cards.Any(c => NormalizeBoard(c.Board) != request.Board && !definitions.ContainsKey(selections[c.Id])))
-            throw new InvalidResourceStateException("This card changed. Reload the deck.");
+            throw new InvalidResourceStateException("This card changed. Reload and try again.");
 
         var removed = new List<Guid>();
         var changed = new Dictionary<Guid, CollectionCard>();
@@ -806,9 +806,6 @@ public sealed class CollectionService : ICollectionService
             rows.Add(DomainMapper.ToDto(row, definitions[(row.OracleId, row.ScryfallId)]));
         return new DeckBulkResultDto([.. rows], [.. removed], cleared);
     }
-
-    public Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct = default) =>
-        RemoveCardFromCollectionAsync(collectionId, cardId, userId, null, ct);
 
     public async Task<bool> RemoveCardFromCollectionAsync(
         Guid collectionId, Guid cardId, string userId, SeenCollectionCard? seen, CancellationToken ct)
@@ -1075,6 +1072,7 @@ public sealed class CollectionService : ICollectionService
         if (request.TargetCollectionId == collectionId)
             throw new InvalidResourceStateException("A card cannot be moved into the collection it is already in.");
 
+        // mutation-gate equivalent `(false?QueryTrackingBehavior.NoTracking :QueryTrackingBehavior.TrackAll)`: PrepareMoveAsync forgets these rows again before the write.
         var tracking = selection is null ? QueryTrackingBehavior.NoTracking : QueryTrackingBehavior.TrackAll;
         var source = await OwnedCollectionAsync(collectionId, userId, "Source", tracking, ct);
         var target = await OwnedCollectionAsync(request.TargetCollectionId, userId, "Target", tracking, ct);
