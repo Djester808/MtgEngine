@@ -414,7 +414,8 @@ true, un-hides the source. It is refused with 409 if either collection changed s
   new line unless it is blank or already present as the whole note or a whole line.
   The same rule applies to language moves and imports. If the result would exceed 4,000
   characters including the line break, the entire request returns 400 and writes nothing.
-  An unchanged note from an earlier migration can still exceed the limit.
+  Only a join is checked: a single note already past the limit (from an earlier migration)
+  moves or stays as it is.
 - **Acquisition data travels with the copies**: the moved row keeps its original
   `AddedAt` and price-at-add, because it is the same physical card. When two rows fold
   together the *earlier* acquisition wins, so the surviving row still describes the

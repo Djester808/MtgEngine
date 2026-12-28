@@ -644,6 +644,25 @@ public sealed partial class DeckCardEditTests : IDisposable
         });
     }
 
+    [Fact]
+    public async Task A_fold_into_a_row_without_a_note_carries_a_note_already_past_the_limit()
+    {
+        var source = await BinderAsync();
+        var targetCollectionId = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
+        var card = Id(await AddAsync(source));
+        var target = $"/api/collections/{targetCollectionId}";
+        await AddAsync(target);
+        // Only a migration can leave a note this long; nothing is joined, so the move goes ahead.
+        var note = new string('m', 4001);
+        await _api.WithDbAsync(db => db.CollectionCards.Where(c => c.Id == card)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.Notes, note)));
+
+        var response = await _http.PostAsJsonAsync($"{source}/cards/{card}/move", new { targetCollectionId });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(note, Assert.Single(await StoredRowsAsync(target)).Notes);
+    }
+
     private static void AssertCollectionEditFields(JsonElement row, string extraField)
     {
         string[] expected =
