@@ -178,19 +178,19 @@ public abstract class StubCollectionService : ICollectionService
         Guid collectionId, string userId, PreparedCardAdd add, CancellationToken ct) =>
         NotStubbed<Task<(CollectionCardDto, bool)>>(nameof(AddPreparedCardAsync));
 
-    public virtual Task<CardUpdateDto> UpdateCollectionCardAsync(
-        Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct = default) =>
-        NotStubbed<Task<CardUpdateDto>>(nameof(UpdateCollectionCardAsync));
+    public virtual Task<Func<Task<CardUpdateDto>>> PrepareUpdateAsync(
+        Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct) =>
+        NotStubbed<Task<Func<Task<CardUpdateDto>>>>(nameof(PrepareUpdateAsync));
 
-    public virtual Task<DeckBulkResultDto> EditDeckCardsAsync(Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct = default) =>
-        NotStubbed<Task<DeckBulkResultDto>>(nameof(EditDeckCardsAsync));
+    public virtual Task<Func<Task<DeckBulkResultDto>>> PrepareDeckEditAsync(Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct) =>
+        NotStubbed<Task<Func<Task<DeckBulkResultDto>>>>(nameof(PrepareDeckEditAsync));
+
+    public virtual Task<Func<Task<MoveCardResultDto>>> PrepareMoveAsync(
+        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct) =>
+        NotStubbed<Task<Func<Task<MoveCardResultDto>>>>(nameof(PrepareMoveAsync));
 
     public virtual Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct = default) =>
         NotStubbed<Task<bool>>(nameof(RemoveCardFromCollectionAsync));
-
-    public virtual Task<MoveCardResultDto> MoveCardAsync(
-        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct = default) =>
-        NotStubbed<Task<MoveCardResultDto>>(nameof(MoveCardAsync));
 
     public virtual Task<MoveCardsResultDto> MoveCardsAsync(
         Guid collectionId, string userId, MoveCardsRequest request, CancellationToken ct = default) =>

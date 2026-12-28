@@ -412,6 +412,426 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
         }
     }
 
+    private static (UndoableCollectionChanges Changes, CollectionMutationUndoService Undo) Writers(
+        MtgEngineDbContext db, ICardLookup lookup, TimeProvider? clock = null)
+    {
+        var history = new CardHistoryService(db);
+        var undo = new CollectionMutationUndoService(db, clock ?? new ManualClock(), history);
+        return (new UndoableCollectionChanges(new CollectionService(db, lookup, history), undo, null!), undo);
+    }
+
+    private static async Task<(Guid Token, CollectionCardDto Card)> ChangeAsync(
+        UndoableCollectionChanges changes, string action, CollectionCard row, Guid target)
+    {
+        switch (action)
+        {
+            case "edit":
+                var edit = await changes.UpdateAsync(row.CollectionId, row.Id, "owner", new(5, 0), default);
+                Assert.Equal("edit", edit.Kind);
+                return (edit.Change.Token, edit.Change.Value);
+            case "bulk":
+                var bulk = await changes.DeckBulkAsync(row.CollectionId, "owner", new([row.Id], "move", "side"), default);
+                Assert.Equal("move", bulk.Kind);
+                return (bulk.Change.Token, Assert.Single(bulk.Change.Value.Rows));
+            case "move":
+                var move = await changes.MoveAsync(row.CollectionId, row.Id, "owner", new(target), default);
+                Assert.Equal("move", move.Kind);
+                Assert.Equal([row.CollectionId, target], move.Collections);
+                Assert.Null(move.Change.Value.SourceRemainder);
+                return (move.Change.Token, move.Change.Value.Target);
+            default:
+                throw new ArgumentException(nameof(action));
+        }
+    }
+
+    [Theory]
+    [InlineData("edit", "Edit")]
+    [InlineData("bulk", "Bulk")]
+    [InlineData("move", "Move")]
+    public async Task Another_writer_can_save_during_lookup_and_undo_keeps_the_new_counts(string action, string kind)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"change-lookup-{Guid.NewGuid():N}.db");
+        var options = new DbContextOptionsBuilder<MtgEngineDbContext>()
+            .UseSqlite($"Data Source={path};Pooling=False;Default Timeout=2").Options;
+        try
+        {
+            await using var db = new MtgEngineDbContext(options);
+            await db.Database.EnsureCreatedAsync();
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            var other = new Collection("owner", "Other", isDeck: true);
+            var row = new CollectionCard(deck.Id, "ring", "missing");
+            var target = new CollectionCard(action == "bulk" ? deck.Id : other.Id, "ring", "missing",
+                quantity: 2, board: action == "bulk" ? "side" : "main");
+            db.AddRange(deck, other, row, target);
+            await db.SaveChangesAsync();
+            // Leave both ends tracked. SQL in the other context must win over those values.
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lookup = new TransactionLookup(db)
+            {
+                DuringLookup = () =>
+                {
+                    entered.SetResult();
+                    return release.Task;
+                },
+            };
+            var (changes, undo) = Writers(db, lookup);
+            var pending = ChangeAsync(changes, action, row, other.Id);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await using var writer = new MtgEngineDbContext(options);
+                var rows = await writer.CollectionCards.ToDictionaryAsync(c => c.Id);
+                rows[row.Id].Quantity = 3;
+                rows[row.Id].QuantityEtched = 1;
+                rows[target.Id].Quantity = 7;
+                await writer.SaveChangesAsync();
+                Assert.False(pending.IsCompleted);
+            }
+            finally
+            {
+                release.SetResult();
+                await pending;
+            }
+            var (token, card) = await pending;
+            Assert.Equal(["missing", "ring"], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            Assert.Equal("Default", card.CardDetails!.Name);
+            Assert.Equal(action == "edit" ? row.Id : target.Id, card.Id);
+            Assert.Equal((action == "edit" ? 5 : 10, 1), (card.Quantity, card.QuantityEtched));
+            if (action == "edit")
+                Assert.Equal(2, await db.CollectionCardEvents.Select(e => e.QuantityDelta).SingleAsync());
+            Assert.Equal(kind, (await Kinds(db, deck.Id))[^1]);
+            if (action == "move")
+                Assert.Equal("Move", (await Kinds(db, other.Id))[^1]);
+            db.ChangeTracker.Clear();
+            Assert.True(await undo.TryUndoAsync(token, "owner", default));
+            var restored = await db.CollectionCards.AsNoTracking().ToDictionaryAsync(c => c.Id);
+            Assert.Equal((3, 1, "main"), (restored[row.Id].Quantity, restored[row.Id].QuantityEtched, restored[row.Id].Board));
+            Assert.Equal(7, restored[target.Id].Quantity);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData("edit", "gone", "Collection card not found")]
+    [InlineData("bulk", "gone", "One or more cards no longer exist.")]
+    [InlineData("move", "gone", "Card not found in the source collection")]
+    [InlineData("edit", "printing", "Collection card not found")]
+    [InlineData("bulk", "printing", "One or more cards no longer exist.")]
+    [InlineData("move", "printing", "Card not found in the source collection")]
+    [InlineData("edit", "deleted", "Collection not found.")]
+    [InlineData("bulk", "deleted", "Collection not found.")]
+    [InlineData("move", "deleted", "Collection not found.")]
+    public async Task A_selection_lost_during_lookup_is_not_written(string action, string race, string message)
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            var other = new Collection("owner", "Other", isDeck: true);
+            var row = new CollectionCard(deck.Id, "ring");
+            db.AddRange(deck, other, row);
+            await db.SaveChangesAsync();
+            var deleted = action == "move" ? other.Id : deck.Id;
+            var lookup = new TransactionLookup(db)
+            {
+                DuringLookup = () => race switch
+                {
+                    "gone" => db.CollectionCards.ExecuteDeleteAsync(),
+                    "printing" => db.CollectionCards.ExecuteUpdateAsync(s => s.SetProperty(c => c.ScryfallId, "pin")),
+                    _ => db.Collections.Where(c => c.Id == deleted).ExecuteUpdateAsync(s => s.SetProperty(c => c.DeletedAt, DateTime.UtcNow)),
+                },
+            };
+            var (changes, _) = Writers(db, lookup);
+            var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => ChangeAsync(changes, action, row, other.Id));
+            Assert.Equal(message, error.Message);
+            Assert.Equal(["ring"], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            Assert.False(await db.CollectionUndos.AnyAsync());
+            Assert.False(await db.CollectionCardEvents.AnyAsync());
+            Assert.Equal(["Create"], await Kinds(db, deck.Id));
+            Assert.Equal(["Create"], await Kinds(db, other.Id));
+            var saved = await db.CollectionCards.IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync();
+            if (race == "gone")
+                Assert.Null(saved);
+            else
+            {
+                Assert.NotNull(saved);
+                Assert.Equal((row.Id, 1, "main"), (saved.Id, saved.Quantity, saved.Board));
+                Assert.Equal(race == "printing" ? "pin" : null, saved.ScryfallId);
+            }
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task A_bulk_move_losing_one_row_to_a_fold_leaves_the_survivor_and_the_other_selection_alone()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            var row = new CollectionCard(deck.Id, "ring");
+            var survivor = new CollectionCard(deck.Id, "ring", "pin", 3);
+            var other = new CollectionCard(deck.Id, "ring", "other");
+            db.AddRange(deck, row, survivor, other);
+            await db.SaveChangesAsync();
+            var writer = new CollectionService(db, new TransactionLookup(db), new CardHistoryService(db));
+            var lookup = new TransactionLookup(db)
+            {
+                DuringLookup = () => writer.UpdateCollectionCardAsync(deck.Id, row.Id, "owner", new(1, 0, "pin")),
+            };
+            var (changes, _) = Writers(db, lookup);
+            var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
+                changes.DeckBulkAsync(deck.Id, "owner", new([other.Id, row.Id], "move", "side"), default));
+            Assert.Equal("One or more cards no longer exist.", error.Message);
+            Assert.Equal(["other", "ring"], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            var rows = await db.CollectionCards.AsNoTracking().ToDictionaryAsync(c => c.Id);
+            Assert.DoesNotContain(row.Id, rows.Keys);
+            Assert.Equal((4, "main"), (rows[survivor.Id].Quantity, rows[survivor.Id].Board));
+            Assert.Equal("main", rows[other.Id].Board);
+            Assert.Equal(["Create", "Edit"], await Kinds(db, deck.Id));
+            Assert.False(await db.CollectionUndos.AnyAsync());
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task A_split_resolves_both_printings_before_the_write_and_returns_the_right_details_for_each_row()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            var row = new CollectionCard(deck.Id, "ring", "missing", 3);
+            db.AddRange(deck, row);
+            await db.SaveChangesAsync();
+            var lookup = new TransactionLookup(db);
+            var (changes, _) = Writers(db, lookup);
+            var edit = (await changes.UpdateAsync(deck.Id, row.Id, "owner",
+                new(1, 0, "pin", Board: "side", Seen: new("main", 3, 0, 0)), default)).Change.Value;
+            Assert.Equal(["pin", "missing", "ring"], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            Assert.Equal(("side", 1, "Pinned"), (edit.Board, edit.Quantity, edit.CardDetails!.Name));
+            Assert.Equal(("main", 2, "Default"), (edit.Remainder!.Board, edit.Remainder.Quantity, edit.Remainder.CardDetails!.Name));
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task Bulk_move_resolves_each_printing_and_shared_oracle_fallback_once_and_skips_stationary_rows()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            db.Add(deck);
+            string[] languages = ["en", "fr", "de", "ja"];
+            string?[] printings = ["missing", "pin", null];
+            var rows = languages.SelectMany(language => printings.Select(printing =>
+                new CollectionCard(deck.Id, "ring", printing) { Language = language })).ToArray();
+            var stationary = new CollectionCard(deck.Id, "other", board: "side");
+            db.AddRange(rows);
+            db.Add(stationary);
+            await db.SaveChangesAsync();
+            var lookup = new TransactionLookup(db);
+            var (changes, _) = Writers(db, lookup);
+            Guid[] ids = [.. rows.Select(c => c.Id), stationary.Id, rows[0].Id];
+            var result = (await changes.DeckBulkAsync(deck.Id, "owner", new(ids, "move", "side"), default)).Change.Value;
+            Assert.Equal(["missing", "pin", "ring"], lookup.Calls.Order(StringComparer.Ordinal));
+            Assert.Empty(lookup.LockedCalls);
+            Assert.Equal(12, result.Rows.Length);
+            Assert.All(result.Rows, c =>
+            {
+                Assert.Equal("side", c.Board);
+                Assert.Equal(c.ScryfallId == "pin" ? "Pinned" : "Default", c.CardDetails!.Name);
+            });
+            lookup.Calls.Clear();
+            var remove = await changes.DeckBulkAsync(deck.Id, "owner", new(ids, "remove"), default);
+            Assert.Equal(13, remove.Change.Value.RemovedIds.Length);
+            Assert.Empty(lookup.Calls);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task Ownership_copy_counts_and_fold_conflicts_are_checked_before_lookup()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            var other = new Collection("owner", "Other");
+            var stranger = new Collection("stranger", "Private");
+            var row = new CollectionCard(deck.Id, "ring");
+            var pinned = new CollectionCard(deck.Id, "ring", "pin");
+            db.AddRange(deck, row, other, stranger, pinned, new CollectionCard(other.Id, "different", "pin"),
+                new CollectionCard(deck.Id, "different", "pin", board: "side"));
+            await db.SaveChangesAsync();
+            var lookup = new TransactionLookup(db);
+            var (changes, _) = Writers(db, lookup);
+            var empty = await Assert.ThrowsAsync<InvalidRequestException>(() =>
+                changes.DeckBulkAsync(other.Id, "owner", new([], "move", "side"), default));
+            Assert.Equal("Choose a valid set of cards.", empty.Message);
+            var denied = await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
+                changes.MoveAsync(deck.Id, row.Id, "owner", new(stranger.Id), default));
+            Assert.Equal("Collection not found.", denied.Message);
+            var stale = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+                changes.UpdateAsync(deck.Id, row.Id, "owner", new(1, 0, Board: "side", Seen: new("main", 2, 0, 0)), default));
+            Assert.Equal("This card changed. Reload the deck.", stale.Message);
+            var excess = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+                changes.MoveAsync(deck.Id, row.Id, "owner", new(other.Id, 2), default));
+            Assert.Equal("Cannot move more copies than the collection holds.", excess.Message);
+            var conflict = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+                changes.MoveAsync(deck.Id, pinned.Id, "owner", new(other.Id), default));
+            Assert.Equal("That printing is already saved under a different card.", conflict.Message);
+            var bulk = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+                changes.DeckBulkAsync(deck.Id, "owner", new([row.Id, pinned.Id], "move", "side"), default));
+            Assert.Equal("That printing is already saved under a different card.", bulk.Message);
+            Assert.Empty(lookup.Calls);
+            Assert.False(await db.CollectionUndos.AnyAsync());
+
+            // A split that cannot be written looks up only the new printing, never the remainder.
+            var pair = new CollectionCard(deck.Id, "ring", quantity: 2, board: "maybe");
+            db.Add(pair);
+            await db.SaveChangesAsync();
+            UpdateCollectionCardRequest split = new(1, 0, "pin", Board: "side", Seen: new("maybe", 2, 0, 0));
+            var taken = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+                changes.UpdateAsync(deck.Id, pair.Id, "owner", split, default));
+            Assert.Equal("That printing is already saved under a different card.", taken.Message);
+            var unknown = await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
+                changes.UpdateAsync(deck.Id, pair.Id, "owner", split with { StorageLocationId = Guid.NewGuid() }, default));
+            Assert.Equal("Location not found", unknown.Message);
+            Assert.Equal(["pin", "pin"], lookup.Calls);
+            lookup.Calls.Clear();
+
+            var moved = await changes.MoveAsync(deck.Id, row.Id, "owner", new(other.Id, 1), default);
+            Assert.Equal(1, moved.Change.Value.Target.Quantity);
+            Assert.Equal(["ring"], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task A_location_deleted_between_preparing_and_writing_an_edit_is_refused()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            var row = new CollectionCard(deck.Id, "ring");
+            var box = new StorageLocation { UserId = "owner", Name = "Box" };
+            db.AddRange(deck, row, box);
+            await db.SaveChangesAsync();
+            var service = new CollectionService(db, new TransactionLookup(db), new CardHistoryService(db));
+            var apply = await service.PrepareUpdateAsync(deck.Id, row.Id, "owner", new(2, 0, StorageLocationId: box.Id), default);
+            await db.StorageLocations.ExecuteDeleteAsync();
+            var error = await Assert.ThrowsAsync<ResourceNotFoundException>(apply);
+            Assert.Equal("Location not found", error.Message);
+            Assert.Equal(1, await db.CollectionCards.AsNoTracking().Select(c => c.Quantity).SingleAsync());
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task A_row_leaving_the_target_board_during_a_bulk_lookup_is_a_conflict()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            var mover = new CollectionCard(deck.Id, "ring");
+            var parked = new CollectionCard(deck.Id, "other", board: "side");
+            db.AddRange(deck, mover, parked);
+            await db.SaveChangesAsync();
+            var lookup = new TransactionLookup(db)
+            {
+                DuringLookup = () => db.CollectionCards.Where(c => c.Id == parked.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(c => c.Board, "main")),
+            };
+            var (changes, _) = Writers(db, lookup);
+            var error = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+                changes.DeckBulkAsync(deck.Id, "owner", new([mover.Id, parked.Id], "move", "side"), default));
+            Assert.Equal("This card changed. Reload the deck.", error.Message);
+            Assert.Equal(["main", "main"], await db.CollectionCards.AsNoTracking().Select(c => c.Board).ToArrayAsync());
+            Assert.False(await db.CollectionUndos.AnyAsync());
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task A_binder_finish_that_becomes_an_increase_during_lookup_is_checked_again()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var binder = new Collection("owner", "Binder");
+            var row = new CollectionCard(binder.Id, "ring", "pin", 1, 1);
+            db.AddRange(binder, row);
+            await db.SaveChangesAsync();
+            var lookup = new NonfoilLookup(db)
+            {
+                DuringLookup = () => db.CollectionCards.ExecuteUpdateAsync(s => s.SetProperty(c => c.QuantityFoil, 0)),
+            };
+            var (changes, _) = Writers(db, lookup);
+            var error = await Assert.ThrowsAsync<InvalidRequestException>(() =>
+                changes.UpdateAsync(binder.Id, row.Id, "owner", new(2, 1), default));
+            Assert.Equal("This printing doesn't come in foil.", error.Message);
+            var saved = await db.CollectionCards.AsNoTracking().SingleAsync();
+            Assert.Equal((1, 0), (saved.Quantity, saved.QuantityFoil));
+            Assert.False(await db.CollectionUndos.AnyAsync());
+            return true;
+        });
+    }
+
+    private sealed class NonfoilLookup(MtgEngineDbContext db) : TransactionLookup(db)
+    {
+        public override async Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId)
+        {
+            Record(scryfallId);
+            await DuringLookup!();
+            return new() { OracleId = "ring", Name = "Pinned", Finishes = ["nonfoil"] };
+        }
+    }
+
+    [Fact]
+    public async Task A_failed_undo_insert_rolls_back_the_move_and_both_histories()
+    {
+        using var http = _api.Client();
+        await _api.WithDbAsync(async db =>
+        {
+            var deck = new Collection("owner", "Deck", isDeck: true);
+            var other = new Collection("owner", "Other", isDeck: true);
+            var row = new CollectionCard(deck.Id, "ring");
+            db.AddRange(deck, other, row);
+            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TEMP TRIGGER fail_undo BEFORE INSERT ON CollectionUndos
+                BEGIN SELECT RAISE(ABORT, 'undo insert'); END;
+                """);
+            var lookup = new TransactionLookup(db);
+            var (changes, _) = Writers(db, lookup);
+            var failure = await Assert.ThrowsAsync<DbUpdateException>(() =>
+                changes.MoveAsync(deck.Id, row.Id, "owner", new(other.Id), default));
+            Assert.Contains("undo insert", failure.GetBaseException().Message, StringComparison.Ordinal);
+            Assert.Equal(["ring"], lookup.Calls);
+            Assert.Empty(lookup.LockedCalls);
+            db.ChangeTracker.Clear();
+            Assert.Equal(row.Id, await db.CollectionCards.Select(c => c.Id).SingleAsync());
+            Assert.False(await db.CollectionCardEvents.AnyAsync());
+            Assert.False(await db.CollectionUndos.AnyAsync());
+            Assert.Equal(["Create"], await Kinds(db, deck.Id));
+            Assert.Equal(["Create"], await Kinds(db, other.Id));
+            return true;
+        });
+    }
+
     [Fact]
     public async Task Binder_add_checks_ownership_before_lookup_and_undo_uses_the_stored_oracle_id()
     {
@@ -674,10 +1094,10 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             db.AddRange(a, b, row);
             await db.SaveChangesAsync();
             var undo = new CollectionMutationUndoService(db, new ManualClock(), history);
-            var change = await undo.RunAsync("owner", [a.Id, b.Id], ["ring"],
-                () => service.MoveCardAsync(a.Id, row.Id, "owner", new(b.Id)), false, default);
+            var changes = new UndoableCollectionChanges(service, undo, null!);
+            var move = await changes.MoveAsync(a.Id, row.Id, "owner", new(b.Id), default);
             db.ChangeTracker.Clear();
-            Assert.True(await undo.TryUndoAsync(change.Token, "owner", default));
+            Assert.True(await undo.TryUndoAsync(move.Change.Token, "owner", default));
             var copy = await new DeckLibraryService(db, history).DuplicateAsync("owner", a.Id, default);
             Assert.Equal(["Create", "Move", "Undo"], await Kinds(db, a.Id));
             Assert.Equal(["Create", "Move", "Undo"], await Kinds(db, b.Id));
@@ -1051,12 +1471,10 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             var owner = (await db.Collections.SingleAsync()).UserId;
             db.Add(row);
             await db.SaveChangesAsync();
-            var history = new CardHistoryService(db);
-            var service = new CollectionService(db, new Lookup(), history);
-            var undo = new CollectionMutationUndoService(db, TimeProvider.System, history);
-            var change = await undo.RunAsync(owner, [id], ["ring"],
-                () => service.UpdateCollectionCardAsync(id, row.Id, owner, new(5, 0)), true, default);
-            return change.Token;
+            // Keep the token live through the HTTP restore even on a slow runner.
+            var (changes, _) = Writers(db, new Lookup(), new FakeTimeProvider(DateTimeOffset.UtcNow.AddHours(1)));
+            var edit = await changes.UpdateAsync(id, row.Id, owner, new(5, 0), default);
+            return edit.Change.Token;
         });
         var url = path + "/history";
         var page = await Body(await http.GetAsync(url));
@@ -1235,10 +1653,8 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             Task Edit(CollectionCard row, int quantity) => Task.Run(async () =>
             {
                 await using var db = new MtgEngineDbContext(options);
-                var history = new CardHistoryService(db);
-                var service = new CollectionService(db, new Lookup(), history);
-                await new CollectionMutationUndoService(db, TimeProvider.System, history).RunAsync("owner", [deck.Id], [row.OracleId],
-                    () => service.UpdateCollectionCardAsync(deck.Id, row.Id, "owner", new(quantity, 0)), false, default);
+                var (changes, _) = Writers(db, new Lookup());
+                await changes.UpdateAsync(deck.Id, row.Id, "owner", new(quantity, 0), default);
             });
             Task<int> Quantity(CollectionCard row) => read.CollectionCards.Where(c => c.Id == row.Id).Select(c => c.Quantity).SingleAsync();
             for (var i = 2; i < 22; i++)

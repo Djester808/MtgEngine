@@ -437,14 +437,22 @@ Writer inventory on origin/master, under `MtgEngine.Api/Services`. Method names 
 | File | Writers and callers |
 |---|---|
 | CollectionService.cs | CreateDeck, UpdateDeck (name, format, commander pair, notes, cover and tags), UpdateCollection (also accepts deck ids), DeleteDeck and DeleteCollection via SoftDelete |
-| CollectionService.cs | AddCardToCollection via PrepareAdd and AddPreparedCard (insert, SQL increment or adopt unpinned, then finish and location SQL), UpdateCollectionCard (including board moves, printing, split and fold via TransferCopies and FoldInto), RemoveCardFromCollection, EditDeckCards (bulk, including client-applied swaps). RemoveRow and ClearDepartingCommanders participate in the same action. |
-| CollectionService.cs | MoveCard, MoveCards and MergeCollections via FoldInto. ReplaceCardCopies adds and removes in one swap. |
+| CollectionService.cs | AddCardToCollection via PrepareAdd and AddPreparedCard (insert, SQL increment or adopt unpinned, then finish and location SQL), PrepareUpdate and UpdatePreparedCard (including board moves, printing, split and fold via TransferCopies and FoldInto), RemoveCardFromCollection, PrepareDeckEdit and EditPreparedDeckCards (bulk, including client-applied swaps). RemoveRow and ClearDepartingCommanders participate in the same action. |
+| CollectionService.cs | PrepareMove and MovePreparedCard, MoveCards and MergeCollections all use FoldInto. ReplaceCardCopies adds and removes in one swap. |
 | UndoableCollectionChanges.cs, CollectionMutationUndoService.cs | Add, Update, Remove, DeckBulk, Move, MoveMany, Merge, DeleteDeck and DeleteCollection wrap the writers above via Record. TryUndo restores rows, visibility and commanders. |
 | DeckCategoryService.cs | Save (create or rename), Order, Delete and Assign. Delete and Assign write row choices directly in SQL. |
 | StorageLocationService.cs | Delete clears locations across decks, including hidden decks, in SQL. |
 | DeckImportService.cs, Community/ExploreDeckCopyService.cs | Import and Copy create a deck and add its cards. Import may also set the commander. |
 | DeckLibraryService.cs, CommanderDeckSeeder.cs | Duplicate copies rows and categories. Seed calls CreateDeck and saves several decks together. |
 | AiBuildService.cs | BuildDeckCore and ApplyPlanCore call EnsureCommanderCards, EnsureCommanderCard and WritePlan. RefineDeckCore and ApplySwapsCore use ApplyProposedSwaps and ReplaceCardCopies. |
+
+Edits, bulk board moves and single-card transfers check ownership and resolve card details
+before Record opens its write transaction. Splits can need both printings. A bulk move
+looks up each printing and each fallback oracle once, skipping rows already on the board.
+Under the lock the writers recheck ownership and read current counts and fold targets.
+A deleted collection, a selected row that disappeared in a fold or a changed printing
+returns 404 without writing the change, history or Undo. A selected row that left the bulk
+move's target board during the lookup returns 409: no details were resolved for it.
 
 Folder placement and rank (UpdateDeck, DeckLibraryService.Delete and OrderDecks) organize the
 library separately. CollectionMetadataService and CollectionImportService target binders.
@@ -1466,10 +1474,11 @@ Task<bool> DeleteCollectionAsync(Guid collectionId, string userId, CancellationT
 
 // Collection Cards
 Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(Guid collectionId, string userId, AddCardToCollectionRequest request, CancellationToken ct)
-Task<CollectionCardDto> UpdateCollectionCardAsync(Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct)
+Task<Func<Task<CardUpdateDto>>> PrepareUpdateAsync(Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct)
+Task<Func<Task<DeckBulkResultDto>>> PrepareDeckEditAsync(Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct)
 Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct)
 Task<bool> ReplaceCardCopiesAsync(Guid deckId, string userId, string outOracleId, AddCardToCollectionRequest incoming, CancellationToken ct)
-Task<MoveCardResultDto> MoveCardAsync(Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct)
+Task<Func<Task<MoveCardResultDto>>> PrepareMoveAsync(Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct)
 Task<MoveCardsResultDto> MoveCardsAsync(Guid collectionId, string userId, MoveCardsRequest request, CancellationToken ct)
 Task<MergeCollectionsResultDto> MergeCollectionsAsync(Guid targetCollectionId, string userId, MergeCollectionsRequest request, CancellationToken ct)
 
