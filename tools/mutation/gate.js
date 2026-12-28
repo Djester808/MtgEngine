@@ -19,7 +19,12 @@
 // scores those reports and prints the rerun commands if necessary. The local
 // filter can miss tests that would kill mutants in CI.
 //
-// Each shard targets one project. Stryker.NET is scoped with `mutate` spans. A span is in characters, not lines:
+// This advisory check uses up to three Windows jobs, targeting 85 lines per job.
+// Each job starts Stryker once for one project. Build, initial tests, compilation and
+// coverage cost about 14 of its 35 minutes. CI uses coverage selection throughout.
+// For a full-suite check of survivors, run the printed command locally.
+//
+// Stryker.NET is scoped with `mutate` spans. A span is in characters, not lines:
 // `**/Services/X.cs{start..end}` counts from the start of the file, BOM dropped, CRLF as
 // two characters. `--since` is not used: it was ignored on this codebase, and a changed test
 // file widens it to every mutant those tests cover.
@@ -31,7 +36,7 @@
 // Settings (environment, so the workflow states them where a reviewer sees them):
 //   MUTATION_THRESHOLD    lowest passing score of the changed code, in percent (80)
 //   MUTATION_MAX_LINES    suggest splitting a larger change (400)
-//   MUTATION_TIMEOUT_MIN  budget per shard for all starts, in minutes (15)
+//   MUTATION_TIMEOUT_MIN  budget per shard in minutes (35)
 //   MUTATION_CONCURRENCY  Stryker workers (2)
 
 const { spawnSync } = require('node:child_process');
@@ -55,7 +60,7 @@ const env = (name, fallback) => Number(process.env[name] || fallback);
 
 const threshold = env('MUTATION_THRESHOLD', 80);
 const maxLines = env('MUTATION_MAX_LINES', 400);
-const timeoutMinutes = env('MUTATION_TIMEOUT_MIN', 15);
+const timeoutMinutes = env('MUTATION_TIMEOUT_MIN', 35);
 const concurrency = env('MUTATION_CONCURRENCY', 2);
 const out = path.resolve(ROOT, opt('out', '.mutation-gate'));
 const BOM = 0xfeff;
@@ -94,11 +99,11 @@ function byProject(files) {
 }
 
 // FilePattern.IsMatch in Stryker.NET 5.2 requires a whole Roslyn node. If a
-// batch cuts a hunk, include its tail for crossing nodes but exclude nodes
+// shard cuts a hunk, include its tail for crossing nodes but exclude nodes
 // wholly in the tail. The merge also enforces ownership by start line.
-function batchSpans(batch, changed) {
+function shardSpans(files, changed) {
   const spans = [];
-  for (const [file, ranges] of Object.entries(batch)) {
+  for (const [file, ranges] of Object.entries(files)) {
     const glob = '**/' + file.slice(file.indexOf('/') + 1);
     const text = readSource(file);
     const last = ranges.at(-1)[1];
@@ -190,23 +195,6 @@ function writeConfig(project, mutate, filter, name = project, rerun = false) {
 
 const reportOf = (output) => path.join(output, 'reports', 'mutation-report.json');
 
-/** One Stryker.NET run over one project. Returns 'ok', 'timeout' or 'failed', and the report. */
-function runStryker(project, mutate, name, deadline, rerun = false) {
-  const { configFile, output } = writeConfig(project, mutate, undefined, name, rerun);
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) return { runner: 'timeout' };
-  const run = spawnSync('dotnet', ['stryker', '--config-file', configFile, '--output', output], {
-    cwd: TEST_PROJECT,
-    stdio: 'inherit',
-    timeout: remaining,
-    killSignal: 'SIGKILL',
-  });
-  if (run.error?.code === 'ETIMEDOUT') return { runner: 'timeout' };
-  const reportFile = reportOf(output);
-  if (run.status !== 0 || !fs.existsSync(reportFile)) return { runner: 'failed' };
-  return { runner: 'ok', report: JSON.parse(fs.readFileSync(reportFile, 'utf8')) };
-}
-
 /** `file` relative to `from` when it sits inside the repository, else absolute; `/` separators. */
 function shown(file, from) {
   const inside = !path.relative(ROOT, file).startsWith('..');
@@ -262,7 +250,7 @@ function plan() {
   );
   const commands = [];
   for (const project of Object.keys(byProject(changed.files))) {
-    const mutate = batchSpans(projectFiles(changed.files, project), changed);
+    const mutate = shardSpans(projectFiles(changed.files, project), changed);
     const { configFile, output } = writeConfig(project, mutate, filter);
     console.log(`\nSpans CI mutates in ${project}:`);
     for (const span of mutate) console.log(`  ${span}`);
@@ -291,28 +279,27 @@ function score() {
       return 1;
     }
     const files = projectFiles(changed.files, project);
-    const first = [scoped(readJson(reportFile), files)];
-    const part = { base: changed.base, files, first, runner: 'ok' };
-    const alive = survivors(first, files, changed);
-    const name = project + '-rerun';
-    const rerun = reportOf(path.join(out, name));
-    if (fs.existsSync(rerun)) part.second = readJson(rerun);
+    const reports = [scoped(readJson(reportFile), files)];
+    const alive = collectMutants(reports, files)
+      .filter((m) => m.status === 'Survived' || m.status === 'NoCoverage');
+    const rerun = reportOf(path.join(out, project + '-rerun'));
+    if (fs.existsSync(rerun)) reports.push(scoped(readJson(rerun), files, alive));
     else if (alive.length) {
-      const config = readJson(path.join(out, project + '.config.json'))['stryker-config'];
-      const { configFile, output } = writeConfig(
-        project,
-        rerunSpans(alive),
-        config['test-case-filter'],
-        name,
-        true,
-      );
-      console.log(`Rerun survivors from ${ROOT}, then --score again:\n  ${strykerCommand(configFile, output)}`);
+      const command = survivorCommand(project, alive);
+      console.log(`Optional full-suite rerun from ${ROOT}, then --score again:\n  ${command}`);
     }
-    parts.push(measure(part, files, changed, [files]));
+    parts.push({ files, reports, runner: 'ok' });
   }
   const result = verdict(changed, parts);
   console.log(result.fullMarkdown);
   return result.pass ? 0 : 1;
+}
+
+// Manual only. Drop the plan's class filter as well as coverage selection.
+function survivorCommand(project, alive, folder = out) {
+  const name = project + '-rerun';
+  writeConfig(project, rerunSpans(alive), undefined, name, true);
+  return strykerCommand(path.join(folder, name + '.config.json'), path.join(folder, name));
 }
 
 const outArg = () => (opt('out') ? ` --out ${opt('out')}` : '');
@@ -346,7 +333,8 @@ function projectFiles(files, project) {
 }
 
 // Keep one project per shard. With two touched projects, give the third runner to
-// the larger one if it would have split on its own.
+// the larger one if it would have split on its own. The 253-line probe put
+// 65–79 mutants on each runner. Target that load (ceil(253 / 3) = 85 lines).
 function splitShards(files) {
   const projects = Object.keys(byProject(files)).sort();
   if (!projects.length) return [{}];
@@ -356,17 +344,9 @@ function splitShards(files) {
   return groups.flatMap((group) =>
     partition(
       group,
-      group === largest ? Math.min(available, Math.ceil(countLines(group) / 20)) : 1,
+      group === largest ? Math.min(available, Math.ceil(countLines(group) / 85)) : 1,
     ),
   );
-}
-
-// Each start builds and runs the initial suite. Save a checkpoint only when
-// each batch gets at least 60 lines. At 400 lines that gives two checkpoints
-// per shard plus one combined survivor run sharing the 15-minute budget.
-function batches(files) {
-  const n = countLines(files);
-  return partition(files, n ? Math.max(1, Math.min(3, Math.floor(n / 60))) : 0);
 }
 
 function matrix() {
@@ -408,46 +388,42 @@ function scoped(report, files, alive) {
   return { files: result };
 }
 
-// An equivalent comment may reach into the next shard. Resolve it only on a
-// complete scope. The API's ConfigureAwait rule is local to the literal.
-function survivors(reports, files, changed) {
-  return collectMutants(reports, files, countLines(files) === changed.lineCount)
-    .filter((m) => m.status === 'Survived' || m.status === 'NoCoverage');
-}
-
+/** Start Stryker once. Keep a complete report even if the process times out during shutdown. */
 function runShard(files, changed, id) {
-  const deadline = Date.now() + timeoutMinutes * 60_000;
-  const part = { base: changed.base, files, runner: 'failed', first: [] };
-  const checkpoint = () => {
-    const temp = path.join(out, 'result.tmp');
-    fs.writeFileSync(temp, JSON.stringify(part));
-    fs.renameSync(temp, path.join(out, 'result.json'));
-  };
   const [project] = Object.keys(byProject(files));
+  const part = { base: changed.base, files, runner: 'ok' };
+  if (!project) return part;
+
+  const start = Date.now();
+  const label = `Stryker shard ${id} (${project}, ${countLines(files)} lines)`;
+  console.log(`${label} starting, budget ${timeoutMinutes} min`);
+  part.runner = 'failed';
   try {
-    for (const [i, batch] of batches(files).entries()) {
-      const run = runStryker(project, batchSpans(batch, changed), `${id}-batch-${i + 1}`, deadline);
-      if (run.runner !== 'ok') {
-        part.runner = run.runner;
-        return part;
-      }
-      part.first.push(scoped(run.report, batch));
-      checkpoint();
+    const { configFile, output } = writeConfig(project, shardSpans(files, changed), undefined, String(id));
+    const remaining = start + timeoutMinutes * 60_000 - Date.now();
+    if (remaining <= 0) {
+      part.runner = 'timeout';
+      return part;
     }
-    const alive = survivors(part.first, files, changed);
-    if (alive.length) {
-      const run = runStryker(project, rerunSpans(alive), `${id}-rerun`, deadline, true);
-      if (run.runner !== 'ok') {
-        part.runner = run.runner;
-        return part;
-      }
-      part.second = scoped(run.report, files, alive);
+    const run = spawnSync('dotnet', ['stryker', '--config-file', configFile, '--output', output], {
+      cwd: TEST_PROJECT,
+      stdio: 'inherit',
+      timeout: remaining,
+      killSignal: 'SIGKILL',
+    });
+    // spawnSync has waited for exit or killed the child. The fresh output folder
+    // may already hold the final JSON. A truncated write must still fail.
+    if (run.error?.code === 'ETIMEDOUT') part.runner = 'timeout';
+    else if (run.status !== 0) return part;
+    if (fs.existsSync(reportOf(output))) {
+      part.report = scoped(readJson(reportOf(output)), files);
+      part.runner = 'ok';
     }
-    part.runner = 'ok';
   } catch (error) {
     console.error(error);
   } finally {
-    checkpoint();
+    const minutes = ((Date.now() - start) / 60_000).toFixed(1);
+    console.log(`${label} finished in ${minutes} min (${part.runner})`);
   }
   return part;
 }
@@ -458,7 +434,9 @@ function shard() {
   const id = Number(opt('shard'));
   const files = splitShards(changed.files)[id - 1];
   if (!files) throw new Error(`Invalid shard ${id}`);
-  return runShard(files, changed, id).runner === 'ok' ? 0 : 1;
+  const part = runShard(files, changed, id);
+  fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(part));
+  return part.runner === 'ok' ? 0 : 1;
 }
 
 function readPart(folder, id) {
@@ -466,39 +444,24 @@ function readPart(folder, id) {
   return fs.existsSync(file) ? readJson(file) : null;
 }
 
-function measure(part, files, changed, planned = batches(files)) {
-  const reports = [];
-  const missing = [];
-  const remainder = {};
+function measure(part, files, changed) {
   if (part?.base !== changed.base || JSON.stringify(part.files) !== JSON.stringify(files))
     part = null;
-  for (const [i, batch] of planned.entries()) {
-    const first = part?.first[i];
-    if (first) reports.push(scoped(first, batch));
-    else {
-      for (const [file, ranges] of Object.entries(batch)) (remainder[file] ||= []).push(...ranges);
-    }
-  }
-  for (const [file, ranges] of Object.entries(remainder))
-    for (const [a, b] of mergeRanges(ranges)) missing.push(`${file}:${a}-${b}`);
-
-  const alive = survivors(reports, files, changed);
-  if (part?.second) reports.push(scoped(part.second, files, alive));
-  const ran = new Set(part?.second ? collectMutants([reports.at(-1)], files, false).map(key) : []);
-  const pending = alive.filter((m) => !ran.has(key(m)));
-  for (const m of pending)
-    missing.push(`Pass 2: ${m.path}:${m.line}:${m.column}-${m.endLine}:${m.endColumn}`);
-  const pendingLines = new Set(pending.map((m) => m.path + ':' + m.line)).size;
-  return {
-    reports,
-    missing,
-    testedLines: countLines(files) - countLines(remainder) - pendingLines,
-    missed: part?.second ? pending : [],
-    runner: part?.runner ?? 'failed',
-  };
+  if (part?.runner === 'ok' && part.report)
+    return { files, reports: [scoped(part.report, files)], runner: 'ok' };
+  return { files, reports: [], runner: part?.runner === 'timeout' ? 'timeout' : 'failed' };
 }
 
 function verdict(changed, parts) {
+  // A missing stretch can cross several job boundaries. Merge only within each file.
+  const remainder = {};
+  for (const part of parts) {
+    if (part.runner === 'ok') continue;
+    for (const [file, ranges] of Object.entries(part.files)) (remainder[file] ||= []).push(...ranges);
+  }
+  const missing = Object.entries(remainder).flatMap(([file, ranges]) =>
+    mergeRanges(ranges).map(([a, b]) => `${file}:${a}-${b}`),
+  );
   let runner = changed.lineCount ? 'ok' : 'none';
   if (parts.some((p) => p.runner === 'timeout')) runner = 'timeout';
   else if (
@@ -508,9 +471,8 @@ function verdict(changed, parts) {
   return evaluate({
     changed,
     reports: parts.flatMap((p) => p.reports),
-    testedLines: parts.reduce((sum, p) => sum + p.testedLines, 0),
-    missing: parts.flatMap((p) => p.missing),
-    notRerun: parts.flatMap((p) => p.missed),
+    testedLines: changed.lineCount - countLines(remainder),
+    missing,
     threshold,
     maxLines,
     timeoutMinutes,
@@ -536,6 +498,16 @@ function gate() {
     }
   });
   const result = verdict(changed, parts);
+  if (result.undetected.length) {
+    // The merge runs in a temporary directory. Print paths for an extracted artifact.
+    if (folder) console.log('Extract mutation-report into .mutation-gate at the repository root.');
+    console.log('Optional full-suite survivor rerun from the repository root:');
+    const local = folder ? path.join(ROOT, '.mutation-gate') : out;
+    for (const project of Object.keys(byProject(changed.files))) {
+      const alive = result.undetected.filter((m) => m.path.startsWith(project + '/'));
+      if (alive.length) console.log('  ' + survivorCommand(project, alive, local));
+    }
+  }
   fs.writeFileSync(path.join(out, 'summary.md'), result.markdown);
   fs.writeFileSync(path.join(out, 'full.md'), result.fullMarkdown);
   if (process.env.GITHUB_STEP_SUMMARY)
@@ -550,4 +522,4 @@ if (require.main === module) {
   const mode = modes[args.find((arg) => Object.hasOwn(modes, arg))] || gate;
   process.exit(mode());
 }
-module.exports = { characterSpans, byProject, testCaseFilter, strykerConfig, splitShards, batches };
+module.exports = { characterSpans, byProject, testCaseFilter, strykerConfig, splitShards };

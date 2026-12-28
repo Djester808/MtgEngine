@@ -13,6 +13,7 @@ namespace MtgEngine.Api.Services;
 internal static class DeckList
 {
     private const int RulesVersion = 1;
+    private sealed record LegalitySummary(int BrokenRuleCount, bool IsComplete, int UnreadCopies);
     private static readonly ConditionalWeakTable<ICardLookup, MemoryCache> Caches = new();
     private static readonly Func<CollectionCard, bool> Played = DeckTallies.Played.Compile();
 
@@ -54,12 +55,12 @@ internal static class DeckList
             var tally = await batch.CountAsync(deck, ct);
             var rules = DeckLegality.ForFormat(deck.Format);
             var key = (deck.Id, deck.UpdatedAt, version, RulesVersion);
-            int? count = cache.TryGetValue(key, out int cached) ? cached : null;
-            var judge = rules is not null && !count.HasValue;
+            cache.TryGetValue(key, out LegalitySummary? summary);
+            var judge = rules is not null && summary is null;
             List<(CollectionCard Row, CardDefinition? Card)>? resolved = judge ? new(deck.Cards.Count) : null;
             decimal? subtotal = null;
             var priced = 0;
-            var complete = true;
+            var allDefinitionsRead = true;
             foreach (var row in deck.Cards)
             {
                 ct.ThrowIfCancellationRequested();
@@ -67,7 +68,7 @@ internal static class DeckList
                 var needed = judge && row.Board != DeckTallies.Maybe && rules!.NeedsDefinition(row);
                 var card = played || needed ? await batch.GetAsync(row.OracleId, row.ScryfallId, ct) : null;
                 resolved?.Add((row, card));
-                complete &= !needed || card is not null;
+                allDefinitionsRead &= !needed || card is not null;
                 if (!played || card is null)
                     continue;
                 var prices = DomainMapper.ToDto(card.Prices);
@@ -85,9 +86,11 @@ internal static class DeckList
             {
                 ct.ThrowIfCancellationRequested();
                 var verdict = rules!.Evaluate(deck, resolved);
-                count = verdict.Issues.Length + verdict.Cards.Sum(c => c.Issues.Length);
-                if (complete)
-                    cache.Set(key, count.Value, new MemoryCacheEntryOptions { Size = 1 });
+                summary = new LegalitySummary(verdict.Issues.Length + verdict.Cards.Sum(c => c.Issues.Length),
+                    verdict.IsComplete, verdict.UnreadCopies);
+                // A fully resolved Oathbreaker deck is cacheable despite its partial rules coverage.
+                if (allDefinitionsRead)
+                    cache.Set(key, summary, new MemoryCacheEntryOptions { Size = 1 });
             }
             result.Add(new DeckDto
             {
@@ -109,7 +112,9 @@ internal static class DeckList
                 ColorIdentity = tally.Colors,
                 PriceUsd = subtotal,
                 UnpricedCount = tally.Main - priced,
-                BrokenRuleCount = count,
+                BrokenRuleCount = summary?.BrokenRuleCount,
+                LegalityComplete = summary?.IsComplete ?? false,
+                UnreadCopies = summary?.UnreadCopies ?? 0,
             });
         }
         return [.. result];

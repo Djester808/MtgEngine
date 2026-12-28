@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Services;
+using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 using MtgEngine.Domain.ValueObjects;
 
@@ -19,6 +20,7 @@ public sealed class DeckListTests
     private const string Printing = "00000000-0000-0000-0000-000000000003";
     private const string Missing = "00000000-0000-0000-0000-000000000004";
     private const string Free = "00000000-0000-0000-0000-000000000005";
+    private const string Plains = "00000000-0000-0000-0000-000000000006";
 
     private sealed class Catalog : StubScryfallService, ICardLookup
     {
@@ -56,6 +58,15 @@ public sealed class DeckListTests
 
         private Task<CardDefinition?> Oracle(string oracleId)
         {
+            if (oracleId == Plains)
+                return Task.FromResult<CardDefinition?>(new CardDefinition
+                {
+                    Name = "Plains",
+                    OracleId = Plains,
+                    CardTypes = CardType.Land,
+                    Supertypes = ["Basic"],
+                    Legalities = new Dictionary<string, string> { ["modern"] = "legal", ["oathbreaker"] = "legal" },
+                });
             if (oracleId == Partner)
                 SideReads++;
             return Task.FromResult<CardDefinition?>(oracleId == UnreadableOracleId ? null : new CardDefinition
@@ -141,6 +152,65 @@ public sealed class DeckListTests
         var service = new CollectionService(db, cards, new CardHistoryService(db));
         var rows = await service.GetUserDecksAsync("owner");
         return [.. JsonSerializer.SerializeToElement(rows, JsonSerializerOptions.Web).EnumerateArray()];
+    }
+
+    [Theory]
+    [InlineData("oathbreaker", Plains, 1, 0, false)]
+    [InlineData("modern", Plains, 60, 0, true)]
+    [InlineData("modern", Lead, 5, 3, true)] // Too small, banned and over four copies.
+    [InlineData("modern", null, 0, 1, true)]
+    public async Task Cold_and_cached_lists_match_detail_even_when_zero_issues_is_only_a_partial_check(
+        string format, string? oracleId, int copies, int broken, bool complete)
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var deck = new Collection("owner", "Deck", isDeck: true) { Format = format };
+        if (oracleId is not null)
+            deck.Cards.Add(new CollectionCard(deck.Id, oracleId, quantity: copies));
+        db.Collections.Add(deck);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var cards = new Catalog();
+        await AssertVerdictAsync(db, cards, deck.Id, broken, complete, 0);
+        await AssertVerdictAsync(db, cards, deck.Id, broken, complete, 0);
+    }
+
+    [Fact]
+    public async Task Unread_copies_include_every_finish_in_main_and_side_but_not_maybe_and_are_retried()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var deck = new Collection("owner", "Modern", isDeck: true) { Format = "modern" };
+        deck.Cards.Add(new CollectionCard(deck.Id, Plains, quantity: 57));
+        deck.Cards.Add(new CollectionCard(deck.Id, Missing, quantity: 1, quantityFoil: 2));
+        deck.Cards.Add(new CollectionCard(deck.Id, Missing, quantity: 0, board: "side") { QuantityEtched = 4 });
+        deck.Cards.Add(new CollectionCard(deck.Id, Missing, quantity: 8, board: "maybe"));
+        db.Collections.Add(deck);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var cards = new Catalog();
+        await AssertVerdictAsync(db, cards, deck.Id, broken: 0, complete: false, unread: 7);
+        cards.UnreadableOracleId = null;
+        await AssertVerdictAsync(db, cards, deck.Id, broken: 2, complete: true, unread: 0);
+    }
+
+    private static async Task AssertVerdictAsync(MtgEngineDbContext db, Catalog cards, Guid id, int broken, bool complete, int unread)
+    {
+        var row = Assert.Single(await ListAsync(db, cards));
+        var service = new CollectionService(db, cards, new CardHistoryService(db));
+        var verdict = (await service.GetDeckAsync(id, "owner"))!.Legality!;
+        Assert.Equal(broken, verdict.Issues.Length + verdict.Cards.Sum(card => card.Issues.Length));
+        Assert.Equal(complete, verdict.IsComplete);
+        Assert.Equal(unread, verdict.UnreadCopies);
+        Assert.Equal(broken, row.GetProperty("brokenRuleCount").GetInt32());
+        Assert.Equal(complete, row.GetProperty("legalityComplete").GetBoolean());
+        Assert.Equal(unread, row.GetProperty("unreadCopies").GetInt32());
     }
 
     [Theory]
@@ -269,6 +339,8 @@ public sealed class DeckListTests
         Assert.Equal(JsonValueKind.Null, list[unknown.Id].GetProperty("priceUsd").ValueKind);
         Assert.Equal(7, list[unknown.Id].GetProperty("unpricedCount").GetInt32());
         Assert.Equal(JsonValueKind.Null, list[unknown.Id].GetProperty("brokenRuleCount").ValueKind);
+        Assert.False(list[unknown.Id].GetProperty("legalityComplete").GetBoolean());
+        Assert.Equal(0, list[unknown.Id].GetProperty("unreadCopies").GetInt32());
         Assert.Equal(1.25m, list[lost.Id].GetProperty("priceUsd").GetDecimal());
         Assert.Equal(0, list[lost.Id].GetProperty("unpricedCount").GetInt32());
         Assert.Equal(0m, list[free.Id].GetProperty("priceUsd").GetDecimal());
