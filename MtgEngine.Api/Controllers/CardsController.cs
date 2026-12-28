@@ -16,6 +16,15 @@ namespace MtgEngine.Api.Controllers;
 [Route("api/[controller]")]
 public sealed class CardsController : ControllerBase
 {
+    // Add Cards repeats the text in name: and o: before appending the chip and commander filters.
+    internal const int MaxQueryLength = 1024;
+
+    private static void ValidateQuery(string? q)
+    {
+        if (q?.Length > MaxQueryLength)
+            throw new InvalidRequestException($"Use at most {MaxQueryLength} characters for card search.");
+    }
+
     private readonly IScryfallService _scryfall;
     private readonly IPriceHistoryService _priceHistory;
     private readonly ICardHistoryService _cardHistory;
@@ -45,6 +54,7 @@ public sealed class CardsController : ControllerBase
         [FromQuery, AllowedValues(null, "includes", "only", "exactly")] string? colorMode = null,
         CancellationToken ct = default)
     {
+        ValidateQuery(q);
         if (string.IsNullOrWhiteSpace(q))
             return Ok(Array.Empty<CardDto>());
 
@@ -53,7 +63,7 @@ public sealed class CardsController : ControllerBase
         limit = Math.Clamp(limit, 1, 200);
         offset = Math.Max(0, offset);
 
-        var results = await _scryfall.SearchAsync(q, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex, colorMode, ct);
+        var results = await _scryfall.SearchAsync(q, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex, colorMode, ct: ct);
         return Ok(results.Select(MapToDto).ToArray());
     }
 
@@ -103,6 +113,7 @@ public sealed class CardsController : ControllerBase
     [HttpGet("by-name")]
     public async Task<ActionResult<CardDto>> GetByName([FromQuery] string name, CancellationToken ct = default)
     {
+        ValidateQuery(name);
         if (string.IsNullOrWhiteSpace(name))
             return Problem(detail: "name is required", statusCode: StatusCodes.Status400BadRequest);
 
@@ -111,8 +122,8 @@ public sealed class CardsController : ControllerBase
         if (card is not null)
             return Ok(MapToDto(card));
 
-        // Fallback: bulk search with the name as-is (handles cases where fuzzy live lookup fails)
-        var results = await _scryfall.SearchAsync(trimmed, 1, ct: ct);
+        // After a fuzzy lookup miss, rank literal name matches only.
+        var results = await _scryfall.SearchAsync(trimmed, 1, literalName: true, ct: ct);
         if (results.Length > 0)
             return Ok(MapToDto(results[0]));
 
@@ -123,6 +134,7 @@ public sealed class CardsController : ControllerBase
     public async Task<ActionResult<SetSummaryDto[]>> GetSets([FromQuery] string? q = null,
         [FromQuery, AllowedValues(null, "includes", "only", "exactly")] string? colorMode = null, CancellationToken ct = default)
     {
+        ValidateQuery(q);
         var sets = await _scryfall.GetSetsAsync(q, colorMode, ct);
         return Ok(sets);
     }
