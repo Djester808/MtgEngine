@@ -1064,6 +1064,105 @@ public sealed partial class DeckCardEditTests : IDisposable
         Assert.Equal(Bolt, Text(await ReadAsync(deck), "commanderOracleId"));
     }
 
+    private Task<(int Events, int Revisions, int Undos)> ChangeCountsAsync() =>
+        _api.WithDbAsync(async db => (await db.CollectionCardEvents.CountAsync(),
+            await db.DeckHistory.CountAsync(), await db.CollectionUndos.CountAsync()));
+
+    [Theory]
+    [InlineData(true, 1, 0, 0)]
+    [InlineData(false, 1, 0, 0)]
+    [InlineData(true, 0, 1, 0)]
+    [InlineData(false, 0, 0, 1)]
+    public async Task Stale_delete_preserves_the_other_tabs_add_and_its_undo(bool deck, int normal, int foil, int etched)
+    {
+        var path = deck ? await DeckAsync() : await BinderAsync();
+        var id = Id(await AddAsync(path, printing: AllFinishesA));
+        var add = await _http.PostAsJsonAsync($"{path}/cards", new
+        {
+            oracleId = Bolt, scryfallId = AllFinishesA, quantity = normal, quantityFoil = foil, quantityEtched = etched,
+        });
+        Assert.Equal(id, Id(await JsonAsync(add)));
+        var token = Assert.Single(add.Headers.GetValues("X-Compleat-Undo"));
+        var before = await ChangeCountsAsync();
+
+        var url = $"{path}/cards/{id}?seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=0";
+        await ErrorAsync(await _http.DeleteAsync(url), HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+        Assert.Equal(before, await ChangeCountsAsync());
+        var saved = Assert.Single(await StoredRowsAsync(path));
+        Assert.Equal((id, 1 + normal, foil, etched), (saved.Id, saved.Quantity, saved.QuantityFoil, saved.QuantityEtched));
+
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.PostAsync($"/api/collections/undo/{token}", null)).StatusCode);
+        var restored = Assert.Single(await StoredRowsAsync(path));
+        Assert.Equal((id, 1, 0, 0), (restored.Id, restored.Quantity, restored.QuantityFoil, restored.QuantityEtched));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Delete_requires_the_displayed_board_and_accepts_matching_counts_at_the_limit(bool deck)
+    {
+        var path = deck ? await DeckAsync() : await BinderAsync();
+        var id = Id(await AddAsync(path, 9999, 9999, 9999, printing: AllFinishesA));
+        if (deck)
+            await SeedCommanderAsync(id);
+        var url = $"{path}/cards/{id}?seen.quantity=9999&seen.quantityFoil=9999&seen.quantityEtched=9999";
+        await ErrorAsync(await _http.DeleteAsync(url + "&seen.board=side"),
+            HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+
+        var response = await _http.DeleteAsync(url + "&seen.board=main");
+        Assert.Equal(deck ? HttpStatusCode.NoContent : HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(await StoredRowsAsync(path));
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.PostAsync(UndoPath(response, path, "remove"), null)).StatusCode);
+        var restored = Assert.Single(await StoredRowsAsync(path));
+        Assert.Equal((id, deck ? "commander" : "main", 9999, 9999, 9999),
+            (restored.Id, restored.Board, restored.Quantity, restored.QuantityFoil, restored.QuantityEtched));
+    }
+
+    [Theory]
+    [InlineData("seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=0")]
+    [InlineData("seen.board=main&seen.quantityFoil=0&seen.quantityEtched=0")]
+    [InlineData("seen.board=main&seen.quantity=1&seen.quantityEtched=0")]
+    [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=0")]
+    [InlineData("seen.board=commander&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=0")]
+    [InlineData("seen.board=main&seen.quantity=-1&seen.quantityFoil=0&seen.quantityEtched=0")]
+    [InlineData("seen.board=main&seen.quantity=10000&seen.quantityFoil=0&seen.quantityEtched=0")]
+    [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=-1&seen.quantityEtched=0")]
+    [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=10000&seen.quantityEtched=0")]
+    [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=-1")]
+    [InlineData("seen.board=main&seen.quantity=1&seen.quantityFoil=0&seen.quantityEtched=10000")]
+    public async Task Partial_or_invalid_delete_check_never_defaults_to_a_removal(string query)
+    {
+        var path = await BinderAsync();
+        var id = Id(await AddAsync(path));
+        var before = await ChangeCountsAsync();
+        var response = await _http.DeleteAsync($"{path}/cards/{id}?{query}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.False(response.Headers.Contains("X-Compleat-Undo"));
+        Assert.Equal(before, await ChangeCountsAsync());
+        Assert.Equal(id, Assert.Single(await StoredRowsAsync(path)).Id);
+    }
+
+    [Fact]
+    public async Task Whole_row_move_can_require_the_counts_shown_before_an_add()
+    {
+        var source = await BinderAsync();
+        var targetCollectionId = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/collections", new { name = "Target" })));
+        var target = $"/api/collections/{targetCollectionId}";
+        var id = Id(await AddAsync(source));
+        Assert.Equal(id, Id(await AddAsync(source)));
+        var url = $"{source}/cards/{id}/move";
+        var before = await ChangeCountsAsync();
+        await ErrorAsync(await _http.PostAsJsonAsync(url, new { targetCollectionId, seen = Seen(1) }),
+            HttpStatusCode.Conflict, "This card changed. Reload the deck.");
+        Assert.Equal(before, await ChangeCountsAsync());
+        Assert.Equal(2, Assert.Single(await StoredRowsAsync(source)).Quantity);
+        Assert.Empty(await StoredRowsAsync(target));
+
+        await JsonAsync(await _http.PostAsJsonAsync(url, new { targetCollectionId, seen = Seen(2) }));
+        Assert.Empty(await StoredRowsAsync(source));
+        Assert.Equal(2, Assert.Single(await StoredRowsAsync(target)).Quantity);
+    }
+
     [Fact]
     public async Task Single_delete_preserves_the_commander_and_undo_restores_the_card()
     {

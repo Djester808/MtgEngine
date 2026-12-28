@@ -202,8 +202,8 @@ public sealed class CollectionsController : ControllerBase
     /// </summary>
     [HttpDelete("{collectionId:guid}/cards/{cardId:guid}")]
     public async Task<ActionResult<CollectionCardsChangedDto>> RemoveCardFromCollection(Guid collectionId, Guid cardId,
-        [FromServices] CollectionCardChanges cards, CancellationToken ct) =>
-        Ok(OfferUndo(await cards.RemoveAsync(collectionId, cardId, UserId, ct)));
+        [FromQuery] RemoveCardQuery query, [FromServices] CollectionCardChanges cards, CancellationToken ct) =>
+        Ok(OfferUndo(await cards.RemoveAsync(collectionId, cardId, UserId, query.Seen, ct)));
 
     /// <summary>
     /// Move copies of a card into another collection. Omit the quantities to move the

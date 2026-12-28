@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Dtos;
@@ -219,13 +220,17 @@ public sealed record AddCardToCollectionRequest(
         CardRowLimits.AtLeastOneCopy(Quantity, QuantityFoil, QuantityEtched);
 }
 
-/// <summary>The board and finish counts shown when the caller started editing the row.</summary>
+/// <summary>The board and finish counts shown before editing, moving or removing the row.
+/// BindRequired keeps a missing DELETE query count distinct from an explicit zero.</summary>
 public sealed record SeenCollectionCard(
     [Required, AllowedValues("main", "side", "maybe")] string Board,
-    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
-    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil,
-    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityEtched
+    [BindRequired, System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
+    [BindRequired, System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil,
+    [BindRequired, System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityEtched
 );
+
+/// <summary>Only bind a snapshot when the DELETE query includes fields under seen.</summary>
+public sealed record RemoveCardQuery(SeenCollectionCard? Seen);
 
 public sealed record UpdateCollectionCardRequest(
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
@@ -258,7 +263,8 @@ public sealed record MoveCardRequest(
     [Required] Guid TargetCollectionId,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? Quantity = null,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityFoil = null,
-    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null
+    [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null,
+    SeenCollectionCard? Seen = null
 );
 
 /// <summary>Result of a move: the row as it now stands in each collection.</summary>

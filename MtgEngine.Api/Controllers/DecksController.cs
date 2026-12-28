@@ -215,10 +215,12 @@ public sealed class DecksController : ControllerBase
 
     [HttpDelete("{deckId:guid}/cards/{cardId:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult> RemoveCard(Guid deckId, Guid cardId, CancellationToken ct)
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult> RemoveCard(Guid deckId, Guid cardId, [FromQuery] RemoveCardQuery query, CancellationToken ct)
     {
-        CollectionUndoHeaders.Apply(Response, await _changes.RemoveAsync(deckId, cardId, UserId, ct));
+        CollectionUndoHeaders.Apply(Response, await _changes.RemoveAsync(deckId, cardId, UserId, query.Seen, ct));
         return NoContent();
     }
 
