@@ -76,8 +76,8 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
     {
         Guid[] ids = [collectionId];
         var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct);
-        var change = await undo.RunAsync(owner, ids, oracles,
-            () => collections.UpdateCollectionCardAsync(collectionId, cardId, owner, request, ct), addition: false, ct);
+        var apply = await collections.PrepareUpdateAsync(collectionId, cardId, owner, request, ct);
+        var change = await undo.RunAsync(owner, ids, oracles, apply, addition: false, ct);
         return new(change, ids, "edit");
     }
 
@@ -97,8 +97,8 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
             throw new InvalidRequestException("Choose a board to move the cards to.");
         Guid[] ids = [deckId];
         var oracles = await undo.OraclesAsync(deckId, owner, request.CardIds, ct);
-        var change = await undo.RunAsync(owner, ids, oracles,
-            () => collections.EditDeckCardsAsync(deckId, owner, request, ct), addition: false, ct);
+        var apply = await collections.PrepareDeckEditAsync(deckId, owner, request, ct);
+        var change = await undo.RunAsync(owner, ids, oracles, apply, addition: false, ct);
         return new(change, ids, request.Action);
     }
 
@@ -107,8 +107,9 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
     {
         Guid[] ids = [collectionId, request.TargetCollectionId];
         var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct);
-        var change = await undo.RunAsync(owner, ids, oracles,
-            () => collections.MoveCardAsync(collectionId, cardId, owner, request, ct), addition: false, ct);
+        await undo.IsDeckAsync(request.TargetCollectionId, owner, ct);
+        var apply = await collections.PrepareMoveAsync(collectionId, cardId, owner, request, ct);
+        var change = await undo.RunAsync(owner, ids, oracles, apply, addition: false, ct);
         return new(change, ids, "move");
     }
 

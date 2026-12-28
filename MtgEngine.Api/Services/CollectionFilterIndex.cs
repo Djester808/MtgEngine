@@ -25,6 +25,7 @@ internal sealed class CollectionFilterIndex
     private readonly CollectionFilterChoices _choices;
     private readonly HashSet<Guid> _locations = [];
     private readonly string[] _tags;
+    private readonly bool _uniformTag;
 
     private CollectionFilterIndex(CollectionDetailDto collection, ICardLookup? lookup, CancellationToken ct)
     {
@@ -38,25 +39,41 @@ internal sealed class CollectionFilterIndex
         var languages = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var sets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool hasNoLocation = false, duplicates = false;
+        // A singleton list proves agreement only if no owned row or finish lacked a value.
+        bool missingType = false, missingColor = false, missingMana = false, missingRarity = false;
+        bool missingSet = false, missingLanguage = false, missingCondition = false, missingTag = false;
         foreach (var row in collection.Cards)
         {
             ct.ThrowIfCancellationRequested();
             if (CollectionReadService.Copies(row) <= 0)
                 continue;
             var card = row.CardDetails;
-            foreach (var type in Types(card))
+            var cardTypes = Types(card);
+            missingType |= cardTypes.Length == 0;
+            foreach (var type in cardTypes)
                 types.Add(type.ToString());
+            var identity = Identity(card);
+            // Only a known empty identity means colorless. A literal C is an unmapped catalog pip.
+            missingColor |= card is null || identity is [ManaColorDto.C];
             foreach (var (pip, matches) in Pips)
-                if (!colors.Contains(pip) && matches(Identity(card)))
+                if (!colors.Contains(pip) && matches(identity))
                     colors.Add(pip);
             if (card is not null)
                 mana.Add(ManaBucket(card));
+            else
+                missingMana = true;
             if (Value(card?.Rarity) is { } rarity)
                 rarities.Add(rarity);
+            else
+                missingRarity = true;
             if (Value(card?.SetCode) is { } code)
                 sets.Add(code.ToLowerInvariant());
+            else
+                missingSet = true;
             if (Value(row.Language) is { } language)
                 languages.Add(language);
+            else
+                missingLanguage = true;
             if (row.StorageLocationId is { } id)
                 _locations.Add(id);
             else
@@ -70,13 +87,37 @@ internal sealed class CollectionFilterIndex
                 finishes.Add(finish);
                 if (condition is not null)
                     conditions.Add(condition);
+                else
+                    missingCondition = true;
+                missingTag |= finishTags.Length == 0;
                 tags.UnionWith(finishTags);
             }
         }
         ct.ThrowIfCancellationRequested();
+        // Tag suggestions and visible locations also depend on the request (see Match).
+        _uniformTag = tags.Count == 1 && !missingTag;
+        List<string> uniform = [];
+        if (types.Count == 1 && !missingType)
+            uniform.Add("types");
+        if (colors.Count == 1 && !missingColor)
+            uniform.Add("colors");
+        if (mana.Count == 1 && !missingMana)
+            uniform.Add("cmc");
+        if (rarities.Count == 1 && !missingRarity)
+            uniform.Add("rarities");
+        if (finishes.Count == 1)
+            uniform.Add("finish");
+        if (conditions.Count == 1 && !missingCondition)
+            uniform.Add("condition");
+        if (languages.Count == 1 && !missingLanguage)
+            uniform.Add("language");
+        if (sets.Count == 1 && !missingSet)
+            uniform.Add("set");
+
         _choices = new([.. types], [], [.. Pips.Select(p => p.Pip).Where(colors.Contains)], [.. mana],
             [.. rarities], [.. CollectionFinishData.Finishes.Where(finishes.Contains)], [.. conditions],
-            [.. languages], SetChoices(sets, lookup), [], hasNoLocation, duplicates);
+            [.. languages], SetChoices(sets, lookup), [], hasNoLocation, duplicates)
+        { Uniform = [.. uniform] };
         _tags = tags.Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
@@ -98,11 +139,16 @@ internal sealed class CollectionFilterIndex
         // mutation-gate equivalent `position <= 0`: only 0 differs, and Skip(~0) and Skip(0) both start at the first tag.
         var matches = _tags.Skip(position < 0 ? ~position : position)
             .TakeWhile(tag => tag.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            .Take(MaxMatches);
+            .Take(MaxMatches).ToArray();
         var locations = names?.Where(pair => _locations.Contains(pair.Key))
             .OrderBy(pair => pair.Value, StorageLocationNames.Comparer)
-            .Select(pair => new StorageLocationDto(pair.Key, pair.Value)).ToArray();
-        return _choices with { Tags = [.. matches], Location = locations ?? [] };
+            .Select(pair => new StorageLocationDto(pair.Key, pair.Value)).ToArray() ?? [];
+        var uniform = _choices.Uniform;
+        if (_uniformTag && matches.Length == 1)
+            uniform = [.. uniform, "tags"];
+        if (!_choices.HasNoLocation && _locations.Count == 1 && locations.Length == 1)
+            uniform = [.. uniform, "location"];
+        return _choices with { Tags = matches, Location = locations, Uniform = uniform };
     }
 
     private static bool IsDuplicate(CollectionCardDto row) => CollectionReadService.Copies(row) >= 2;

@@ -40,27 +40,21 @@ public interface ICollectionService : ICollectionReader
         AddCardToCollectionRequest request,
         CancellationToken ct);
     Task<PreparedCardAdd> PrepareAddAsync(AddCardToCollectionRequest request, CancellationToken ct);
+    /// <summary>For a deck add the caller must already have an open write transaction.</summary>
     Task<(CollectionCardDto Card, bool Created)> AddPreparedCardAsync(
         Guid collectionId, string userId, PreparedCardAdd add, CancellationToken ct);
-    Task<CardUpdateDto> UpdateCollectionCardAsync(
-        Guid collectionId,
-        Guid cardId,
-        string userId,
-        UpdateCollectionCardRequest request,
-        CancellationToken ct);
+    // Resolve catalogue data first. The returned write re-reads the rows inside the caller's undo transaction.
+    Task<Func<Task<CardUpdateDto>>> PrepareUpdateAsync(
+        Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct);
+    Task<Func<Task<DeckBulkResultDto>>> PrepareDeckEditAsync(Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct);
+    Task<Func<Task<MoveCardResultDto>>> PrepareMoveAsync(
+        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct);
     Task<bool> RemoveCardFromCollectionAsync(Guid collectionId, Guid cardId, string userId, CancellationToken ct);
 
     /// <summary>Atomically exchanges one main-board copy, preserving the remaining copies.</summary>
     Task<bool> ReplaceCardCopiesAsync(Guid deckId, string userId, string outOracleId,
         AddCardToCollectionRequest incoming, CancellationToken ct) =>
         throw new NotSupportedException("This collection provider does not support atomic swaps.");
-
-    /// <summary>
-    /// Moves copies of one card row into another collection, folding into the matching
-    /// printing there when one exists.
-    /// </summary>
-    Task<MoveCardResultDto> MoveCardAsync(
-        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct);
 
     /// <summary>Moves several whole card rows to another collection in one request.</summary>
     Task<MoveCardsResultDto> MoveCardsAsync(
@@ -71,7 +65,6 @@ public interface ICollectionService : ICollectionReader
         Guid targetCollectionId, string userId, MergeCollectionsRequest request, CancellationToken ct);
 
     // Decks (IsDeck = true)
-    Task<DeckBulkResultDto> EditDeckCardsAsync(Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct);
     Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct);
     Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct);
     Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct);
@@ -326,9 +319,21 @@ public sealed class CollectionService : ICollectionService
         request = request with { OracleId = CardId.Normalize(request.OracleId), ScryfallId = CardId.Normalize(request.ScryfallId) };
         var pinned = request.ScryfallId is { } printing
             ? await _scryfallService.GetByScryfallIdAsync(printing, ct) : null;
-        var cardDef = pinned is not null && string.Equals(pinned.OracleId, request.OracleId, StringComparison.OrdinalIgnoreCase)
-            ? pinned : await _scryfallService.GetByOracleIdAsync(request.OracleId, ct);
-        return new(request, pinned, cardDef);
+        return new(request, pinned, await PrepareDisplayAsync(request.OracleId, pinned, null, ct));
+    }
+
+    // Keep the actual pin for finish and price checks. Only display data can fall back.
+    private async Task<CardDefinition?> PrepareDisplayAsync(string oracle, CardDefinition? pinned,
+        Dictionary<string, CardDefinition?>? defaults, CancellationToken ct)
+    {
+        if (pinned is not null && string.Equals(pinned.OracleId, oracle, StringComparison.OrdinalIgnoreCase))
+            return pinned;
+        if (defaults is not null && defaults.TryGetValue(oracle, out var cached))
+            return cached;
+        var fallback = await _scryfallService.GetByOracleIdAsync(oracle, ct);
+        if (defaults is not null)
+            defaults[oracle] = fallback;
+        return fallback;
     }
 
     public async Task<(CollectionCardDto Card, bool Created)> AddPreparedCardAsync(
@@ -479,25 +484,61 @@ public sealed class CollectionService : ICollectionService
         return (DomainMapper.ToDto(cardRecord, cardDef), created);
     }
 
-    public async Task<CardUpdateDto> UpdateCollectionCardAsync(
-        Guid collectionId,
-        Guid cardId,
-        string userId,
-        UpdateCollectionCardRequest request,
-        CancellationToken ct = default)
+    // A tracking query does not refresh an entity loaded earlier in this context. Forget clean
+    // copies at both ends, including possible fold targets, before the undo runner loads them.
+    private void ForgetStoredRows(params Guid[] ids)
+    {
+        foreach (var entry in _context.ChangeTracker.Entries().Where(e => e.State == EntityState.Unchanged).ToArray())
+        {
+            if (entry.Entity is CollectionCard row && ids.Contains(row.CollectionId)
+                || entry.Entity is Collection collection && ids.Contains(collection.Id))
+                entry.State = EntityState.Detached;
+        }
+    }
+
+    public async Task<Func<Task<CardUpdateDto>>> PrepareUpdateAsync(
+        Guid collectionId, Guid cardId, string userId, UpdateCollectionCardRequest request, CancellationToken ct)
     {
         request = request with { ScryfallId = CardId.Normalize(request.ScryfallId) };
-        var card = await _context.CollectionCards
+        var (collection, card) = await ReadEditAsync(collectionId, cardId, userId, QueryTrackingBehavior.NoTracking, ct);
+        var edit = CheckEdit(collection, card, request);
+        var pinned = edit.Printing is null ? null : await _scryfallService.GetByScryfallIdAsync(edit.Printing, ct);
+        CheckPrinting(collection, card, request, edit, pinned);
+        var definition = await PrepareDisplayAsync(card.OracleId, pinned, null, ct);
+        await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
+        var remainder = definition;
+        if (!edit.Whole && edit.RePinned)
+        {
+            await CheckFoldAsync(collectionId, card, edit.Printing, edit.Board, ct);
+            remainder = await _scryfallService.ResolveForEntryAsync(card, ct);
+        }
+
+        var selection = (card.OracleId, card.ScryfallId);
+        ForgetStoredRows(collectionId);
+        return () => UpdatePreparedCardAsync(collectionId, cardId, userId, request, selection, pinned, definition, remainder, ct);
+    }
+
+    private async Task<(Collection Collection, CollectionCard Card)> ReadEditAsync(
+        Guid collectionId, Guid cardId, string userId, QueryTrackingBehavior tracking, CancellationToken ct)
+    {
+        var card = await _context.CollectionCards.AsTracking(tracking)
             .Where(cc => cc.Id == cardId && cc.CollectionId == collectionId)
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection card not found");
 
         // Verify collection belongs to user
-        var collection = await _context.Collections
+        var collection = await _context.Collections.AsTracking(tracking)
             .Where(c => c.Id == collectionId && c.UserId == userId)
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Collection not found");
+        return (collection, card);
+    }
 
+    private sealed record CardEdit(string ShownBoard, string Board, bool Moving, string? Printing, bool RePinned,
+        int Etched, int QtyDelta, int FoilDelta, int EtchedDelta, bool Whole);
+
+    private static CardEdit CheckEdit(Collection collection, CollectionCard card, UpdateCollectionCardRequest request)
+    {
         // Every board but side and maybe is shown as main (seeded "commander" rows), so asking for
         // the board a row is shown on is a plain edit and keeps the stored board.
         var shownBoard = NormalizeBoard(card.Board);
@@ -522,22 +563,36 @@ public sealed class CollectionService : ICollectionService
         if (moving && (qtyDelta > 0 || foilDelta > 0 || etchedDelta > 0))
             throw new InvalidResourceStateException("Cannot move more copies than the collection holds.");
 
-        var definition = printing is null ? null : await _scryfallService.GetByScryfallIdAsync(printing, ct);
+        var whole = !moving || (qtyDelta == 0 && foilDelta == 0 && etchedDelta == 0);
+        return new(shownBoard, board, moving, printing, rePinned, etched, qtyDelta, foilDelta, etchedDelta, whole);
+    }
+
+    private static void CheckPrinting(Collection collection, CollectionCard card, UpdateCollectionCardRequest request,
+        CardEdit edit, CardDefinition? definition)
+    {
         var wrongCard = definition is not null && !string.Equals(definition.OracleId, card.OracleId, StringComparison.OrdinalIgnoreCase);
-        if (rePinned && wrongCard)
+        if (edit.RePinned && wrongCard)
             throw new InvalidRequestException("That printing belongs to a different card.");
 
         // A new printing must come in every finish the row holds; on the same printing only the
         // finishes this edit raises are checked, so a count saved before the rule is left alone.
         if (!collection.IsDeck)
-            EnsurePrintingHasFinishes(definition,
-                rePinned ? request.Quantity : qtyDelta, rePinned ? request.QuantityFoil : foilDelta, rePinned ? etched : etchedDelta);
-        if (definition is null || wrongCard)
-            definition = await _scryfallService.GetByOracleIdAsync(card.OracleId, ct);
+            EnsurePrintingHasFinishes(definition, edit.RePinned ? request.Quantity : edit.QtyDelta,
+                edit.RePinned ? request.QuantityFoil : edit.FoilDelta, edit.RePinned ? edit.Etched : edit.EtchedDelta);
+    }
 
+    private async Task<CardUpdateDto> UpdatePreparedCardAsync(Guid collectionId, Guid cardId, string userId,
+        UpdateCollectionCardRequest request, (string, string?) selection, CardDefinition? pinned,
+        CardDefinition? definition, CardDefinition? remainder, CancellationToken ct)
+    {
+        var (collection, card) = await ReadEditAsync(collectionId, cardId, userId, QueryTrackingBehavior.TrackAll, ct);
+        if ((card.OracleId, card.ScryfallId) != selection)
+            throw new ResourceNotFoundException("Collection card not found");
+        var current = CheckEdit(collection, card, request);
+        CheckPrinting(collection, card, request, current, pinned);
+        await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
+        var (shownBoard, board, moving, printing, rePinned, etched, qtyDelta, foilDelta, etchedDelta, whole) = current;
         var updateLocation = request.StorageLocationId is not null || request.UpdateLocation;
-        if (updateLocation)
-            await StorageLocationService.EnsureCanFileAsync(_context, userId, collection.Id, request.StorageLocationId, ct);
 
         // One edit can do both, and they are different questions later ("when did I get the
         // third copy" vs "when did this become the foil printing"), so they are two events.
@@ -551,7 +606,6 @@ public sealed class CollectionService : ICollectionService
             CollectionFinishData.ClearEmpty(card);
         }
 
-        var whole = !moving || (qtyDelta == 0 && foilDelta == 0 && etchedDelta == 0);
         string[] cleared = moving && whole
             ? await ClearDepartingCommandersAsync(collection, [card], ct) : [];
         var target = card;
@@ -585,7 +639,7 @@ public sealed class CollectionService : ICollectionService
         await _context.SaveChangesAsync(ct);
         return new CardUpdateDto(DomainMapper.ToDto(target, definition))
         {
-            Remainder = whole ? null : DomainMapper.ToDto(card, rePinned ? await _scryfallService.ResolveForEntryAsync(card, ct) : definition),
+            Remainder = whole ? null : DomainMapper.ToDto(card, remainder),
             RemovedIds = whole && target != card ? [card.Id] : [],
             ClearedCommanders = cleared,
         };
@@ -641,19 +695,68 @@ public sealed class CollectionService : ICollectionService
         return target;
     }
 
-    public async Task<DeckBulkResultDto> EditDeckCardsAsync(Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct)
+    public async Task<Func<Task<DeckBulkResultDto>>> PrepareDeckEditAsync(
+        Guid deckId, string userId, DeckBulkRequest request, CancellationToken ct)
     {
-        var deck = await _context.Collections.FirstOrDefaultAsync(c => c.Id == deckId && c.UserId == userId && c.IsDeck, ct)
+        var (_, cards) = await ReadDeckEditAsync(deckId, userId, request, QueryTrackingBehavior.NoTracking, ct);
+        var selections = cards.ToDictionary(c => c.Id, c => (c.OracleId, c.ScryfallId));
+        var definitions = new Dictionary<(string, string?), CardDefinition?>();
+        if (request.Action == "move")
+        {
+            var board = request.Board!;
+            var moving = cards.Where(c => NormalizeBoard(c.Board) != board).ToArray();
+            // Check conflicts with the board and between selected rows before looking up any art.
+            var targets = new FoldTargets(await _context.CollectionCards.AsNoTracking()
+                .Where(c => c.CollectionId == deckId && c.Board == board).ToListAsync(ct), ct);
+            foreach (var card in moving)
+            {
+                if (targets.Find(card.OracleId, card.ScryfallId, board, card.Language) is null)
+                    targets.Add(card, board);
+            }
+
+            // Several languages and boards can share a printing. Missing pins also share the
+            // oracle default, including a missing default, with unpinned rows.
+            var defaults = new Dictionary<string, CardDefinition?>();
+            var pins = new Dictionary<string, CardDefinition?>();
+            foreach (var (oracle, printing) in moving.Select(c => selections[c.Id]).Distinct())
+            {
+                ct.ThrowIfCancellationRequested();
+                CardDefinition? pinned = null;
+                if (!string.IsNullOrWhiteSpace(printing) && !pins.TryGetValue(printing, out pinned))
+                    pins[printing] = pinned = await _scryfallService.GetByScryfallIdAsync(printing, ct);
+                definitions[(oracle, printing)] = await PrepareDisplayAsync(oracle, pinned, defaults, ct);
+            }
+        }
+        ForgetStoredRows(deckId);
+        return () => EditPreparedDeckCardsAsync(deckId, userId, request, selections, definitions, ct);
+    }
+
+    private async Task<(Collection Deck, CollectionCard[] Cards)> ReadDeckEditAsync(
+        Guid deckId, string userId, DeckBulkRequest request, QueryTrackingBehavior tracking, CancellationToken ct)
+    {
+        var deck = await _context.Collections.AsTracking(tracking).FirstOrDefaultAsync(c => c.Id == deckId && c.UserId == userId && c.IsDeck, ct)
             ?? throw new ResourceNotFoundException("Deck not found");
         var ids = request.CardIds.Distinct().ToArray();
-        var selected = await _context.CollectionCards.Where(c => c.CollectionId == deckId && ids.Contains(c.Id))
+        var selected = await _context.CollectionCards.AsTracking(tracking).Where(c => c.CollectionId == deckId && ids.Contains(c.Id))
             .ToDictionaryAsync(c => c.Id, ct);
         if (selected.Count != ids.Length)
             throw new ResourceNotFoundException("One or more cards no longer exist.");
+        return (deck, ids.Select(id => selected[id]).ToArray());
+    }
+
+    private async Task<DeckBulkResultDto> EditPreparedDeckCardsAsync(Guid deckId, string userId, DeckBulkRequest request,
+        Dictionary<Guid, (string, string?)> selections, Dictionary<(string, string?), CardDefinition?> definitions, CancellationToken ct)
+    {
+        var (deck, cards) = await ReadDeckEditAsync(deckId, userId, request, QueryTrackingBehavior.TrackAll, ct);
+        if (cards.Any(c => selections[c.Id] != (c.OracleId, c.ScryfallId)))
+            throw new ResourceNotFoundException("One or more cards no longer exist.");
+        // A row that left the target board during the lookup has no details resolved for it.
+        if (request.Action == "move"
+            && cards.Any(c => NormalizeBoard(c.Board) != request.Board && !definitions.ContainsKey(selections[c.Id])))
+            throw new InvalidResourceStateException("This card changed. Reload the deck.");
 
         var removed = new List<Guid>();
         var changed = new Dictionary<Guid, CollectionCard>();
-        var cards = ids.Select(id => selected[id]).ToArray();
         string[] cleared = request.Action == "move" && request.Board is "side" or "maybe"
             ? await ClearDepartingCommandersAsync(deck, cards, ct) : [];
         if (request.Action == "remove")
@@ -689,7 +792,7 @@ public sealed class CollectionService : ICollectionService
         await _context.SaveChangesAsync(ct);
         var rows = new List<CollectionCardDto>();
         foreach (var row in changed.Values)
-            rows.Add(DomainMapper.ToDto(row, await _scryfallService.ResolveForEntryAsync(row, ct)));
+            rows.Add(DomainMapper.ToDto(row, definitions[(row.OracleId, row.ScryfallId)]));
         return new DeckBulkResultDto([.. rows], [.. removed], cleared);
     }
 
@@ -797,11 +900,21 @@ public sealed class CollectionService : ICollectionService
     /// Loads a collection the caller owns, or throws. Decks and collections share the
     /// table, so moves work between either — what matters is ownership.
     /// </summary>
-    private async Task<Collection> OwnedCollectionAsync(Guid collectionId, string userId, string label, CancellationToken ct)
-        => await _context.Collections
+    private Task<Collection> OwnedCollectionAsync(Guid collectionId, string userId, string label, CancellationToken ct)
+        => OwnedCollectionAsync(collectionId, userId, label, QueryTrackingBehavior.TrackAll, ct);
+
+    private async Task<Collection> OwnedCollectionAsync(Guid collectionId, string userId, string label, QueryTrackingBehavior tracking, CancellationToken ct)
+        => await _context.Collections.AsTracking(tracking)
                .Where(c => c.Id == collectionId && c.UserId == userId)
                .FirstOrDefaultAsync(ct)
            ?? throw new ResourceNotFoundException($"{label} collection not found");
+
+    private async Task CheckFoldAsync(Guid targetId, CollectionCard card, string? printing, string board, CancellationToken ct)
+    {
+        if (printing is not null && await _context.CollectionCards.AnyAsync(c => c.CollectionId == targetId
+            && c.ScryfallId == printing && c.Board == board && c.Language == card.Language && c.OracleId != card.OracleId, ct))
+            throw new InvalidResourceStateException(PrintingConflict);
+    }
 
     /// <summary>Indexes both stored rows and rows added earlier in the same batch.</summary>
     private sealed class FoldTargets
@@ -818,11 +931,12 @@ public sealed class CollectionService : ICollectionService
             }
         }
 
-        public void Add(CollectionCard row)
+        public void Add(CollectionCard row, string? destination = null)
         {
-            _rows.Add((row.OracleId, row.ScryfallId, row.Board, row.Language), row);
+            var board = destination ?? row.Board;
+            _rows.Add((row.OracleId, row.ScryfallId, board, row.Language), row);
             if (row.ScryfallId is { } printing)
-                _pinned.Add((printing, row.Board, row.Language));
+                _pinned.Add((printing, board, row.Language));
         }
 
         public CollectionCard? Find(string oracle, string? printing, string board, string language)
@@ -926,16 +1040,27 @@ public sealed class CollectionService : ICollectionService
         return (moved, true);
     }
 
-    public async Task<MoveCardResultDto> MoveCardAsync(
-        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct = default)
+    public async Task<Func<Task<MoveCardResultDto>>> PrepareMoveAsync(
+        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, CancellationToken ct)
+    {
+        var (_, target, card, _, _, _) = await ReadMoveAsync(collectionId, cardId, userId, request, QueryTrackingBehavior.NoTracking, ct);
+        await CheckFoldAsync(target.Id, card, card.ScryfallId, card.Board, ct);
+        var definition = await _scryfallService.ResolveForEntryAsync(card, ct);
+        var selection = (card.OracleId, card.ScryfallId);
+        ForgetStoredRows(collectionId, request.TargetCollectionId);
+        return () => MovePreparedCardAsync(collectionId, cardId, userId, request, selection, definition, ct);
+    }
+
+    private async Task<(Collection Source, Collection Target, CollectionCard Card, int Normal, int Foil, int Etched)> ReadMoveAsync(
+        Guid collectionId, Guid cardId, string userId, MoveCardRequest request, QueryTrackingBehavior tracking, CancellationToken ct)
     {
         if (request.TargetCollectionId == collectionId)
             throw new InvalidResourceStateException("A card cannot be moved into the collection it is already in.");
 
-        var source = await OwnedCollectionAsync(collectionId, userId, "Source", ct);
-        var target = await OwnedCollectionAsync(request.TargetCollectionId, userId, "Target", ct);
+        var source = await OwnedCollectionAsync(collectionId, userId, "Source", tracking, ct);
+        var target = await OwnedCollectionAsync(request.TargetCollectionId, userId, "Target", tracking, ct);
 
-        var card = await _context.CollectionCards
+        var card = await _context.CollectionCards.AsTracking(tracking)
             .Where(cc => cc.Id == cardId && cc.CollectionId == collectionId)
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Card not found in the source collection");
@@ -951,6 +1076,17 @@ public sealed class CollectionService : ICollectionService
             throw new InvalidResourceStateException("Cannot move more copies than the collection holds.");
         if (moveQty <= 0 && moveFoil <= 0 && moveEtched <= 0)
             throw new InvalidResourceStateException("Nothing to move — specify at least one copy.");
+
+        return (source, target, card, moveQty, moveFoil, moveEtched);
+    }
+
+    private async Task<MoveCardResultDto> MovePreparedCardAsync(Guid collectionId, Guid cardId, string userId,
+        MoveCardRequest request, (string, string?) selection, CardDefinition? def, CancellationToken ct)
+    {
+        var (source, target, card, moveQty, moveFoil, moveEtched) =
+            await ReadMoveAsync(collectionId, cardId, userId, request, QueryTrackingBehavior.TrackAll, ct);
+        if ((card.OracleId, card.ScryfallId) != selection)
+            throw new ResourceNotFoundException("Card not found in the source collection");
 
         var (targetRow, _) = await FoldIntoAsync(target, card, moveQty, moveFoil, ct, moveEtched);
 
@@ -979,7 +1115,6 @@ public sealed class CollectionService : ICollectionService
         target.UpdatedAt = now;
         await _context.SaveChangesAsync(ct);
 
-        var def = await _scryfallService.ResolveForEntryAsync(targetRow, ct);
         return new MoveCardResultDto
         {
             Target = DomainMapper.ToDto(targetRow, def),

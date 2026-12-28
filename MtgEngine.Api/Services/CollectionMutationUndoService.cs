@@ -33,7 +33,7 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
     private async Task<Snapshot[]> RowsAsync(Guid[] ids, string[] oracles, CancellationToken ct) =>
         [.. (await db.CollectionCards.IgnoreQueryFilters().AsNoTracking().Where(c => ids.Contains(c.CollectionId) && oracles.Contains(c.OracleId)).ToArrayAsync(ct).ConfigureAwait(false)).Select(Snapshot.From)];
     // Preflight runs before the write lock. OwnAsync must load fresh commanders inside it.
-    private async Task<bool> IsDeckAsync(Guid collectionId, string owner, CancellationToken ct) =>
+    internal async Task<bool> IsDeckAsync(Guid collectionId, string owner, CancellationToken ct) =>
         await db.Collections.AsNoTracking().Where(c => c.Id == collectionId && c.UserId == owner)
             .Select(c => (bool?)c.IsDeck).SingleOrDefaultAsync(ct).ConfigureAwait(false)
             ?? throw new ResourceNotFoundException("Collection not found.");
@@ -50,14 +50,20 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
         if (rows.Length != rowIds.Distinct().Count())
             throw new ResourceNotFoundException(isDeck && rowIds.Length == 1
                 ? "Collection card not found" : "One or more cards no longer exist.");
-        return [.. rows.Distinct()];
+        var oracles = rows.Distinct().ToArray();
+        CheckScope(1, oracles.Length);
+        return oracles;
+    }
+    private static void CheckScope(int collections, int oracles)
+    {
+        if (collections is < 1 or > 2 || oracles is < 1 or > 500)
+            throw new InvalidRequestException("Choose a valid set of cards.");
     }
     public async Task<UndoableChange<T>> RunAsync<T>(string owner, Guid[] collectionIds, string[] oracleIds, Func<Task<T>> mutate, bool addition, CancellationToken ct)
     {
         var ids = collectionIds.Distinct().ToArray();
         var oracles = oracleIds.Distinct().ToArray();
-        if (ids.Length is < 1 or > 2 || oracles.Length is < 1 or > 500)
-            throw new InvalidRequestException("Choose a valid set of cards.");
+        CheckScope(ids.Length, oracles.Length);
         return await RecordAsync(owner, ids, () => Task.FromResult(oracles), mutate, null, addition ? Now.AddHours(1) : Now.AddSeconds(5), ct).ConfigureAwait(false);
     }
 
