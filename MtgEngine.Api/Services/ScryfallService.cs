@@ -22,6 +22,7 @@ namespace MtgEngine.Api.Services;
 public interface ICardLookup
 {
     long CatalogVersion => 0;
+    Task<bool> WaitReadyAsync(CancellationToken ct) => Task.FromResult(true);
     Task<CardDefinition?> GetLocalByOracleIdAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
     Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
 

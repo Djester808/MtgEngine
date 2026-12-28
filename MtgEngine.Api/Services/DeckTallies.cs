@@ -55,17 +55,21 @@ internal static class DeckTallies
 
     internal readonly record struct Row(string Board, string OracleId, int Normal, int Foil, int Etched);
 
-    /// <summary>Cache hits and misses by oracle id, including partners shared by decks.</summary>
-    internal sealed class Batch(ICardLookup cards)
+    /// <summary>Cache hits and misses by oracle id and optional pin, including partners shared by decks.</summary>
+    internal sealed class Batch(ICardLookup? cards, bool localOnly = false)
     {
         private readonly Dictionary<string, CardDefinition?> _cache = new(StringComparer.OrdinalIgnoreCase);
 
-        internal async Task<CardDefinition?> GetAsync(string? id, CancellationToken ct)
+        internal Task<CardDefinition?> GetAsync(string? id, CancellationToken ct) => GetAsync(id, null, ct);
+
+        internal async Task<CardDefinition?> GetAsync(string? id, string? pin, CancellationToken ct)
         {
-            if (string.IsNullOrEmpty(id))
+            ct.ThrowIfCancellationRequested();
+            if (cards is null || string.IsNullOrEmpty(id))
                 return null;
-            if (!_cache.TryGetValue(id, out var card))
-                _cache[id] = card = await cards.GetByOracleIdAsync(id, ct);
+            var key = pin is null ? id : $"{id}:{pin}";
+            if (!_cache.TryGetValue(key, out var card))
+                _cache[key] = card = await cards.ResolveSelectionAsync(id, pin, localOnly, ct);
             return card;
         }
 
