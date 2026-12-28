@@ -110,8 +110,8 @@ public sealed class DeckLibraryService(MtgEngineDbContext db, ICardHistoryServic
     public async Task<DuplicateDeckDto> DuplicateAsync(string owner, Guid deckId, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var source = await db.Collections.AsNoTracking().Include(d => d.Cards)
-            .SingleOrDefaultAsync(d => d.Id == deckId && d.IsDeck && d.UserId == owner, ct)
+        var source = await DeckCategoryService.ReadWithCardsAsync(db,
+            db.Collections.Where(d => d.Id == deckId && d.IsDeck && d.UserId == owner), ct)
             ?? throw new ResourceNotFoundException("Deck not found");
         const string suffix = " (Copy)";
         var length = Math.Min(source.Name.Length, Collection.DeckNameLimit - suffix.Length);
@@ -126,11 +126,20 @@ public sealed class DeckLibraryService(MtgEngineDbContext db, ICardHistoryServic
             Notes = source.Notes,
             Tags = [.. source.Tags],
         };
+        var categories = source.Categories.ToDictionary(c => c.Id, c => new DeckCategory
+        {
+            DeckId = copy.Id,
+            Name = c.Name,
+            NameKey = c.NameKey,
+            Position = c.Position,
+        });
+        copy.Categories = [.. categories.Values];
         foreach (var row in source.Cards)
         {
             ct.ThrowIfCancellationRequested();
             var clone = (CollectionMetadataService.Snapshot.From(row) with { Id = Guid.NewGuid(), CollectionId = copy.Id }).ToCard();
             clone.StorageLocationId = null;
+            clone.CategoryIds = [.. row.CategoryIds.Select(id => categories[id].Id)];
             copy.Cards.Add(clone);
             history.RecordFinishes(copy, clone, CollectionCardEventType.Added, clone.Quantity, clone.QuantityFoil,
                 clone.Quantity, clone.QuantityFoil, quantityEtchedDelta: clone.QuantityEtched, quantityEtchedAfter: clone.QuantityEtched);

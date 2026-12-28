@@ -314,6 +314,12 @@ namespace MtgEngine.Api.Migrations
                         .HasColumnType("TEXT")
                         .HasDefaultValue("main");
 
+                    b.PrimitiveCollection<string>("CategoryIds")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValueSql("'[]'");
+
                     b.Property<Guid>("CollectionId")
                         .HasColumnType("TEXT");
 
@@ -590,6 +596,36 @@ namespace MtgEngine.Api.Migrations
                     b.HasIndex("ResolvedAt", "Kind", "TargetId");
 
                     b.ToTable("ContentReports");
+                });
+
+            modelBuilder.Entity("MtgEngine.Domain.Models.DeckCategory", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DeckId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("NameKey")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeckId", "NameKey")
+                        .IsUnique();
+
+                    b.ToTable("DeckCategories");
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.DeckFolder", b =>
@@ -1096,6 +1132,15 @@ namespace MtgEngine.Api.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("MtgEngine.Domain.Models.DeckCategory", b =>
+                {
+                    b.HasOne("MtgEngine.Domain.Models.Collection", null)
+                        .WithMany("Categories")
+                        .HasForeignKey("DeckId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("MtgEngine.Domain.Models.ForumComment", b =>
                 {
                     b.HasOne("MtgEngine.Domain.Models.ForumPost", "ForumPost")
@@ -1139,6 +1184,8 @@ namespace MtgEngine.Api.Migrations
             modelBuilder.Entity("MtgEngine.Domain.Models.Collection", b =>
                 {
                     b.Navigation("Cards");
+
+                    b.Navigation("Categories");
                 });
 
             modelBuilder.Entity("MtgEngine.Domain.Models.ForumPost", b =>

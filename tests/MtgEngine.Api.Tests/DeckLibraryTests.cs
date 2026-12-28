@@ -216,6 +216,40 @@ public sealed class DeckLibraryTests : IDisposable
         _http.PutAsJsonAsync($"{Decks}/order", new { folderId, seen, deckIds });
 
     [Fact]
+    public async Task Deleting_one_folder_keeps_the_owners_other_folder_and_rank()
+    {
+        await LoginAsync();
+        var deleted = await CreateAsync(Folders, "Gone");
+        var kept = await CreateAsync(Folders, "Keep");
+        var deck = await CreateAsync(Decks, "Ranked");
+        (await Move(deck, kept)).EnsureSuccessStatusCode();
+        (await Order(kept, [deck], [deck])).EnsureSuccessStatusCode();
+
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.DeleteAsync($"{Folders}/{deleted}")).StatusCode);
+        var saved = await _api.WithDbAsync(db => db.Collections.SingleAsync(d => d.Id == deck));
+        Assert.Equal(kept, saved.FolderId);
+        Assert.Equal(0, saved.DeckOrder);
+    }
+
+    [Fact]
+    public async Task Saving_unfiled_deck_order_excludes_the_owners_binder()
+    {
+        var owner = await LoginAsync();
+        var binder = new Collection(owner, "Binder");
+        await _api.WithDbAsync(db =>
+        {
+            db.Collections.Add(binder);
+            return db.SaveChangesAsync();
+        });
+        var deck = await CreateAsync(Decks, "Unfiled");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await Order(null, [deck], [deck])).StatusCode);
+        var ranks = await _api.WithDbAsync(db => db.Collections.ToDictionaryAsync(d => d.Id, d => d.DeckOrder));
+        Assert.Equal(0, ranks[deck]);
+        Assert.Null(ranks[binder.Id]);
+    }
+
+    [Fact]
     public async Task Deleting_a_folder_preserves_the_last_deck_edit()
     {
         var owner = await LoginAsync();
@@ -407,6 +441,158 @@ public sealed class DeckLibraryTests : IDisposable
         Assert.Equal(deck.Id, await _api.WithDbAsync(db => db.Collections.IgnoreQueryFilters().Select(d => d.Id).SingleAsync()));
         Assert.Equal(2, await _api.WithDbAsync(db => db.CollectionCards.IgnoreQueryFilters().CountAsync()));
         Assert.False(await _api.WithDbAsync(db => db.CollectionCardEvents.AnyAsync()));
+    }
+
+    [Fact]
+    public async Task New_decks_offer_all_eight_names_without_saving_any_categories()
+    {
+        await LoginAsync();
+        var created = await Body(await _http.PostAsJsonAsync(Decks, new { name = "New" }));
+        var saved = await _http.GetFromJsonAsync<JsonElement>($"{Decks}/{created.GetProperty("id").GetGuid()}");
+        foreach (var detail in new[] { created, saved })
+        {
+            Assert.Equal(["Ramp", "Card draw", "Removal", "Board wipe", "Protection", "Recursion", "Win condition", "Lands"],
+                detail.GetProperty("suggestedCategories").Deserialize<string[]>()!);
+            Assert.Empty(detail.GetProperty("categories").EnumerateArray());
+        }
+    }
+
+    [Fact]
+    public async Task Category_names_and_order_are_local_to_one_deck()
+    {
+        await LoginAsync();
+        var deck = $"{Decks}/{await CreateAsync(Decks, "First")}";
+        var path = $"{deck}/categories";
+        var other = $"{Decks}/{await CreateAsync(Decks, "Second")}/categories";
+        Assert.Empty(await IdsAsync(path));
+        var before = (await _http.GetFromJsonAsync<JsonElement>(deck)).GetProperty("updatedAt").GetDateTime();
+        var first = await CreateAsync(path, " É ");
+        Assert.True((await _http.GetFromJsonAsync<JsonElement>(deck)).GetProperty("updatedAt").GetDateTime() > before);
+        var last = await CreateAsync(path, "Last");
+        var foreign = await CreateAsync(other, "é");
+        const string taken = "A category already has that name.";
+        await Error(await _http.PostAsJsonAsync(path, new { name = "é" }), HttpStatusCode.Conflict, taken);
+        await Error(await _http.PutAsJsonAsync($"{path}/{last}", new { name = " é " }), HttpStatusCode.Conflict, taken);
+        var renamed = await Body(await _http.PutAsJsonAsync($"{path}/{first}", new { name = " é " }));
+        Assert.Equal("é", renamed.GetProperty("name").GetString());
+        Assert.Equal(first, renamed.GetProperty("id").GetGuid());
+        Assert.Equal([first, last], await IdsAsync(path));
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.PutAsJsonAsync($"{path}/order", new { categoryIds = new[] { last, first } })).StatusCode);
+        foreach (Guid[] categoryIds in new Guid[][] { [last], [first, first], [foreign, last], [first, last, first] })
+            await Error(await _http.PutAsJsonAsync($"{path}/order", new { categoryIds }), HttpStatusCode.Conflict, "The categories changed. Reload the deck.");
+        await Error(await _http.DeleteAsync($"{path}/{foreign}"), HttpStatusCode.NotFound, "Category not found");
+        await Error(await _http.PutAsJsonAsync($"{path}/{foreign}", new { name = "X" }), HttpStatusCode.NotFound, "Category not found");
+        Assert.Equal([last, first], await IdsAsync(path));
+        Assert.Equal([foreign], await IdsAsync(other));
+        (await _http.PutAsJsonAsync($"{path}/{last}", new { name = "Final" })).EnsureSuccessStatusCode();
+        await Error(await _http.PostAsJsonAsync(path, new { name = "FINAL" }), HttpStatusCode.Conflict, taken);
+        var detail = await Body(await _http.PutAsJsonAsync(deck, new { name = "Legacy" }));
+        Assert.Equal(["Final", "é"], detail.GetProperty("categories").EnumerateArray().Select(c => c.GetProperty("name").GetString()));
+    }
+
+    [Fact]
+    public async Task Forty_categories_fit_and_deleting_one_frees_a_slot_at_the_end()
+    {
+        await LoginAsync();
+        var path = $"{Decks}/{await CreateAsync(Decks, "Limits")}/categories";
+        var ids = new List<Guid>();
+        for (var i = 0; i < 40; i++)
+            ids.Add(await CreateAsync(path, $"Group {i}"));
+        var name = new string('a', 40);
+        (await _http.PutAsJsonAsync($"{path}/{ids[0]}", new { name = $" {name} " })).EnsureSuccessStatusCode();
+        await Error(await _http.PostAsJsonAsync(path, new { name = "Over" }), HttpStatusCode.Conflict, "You can keep up to 40 deck categories.");
+        ids.Reverse();
+        (await _http.PutAsJsonAsync($"{path}/order", new { categoryIds = ids })).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.NoContent, (await _http.DeleteAsync($"{path}/{ids[1]}")).StatusCode);
+        ids.RemoveAt(1);
+        ids.Add(await CreateAsync(path, "New"));
+        Assert.Equal(ids, await IdsAsync(path));
+    }
+
+    [Fact]
+    public async Task Category_validation_reports_the_exact_bad_field_limits()
+    {
+        await LoginAsync();
+        var path = $"{Decks}/{await CreateAsync(Decks, "Limits")}/categories";
+        foreach (var name in new string?[] { null, "", "  ", new('x', 41) })
+            await Invalid(await _http.PostAsJsonAsync(path, new { name }), "Enter a category name of 1 to 40 characters.");
+        await Invalid(await _http.PutAsJsonAsync($"{path}/order", new { }), "Send the category ids.");
+        await Invalid(await _http.PutAsJsonAsync($"{path}/order", new { categoryIds = new Guid[41] }), "Send at most 40 category ids.");
+        var cards = $"{path}/cards";
+        var cardIds = new[] { Guid.NewGuid() };
+        var categoryIds = Array.Empty<Guid>();
+        Guid[]?[] batches = [null, [], new Guid[501]];
+        foreach (var batch in batches)
+            await Invalid(await _http.PutAsJsonAsync(cards, new { cardIds = batch, categoryIds }), "Choose 1 to 500 cards.");
+        await Invalid(await _http.PutAsJsonAsync(cards, new { cardIds }), "Send the category ids.");
+        await Invalid(await _http.PutAsJsonAsync(cards, new { cardIds, categoryIds = new Guid[11] }), "Send at most 10 category ids.");
+        await Invalid(await _http.PutAsJsonAsync(cards, new { cardIds, categoryIds, action = "bad" }), "Choose set, add or remove.");
+    }
+
+    [Fact]
+    public async Task Categories_hide_foreign_deleted_and_non_decks_on_every_route()
+    {
+        var owner = await LoginAsync();
+        var binder = new Collection(owner, "Binder");
+        await _api.WithDbAsync(db =>
+        {
+            db.Collections.Add(binder);
+            return db.SaveChangesAsync();
+        });
+        var id = await CreateAsync(Decks, "Hidden");
+        var foreign = await CreateAsync(Decks, "Private");
+        var category = await CreateAsync($"{Decks}/{foreign}/categories", "Secret");
+        (await _http.DeleteAsync($"{Decks}/{id}")).EnsureSuccessStatusCode();
+        foreach (var target in new[] { id, binder.Id, foreign })
+        {
+            if (target == foreign)
+                await LoginAsync("visitor");
+            var path = $"{Decks}/{target}/categories";
+            var body = new { name = "Group" };
+            var categoryIds = new[] { category };
+            foreach (var response in new[]
+            {
+                await _http.GetAsync(path),
+                await _http.PostAsJsonAsync(path, body),
+                await _http.PutAsJsonAsync($"{path}/{category}", body),
+                await _http.DeleteAsync($"{path}/{category}"),
+                await _http.PutAsJsonAsync($"{path}/order", new { categoryIds }),
+                await _http.PutAsJsonAsync($"{path}/cards", new { categoryIds, cardIds = new[] { Guid.NewGuid() } }),
+            })
+                await Error(response, HttpStatusCode.NotFound, "Deck not found");
+        }
+    }
+
+    [Fact]
+    public async Task OpenApi_describes_category_routes_failures_and_owner_and_public_rows()
+    {
+        using var host = _api.WithWebHostBuilder(b => b.UseEnvironment("Development"));
+        using var http = host.CreateClient(new() { BaseAddress = new Uri("https://localhost") });
+        var spec = await http.GetFromJsonAsync<JsonElement>("/swagger/v1/swagger.json");
+        var paths = spec.GetProperty("paths").EnumerateObject().ToDictionary(p => p.Name, p => p.Value, StringComparer.OrdinalIgnoreCase);
+        const string path = Decks + "/{deckId}/categories";
+        foreach (var (suffix, method, status) in new[]
+        {
+            ("", "get", "200"), ("", "post", "201"), ("/{categoryId}", "put", "200"),
+            ("/{categoryId}", "delete", "204"), ("/order", "put", "204"), ("/cards", "put", "204"),
+        })
+        {
+            var responses = paths[path + suffix].GetProperty(method).GetProperty("responses");
+            Assert.True(responses.TryGetProperty(status, out _));
+            Assert.True(responses.TryGetProperty("404", out _));
+            if (method is "post" or "put")
+            {
+                Assert.True(responses.TryGetProperty("400", out _));
+                Assert.True(responses.TryGetProperty("409", out _));
+            }
+        }
+        var schemas = spec.GetProperty("components").GetProperty("schemas");
+        Assert.True(schemas.GetProperty("DeckDetailDto").GetProperty("properties").TryGetProperty("suggestedCategories", out _));
+        Assert.True(schemas.GetProperty("CollectionCardDto").GetProperty("properties").TryGetProperty("suggestedCategory", out _));
+        foreach (var type in new[] { "DeckDetailDto", "ForumPostDetailDto" })
+            Assert.True(schemas.GetProperty(type).GetProperty("properties").TryGetProperty("categories", out _));
+        foreach (var type in new[] { "CollectionCardDto", "PublicDeckCardDto" })
+            Assert.True(schemas.GetProperty(type).GetProperty("properties").TryGetProperty("categoryIds", out _));
     }
 
     [Fact]

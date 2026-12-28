@@ -48,7 +48,7 @@ public sealed class DeckExportService(ICollectionService decks)
             "arena" => new(Arena(deck.Name, entries), "text/plain; charset=utf-8", stem + "-arena.txt"),
             "mtgo" => new(Mtgo(entries), "application/xml; charset=utf-8", stem + ".dek"),
             "moxfield" => new(Moxfield(entries), "text/plain; charset=utf-8", stem + "-moxfield.txt"),
-            "csv" => new(Csv(entries), "text/csv; charset=utf-8", stem + ".csv"),
+            "csv" => new(Csv(entries, deck.Categories), "text/csv; charset=utf-8", stem + ".csv"),
             _ => new(PlainText(entries), "text/plain; charset=utf-8", stem + ".txt"),
         };
     }
@@ -136,10 +136,12 @@ public sealed class DeckExportService(ICollectionService decks)
         return xml.Append("</Deck>\r\n").ToString();
     }
 
-    /// <summary>One row per row and finish; board is commander, main, side or maybe.</summary>
-    private static string Csv(List<Entry> entries)
+    /// <summary>One row per row and finish. Board is commander, main, side or maybe.
+    /// Double literal pipes in names so the spaced separator is unambiguous.</summary>
+    private static string Csv(List<Entry> entries, DeckCategoryDto[] categories)
     {
-        var csv = new StringBuilder("quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId\r\n");
+        var names = categories.ToDictionary(c => c.Id, c => c.Name.Replace("|", "||", StringComparison.Ordinal));
+        var csv = new StringBuilder("quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId,categories\r\n");
         foreach (var entry in entries)
         {
             var board = entry.Section switch
@@ -153,7 +155,8 @@ public sealed class DeckExportService(ICollectionService decks)
             foreach (var (quantity, finish, _) in Finishes(entry))
             {
                 object?[] values = [quantity, Name(entry.Card), board, pinned ? entry.Card.CardDetails?.SetCode : null,
-                    pinned ? entry.Card.CardDetails?.CollectorNumber : null, finish, entry.Card.ScryfallId, entry.Card.OracleId];
+                    pinned ? entry.Card.CardDetails?.CollectorNumber : null, finish, entry.Card.ScryfallId, entry.Card.OracleId,
+                    string.Join(" | ", entry.Card.CategoryIds.Select(id => names[id]))];
                 csv.Append(string.Join(",", values.Select(CsvCell.Format))).Append("\r\n");
             }
         }

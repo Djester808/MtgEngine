@@ -112,6 +112,39 @@ public sealed class DeckLibraryLockTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task Assigning_a_category_during_its_deletion_leaves_no_row_with_its_id(bool deleteFirst)
+    {
+        await LoginAsync();
+        async Task<Guid> CreateAsync(string path)
+        {
+            using var response = await _http.PostAsJsonAsync(path, new { name = "Combo" });
+            return (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+
+        var deckId = await CreateAsync("/api/decks");
+        var categories = $"/api/decks/{deckId}/categories";
+        var categoryId = await CreateAsync(categories);
+        var row = new CollectionCard(deckId, Guid.NewGuid().ToString(), null);
+        using var scope = _host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
+        db.CollectionCards.Add(row);
+        await db.SaveChangesAsync();
+
+        Task<HttpResponseMessage> Assign() => _http.PutAsJsonAsync($"{categories}/cards", new { cardIds = new[] { row.Id }, categoryIds = new[] { categoryId } });
+        Task<HttpResponseMessage> Delete() => _http.DeleteAsync($"{categories}/{categoryId}");
+        var responses = deleteFirst ? await _overlap.RaceAsync(Delete, Assign) : await _overlap.RaceAsync(Assign, Delete);
+
+        Assert.Equal(HttpStatusCode.NoContent, responses[deleteFirst ? 0 : 1].StatusCode);
+        var assign = responses[deleteFirst ? 1 : 0];
+        Assert.Equal(deleteFirst ? HttpStatusCode.NotFound : HttpStatusCode.NoContent, assign.StatusCode);
+        if (deleteFirst)
+            Assert.Equal("Category not found", (await assign.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+        Assert.Empty((await db.CollectionCards.AsNoTracking().SingleAsync(c => c.Id == row.Id)).CategoryIds);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task Moving_into_a_folder_during_deletion_leaves_the_deck_unfiled(bool deleteFirst)
     {
         await LoginAsync();

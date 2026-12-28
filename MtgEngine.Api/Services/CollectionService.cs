@@ -824,6 +824,8 @@ public sealed class CollectionService : ICollectionService
             existing.Condition ??= source.Condition;
             existing.Notes ??= source.Notes;
             existing.StorageLocationId ??= location;
+            if (targetCollection.Id == source.CollectionId)
+                existing.CategoryIds = DeckCategoryService.Combine(existing.CategoryIds, source.CategoryIds);
             existing.TagsJson = System.Text.Json.JsonSerializer.Serialize(CollectionMetadataService.Tags(existing.TagsJson).Concat(CollectionMetadataService.Tags(source.TagsJson)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
             return (existing, false);
         }
@@ -848,6 +850,7 @@ public sealed class CollectionService : ICollectionService
             PurchasePrice = source.PurchasePrice,
             PurchaseCurrency = source.PurchaseCurrency,
             TagsJson = source.TagsJson,
+            CategoryIds = targetCollection.Id == source.CollectionId ? source.CategoryIds : [],
             StorageLocationId = location,
             AddedAt = source.AddedAt,
             PriceUsdAtAdd = source.PriceUsdAtAdd,
@@ -1045,11 +1048,8 @@ public sealed class CollectionService : ICollectionService
 
     public async Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default)
     {
-        var deck = await _context.Collections
-            .AsNoTracking()
-            .Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck)
-            .Include(c => c.Cards)
-            .FirstOrDefaultAsync(ct);
+        var deck = await DeckCategoryService.ReadWithCardsAsync(_context,
+            _context.Collections.Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck), ct);
 
         if (deck == null)
             return null;
@@ -1061,13 +1061,18 @@ public sealed class CollectionService : ICollectionService
         foreach (var card in deck.Cards)
         {
             var cardDef = await _scryfallService.ResolveForEntryAsync(card, ct);
-            cards.Add(DomainMapper.ToDto(card, cardDef));
+            cards.Add(DomainMapper.ToDto(card, cardDef) with
+            {
+                SuggestedCategory = card.CategoryIds.Length == 0 && cardDef is not null ? DeckCategoryRules.Suggest(cardDef) : null,
+            });
             resolved.Add((card, cardDef));
         }
 
         return new DeckDetailDto
         {
             Id = deck.Id,
+            Categories = DeckCategoryService.Ordered(deck),
+            SuggestedCategories = DeckCategoryRules.Names,
             FolderId = deck.FolderId,
             Name = deck.Name,
             CoverUri = deck.CoverUri,
@@ -1139,6 +1144,7 @@ public sealed class CollectionService : ICollectionService
         return new DeckDetailDto
         {
             Id = deck.Id,
+            SuggestedCategories = DeckCategoryRules.Names,
             FolderId = deck.FolderId,
             Name = deck.Name,
             CoverUri = deck.CoverUri,
