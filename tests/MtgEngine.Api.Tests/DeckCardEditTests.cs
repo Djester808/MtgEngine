@@ -1079,7 +1079,11 @@ public sealed partial class DeckCardEditTests : IDisposable
         var id = Id(await AddAsync(path, printing: AllFinishesA));
         var add = await _http.PostAsJsonAsync($"{path}/cards", new
         {
-            oracleId = Bolt, scryfallId = AllFinishesA, quantity = normal, quantityFoil = foil, quantityEtched = etched,
+            oracleId = Bolt,
+            scryfallId = AllFinishesA,
+            quantity = normal,
+            quantityFoil = foil,
+            quantityEtched = etched,
         });
         Assert.Equal(id, Id(await JsonAsync(add)));
         var token = Assert.Single(add.Headers.GetValues("X-Compleat-Undo"));
