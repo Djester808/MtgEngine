@@ -412,9 +412,9 @@ internal static class CardQuery
         return length == 0 ? -1 : index;
     }
 
-    internal enum NameMatch : byte { Exact, Prefix, Word, Substring, Other }
+    internal enum NameMatch : byte { Exact, Face, Prefix, Word, Substring, Other }
 
-    /// <summary>Best name match, including an exact face anywhere in a split name.</summary>
+    /// <summary>Best name match. The whole name beats one exact face of a split name.</summary>
     internal static NameMatch RankName(string name, string text)
     {
         var span = name.AsSpan();
@@ -429,7 +429,7 @@ internal static class CardQuery
             var after = span[(start + length)..];
             if ((before.IsEmpty || before.EndsWith(" // ", StringComparison.Ordinal))
                 && (after.IsEmpty || after.StartsWith(" // ", StringComparison.Ordinal)))
-                return NameMatch.Exact;
+                return before.IsEmpty && after.IsEmpty ? NameMatch.Exact : NameMatch.Face;
 
             if (before.IsEmpty)
                 best = NameMatch.Prefix;

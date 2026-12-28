@@ -1849,11 +1849,12 @@ filters such as `t:land`. The search ranks matches before applying `offset` and 
 Name matching ignores accents unless Match case is on. A bare word beside `o:` narrows it (both must match);
 `name:"x"` beside `o:"x"` keeps either. `GET /api/cards/sets` matches the same way.
 
-1. The full name or any one face equals the text, ignoring case and accents.
-2. The name starts with the text.
-3. The text appears between word boundaries in the name.
-4. The text appears elsewhere in the name.
-5. Only rules text or a subtype matched.
+1. The whole name equals the text, ignoring case and accents.
+2. One face of a split name equals the text.
+3. The name starts with the text.
+4. The text appears between word boundaries in the name.
+5. The text appears elsewhere in the name.
+6. Only rules text or a subtype matched.
 
 Within each group, names beginning with a space or punctuation follow letters and
 digits. `sortDir=desc` reverses the names within those sections. Group priority and

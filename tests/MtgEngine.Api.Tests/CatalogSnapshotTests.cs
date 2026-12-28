@@ -56,7 +56,7 @@ public sealed class CatalogSnapshotTests : IDisposable
     [Theory]
     [InlineData("asc", "exact,pine,wood,repeat,word,inside,joined,rules,type")]
     [InlineData("desc", "exact,wood,pine,word,repeat,joined,inside,type,rules")]
-    public async Task ClientSearchKeepsFiveGroupsInBothDirections(string direction, string expected)
+    public async Task ClientSearchKeepsItsNameGroupsInBothDirections(string direction, string expected)
     {
         await LoadSearchCardsAsync("""
             {"oracle_id":"rules","name":"A Map","type_line":"Artifact","oracle_text":"Find a Forest."}
@@ -78,17 +78,19 @@ public sealed class CatalogSnapshotTests : IDisposable
     [Theory]
     [InlineData("eclair")]
     [InlineData("ÉCLAIR")]
-    public async Task EitherFaceIsExactEvenWhenTheAccentDiffers(string query)
+    public async Task TheWholeNameComesBeforeEitherFaceEvenWhenTheAccentDiffers(string query)
     {
         await LoadSearchCardsAsync("""
             {"oracle_id":"word","name":"A Sweet Eclair","type_line":"Instant"}
             {"oracle_id":"prefix","name":"Eclair Blast","type_line":"Instant"}
+            {"oracle_id":"early","name":"Aura // Eclair","type_line":"Instant"}
+            {"oracle_id":"whole","name":"Éclair","type_line":"Instant"}
             {"oracle_id":"front","name":"Éclair // Fire","type_line":"Instant"}
             {"oracle_id":"back","name":"Zest // Eclair","type_line":"Instant"}
             """);
 
         var cards = await _catalog.SearchAsync(query);
-        Assert.Equal(["front", "back", "prefix", "word"], cards.Select(c => c.OracleId));
+        Assert.Equal(["whole", "early", "front", "back", "prefix", "word"], cards.Select(c => c.OracleId));
     }
 
     [Theory]
