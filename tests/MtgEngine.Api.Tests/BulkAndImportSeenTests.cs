@@ -302,6 +302,43 @@ public sealed class BulkAndImportSeenTests(ITestOutputHelper output)
             (restored.Id, restored.Language, restored.Board, restored.Quantity, restored.QuantityFoil, restored.QuantityEtched, restored.Notes));
     }
 
+    [Fact]
+    public async Task A_row_changed_at_the_lock_refuses_the_whole_move()
+    {
+        var race = new BeforeLock();
+        await using var db = Database(race);
+        var source = new Collection(Owner, "Cards", isDeck: false);
+        var target = new Collection(Owner, "Trades", isDeck: false);
+        var a = new CollectionCard(source.Id, "a");
+        var b = new CollectionCard(source.Id, "b", quantity: 2);
+        db.Add(target);
+        await SeedAsync(db, source, a, b);
+        var writer = new Writer(db, ImportCatalog.Samples());
+        race.Write = other => other.CollectionCards.Where(c => c.Id == b.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.Quantity, 3));
+        MoveCardsRequest Move(int copies) => Request<MoveCardsRequest>(new
+        {
+            targetCollectionId = target.Id,
+            cardIds = new[] { b.Id, a.Id },
+            seen = new SeenCollectionCard[] { new("main", copies, 0, 0), new("main", 1, 0, 0) },
+        });
+
+        var error = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+            writer.Changes.MoveManyAsync(source.Id, Owner, Move(2), default));
+
+        Assert.Equal("Some cards changed. Reload and try again.", error.Message);
+        db.ChangeTracker.Clear();
+        Assert.All(await db.CollectionCards.AsNoTracking().ToListAsync(), c => Assert.Equal(source.Id, c.CollectionId));
+        Assert.False(await db.CollectionUndos.AnyAsync());
+        Assert.False(await db.CollectionCardEvents.AnyAsync());
+
+        var before = await db.Collections.Where(c => c.Id == source.Id).Select(c => c.UpdatedAt).SingleAsync();
+        // The counts now on the row, in the order of the ids, move all four copies.
+        var moved = await writer.Changes.MoveManyAsync(source.Id, Owner, Move(3), default);
+        Assert.Equal((2, 4), (moved.Change.Value.CardsMoved, moved.Change.Value.CopiesTransferred));
+        Assert.NotEqual(before, await db.Collections.Where(c => c.Id == source.Id).Select(c => c.UpdatedAt).SingleAsync());
+    }
+
     [Theory]
     [InlineData("deck")]
     [InlineData("binder")]
