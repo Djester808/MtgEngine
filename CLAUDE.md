@@ -242,10 +242,12 @@ the base because deny-by-default returned the same 401).
   a dropped statement, a swapped return value. Run `dotnet tool restore`
   from the solution root to use the pinned Stryker.NET version.
   - **Let the gate write the config.** `node tools/mutation/gate.js --plan --base origin/master` prints the
-    character-offset spans and writes one first-pass config per project. The local `test-case-filter`
+    character-offset spans and writes one config per project. The local `test-case-filter`
     selects test classes in files that name a changed type (`--filter "<expr>"` to override). Run the
     printed commands from the solution root, then `node tools/mutation/gate.js --score`. If it prints
-    survivor commands, run those and score again. The local filter can miss kills that CI finds.
+    survivor commands, you can run those locally and score again. They select the exact surviving
+    and uncovered spans, drop the test filter and turn coverage analysis off so every test can
+    kill them. The local plan's class filter can miss kills that CI finds.
   - Scope it to the changed lines with a span: `dotnet stryker -m "**/File.cs{start..end}"`. A plain
     `-m "**/File.cs"` mutates the whole file. `start` and `end` are character offsets into the file, not line
     numbers (drop the BOM, count each CRLF as two characters). Before a full run, check that the mutants in
@@ -258,15 +260,19 @@ the base because deny-by-default returned the same 401).
   - **CI measures it on every pull request.** The `mutation` workflow measures added or edited lines in
     `MtgEngine.Api` and `MtgEngine.Domain`, excluding migrations, designer files and build outputs.
     Above `MUTATION_MAX_LINES` (400) it suggests splitting the PR and still measures the change.
-    It uses up to three parallel Windows jobs, one project per job. For one project it adds a job
-    above 20 and 40 lines. If both projects change, the larger gets a second job above 20 lines.
-    Each job shares `MUTATION_TIMEOUT_MIN` (15 minutes) across up to three balanced batches and one
-    combined rerun. Each batch pays for a build and an initial test run, so a job starts a second
-    batch at 120 lines and a third at 180. The rerun uses the surviving and uncovered mutants'
-    character spans with `coverage-analysis` set to `off` so every test can kill them.
-    The merge scores all completed results together. A kill or mutant timeout in either pass counts
-    as detected. The check fails below `MUTATION_THRESHOLD` (80%), on a failed or incomplete run
-    (including missed reruns), or when known mutants exist but none can be scored. No changed source
+    Each of up to three parallel Windows jobs starts Stryker once for one project. The 253-line
+    trial gave each job 65–79 mutants, so aim for 85 lines per job. Add jobs above 85 and 170
+    lines. If both projects change, reserve one job each and split the larger above 85 lines.
+    Build, initial tests, mutant compilation and coverage take about 14 minutes per start, leaving
+    about 21 of the 35 minutes (`MUTATION_TIMEOUT_MIN`) for mutant tests. The workflow allows
+    40 minutes per job including setup and upload.
+    CI runs only the tests Stryker identifies as covering each mutant. A missed association can
+    leave a false survivor or a false `NoCoverage`. For a full-suite check, extract the
+    `mutation-report` artifact into `.mutation-gate` at the same revision with Windows line endings
+    and run the survivor command from the merge log. This manual check does not change CI's verdict.
+    The merge scores completed reports together. A kill or mutant timeout counts as detected.
+    The advisory check fails below `MUTATION_THRESHOLD` (80%), on a failed or incomplete run,
+    or when known mutants exist but none can be scored. No changed source
     or a complete run with no mutants passes, subject to the comment checks below. The PR summary
     lists unmeasured spans and fits whole rows within 60,000 characters. The `mutation-report`
     artifact contains every row in `full.md`. For the full run locally use

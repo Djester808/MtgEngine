@@ -13,7 +13,7 @@ process.exit = (code) => {
   throw new Error(`gate.js ran a mode when it was required (exit ${code})`);
 };
 const {
-  characterSpans, byProject, testCaseFilter, strykerConfig, splitShards, batches,
+  characterSpans, byProject, testCaseFilter, strykerConfig, splitShards,
 } = require('./gate');
 process.exit = realExit;
 
@@ -344,7 +344,7 @@ test('the gate clears its output folder before it runs', (t) => {
 });
 
 // Run the real CLI, Git diff, config writer and JSON reader. Replace only the external
-// dotnet process. A timeout or missing file must leave earlier reports on disk.
+// dotnet process. Each invocation records the actual config and deadline.
 const foo = 'MtgEngine.Api/Foo.cs';
 const domain = 'MtgEngine.Domain/D.cs';
 const lines = (n) => BOM + 'x;\r\n'.repeat(n);
@@ -364,6 +364,8 @@ function splitFixture(t, n, source = lines(n)) {
     const fs = require('node:fs');
     const path = require('node:path');
     const scripts = JSON.parse(process.env.REPLIES);
+    let now = Date.now();
+    Date.now = () => now;
     cp.spawnSync = (file, args, options) => {
       require('node:assert/strict').equal(file, 'dotnet');
       require('node:assert/strict').deepEqual(args.slice(0, 2), ['stryker', '--config-file']);
@@ -374,9 +376,12 @@ function splitFixture(t, n, source = lines(n)) {
       if (reply === 'timeout') return { error: { code: 'ETIMEDOUT' } };
       if (reply === 'failed') return { status: 1 };
       const dir = path.join(args[4], 'reports');
+      const late = reply?.late;
+      now += late ? options.timeout + 1000 : 90000;
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, 'mutation-report.json'), JSON.stringify(reply));
-      return { status: 0 };
+      const body = late === 'partial' ? '{"files":' : JSON.stringify(late || reply);
+      fs.writeFileSync(path.join(dir, 'mutation-report.json'), body);
+      return late ? { status: null, error: { code: 'ETIMEDOUT' } } : { status: 0 };
     };
   `);
   const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
@@ -407,9 +412,9 @@ test('balances disjoint hunks in path order, reserving a job for each .NET proje
     { [foo]: [[1, 1]] }, { [domain]: [[1, 1]] },
   ]);
   const other = 'MtgEngine.Api/A.cs';
-  assert.deepEqual(splitShards({ [foo]: [[4, 20]], [domain]: [[3, 5]], [other]: [[1, 2], [8, 9]] }), [
-    { [other]: [[1, 2], [8, 9]], [foo]: [[4, 10]] },
-    { [foo]: [[11, 20]] },
+  assert.deepEqual(splitShards({ [foo]: [[4, 85]], [domain]: [[3, 5]], [other]: [[1, 2], [8, 9]] }), [
+    { [other]: [[1, 2], [8, 9]], [foo]: [[4, 42]] },
+    { [foo]: [[43, 85]] },
     { [domain]: [[3, 5]] },
   ]);
   assert.deepEqual(splitShards({ [domain]: [[1, 100]], [foo]: [[1, 1]] }), [
@@ -417,18 +422,41 @@ test('balances disjoint hunks in path order, reserving a job for each .NET proje
   ]);
 });
 
-test('parallelises above 20 lines and caps the number of costly .NET starts', () => {
-  const sizes = (parts) => parts.map((p) => require('./changed-lines').countLines(p));
-  const files = (n) => ({ [foo]: [[1, n]] });
+test('adds a job only above 85 and 170 lines, reserving one for a second project', () => {
+  const sizes = (files) => splitShards(files).map((p) => require('./changed-lines').countLines(p));
   for (const [n, expected] of [
-    [1, [1]], [20, [20]], [21, [11, 10]], [40, [20, 20]], [41, [14, 14, 13]],
-    [118, [40, 39, 39]], [400, [134, 133, 133]], [1000, [334, 333, 333]],
-  ]) assert.deepEqual(sizes(splitShards(files(n))), expected);
-  for (const [n, expected] of [
-    [119, [119]], [120, [60, 60]], [179, [90, 89]], [180, [60, 60, 60]], [334, [112, 111, 111]],
-  ]) assert.deepEqual(sizes(batches(files(n))), expected);
-  assert.deepEqual(batches({}), []);
+    [85, [85]], [86, [43, 43]], [170, [85, 85]], [171, [57, 57, 57]],
+  ]) assert.deepEqual(sizes({ [foo]: [[1, n]] }), expected);
+  assert.deepEqual(sizes({ [foo]: [[1, 85]], [domain]: [[1, 80]] }), [85, 80]);
+  assert.deepEqual(sizes({ [foo]: [[1, 86]], [domain]: [[1, 80]] }), [43, 43, 80]);
 });
+
+for (const [n, starts] of [
+  [1, [1]], [40, [1]], [250, [1, 85, 168]], [400, [1, 135, 268]], [1000, [1, 335, 668]],
+]) {
+  test(n + ' changed line(s) with survivors get one Stryker start per job', (t) => {
+    const { invoke, shard, report, calls, merge } = splitFixture(t, n);
+    const ids = JSON.parse(invoke(['--matrix']).stdout);
+    assert.deepEqual(ids, starts.map((_, i) => i + 1));
+    for (const id of ids) {
+      const alive = report(row(starts[id - 1], 'Survived'));
+      const run = shard(id, alive, 'failed');
+      assert.equal(calls().length, id, 'unexpected extra Stryker start');
+      assert.equal(run.status, 0, run.stderr);
+      const { config, timeout } = calls().at(-1);
+      assert.equal(config.project, 'MtgEngine.Api.csproj');
+      assert.equal('test-case-filter' in config, false);
+      assert.notEqual(config['coverage-analysis'], 'off');
+      assert.equal(timeout, 35 * 60_000);
+    }
+    const score = merge();
+    assert.equal(score.status, 1);
+    assert.ok(score.stdout.includes(n + ' of ' + n + ' changed lines tested'));
+    assert.ok(score.stdout.includes(ids.length + ' survived'));
+    assert.doesNotMatch(score.stdout, /Not measured|Pass 2/);
+    assert.equal(calls().length, ids.length);
+  });
+}
 
 test('matrix emits numeric IDs, and merge fails with the complete missing scope over 400', (t) => {
   const { invoke, read, merge } = splitFixture(t, 1000);
@@ -437,130 +465,117 @@ test('matrix emits numeric IDs, and merge fails with the complete missing scope 
   const run = merge();
   assert.equal(run.status, 1);
   assert.match(run.stdout, /Over 400 lines[\s\S]*0 of 1000 changed lines tested/);
-  for (const range of ['1-334', '335-667', '668-1000'])
-    assert.ok(run.stdout.includes(foo + ':' + range));
+  assert.deepEqual(run.stdout.match(/Foo\.cs:\d+-\d+/g), ['Foo.cs:1-1000']);
 });
 
 test('merge scores mutants together at exactly 80%, never votes by shard or accepts failed jobs', (t) => {
-  const { shard, report, merge, read, calls } = splitFixture(t, 40);
-  const alive = row(21, 'Survived');
+  const { shard, report, merge, read, calls } = splitFixture(t, 100);
+  const alive = row(51, 'Survived');
   assert.equal(shard(1, report(...[1, 2, 3, 4].map((n) => row(n, 'Killed')))).status, 0);
-  assert.equal(shard(2, report(alive), report(alive)).status, 0);
+  assert.equal(shard(2, report(alive)).status, 0);
   const result = merge();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /40 of 40 changed lines tested, 5 of 5 known mutants tested/);
+  assert.match(result.stdout, /100 of 100 changed lines tested, 5 of 5 known mutants tested/);
   assert.match(result.stdout, /Mutation score: 80%/);
   assert.equal(read('.mutation-gate/full.md'), read('.mutation-gate/summary.md'));
   assert.equal(merge({ MUTATION_THRESHOLD: '80.01' }).status, 1);
   assert.equal(merge({ SHARD_RESULT: 'failure' }).status, 1);
-  assert.equal(calls().length, 3);
-});
-
-test('one all-test rerun uses exact CRLF spans, keeps a crossing node and cannot fill a missing shard', (t) => {
-  const { shard, report, merge, calls } = splitFixture(t, 40);
-  const crossing = row(20, 'Survived', 22);
-  const uncovered = row(1, 'NoCoverage');
-  const neighbour = row(21, 'Killed');
-  const run = shard(1, report(uncovered, row(2, 'Killed'), crossing, neighbour),
-    report(row(1, 'Killed'), row(20, 'Killed', 22), neighbour));
-  assert.equal(run.status, 0, run.stderr);
-  const [first, second] = calls();
-  assert.deepEqual(first.config.mutate, ['**/Foo.cs{0..159}', '!**/Foo.cs{80..159}']);
-  assert.deepEqual(second.config.mutate, ['**/Foo.cs{0..1}', '**/Foo.cs{76..85}']);
-  assert.equal(second.config['coverage-analysis'], 'off');
-  assert.equal('test-case-filter' in second.config, false);
-  assert.ok(second.timeout > 0 && second.timeout <= first.timeout && first.timeout <= 900000);
-  const score = merge();
-  assert.equal(score.status, 1);
-  assert.match(score.stdout, /20 of 40 changed lines tested, 3 of 3 known mutants tested/);
-  assert.match(score.stdout, /Mutation score: 100%[\s\S]*Foo.cs:21-40/);
-});
-
-test('a timeout in batch two retains the first batch and names pending survivors and untouched lines', (t) => {
-  const { shard, report, merge, calls } = splitFixture(t, 400);
-  const result = shard(1, report(row(1, 'Survived'), row(2, 'Killed'), row(68, 'Killed')), 'timeout');
-  assert.equal(result.status, 1);
   assert.equal(calls().length, 2);
-  const score = merge();
-  assert.equal(score.status, 1);
-  assert.match(score.stdout, /66 of 400 changed lines tested, 2 of 2 known mutants tested/);
-  assert.match(score.stdout, /Mutation score: 50%/);
-  assert.match(score.stdout, /Pass 2: MtgEngine.Api\/Foo.cs:1:1-1:2/);
-  assert.match(score.stdout, /Foo.cs:68-134/);
-  assert.doesNotMatch(score.stdout, /Pass 2 did not run/);
 });
 
-test('three finished batches share one rerun, whose timeout leaves all three reports', (t) => {
-  const { shard, report, merge, calls } = splitFixture(t, 1000);
-  const result = shard(1, ...[1, 113, 224].map((n) => report(row(n, 'Survived'))), 'timeout');
+test('a crossing node belongs to its starting shard and local rerun spans exclude neighbours', (t) => {
+  const { shard, report, merge, calls, read } = splitFixture(t, 100);
+  const run = shard(1, report(row(1, 'NoCoverage'), row(2, 'Killed'),
+    row(50, 'Survived', 52), row(51, 'Killed')), 'failed');
+  assert.equal(calls().length, 1);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(calls()[0].config.mutate, ['**/Foo.cs{0..399}', '!**/Foo.cs{200..399}']);
+  const score = merge();
+  assert.equal(score.status, 1);
+  assert.match(score.stdout, /50 of 100 changed lines tested, 3 of 3 known mutants tested/);
+  assert.match(score.stdout, /Mutation score: 33.33%[\s\S]*Foo.cs:51-100/);
+  assert.match(score.stdout, /dotnet stryker --config-file ..\/..\/\.mutation-gate\/MtgEngine.Api-rerun.config.json/);
+  const cfg = JSON.parse(read('.mutation-gate/MtgEngine.Api-rerun.config.json'))['stryker-config'];
+  assert.deepEqual(cfg.mutate, ['**/Foo.cs{0..1}', '**/Foo.cs{196..205}']);
+  assert.equal(cfg['coverage-analysis'], 'off');
+  assert.equal('test-case-filter' in cfg, false);
+  assert.equal(calls().length, 1);
+});
+
+test('a timed out job fails and names its lines without losing completed neighbours', (t) => {
+  const { shard, report, merge } = splitFixture(t, 250);
+  assert.equal(shard(1, report(row(1, 'Killed'))).status, 0);
+  const timedOut = shard(2, 'timeout');
+  assert.equal(timedOut.status, 1);
+  assert.equal(shard(3, report(row(250, 'Timeout'))).status, 0);
+  const result = merge({ SHARD_RESULT: 'failure' });
   assert.equal(result.status, 1);
-  assert.deepEqual(calls().map((c) => c.config.mutate[0]), [
-    '**/Foo.cs{0..3999}', '**/Foo.cs{448..3999}', '**/Foo.cs{892..3999}', '**/Foo.cs{0..1}',
-  ]);
-  assert.deepEqual(calls()[3].config.mutate, ['**/Foo.cs{0..1}', '**/Foo.cs{448..449}', '**/Foo.cs{892..893}']);
-  const score = merge();
-  assert.equal(score.status, 1);
-  assert.match(score.stdout, /331 of 1000 changed lines tested, 3 of 3 known mutants tested/);
-  assert.equal(score.stdout.match(/Pass 2: /g).length, 3);
+  assert.match(result.stdout, /Stryker timeout after 35 minutes/);
+  assert.match(result.stdout, /167 of 250 changed lines tested, 2 of 2 known mutants tested/);
+  assert.match(result.stdout, /Mutation score: 100%/);
+  assert.deepEqual(result.stdout.match(/Foo\.cs:\d+-\d+/g), ['Foo.cs:85-167']);
+  assert.match(timedOut.stdout, /finished.*timeout/);
 });
 
-test('a successful but empty rerun fails, retaining survivors and subtracting a pending line once', (t) => {
-  const { shard, report, merge, calls } = splitFixture(t, 2);
-  const first = report(row(2, 'Survived'), row(2, 'Survived', 2, '1'), row(1, 'Killed'));
-  assert.equal(shard(1, first, report()).status, 0);
-  assert.deepEqual(calls()[1].config.mutate, ['**/Foo.cs{4..5}']);
+test('a report completed as the timeout fires counts even after the deadline', (t) => {
+  const { shard, report, merge } = splitFixture(t, 1);
+  const run = shard(1, { late: report(row(1, 'Killed')) });
+  assert.equal(run.status, 0, run.stderr);
+  const score = merge();
+  assert.equal(score.status, 0, score.stdout);
+  assert.match(score.stdout, /1 of 1 changed lines tested, 1 of 1 known mutants tested/);
+  assert.match(score.stdout, /Mutation score: 100%/);
+  assert.match(run.stdout, /finished.*35\.0 min/);
+});
+
+test('a partial JSON file at timeout is unmeasured and cannot pass', (t) => {
+  const { shard, merge } = splitFixture(t, 2);
+  assert.equal(shard(1, { late: 'partial' }).status, 1);
   const result = merge();
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /1 of 2 changed lines tested, 3 of 3 known mutants tested/);
-  assert.match(result.stdout, /Pass 2 did not run 2 mutant/);
-  assert.match(result.stdout, /Mutation score: 33.33%/);
+  assert.match(result.stdout, /timeout after 35 minutes[\s\S]*Foo.cs:1-2/);
 });
 
-test('a failed or malformed rerun keeps the score, says why and names the unfinished span', (t) => {
-  const { shard, report, merge } = splitFixture(t, 1);
-  for (const reply of ['timeout', 'failed', {}]) {
-    assert.equal(shard(1, report(row(1, 'NoCoverage')), reply).status, 1);
-    const result = merge();
-    assert.equal(result.status, 1);
-    assert.match(result.stdout, reply === 'timeout' ? /timeout after 15 minutes/ : /Stryker failed/);
-    assert.match(result.stdout, /Mutation score: 0%[\s\S]*Pass 2: MtgEngine.Api\/Foo.cs:1:1-1:2/);
-    assert.doesNotMatch(result.stdout, /Pass 2 did not run/);
-  }
+test('logs the project, budget and elapsed minutes around the run', (t) => {
+  const { shard, report } = splitFixture(t, 1);
+  const run = shard(1, report());
+  assert.equal(run.status, 0);
+  assert.match(run.stdout, /Stryker.*MtgEngine\.Api.*starting.*35 min\n.*finished.*1\.5 min.*ok/);
 });
 
 test('empty reports pass, but a stale base, wrong scope or broken file loses only its shard', (t) => {
-  const { shard, report, merge, part, read, write } = splitFixture(t, 40);
+  const { shard, report, merge, part, read, write } = splitFixture(t, 100);
   assert.equal(shard(1, report()).status, 0);
   assert.equal(shard(2, report()).status, 0);
   const result = merge();
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /40 of 40 changed lines tested, 0 of 0 known mutants tested/);
+  assert.match(result.stdout, /100 of 100 changed lines tested, 0 of 0 known mutants tested/);
   const name = part(1) + '/result.json';
   const good = JSON.parse(read(name));
   for (const bad of [{ ...good, base: 'stale' }, { ...good, files: {} }, '{']) {
     write(name, typeof bad === 'string' ? bad : JSON.stringify(bad));
     const score = merge();
     assert.equal(score.status, 1);
-    assert.match(score.stdout, /20 of 40 changed lines tested[\s\S]*Foo.cs:1-20/);
+    assert.match(score.stdout, /50 of 100 changed lines tested[\s\S]*Foo.cs:1-50/);
   }
 });
 
 test('merge applies one equivalent across a cut and still rejects a wide C# disable', (t) => {
   const source =
-    lines(18) + '// Stryker disable all: no\r\n// mutation-gate equivalent `0`: equal\r\n' + lines(20).slice(1);
-  const { shard, report, merge } = splitFixture(t, 40, source);
-  const alive = report(row(21, 'Survived'), row(22, 'Survived'));
+    lines(48) + '// Stryker disable all: no\r\n// mutation-gate equivalent `0`: equal\r\n' + lines(50).slice(1);
+  const { shard, report, merge } = splitFixture(t, 100, source);
+  const alive = report(row(51, 'Survived'), row(52, 'Survived'));
   assert.equal(shard(1, report(row(1, 'Killed'))).status, 0);
-  assert.equal(shard(2, alive, alive).status, 0);
+  assert.equal(shard(2, alive).status, 0);
   const score = merge();
   assert.equal(score.status, 1);
   assert.match(score.stdout, /Mutation score: 50%.*1 excused/);
-  assert.match(score.stdout, /Foo.cs:19.*Stryker disable once/);
-  assert.match(score.stdout, /Foo.cs:21.*equivalent: equal/);
-  assert.match(score.stdout, /Foo.cs:22.*Survived/);
+  assert.match(score.stdout, /Foo.cs:49.*Stryker disable once/);
+  assert.match(score.stdout, /Foo.cs:51.*equivalent: equal/);
+  assert.match(score.stdout, /Foo.cs:52.*Survived/);
 });
 
-test('local --score plans one filtered rerun and counts its kill', (t) => {
+test('local --score offers a full-suite rerun and counts its kill only when supplied', (t) => {
   const { invoke, report, read, write } = splitFixture(t, 2);
   invoke(['--plan', '--filter', 'Name~X']);
   const file = '.mutation-gate/MtgEngine.Api';
@@ -569,7 +584,9 @@ test('local --score plans one filtered rerun and counts its kill', (t) => {
   assert.equal(pending.status, 1);
   assert.match(pending.stdout, /dotnet stryker .*MtgEngine.Api-rerun.config.json/);
   const cfg = JSON.parse(read(file + '-rerun.config.json'))['stryker-config'];
-  assert.equal(cfg['test-case-filter'], 'Name~X');
+  assert.equal('test-case-filter' in cfg, false);
+  assert.match(pending.stdout, /2 of 2 changed lines tested/);
+  assert.doesNotMatch(pending.stdout, /Not measured/);
   assert.equal(cfg['coverage-analysis'], 'off');
   assert.deepEqual(cfg.mutate, ['**/Foo.cs{4..5}']);
   write(file + '-rerun/reports/mutation-report.json', JSON.stringify(report(row(2, 'Killed'))));
@@ -586,7 +603,9 @@ test('workflow merges failed shards, keeps the time budget and isolates comment 
   const [readOnly, comment] = yaml.split('\n  comment:');
   assert.match(readOnly, /permissions:\n  contents: read/);
   assert.doesNotMatch(readOnly, /: write/);
-  assert.match(readOnly, /MUTATION_THRESHOLD: '80'[\s\S]*MUTATION_MAX_LINES: '400'[\s\S]*MUTATION_TIMEOUT_MIN: '15'/);
+  assert.match(readOnly, /MUTATION_THRESHOLD: '80'[\s\S]*MUTATION_MAX_LINES: '400'[\s\S]*MUTATION_TIMEOUT_MIN: '35'/);
+  assert.match(readOnly, /\n  shard:\n[\s\S]*timeout-minutes: 40\n/);
+  assert.match(comment, /compgen -G '\*-rerun\.config\.json'[\s\S]*only the tests that cover it/);
   assert.match(readOnly, /--matrix[\s\S]*fail-fast: false[\s\S]*fromJSON\(needs.plan.outputs.shards\)/);
   assert.match(readOnly, /--shard "\$SHARD"[\s\S]*!cancelled\(\)[\s\S]*name: mutation-shard-\$\{\{ matrix.shard \}\}/);
   assert.match(readOnly, /needs: \[plan, shard\]\n    if: \$\{\{ !cancelled\(\) \}\}/);
@@ -618,7 +637,7 @@ test('a no-source matrix skips .NET setup and passes without a shard download', 
     assert.ok(workflow.replaceAll('\r\n', '\n').includes(step + "\n        if: needs.plan.outputs.empty != 'true'"));
 });
 
-test('a malformed first report cannot pass as zero mutants', (t) => {
+test('a malformed report cannot pass as zero mutants', (t) => {
   const { shard, merge } = splitFixture(t, 2);
   assert.equal(shard(1, { files: [] }).status, 1);
   const result = merge();

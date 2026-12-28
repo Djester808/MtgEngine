@@ -6,7 +6,7 @@ name: mutation
 #   dotnet tool restore
 #   node tools/mutation/gate.js --base origin/master
 #
-# This check is not required. Making it required is a change to the "master gates" ruleset,
+# This check is advisory. Making it required is a change to the "master gates" ruleset,
 # which is the owner's decision.
 on:
   pull_request:
@@ -25,9 +25,10 @@ env:
   MUTATION_THRESHOLD: '80'
   # Suggest splitting larger changes, but measure them too.
   MUTATION_MAX_LINES: '400'
-  # Up to three parallel shards. Each shares this budget over at most three
-  # .NET builds with initial tests and one combined survivor rerun.
-  MUTATION_TIMEOUT_MIN: '15'
+  # Up to three parallel jobs targeting 85 changed lines each, one Stryker start
+  # per job. Build, initial tests, compilation and coverage on windows-latest
+  # take about 14 minutes before any mutant is tested. Allow 21 more for testing.
+  MUTATION_TIMEOUT_MIN: '35'
   DOTNET_NOLOGO: '1'
   DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: '1'
 
@@ -52,7 +53,8 @@ jobs:
     needs: plan
     # Windows throughout so the spans count the same CRLFs in every checkout.
     runs-on: windows-latest
-    timeout-minutes: 25
+    # Leave five minutes for setup and artifact upload outside the Stryker budget.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -143,6 +145,9 @@ jobs:
           set -euo pipefail
           if [ ! -f summary.md ]; then
             printf '<!-- mutation-gate -->\n## Mutation gate: FAIL\n\nThe mutation job ended before it wrote a summary. See %s.\n' "$RUN" >summary.md
+          fi
+          if compgen -G '*-rerun.config.json' >/dev/null; then
+            printf '\nCI tested each survivor with only the tests that cover it according to Stryker. Missed coverage can produce a false survivor or a false `NoCoverage`. The merge log gives the local full-suite command.\n' >>summary.md
           fi
           printf '\n[Run log](%s)\n' "$RUN" >>summary.md
           id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
