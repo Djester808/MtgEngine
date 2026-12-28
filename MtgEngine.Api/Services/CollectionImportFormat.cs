@@ -196,6 +196,17 @@ public sealed class CollectionImportFormat
     /// <summary>How many fields a row of this file has: one per header column.</summary>
     public int Width { get; private init; }
 
+    /// <summary>False when the file has no finish column at all, so no row of it states a finish.</summary>
+    public bool HasFinishColumn => _columns.ContainsKey(FinishColumn);
+
+    private string FinishColumn => Source switch
+    {
+        FullCsv => "finish",
+        Archidekt => "Finish",
+        Tcgplayer => "Printing",
+        _ => "Foil",
+    };
+
     /// <summary>The row's card name, or "" — what a bad row is listed under in the preview.</summary>
     public string Name(string[] fields) =>
         (Source == Tcgplayer ? Cell(fields, "Simple Name") ?? Cell(fields, "Name") : Cell(fields, "Name")) ?? "";
@@ -232,14 +243,11 @@ public sealed class CollectionImportFormat
             error = "The quantity must be a whole number from 1 to 9,999.";
             return null;
         }
-        var finish = Source switch
-        {
-            // The full CSV spells the app's own finishes, one row per finish, and always writes one.
-            FullCsv => Cell("finish") is "nonfoil" or "foil" or "etched" ? Cell("finish") : null,
-            Archidekt => Finish(Cell("Finish")),
-            Tcgplayer => Finish(Cell("Printing")),
-            _ => Finish(Cell("Foil")),
-        };
+        // The full CSV spells the app's own finishes, one row per finish, and the export always writes
+        // one, so a blank cell there is refused. A file without the column states none (the default).
+        var finishCell = Cell(FinishColumn);
+        var finish = Source != FullCsv || !HasFinishColumn ? Finish(finishCell)
+            : finishCell is "nonfoil" or "foil" or "etched" ? finishCell : null;
         if (finish is null)
         {
             error = "The finish is not normal, foil or etched.";

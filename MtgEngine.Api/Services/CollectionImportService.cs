@@ -236,7 +236,7 @@ public sealed class CollectionImportService(
         if (record.Fields.Length != format.Width)
             return (record.Line, null, $"The row has {record.Fields.Length} columns; the header has {format.Width}.", "", true);
         var cells = format.Read(record.Fields, out var error);
-        return (record.Line, cells, error, cells is null ? format.Name(record.Fields) : "", true);
+        return (record.Line, cells, error, cells is null ? format.Name(record.Fields) : "", format.HasFinishColumn);
     }
 
     private async Task<CollectionImportRowDto> MatchAsync(
@@ -270,14 +270,17 @@ public sealed class CollectionImportService(
                 cells.Notes,
                 cells.Location);
 
-        // Check only a resolved printing, never the name's default or an unchosen candidate.
+        // Only an omitted finish follows the collection order (nonfoil, foil, etched): the first one
+        // any of the printings has. With none, keep the parser's default so an empty list still fails.
+        string FinishAmong(params IReadOnlyList<string>?[] offered) =>
+            finishGiven
+                ? cells.Finish
+                : CollectionFinishData.Finishes.FirstOrDefault(f => offered.Any(o => CollectionService.PrintingFinishError(o, f) is null)) ?? cells.Finish;
+
+        // Check a resolved printing against its own finishes, never the name's default.
         CollectionImportRowDto Matched(CardDefinition definition, PrintingDto? printing, string scryfallId, IReadOnlyList<string>? finishes)
         {
-            // Only an omitted finish follows the collection order (nonfoil, foil, etched).
-            // With no supported finish, validate the parser's default so an empty list still fails.
-            var finish = finishGiven || finishes is null
-                ? cells.Finish
-                : CollectionFinishData.Finishes.FirstOrDefault(f => finishes.Contains(f)) ?? cells.Finish;
+            var finish = FinishAmong(finishes);
             return CollectionService.PrintingFinishError(finishes, finish) is { } error
                 ? Invalid(line, error, cells.Name)
                 : Row("matched", null, finish, definition.OracleId, Printing(definition, printing, scryfallId), []);
@@ -315,8 +318,14 @@ public sealed class CollectionImportService(
             : inSet.Length > 0 ? "No printing in that set has this collector number. Choose one."
             : cells.SetCode is not null || cells.SetName is not null ? "No printing in that set. Choose one."
             : "Choose which printing.";
-        var candidates = options.Take(CollectionImportLimits.MaxCandidates).Select(p => Printing(card, p, p.ScryfallId));
-        return Row("ambiguous", reason, cells.Finish, card.OracleId, null, [.. candidates]);
+        // Offer only printings the commit accepts with the row's finish, and filter before the cap so
+        // a fitting printing past it is still offered.
+        var offeredFinish = FinishAmong([.. options.Select(p => p.Finishes)]);
+        var fitting = options.Where(p => CollectionService.PrintingFinishError(p.Finishes, offeredFinish) is null).ToArray();
+        if (fitting.Length == 0 && options.Length > 0)
+            return Invalid(line, CollectionService.PrintingFinishError(options[0].Finishes, offeredFinish)!, cells.Name);
+        var candidates = fitting.Take(CollectionImportLimits.MaxCandidates).Select(p => Printing(card, p, p.ScryfallId));
+        return Row("ambiguous", reason, offeredFinish, card.OracleId, null, [.. candidates]);
     }
 
     private static CollectionImportPrintingDto Printing(CardDefinition card, PrintingDto? printing, string scryfallId) =>
@@ -347,8 +356,10 @@ public sealed class CollectionImportService(
                     ?? throw new InvalidRequestException("A card in the import is not in the catalogue. Preview the file again.");
                 groups[(scryfallId, language, line.Board)] = group = new Group(scryfallId, language, line.Board, card, []);
             }
-            if (CollectionService.PrintingFinishError(group.Card.Finishes, line.Finish) is { } error)
-                throw new InvalidRequestException(error);
+            // A commit covers many cards, so the refusal names this one, from the catalogue.
+            if (CollectionService.PrintingFinishError(group.Card.Finishes, line.Finish) is not null)
+                throw new InvalidRequestException(
+                    $"{group.Card.Name} ({group.Card.SetCode?.ToUpperInvariant()} {group.Card.CollectorNumber}) doesn't come in {line.Finish}.");
             if (line.Seen is { } seen)
                 group.Seen.Add(new(line.Board, seen.Nonfoil, seen.Foil, seen.Etched));
             var finish = group.Finishes.GetValueOrDefault(line.Finish) ?? new Finish(0, null, null, null, null);

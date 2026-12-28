@@ -207,8 +207,8 @@ public static class CollectionExportPresets
         var warnings = new List<string>();
         var lost = LostFinishes(lines);
         Warn(warnings, lines, l => l.Line.Finish != "nonfoil",
-            _ => $"{lost} cards will be written without their finish. Import uses nonfoil when available.",
-            $"{lost} card will be written without its finish. Import uses nonfoil when available.");
+            _ => $"{lost} cards will be written without their finish. Imported back here, they count as nonfoil when the printing has it.",
+            $"{lost} card will be written without its finish. Imported back here, it counts as nonfoil when the printing has it.");
         WarnOwned(warnings, lines);
         return new(MassEntry, warnings, [AddedLimit, NoScryfallIdLimit, "Language, condition and board are not included."]);
     }

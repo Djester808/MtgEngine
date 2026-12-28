@@ -186,7 +186,7 @@ public sealed class CollectionTextImportTests : IAsyncLifetime, IDisposable
         var row = Assert.Single((await PreviewAsync(file.Content)).Rows);
 
         Assert.Equal("6 Lightning Bolt [M11] 149\r\n", file.Content);
-        Assert.Equal(["2 foil cards will be written without their finish. Import uses nonfoil when available."], limits.Warnings);
+        Assert.Equal(["2 foil cards will be written without their finish. Imported back here, they count as nonfoil when the printing has it."], limits.Warnings);
         // The reason is spelled out: it says "regular", the client's word for nonfoil (#633).
         Assert.Equal(("matched", "nonfoil", 6, "Finish not given; counted as regular."), (row.Status, row.Finish, row.Quantity, row.Reason));
 

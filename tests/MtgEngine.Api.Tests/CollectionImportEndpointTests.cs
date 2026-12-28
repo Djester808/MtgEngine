@@ -151,7 +151,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
         Assert.Equal((2, "Sol Ring"), (rows[0].Line, rows[0].Name));
         Assert.Equal(SolRingPfdn, rows[3].Match!.ScryfallId);
         Assert.Equal("Choose which printing.", rows[4].Reason);
-        Assert.Equal([SolRingPfdn, ImportCatalog.Id(91)], rows[4].Candidates.Select(p => p.ScryfallId));
+        Assert.Equal([ImportCatalog.Id(91)], rows[4].Candidates.Select(p => p.ScryfallId));
         Assert.All(rows[4].Candidates, p => Assert.Equal(new CollectionImportCounts(0, 0, 0), p.Owned));
         Assert.Equal("No card has this name.", rows[5].Reason);
     }
@@ -244,11 +244,12 @@ public sealed class CollectionImportEndpointTests : IDisposable
             "matched foil x6 Finish not given; counted as foil.",
         ], rows.Select(r => $"{r.Status} {r.Finish} x{r.Quantity} {r.Reason}"));
         Assert.Equal([true, true, false, false, true], rows.Select(r => r.FinishAssumed));
-        var promo = rows[0].Candidates.Single(p => p.ScryfallId == SolRingPfdn);
-        var choice = new CollectionImportLine(promo.ScryfallId, rows[0].Language, rows[0].Finish, rows[0].Quantity, Seen: promo.Owned);
+        Assert.Equal([ImportCatalog.Id(91)], rows[0].Candidates.Select(p => p.ScryfallId));
+        // The client's "Fix name" builds its own candidates, so the commit can still get the promo.
+        var choice = new CollectionImportLine(SolRingPfdn, rows[0].Language, rows[0].Finish, rows[0].Quantity);
         using var refused = await CommitAsync(token, collection, choice);
         Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
-        Assert.Equal("This printing doesn't come in nonfoil.", await DetailAsync(refused));
+        Assert.Equal("Sol Ring (PFDN 1) doesn't come in nonfoil.", await DetailAsync(refused));
     }
 
     [Fact]
@@ -277,7 +278,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
         var line = new CollectionImportLine(ImportCatalog.Id(181), "en", "foil", 2);
         using var refused = await CommitAsync(token, collection, line);
         Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
-        Assert.Equal(rows[1].Reason, await DetailAsync(refused));
+        Assert.Equal("Probe (TST 1) doesn't come in foil.", await DetailAsync(refused));
         var accepted = new CollectionImportLine(rows[2].Match!.ScryfallId, "en", "foil", 3);
         using var commit = await CommitAsync(token, collection, accepted);
         commit.EnsureSuccessStatusCode();
@@ -285,11 +286,11 @@ public sealed class CollectionImportEndpointTests : IDisposable
     }
 
     [Theory]
-    [InlineData(SolRingPfdn, "foil", "nonfoil")]
-    [InlineData(SolRingPfdn, "foil", "etched")]
-    [InlineData(WastesCmm, "nonfoil", "foil")]
+    [InlineData(SolRingPfdn, "foil", "nonfoil", "Sol Ring (PFDN 1)")]
+    [InlineData(SolRingPfdn, "foil", "etched", "Sol Ring (PFDN 1)")]
+    [InlineData(WastesCmm, "nonfoil", "foil", "Wastes (CMM 1056)")]
     public async Task A_second_finish_the_printing_lacks_refuses_the_whole_commit_before_cards_locations_or_undo(
-        string id, string supported, string missing)
+        string id, string supported, string missing, string named)
     {
         AddFinishFixtures();
         var token = await SignInAsync("finishcommit");
@@ -300,7 +301,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
         using var response = await CommitAsync(token, collection, first, valid, invalid);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
-        Assert.Equal($"This printing doesn't come in {missing}.", await DetailAsync(response));
+        Assert.Equal($"{named} doesn't come in {missing}.", await DetailAsync(response));
         Assert.False(response.Headers.Contains("X-Compleat-Undo"));
         Assert.Equal((0, 0, 0), await _api.WithDbAsync(async db =>
             (await db.CollectionCards.CountAsync(), await db.StorageLocations.CountAsync(), await db.CollectionUndos.CountAsync())));
@@ -334,12 +335,131 @@ public sealed class CollectionImportEndpointTests : IDisposable
         var line = new CollectionImportLine(valid.Match.ScryfallId, valid.Language, valid.Finish, valid.Quantity, Seen: valid.Match.Owned);
         using var refused = await CommitAsync(token, collection, line with { Finish = "etched", Quantity = 3 });
         Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
-        Assert.Equal(preview.Rows[1].Reason, await DetailAsync(refused));
+        Assert.Equal("Sol Ring (PFDN 1) doesn't come in etched.", await DetailAsync(refused));
         using var commit = await CommitAsync(token, collection, line);
         var result = await commit.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<CollectionImportResultDto>();
         Assert.Equal(2, result!.Copies);
         var saved = await _api.WithDbAsync(db => db.CollectionCards.SingleAsync());
         Assert.Equal((old.Id, 0, 2, 3), (saved.Id, saved.Quantity, saved.QuantityFoil, saved.QuantityEtched));
+    }
+
+    private async Task<CollectionImportRowDto[]> PreviewRowsAsync(string token, Guid collection, string file, string query = "")
+    {
+        using var response = await PreviewAsync(token, collection, Upload(file), query);
+        return (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<CollectionImportPreviewDto>())!.Rows;
+    }
+
+    private static ImportCatalog.Printing Made(int id, params string[] finishes) =>
+        new(ImportCatalog.Id(id), "tst", "Test", $"{id}") { Finishes = finishes };
+
+    [Fact]
+    public async Task A_named_finish_offers_only_candidates_that_have_it_and_looks_past_the_cap()
+    {
+        ImportCatalog.Printing[] many = [.. Enumerable.Range(200, 12).Select(n => Made(n, "nonfoil")), Made(212, "foil")];
+        _catalog
+            .Add("Many", ImportCatalog.Oracle(20), many)
+            .Add(
+                "Unread",
+                ImportCatalog.Oracle(21),
+                Made(220, "foil"),
+                new ImportCatalog.Printing(ImportCatalog.Id(221), "tst", "Test", "221") { Finishes = null! },
+                Made(222, "nonfoil"));
+        var token = await SignInAsync("finishnamed");
+        var collection = await CreateCollectionAsync(token);
+
+        var rows = await PreviewRowsAsync(token, collection, """
+            2 Many *F*
+            3 Many *E*
+            4 Unread *E*
+            """);
+
+        Assert.Equal(["ambiguous", "invalid", "ambiguous"], rows.Select(r => r.Status));
+        Assert.Equal([ImportCatalog.Id(212)], rows[0].Candidates.Select(p => p.ScryfallId));
+        Assert.Equal(("foil", "Choose which printing.", 2), (rows[0].Finish, rows[0].Reason, rows[0].Quantity));
+        Assert.Equal("This printing doesn't come in etched.", rows[1].Reason);
+        Assert.Empty(rows[1].Candidates);
+        Assert.Equal([ImportCatalog.Id(221)], rows[2].Candidates.Select(p => p.ScryfallId));
+    }
+
+    [Fact]
+    public async Task A_line_without_a_finish_takes_the_first_finish_any_candidate_has_and_offers_only_those()
+    {
+        _catalog
+            .Add("Shiny", ImportCatalog.Oracle(22), Made(230, "etched"), Made(231, "foil"))
+            .Add("Etching", ImportCatalog.Oracle(23), Made(232, "etched"), Made(233, "etched"))
+            .Add("Plain", ImportCatalog.Oracle(24), Made(234, "foil"), Made(235, "nonfoil", "foil"))
+            .Add("Nothing", ImportCatalog.Oracle(25), Made(236), Made(237));
+        var token = await SignInAsync("finishmixed");
+        var collection = await CreateCollectionAsync(token);
+
+        var rows = await PreviewRowsAsync(token, collection, """
+            2 Shiny
+            3 Etching
+            4 Plain
+            5 Nothing
+            """);
+
+        Assert.Equal(
+        [
+            "ambiguous foil Choose which printing. Finish not given; counted as foil.",
+            "ambiguous etched Choose which printing. Finish not given; counted as etched.",
+            "ambiguous nonfoil Choose which printing. Finish not given; counted as regular.",
+            "invalid nonfoil This printing doesn't come in nonfoil.",
+        ], rows.Select(r => $"{r.Status} {r.Finish} {r.Reason}"));
+        Assert.Equal([ImportCatalog.Id(231)], rows[0].Candidates.Select(p => p.ScryfallId));
+        Assert.Equal([ImportCatalog.Id(232), ImportCatalog.Id(233)], rows[1].Candidates.Select(p => p.ScryfallId));
+        Assert.Equal([ImportCatalog.Id(235)], rows[2].Candidates.Select(p => p.ScryfallId));
+    }
+
+    [Theory]
+    [InlineData("csv", "name,setCode,collectorNumber,quantity,oracleId,unpinned\nSol Ring,PFDN,1,2,,True")]
+    [InlineData("manabox", "Name,Set code,Collector number,Quantity\nSol Ring,PFDN,1,2")]
+    [InlineData("moxfield", "Count,Name,Edition,Collector Number\n2,Sol Ring,PFDN,1")]
+    [InlineData("archidekt", "Quantity,Name,Edition Code,Collector Number\n2,Sol Ring,PFDN,1")]
+    [InlineData("tcgplayer", "Quantity,Simple Name,Set Code,Card Number\n2,Sol Ring,PFDN,1")]
+    public async Task A_CSV_without_a_finish_column_does_not_state_a_finish(string source, string file)
+    {
+        AddFinishFixtures();
+        var token = await SignInAsync("finishnocolumn");
+        var collection = await CreateCollectionAsync(token);
+
+        var row = Assert.Single(await PreviewRowsAsync(token, collection, file, $"?source={source}"));
+
+        Assert.Equal(
+            ("matched", "foil", true, "Finish not given; counted as foil."),
+            (row.Status, row.Finish, row.FinishAssumed, row.Reason));
+    }
+
+    [Theory]
+    [InlineData("csv", "name,setCode,collectorNumber,quantity,finish,oracleId,unpinned\nSol Ring,PFDN,1,2,,,True", "The finish is not normal, foil or etched.")]
+    [InlineData("manabox", "Name,Set code,Collector number,Quantity,Foil\nSol Ring,PFDN,1,2,", "This printing doesn't come in nonfoil.")]
+    [InlineData("moxfield", "Count,Name,Edition,Collector Number,Foil\n2,Sol Ring,PFDN,1,", "This printing doesn't come in nonfoil.")]
+    [InlineData("archidekt", "Quantity,Name,Edition Code,Collector Number,Finish\n2,Sol Ring,PFDN,1,", "This printing doesn't come in nonfoil.")]
+    [InlineData("tcgplayer", "Quantity,Simple Name,Set Code,Card Number,Printing\n2,Sol Ring,PFDN,1,", "This printing doesn't come in nonfoil.")]
+    public async Task A_blank_cell_in_a_finish_column_is_not_replaced_with_another_finish(string source, string file, string reason)
+    {
+        AddFinishFixtures();
+        var token = await SignInAsync("finishblank");
+        var collection = await CreateCollectionAsync(token);
+
+        var row = Assert.Single(await PreviewRowsAsync(token, collection, file, $"?source={source}"));
+
+        Assert.Equal(("invalid", false, reason), (row.Status, row.FinishAssumed, row.Reason));
+    }
+
+    [Fact]
+    public async Task An_etched_only_card_exported_for_TCGplayer_comes_back_as_an_unsupported_foil()
+    {
+        _catalog.Add("Etching", ImportCatalog.Oracle(23), Made(232, "etched"));
+        var token = await SignInAsync("finishtcgplayer");
+        var collection = await CreateCollectionAsync(token);
+        var owned = new CollectionCard(collection, ImportCatalog.Oracle(23), ImportCatalog.Id(232), quantity: 0) { QuantityEtched = 2 };
+        var card = DomainMapper.ToDto(owned, await _catalog.GetLocalByScryfallIdAsync(ImportCatalog.Id(232), default));
+        var export = CollectionExportService.Format(new CollectionDetailDto { Cards = [card] }, new Dictionary<Guid, CollectionCard> { [owned.Id] = owned }, "tcgplayer");
+
+        var row = Assert.Single(await PreviewRowsAsync(token, collection, export.Content));
+
+        Assert.Equal(("invalid", "This printing doesn't come in foil."), (row.Status, row.Reason));
     }
 
     [Fact]
