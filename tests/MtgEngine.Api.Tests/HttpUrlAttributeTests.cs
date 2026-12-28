@@ -1,5 +1,5 @@
 using System.ComponentModel.DataAnnotations;
-using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Dtos;
 
 namespace MtgEngine.Api.Tests;
@@ -16,6 +16,7 @@ public sealed class HttpUrlAttributeTests
     [Theory]
     [InlineData("https://cards.scryfall.io/art_crop/front/0/0/00037840-6089-42ec-8c5c-281f9f474504.jpg?1562")]
     [InlineData("HTTPS://CARDS.SCRYFALL.IO/normal/back/A.JPG")]
+    [InlineData("https://cards.scryfall.io")]
     public void Scryfall_covers_pass_regardless_of_host_case(string url) => Assert.True(Rule.IsValid(url));
 
     [Fact]
@@ -25,6 +26,9 @@ public sealed class HttpUrlAttributeTests
     [InlineData("https://example.test/cards.scryfall.io")]
     [InlineData("http://cards.scryfall.io/a.jpg")]
     [InlineData("https://cards.scryfall.io.e.test/a.jpg")]
+    [InlineData("https://cards.scryfall.io./a.jpg")]
+    [InlineData("https://cards%2Escryfall.io/a.jpg")]
+    [InlineData("https://%63ards.scryfall.io/a.jpg")]
     [InlineData("https://x.cards.scryfall.io/a.jpg")]
     [InlineData("https://cards.scryfall.io@e.test/a.jpg")]
     [InlineData("https://user@cards.scryfall.io/a.jpg")]
@@ -55,14 +59,21 @@ public sealed class HttpUrlAttributeTests
     [Fact]
     public void A_configured_image_host_replaces_the_default()
     {
-        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
-        config["Scryfall:ImageHost"] = "images.example.test";
+        var options = Options.Create(new ScryfallImageOptions { ImageHost = "images.example.test" });
         var context = new ValidationContext(this);
-        context.InitializeServiceProvider(type => type == typeof(IConfiguration) ? config : null);
+        context.InitializeServiceProvider(type => type == typeof(IOptions<ScryfallImageOptions>) ? options : null);
 
         Assert.Null(Rule.GetValidationResult("https://images.example.test/a.jpg", context));
         Assert.NotNull(Rule.GetValidationResult("https://cards.scryfall.io/a.jpg", context));
     }
+
+    [Theory]
+    [InlineData("http://old.example.test/a.jpg", true)]
+    [InlineData("https://old.example.test/a.jpg", true)]
+    [InlineData("ftp://old.example.test/a.jpg", false)]
+    [InlineData("https://old.example.test/a b.jpg", false)]
+    public void An_update_checks_only_that_the_value_is_a_safe_web_address(string url, bool passes) =>
+        Assert.Equal(passes, new HttpUrlAttribute { ShapeOnly = true }.IsValid(url));
 
     [Fact]
     public void The_message_names_the_field() =>

@@ -2,7 +2,6 @@ using System.Text;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -30,32 +29,6 @@ builder.Services.AddControllers(o =>
         // JSON under another name; CspReportsController binds it like any other body.
         o.InputFormatters.OfType<SystemTextJsonInputFormatter>().First()
             .SupportedMediaTypes.Add(CspReportsController.MediaType))
-    .ConfigureApiBehaviorOptions(options =>
-    {
-        // Preserve MVC's indexed field errors while giving these writes the same
-        // safe detail for malformed ids as for ids missing from the catalogue.
-        var validationResponse = options.InvalidModelStateResponseFactory;
-        options.InvalidModelStateResponseFactory = context =>
-        {
-            var response = validationResponse(context);
-            if (response is ObjectResult { Value: ValidationProblemDetails problem })
-            {
-                var errors = problem.Errors;
-                if (context.ActionDescriptor.Parameters.Any(p => p.ParameterType == typeof(AiApplyPlanRequest)))
-                {
-                    if (errors.ContainsKey(nameof(AiApplyPlanRequest.CommanderOracleId)))
-                        problem.Detail = "That commander could not be found.";
-                    else if (errors.Keys.Any(k => k.EndsWith(".OracleId", StringComparison.Ordinal)))
-                        problem.Detail = "Invalid plan card OracleId.";
-                    else if (errors.Keys.Any(k => k.EndsWith(".ScryfallId", StringComparison.Ordinal)))
-                        problem.Detail = "Invalid plan card ScryfallId.";
-                }
-                else if (errors.ContainsKey(nameof(UpdateProfileRequest.FavoriteCommanderOracleId)))
-                    problem.Detail = "That commander could not be found.";
-            }
-            return response;
-        };
-    })
     .AddJsonOptions(o =>
         o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services.AddEndpointsApiExplorer();
@@ -178,6 +151,7 @@ builder.Services.AddSingleton<IAnthropicClient, AnthropicClient>();
 // Which model each AI role runs on. Validated at boot, like the key above: a missing id
 // would otherwise first appear as a 400 from the provider on whichever request needed it.
 builder.Services.AddAnthropicModels();
+builder.Services.AddScryfallImageOptions();
 
 // Game execution is absent while the foundation models are rebuilt.
 

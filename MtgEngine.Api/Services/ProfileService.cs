@@ -180,8 +180,11 @@ public sealed class ProfileService : IProfileService
         user.Tagline = Clean(request.Tagline);
         user.Bio = Clean(request.Bio);
         user.FavoriteFormat = Clean(request.FavoriteFormat);
-        user.FavoriteCommanderOracleId = await ValidateCommanderAsync(
-            Clean(request.FavoriteCommanderOracleId), ct);
+        // Only a changed commander is checked, so an unrelated save works while the catalogue loads.
+        var commander = CardId.Normalize(Clean(request.FavoriteCommanderOracleId));
+        user.FavoriteCommanderOracleId = commander == CardId.Normalize(user.FavoriteCommanderOracleId)
+            ? commander
+            : await ValidateCommanderAsync(commander, ct);
         user.ProfileUpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
@@ -704,10 +707,13 @@ public sealed class ProfileService : IProfileService
 
         ct.ThrowIfCancellationRequested();
 
-        if (!CardId.TryParse(oracleId, out var id)
-            || !await _cards.WaitReadyAsync(ct)
-            || await _cards.GetLocalByOracleIdAsync(CardId.Canonical(id), ct) is null)
-            throw new InvalidRequestException("That commander could not be found.");
+        InvalidRequestException NotFound() => new("That commander could not be found.");
+        if (!CardId.TryParse(oracleId, out var id))
+            throw NotFound();
+
+        await _cards.RequireReadyAsync(ct);
+        if (await _cards.GetLocalByOracleIdAsync(CardId.Canonical(id), ct) is null)
+            throw NotFound();
 
         return CardId.Canonical(id);
     }

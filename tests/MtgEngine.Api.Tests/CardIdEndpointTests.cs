@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Tests;
@@ -188,7 +189,6 @@ public sealed class CardIdEndpointTests : IDisposable
     [Theory]
     [InlineData(Traversal)]
     [InlineData(Unknown)]
-    [InlineData("dddddddd-dddddddd-dddddddd-dddddddd-dddddddd-dddddddd-dddddddd-dddddddd")]
     public async Task InvalidCommanderLeavesThePreviousPinIntact(string id)
     {
         await LoadCatalogAsync();
@@ -210,10 +210,10 @@ public sealed class CardIdEndpointTests : IDisposable
     [Theory]
     [InlineData(Traversal, null, "OracleId")]
     [InlineData(RealId, Traversal, "ScryfallId")]
-    [InlineData(Unknown, null, "OracleId")]
-    [InlineData(RealId, Unknown, "ScryfallId")]
-    [InlineData(RealId, CommanderPrinting, "ScryfallId")]
-    public async Task InvalidSecondPlanIdRefusesTheWholeWrite(string oracleId, string? scryfallId, string field)
+    [InlineData(Unknown, null, null)]
+    [InlineData(RealId, Unknown, null)]
+    [InlineData(RealId, CommanderPrinting, null)]
+    public async Task InvalidSecondPlanIdRefusesTheWholeWrite(string oracleId, string? scryfallId, string? field)
     {
         await LoadCatalogAsync();
         var deck = await CreateDeckAsync();
@@ -229,16 +229,18 @@ public sealed class CardIdEndpointTests : IDisposable
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal($"Invalid plan card {field}.", problem.GetProperty("detail").GetString());
-        if (oracleId == Traversal || scryfallId == Traversal)
+        // A malformed id is refused by validation, which names the field; a well-formed one the
+        // catalogue does not hold is refused by the service, which names the card.
+        if (field is null)
+            Assert.Equal("Card 2 of the plan is not in the catalogue.", problem.GetProperty("detail").GetString());
+        else
             Assert.Equal($"{field} must be a card id.", problem.GetProperty("errors").GetProperty($"Cards[1].{field}")[0].GetString());
         Assert.False(await _api.WithDbAsync(db => db.CollectionCards.AnyAsync()));
     }
 
     [Theory]
-    [InlineData(Traversal)]
     [InlineData(Unknown)]
-    public async Task InvalidPlanCommanderReturnsAFixedDetail(string commanderOracleId)
+    public async Task UnknownPlanCommanderReturnsAFixedDetail(string commanderOracleId)
     {
         await LoadCatalogAsync();
         var deck = await CreateDeckAsync();
@@ -282,6 +284,44 @@ public sealed class CardIdEndpointTests : IDisposable
         var row = Assert.Single(rows);
         Assert.Equal(RealId, row.OracleId);
         Assert.Equal(Printing, row.ScryfallId);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("cards.scryfall.io.")]
+    [InlineData("cards.scryfall.io:443")]
+    [InlineData("https://cards.scryfall.io")]
+    [InlineData("%63ards.scryfall.io")]
+    public void AnUnusableImageHostStopsTheStart(string host)
+    {
+        using var api = new ApiFactory(("Scryfall:ImageHost", host));
+        var failure = Assert.Throws<OptionsValidationException>(() => api.Client());
+        Assert.Equal("Scryfall:ImageHost must be a host name, such as cards.scryfall.io.", failure.Message);
+    }
+
+    [Fact]
+    public async Task TheConfiguredImageHostRulesCreatesAndUpdates()
+    {
+        using var api = new ApiFactory(("Scryfall:ImageHost", "images.example.test"));
+        using var http = api.Client();
+        await api.AddUserAsync("Hoster");
+        var login = await http.SendAsync(ApiFactory.Post("/api/auth/login", new { username = "Hoster", password = ApiFactory.Password }));
+        var token = (await login.Content.ReadFromJsonAsync<TokenBody>())!.Token;
+        async Task<HttpResponseMessage> Send(HttpMethod method, string path, string cover)
+        {
+            var request = new HttpRequestMessage(method, path) { Content = JsonContent.Create(new { name = "Deck", coverUri = cover }) };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return await http.SendAsync(request);
+        }
+
+        const string configured = "https://images.example.test/a.jpg";
+        const string standard = "https://cards.scryfall.io/a.jpg";
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(HttpMethod.Post, "/api/decks", standard)).StatusCode);
+        var created = await Send(HttpMethod.Post, "/api/decks", configured);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = (await created.Content.ReadFromJsonAsync<DeckBody>())!.Id;
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(HttpMethod.Put, $"/api/decks/{id}", standard)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Put, $"/api/decks/{id}", "https://images.example.test/b.jpg")).StatusCode);
     }
 
     public void Dispose()

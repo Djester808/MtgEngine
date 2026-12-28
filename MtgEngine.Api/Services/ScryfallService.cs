@@ -45,6 +45,13 @@ public interface ICardLookup
 
 public static class CardLookupExtensions
 {
+    /// <summary>For a check that only the loaded catalogue can answer: 503 until it is loaded.</summary>
+    public static async Task RequireReadyAsync(this ICardLookup lookup, CancellationToken ct)
+    {
+        if (!await lookup.WaitReadyAsync(ct).ConfigureAwait(false))
+            throw new CardDataNotReadyException();
+    }
+
     /// <summary>
     /// Resolves the card definition a collection entry should render with: the pinned
     /// printing when the row carries one, else the oracle default.

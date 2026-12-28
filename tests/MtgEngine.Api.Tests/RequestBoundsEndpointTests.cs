@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using MtgEngine.Api.Services;
 using static MtgEngine.Api.Tests.AiRequestLimitsEndpointTests;
@@ -171,15 +172,44 @@ public sealed class RequestBoundsEndpointTests : IDisposable
                 var refused = await SendAsync(method, target, Body(invalid));
                 Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
                 var problem = await refused.Content.ReadFromJsonAsync<JsonElement>();
+                // A create is refused by validation; an update by the service, which knows the stored cover.
                 Assert.Equal(
                     "CoverUri must be an HTTPS URL on the Scryfall image host.",
-                    problem.GetProperty("errors").GetProperty("CoverUri")[0].GetString());
+                    method == "POST"
+                        ? problem.GetProperty("errors").GetProperty("CoverUri")[0].GetString()
+                        : problem.GetProperty("detail").GetString());
             }
         }
 
         var updated = await SendAsync("PUT", item, Body(normal));
         Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
         Assert.Equal(normal, (await updated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("coverUri").GetString());
+    }
+
+    [Theory]
+    [InlineData("collections")]
+    [InlineData("decks")]
+    public async Task A_stored_cover_from_before_the_host_rule_survives_a_rename_but_no_new_one_is_taken(string resource)
+    {
+        const string old = "https://old.example.test/a.jpg";
+        var created = await SendAsync("POST", $"/api/{resource}", JsonSerializer.Serialize(new { name = "Covered" }));
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        await _api.WithDbAsync(db => db.Collections.Where(c => c.Id == id)
+            .ExecuteUpdateAsync(set => set.SetProperty(c => c.CoverUri, old)));
+        Task<HttpResponseMessage> Rename(string cover) =>
+            SendAsync("PUT", $"/api/{resource}/{id}", JsonSerializer.Serialize(new { name = "Renamed", coverUri = cover }));
+        Task<string?> Stored() => _api.WithDbAsync(db => db.Collections.Where(c => c.Id == id).Select(c => c.CoverUri).SingleAsync());
+
+        var kept = await Rename(old);
+        Assert.Equal(HttpStatusCode.OK, kept.StatusCode);
+        Assert.Equal("Renamed", (await kept.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("name").GetString());
+
+        var changed = await Rename("https://other.example.test/a.jpg");
+        Assert.Equal(HttpStatusCode.BadRequest, changed.StatusCode);
+        Assert.Equal(
+            "CoverUri must be an HTTPS URL on the Scryfall image host.",
+            (await changed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+        Assert.Equal(old, await Stored());
     }
 
     public static TheoryData<string, string, string> RequestsAtTheCap()

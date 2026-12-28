@@ -88,6 +88,12 @@ public sealed class SeatSignInException(int seat, string message) : Exception(me
 }
 
 /// <summary>
+/// The card catalogue has not been loaded yet, so a card cannot be checked. Maps to 503: the
+/// same request works once the load is done.
+/// </summary>
+public sealed class CardDataNotReadyException() : Exception("Card data is still loading. Try again in a minute.");
+
+/// <summary>
 /// The service is missing required configuration (e.g. an API key). Maps to 503 with a
 /// fixed client-facing message — the exception message itself contains setup
 /// instructions and config paths, which belong in the log, never in a response.

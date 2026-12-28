@@ -128,6 +128,27 @@ public sealed class ScryfallCacheTtlTests : IDisposable
     }
 
     [Fact]
+    public async Task A_card_found_by_oracle_id_is_read_once()
+    {
+        var log = new LogCapture();
+        var handler = new StubHandler
+        {
+            Respond = () => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"data":[{"oracle_id":"0c0a0000-0000-4000-8000-000000000001","name":"Sol Ring","type_line":"Artifact","finishes":[]}]}"""),
+            },
+        };
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ScryfallCache:Directory"] = _dir }).Build();
+        using var sut = new ScryfallService(new StubFactory(handler), log.For<ScryfallService>(), config);
+
+        Assert.NotNull(await sut.GetByOracleIdAsync(OracleId));
+
+        // Reading a card with no known finish warns, so a second read of the same answer would warn twice.
+        Assert.Single(log.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+    }
+
+    [Fact]
     public async Task FreshDiskEntry_IsServedWithoutHittingTheApi()
     {
         await SeedDiskAsync("1.00");

@@ -272,30 +272,31 @@ public sealed class AiBuildService : IAiBuildService
         // Resolve the whole request before the deck gate, even rows that might later
         // be skipped as duplicates or over the slot limit. Only probe the bulk indexes.
         ct.ThrowIfCancellationRequested();
-        await _scryfall.WaitReadyAsync(ct);
+        await _scryfall.RequireReadyAsync(ct);
         var commander = await _scryfall.GetLocalByOracleIdAsync(CardId.Normalize(request.CommanderOracleId), ct)
             ?? throw new InvalidRequestException("That commander could not be found.");
         var definitions = new Dictionary<string, CardDefinition> { [commander.OracleId] = commander };
         var pins = new Dictionary<string, CardDefinition>();
         var cards = new List<PlannedCard>();
-        foreach (var card in request.Cards)
+        foreach (var (card, position) in request.Cards.Select((card, i) => (card, i + 1)))
         {
             ct.ThrowIfCancellationRequested();
+            InvalidRequestException Unknown() => new($"Card {position} of the plan is not in the catalogue.");
             if (card is null)
-                throw new InvalidRequestException("Invalid plan card OracleId.");
+                throw Unknown();
             var oracle = CardId.Normalize(card.OracleId);
             if (!definitions.TryGetValue(oracle, out var def))
                 definitions[oracle] = def = await _scryfall.GetLocalByOracleIdAsync(oracle, ct)
-                    ?? throw new InvalidRequestException("Invalid plan card OracleId.");
+                    ?? throw Unknown();
 
             var pin = CardId.Normalize(card.ScryfallId);
             if (pin is not null)
             {
                 if (!pins.TryGetValue(pin, out def))
                     pins[pin] = def = await _scryfall.GetLocalByScryfallIdAsync(pin, ct)
-                        ?? throw new InvalidRequestException("Invalid plan card ScryfallId.");
+                        ?? throw Unknown();
                 if (def.OracleId != oracle)
-                    throw new InvalidRequestException("Invalid plan card ScryfallId.");
+                    throw Unknown();
             }
             cards.Add(new PlannedCard(def, pin, card.Board));
         }
@@ -367,10 +368,10 @@ public sealed class AiBuildService : IAiBuildService
         ct.ThrowIfCancellationRequested();
         var commanderOracleId = request.CommanderOracleId;
 
-        var cmdDef = await _scryfall.GetByOracleIdAsync(commanderOracleId, ct)
+        // A plan can only be applied from the local catalogue, so it is made from it too.
+        await _scryfall.RequireReadyAsync(ct);
+        var cmdDef = await _scryfall.GetLocalByOracleIdAsync(CardId.Normalize(commanderOracleId), ct)
             ?? throw new ResourceNotFoundException($"Commander not found: {commanderOracleId}");
-
-
 
         // Fetch the current deck to know how many main-board slots remain. A missing
         // deck fails here — the old fall-through built the whole prompt, paid for the
@@ -1546,7 +1547,7 @@ public sealed class AiBuildService : IAiBuildService
                 continue;
             try
             {
-                var def = resolved?.Def ?? await _scryfall.GetByNameAsync(name, ct);
+                var def = resolved?.Def ?? await FindLocalByNameAsync(name, ct);
                 if (def is null)
                 { Reject(Rejection.UnknownCard); continue; }
 
@@ -1569,17 +1570,19 @@ public sealed class AiBuildService : IAiBuildService
                 if (!isBasic && addedOracleIds.Contains(def.OracleId))
                 { Reject(Rejection.Duplicate); continue; }
 
+                // A pinned printing stays while it fits the price limit.
                 var scryfallId = resolved?.ScryfallId;
-                if (resolved is null)
+                if (scryfallId is null || (maxUsd is not null && !FitsPrice(def.Prices.Usd, maxUsd.Value)))
                 {
                     var printings = await _scryfall.GetPrintingsAsync(def.OracleId, ct);
-                    var printing = maxUsd is null ? printings.FirstOrDefault() : printings
-                        .Where(p => p.Prices?.Usd is > 0 && p.Prices.Usd <= maxUsd)
+                    var local = await LocalPrintingsAsync(printings, ct);
+                    if (printings.Length > 0 && local.Count == 0)
+                    { Reject(Rejection.UnknownCard); continue; }
+                    var printing = maxUsd is null ? local.FirstOrDefault() : local
+                        .Where(p => FitsPrice(p.Prices?.Usd, maxUsd.Value))
                         .OrderBy(p => p.Prices!.Usd).FirstOrDefault();
                     scryfallId = printing?.ScryfallId;
                 }
-                else if (maxUsd is not null && (def.Prices.Usd is not > 0 || def.Prices.Usd > maxUsd))
-                    scryfallId = null;
                 if (maxUsd is not null && scryfallId is null && !isBasic)
                 { Reject("above-price-ceiling"); continue; }
 
@@ -1594,6 +1597,30 @@ public sealed class AiBuildService : IAiBuildService
         }
 
         return new Selection(picked, skipped, reasons);
+    }
+
+    private static bool FitsPrice(decimal? usd, decimal maxUsd) => usd is > 0 && usd <= maxUsd;
+
+    /// <summary>
+    /// The catalogue's card for a name, or null. The lookup by name may answer from the live API,
+    /// and a card only that knows could be planned but never applied.
+    /// </summary>
+    private async Task<CardDefinition?> FindLocalByNameAsync(string name, CancellationToken ct)
+    {
+        var found = await _scryfall.GetByNameAsync(name, ct);
+        return found is null ? null : await _scryfall.GetLocalByOracleIdAsync(found.OracleId, ct);
+    }
+
+    /// <summary>The printings the catalogue holds, in the order given.</summary>
+    private async Task<List<PrintingDto>> LocalPrintingsAsync(PrintingDto[] printings, CancellationToken ct)
+    {
+        var local = new List<PrintingDto>(printings.Length);
+        foreach (var printing in printings)
+        {
+            if (await _scryfall.GetLocalPrintingAsync(printing.ScryfallId, ct) is not null)
+                local.Add(printing);
+        }
+        return local;
     }
 
     // ---- LLM call ---------------------------------------------------
