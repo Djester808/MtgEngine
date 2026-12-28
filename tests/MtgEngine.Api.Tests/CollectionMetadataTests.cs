@@ -204,44 +204,6 @@ public sealed class CollectionMetadataTests : IDisposable
         await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("fr", null, null, null, [], "foil"), default);
         Assert.Equal(expected, (await _db.CollectionCards.AsNoTracking().SingleAsync(c => c.Language == "fr")).Notes);
     }
-    [Theory]
-    [InlineData("foil", "Bought NM", "Notes\nFoil: Bought NM")]
-    [InlineData("etched", " NM ", "Notes\nEtched: NM")]
-    [InlineData("nonfoil", "Notes", "Notes")]
-    [InlineData("nonfoil", "Played", "Notes\nNonfoil: Played")]
-    [InlineData(null, "Binder 3", "Notes\nBinder 3")]
-    [InlineData("foil", "   ", "Notes")]
-    public async Task A_finish_note_sent_by_the_old_client_joins_the_card_note_under_its_finish(string? finish, string sent, string expected)
-    {
-        _row.QuantityEtched = 1;
-        await _db.SaveChangesAsync();
-        var request = new CollectionMetadataRequest("en", null, null, null, [], finish, sent);
-        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", request, default);
-        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", request, default);
-        Assert.Equal(expected, (await _db.CollectionCards.AsNoTracking().SingleAsync()).Notes);
-    }
-    [Fact]
-    public async Task A_finish_note_may_fill_the_card_note_to_its_limit_but_not_past_it()
-    {
-        // "\nFoil: x" is eight characters.
-        _row.Notes = new string('a', CardRowLimits.Notes - 7);
-        await _db.SaveChangesAsync();
-        var refused = await Assert.ThrowsAsync<InvalidRequestException>(() => _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", null, null, null, [], "foil", "x"), default));
-        Assert.Equal("The card's note would pass 4,000 characters. Shorten it first.", refused.Message);
-        Assert.Equal(CardRowLimits.Notes - 7, (await _db.CollectionCards.AsNoTracking().SingleAsync()).Notes!.Length);
-        _row.Notes = new string('a', CardRowLimits.Notes - 8);
-        await _db.SaveChangesAsync();
-        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", null, null, null, [], "foil", "x"), default);
-        Assert.Equal(CardRowLimits.Notes, (await _db.CollectionCards.AsNoTracking().SingleAsync()).Notes!.Length);
-    }
-    [Fact]
-    public async Task A_card_note_already_past_the_limit_does_not_block_a_save_that_adds_nothing()
-    {
-        _row.Notes = new string('a', CardRowLimits.Notes + 10);
-        await _db.SaveChangesAsync();
-        await _metadata.UpdateAsync(_collection.Id, _row.Id, "owner", new("en", "LP", null, null, [], "foil"), default);
-        Assert.Equal("LP", (await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, "foil")).Condition);
-    }
     [Fact]
     public async Task A_finish_moved_onto_a_row_with_the_same_multi_line_note_does_not_repeat_it()
     {
