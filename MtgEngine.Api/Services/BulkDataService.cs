@@ -57,6 +57,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public Dictionary<string, string> _setNames = new(StringComparer.OrdinalIgnoreCase);
         // set code → release date (from released_at on card printings)
         public Dictionary<string, DateOnly> _setReleaseDates = new(StringComparer.OrdinalIgnoreCase);
+        // A binder can hold these by id, but the searchable set list stays paper-only (#529).
+        public Dictionary<string, (string? Name, DateOnly? ReleasedAt)> _digitalSets = new(StringComparer.OrdinalIgnoreCase);
         // set code → Scryfall set_type (expansion, commander, promo, alchemy, token, ...)
         public Dictionary<string, string> _setTypes = new(StringComparer.OrdinalIgnoreCase);
         // oracle_id → rarity of canonical printing
@@ -209,6 +211,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         if (catalog._printingsByOracleId.TryGetValue(oracleId, out var prints) && prints.Length > 0)
             return await _api.GetRulingsByScryfallIdAsync(prints[0].ScryfallId, ct);
         return await _api.GetRulingsAsync(oracleId, ct); // fallback: let ScryfallService resolve it
+    }
+
+    public (string? Name, DateOnly? ReleasedAt) GetLocalSet(string code)
+    {
+        var catalog = Volatile.Read(ref _catalog);
+        if (!catalog._bySetCode.ContainsKey(code))
+            return catalog._digitalSets.GetValueOrDefault(code);
+        return (catalog._setNames.GetValueOrDefault(code), catalog._setReleaseDates.TryGetValue(code, out var date) ? date : null);
     }
 
     public async Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, CancellationToken ct = default)
@@ -1424,7 +1434,13 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             // A digital printing resolves by its id and nothing else (#529): printing lists, sets and
             // prices stay paper, so a picker never offers a printing no one can own on paper.
             if (card.TryGetProperty("digital", out var dig) && dig.GetBoolean())
+            {
+                var (name, date) = catalog._digitalSets.GetValueOrDefault(setCode);
+                if (DateOnly.TryParse(releasedAt, out var release) && (date is null || release < date))
+                    date = release;
+                catalog._digitalSets[setCode] = (name ?? setName, date);
                 continue;
+            }
 
             if (!printings.TryGetValue(oid, out var list))
             {

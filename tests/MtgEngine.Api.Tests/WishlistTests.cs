@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
+using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Tests;
@@ -13,6 +14,7 @@ public sealed class WishlistTests : IDisposable
     private const string Bolt = "11111111-1111-1111-1111-111111111111";
     private const string Vial = "22222222-2222-2222-2222-222222222222";
     private const string Ring = "33333333-3333-3333-3333-333333333333";
+    private const string Forest = "44444444-4444-4444-4444-444444444444";
     private const string Owner = "owner";
 
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
@@ -25,15 +27,24 @@ public sealed class WishlistTests : IDisposable
         _db.Database.EnsureCreated();
     }
 
-    private WishlistService Service() => new(_db, new Lookup(), new CardHistoryService(_db));
+    private WishlistService Service(MtgEngineDbContext? db = null, ICardLookup? lookup = null)
+    {
+        db ??= _db;
+        lookup ??= new Lookup();
+        return new(db, lookup, new CardHistoryService(db), new DeckOwnershipService(db, lookup));
+    }
 
-    private Collection Seed(string name, string kind, bool isDeck, params (string Oracle, int Qty, string Board)[] rows)
+    private Collection Seed(string name, string kind, bool isDeck, params (string Oracle, int Qty, string Board)[] rows) =>
+        Seed(_db, name, kind, isDeck, rows);
+
+    private static Collection Seed(MtgEngineDbContext db, string name, string kind, bool isDeck,
+        params (string Oracle, int Qty, string Board)[] rows)
     {
         var collection = new Collection(Owner, name, isDeck: isDeck) { Kind = kind };
-        _db.Collections.Add(collection);
+        db.Collections.Add(collection);
         foreach (var row in rows)
-            _db.CollectionCards.Add(new CollectionCard(collection.Id, row.Oracle, null, row.Qty, 0, board: row.Board));
-        _db.SaveChanges();
+            db.CollectionCards.Add(new CollectionCard(collection.Id, row.Oracle, null, row.Qty, 0, board: row.Board));
+        db.SaveChanges();
         return collection;
     }
 
@@ -79,8 +90,8 @@ public sealed class WishlistTests : IDisposable
         var deck = Seed("Burn", CollectionKinds.Collection, true,
             (Bolt, 4, "main"), (Vial, 1, "main"), (Ring, 1, "side"), (Bolt, 9, "maybe"));
 
-        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
-        var retry = await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
+        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default);
+        var retry = await Service().AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default);
 
         // Bolt: 4 needed, 1 owned. Vial: owned in the trade binder. Ring: the wishlist already
         // wants 5, and wanting is not owning, so it still counts as missing but is unchanged.
@@ -91,6 +102,128 @@ public sealed class WishlistTests : IDisposable
     }
 
     [Fact]
+    public async Task Overlapping_deck_adds_raise_the_shortfall_once_and_keep_higher_wants()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"wishlist-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={file};Default Timeout=1;Pooling=False";
+        try
+        {
+            var options = new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connectionString).Options;
+            await using var db = new MtgEngineDbContext(options);
+            await using var other = new MtgEngineDbContext(options);
+            await db.Database.EnsureCreatedAsync();
+            await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
+
+            var deck = Seed(db, "Burn", CollectionKinds.Collection, true, (Bolt, 5, "commander"), (Ring, 1, "side"));
+            var owned = Seed(db, "Owned", CollectionKinds.Collection, false, (Bolt, 1, "main"));
+            var wishlist = Seed(db, "Wants", CollectionKinds.Wishlist, false, (Bolt, 1, "main"), (Ring, 7, "main"));
+            db.CollectionCards.Add(new CollectionCard(wishlist.Id, Bolt, "pinned", 0, 1) { QuantityEtched = 1 });
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            await using var writer = new SqliteConnection(connectionString);
+            await writer.OpenAsync();
+            await using var update = writer.CreateCommand();
+            update.CommandText = "UPDATE CollectionCards SET Quantity = Quantity + 1 WHERE CollectionId = $owned";
+            update.Parameters.AddWithValue("$owned", owned.Id);
+            var second = Service(other);
+            Task<WishlistAddResultDto>? pending = null;
+            db.SavingChanges += (_, _) =>
+            {
+                // A direct inventory edit bypasses the per-user gate between the shortfall read and save.
+                var busy = Assert.Throws<SqliteException>(() => update.ExecuteNonQuery());
+                Assert.Equal(5, busy.SqliteErrorCode);
+                Assert.NotNull(db.Database.CurrentTransaction);
+                pending = second.AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default);
+            };
+
+            var first = await Service(db).AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default);
+            Assert.NotNull(pending);
+            var retry = await pending;
+
+            Assert.Equal(new WishlistAddResultDto(wishlist.Id, 1, 1), first);
+            Assert.Equal(new WishlistAddResultDto(wishlist.Id, 0, 2), retry);
+            var rows = await db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == wishlist.Id).ToListAsync();
+            Assert.Equal([Bolt, Bolt, Ring], rows.Select(c => c.OracleId).Order(StringComparer.Ordinal));
+            Assert.Equal(7, rows.Single(c => c.OracleId == Ring).Quantity);
+            Assert.Equal(2, rows.Single(c => c.OracleId == Bolt && c.ScryfallId == null).Quantity);
+            var pinned = rows.Single(c => c.ScryfallId == "pinned");
+            Assert.Equal((0, 1, 1), (pinned.Quantity, pinned.QuantityFoil, pinned.QuantityEtched));
+            var change = Assert.Single(db.CollectionCardEvents);
+            Assert.Equal((Bolt, CollectionCardEventType.QuantityChanged, 1, 2),
+                (change.OracleId, change.EventType, change.QuantityDelta, change.QuantityAfter));
+            Assert.Equal(1, await update.ExecuteNonQueryAsync());
+        }
+        finally
+        {
+            foreach (var path in new[] { file, file + "-wal", file + "-shm" })
+                File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Deck_and_inventory_edits_during_catalogue_lookup_are_included_in_the_saved_shortfall()
+    {
+        var deck = Seed("Burn", CollectionKinds.Collection, true, (Bolt, 4, "main"));
+        var binder = Seed("Binder", CollectionKinds.Collection, false);
+        var lookup = new EditDuringLookup(_db,
+            [new CollectionCard(deck.Id, Ring, board: "commander"), new CollectionCard(binder.Id, Bolt)]);
+        var service = Service(lookup: lookup);
+
+        var result = await service.AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default);
+
+        Assert.Equal((2, 0), (result.CardsAdded, result.CardsUnchanged));
+        Assert.Equal(new Dictionary<string, int> { [Bolt] = 3, [Ring] = 1 }, Wishlist());
+        Assert.Equal([Bolt, Ring], lookup.Requests);
+    }
+
+    [Fact]
+    public async Task A_deck_that_changes_on_every_lookup_stops_after_three_attempts_without_creating_a_wishlist()
+    {
+        var deck = Seed("Burn", CollectionKinds.Collection, true, (Bolt, 1, "main"));
+        var lookup = new EditDuringLookup(_db,
+            [new CollectionCard(deck.Id, Vial)], [new CollectionCard(deck.Id, Ring)], [new CollectionCard(deck.Id, Forest)]);
+
+        var error = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
+            Service(lookup: lookup).AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default));
+
+        Assert.Equal("This deck kept changing while saving. Try again.", error.Message);
+        Assert.Equal([Bolt, Vial, Ring], lookup.Requests);
+        Assert.Empty(_db.Collections.IgnoreQueryFilters().Where(c => c.Kind == CollectionKinds.Wishlist));
+        Assert.Empty(_db.CollectionCards.IgnoreQueryFilters().Where(c => c.CollectionId != deck.Id));
+    }
+
+    [Fact]
+    public async Task A_deck_that_stops_changing_on_the_third_lookup_saves_all_three_cards()
+    {
+        var deck = Seed("Burn", CollectionKinds.Collection, true, (Bolt, 1, "main"));
+        var lookup = new EditDuringLookup(_db, [new CollectionCard(deck.Id, Vial)], [new CollectionCard(deck.Id, Ring)]);
+
+        var result = await Service(lookup: lookup).AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default);
+
+        Assert.Equal([Bolt, Vial, Ring], lookup.Requests);
+        Assert.Equal((3, 0), (result.CardsAdded, result.CardsUnchanged));
+        Assert.Equal(new Dictionary<string, int> { [Bolt] = 1, [Vial] = 1, [Ring] = 1 }, Wishlist());
+    }
+
+    private sealed class EditDuringLookup(MtgEngineDbContext db, params CollectionCard[][] edits) : StubScryfallService
+    {
+        public List<string> Requests { get; } = [];
+
+        public override async Task<CardDefinition?> GetByOracleIdAsync(string oracleId)
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            Requests.Add(oracleId);
+            if (Requests.Count <= edits.Length)
+            {
+                db.CollectionCards.AddRange(edits[Requests.Count - 1]);
+                await db.SaveChangesAsync();
+            }
+            return new CardDefinition { OracleId = oracleId, Name = "Card" };
+        }
+    }
+
+    [Fact]
     public async Task Another_users_deck_or_a_collection_id_is_not_found()
     {
         var binder = Seed("Binder", CollectionKinds.Collection, false, (Bolt, 1, "main"));
@@ -98,9 +231,32 @@ public sealed class WishlistTests : IDisposable
         _db.Collections.Add(stranger);
         await _db.SaveChangesAsync();
 
-        await Assert.ThrowsAsync<ResourceNotFoundException>(() => Service().AddMissingFromDeckAsync(Owner, stranger.Id, default));
-        await Assert.ThrowsAsync<ResourceNotFoundException>(() => Service().AddMissingFromDeckAsync(Owner, binder.Id, default));
+        await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
+            Service().AddMissingFromDeckAsync(Owner, stranger.Id, includeBasicLands: false, default));
+        await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
+            Service().AddMissingFromDeckAsync(Owner, binder.Id, includeBasicLands: false, default));
         Assert.Empty(Wishlist());
+    }
+
+    [Fact]
+    public async Task Wanted_by_decks_counts_commander_rows()
+    {
+        Seed("Artifacts", CollectionKinds.Collection, true, (Ring, 1, "commander"));
+
+        var wanted = Assert.Single(await Service().WantedByDecksAsync(Owner, default));
+
+        Assert.Equal((Ring, "Sol Ring", 1), (wanted.OracleId, wanted.Name, wanted.Missing));
+        Assert.Equal(["Artifacts"], wanted.Decks);
+    }
+
+    [Fact]
+    public async Task Wanted_by_decks_assumes_basic_lands_are_owned()
+    {
+        Seed("Ramp", CollectionKinds.Collection, true, (Forest, 12, "main"), (Ring, 1, "main"));
+
+        var wanted = Assert.Single(await Service().WantedByDecksAsync(Owner, default));
+
+        Assert.Equal((Ring, 1), (wanted.OracleId, wanted.Missing));
     }
 
     [Fact]
@@ -181,7 +337,7 @@ public sealed class WishlistTests : IDisposable
         await _db.SaveChangesAsync();
 
         var wanted = await Service().WantedByDecksAsync(Owner, default);
-        await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
+        await Service().AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default);
 
         var card = Assert.Single(wanted);
         Assert.Equal((Bolt, 3), (card.OracleId, card.Missing));
@@ -225,7 +381,7 @@ public sealed class WishlistTests : IDisposable
         var lookup = new CancelOnFirstNameLookup(request);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => new WishlistService(_db, lookup, new CardHistoryService(_db)).WantedByDecksAsync(Owner, request.Token));
+            () => Service(lookup: lookup).WantedByDecksAsync(Owner, request.Token));
         Assert.Equal(1, lookup.Calls);
     }
 
@@ -240,7 +396,7 @@ public sealed class WishlistTests : IDisposable
         await _db.SaveChangesAsync();
 
         var wanted = await Service().WantedByDecksAsync(Owner, default);
-        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
+        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default);
 
         // Bolt: 3 + 2 in the deck, 1 + 1 owned. Vial: fully owned, so not wanted at all.
         var bolt = Assert.Single(wanted);
@@ -256,7 +412,7 @@ public sealed class WishlistTests : IDisposable
         Seed("Binder", CollectionKinds.Collection, false, (Bolt, 4, "main"));
         var deck = Seed("Burn", CollectionKinds.Collection, true, (Bolt, 4, "main"));
 
-        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
+        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default);
 
         Assert.Equal((0, 0), (result.CardsAdded, result.CardsUnchanged));
         var wishlist = _db.Collections.AsNoTracking().SingleOrDefault(c => c.Id == result.WishlistId);
@@ -274,8 +430,7 @@ public sealed class WishlistTests : IDisposable
         await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>()
             .UseSqlite(_connection).AddInterceptors(racer).Options);
 
-        var result = await new WishlistService(db, new Lookup(), new CardHistoryService(db))
-            .AddAsync(Owner, new AddToWishlistRequest(Bolt, 3), default);
+        var result = await Service(db).AddAsync(Owner, new AddToWishlistRequest(Bolt, 3), default);
 
         Assert.Equal(1, racer.Inserted);
         Assert.Equal((1, 0), (result.CardsAdded, result.CardsUnchanged));
@@ -291,7 +446,7 @@ public sealed class WishlistTests : IDisposable
             .UseSqlite(_connection).AddInterceptors(racer).Options);
 
         var error = await Assert.ThrowsAsync<InvalidResourceStateException>(() =>
-            new WishlistService(db, new Lookup(), new CardHistoryService(db)).AddAsync(Owner, new AddToWishlistRequest(Vial, 3), default));
+            Service(db).AddAsync(Owner, new AddToWishlistRequest(Vial, 3), default));
         Assert.Equal("Your wishlist changed while saving. Try again.", error.Message);
     }
 
@@ -350,7 +505,7 @@ public sealed class WishlistTests : IDisposable
         await _db.SaveChangesAsync();
         var deck = Seed("Burn", CollectionKinds.Collection, true, (Bolt, 4, "main"), (Vial, 3, "main"));
 
-        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, default);
+        var result = await Service().AddMissingFromDeckAsync(Owner, deck.Id, includeBasicLands: false, default);
 
         Assert.Equal((1, 1), (result.CardsAdded, result.CardsUnchanged));
         var rows = _db.CollectionCards.AsNoTracking().Where(c => c.CollectionId == wishlist.Id).ToList();
@@ -362,7 +517,8 @@ public sealed class WishlistTests : IDisposable
     [Fact]
     public async Task A_missing_deck_says_so()
     {
-        var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() => Service().AddMissingFromDeckAsync(Owner, Guid.NewGuid(), default));
+        var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
+            Service().AddMissingFromDeckAsync(Owner, Guid.NewGuid(), includeBasicLands: false, default));
         Assert.Equal("Deck not found", error.Message);
     }
 
@@ -402,16 +558,14 @@ public sealed class WishlistTests : IDisposable
 
     private sealed class Lookup : StubScryfallService
     {
-        private static readonly Dictionary<string, string> Names = new()
-        {
-            [Bolt] = "Lightning Bolt",
-            [Vial] = "Aether Vial",
-            [Ring] = "Sol Ring",
-        };
-
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
-            Task.FromResult(Names.TryGetValue(oracleId, out var name)
-                ? new CardDefinition { OracleId = oracleId, Name = name }
-                : null);
+            Task.FromResult<CardDefinition?>(oracleId switch
+            {
+                Bolt => new() { OracleId = Bolt, Name = "Lightning Bolt" },
+                Vial => new() { OracleId = Vial, Name = "Aether Vial" },
+                Ring => new() { OracleId = Ring, Name = "Sol Ring" },
+                Forest => new() { OracleId = Forest, Name = "Forest", CardTypes = CardType.Land, Supertypes = ["Basic"] },
+                _ => null,
+            });
     }
 }
