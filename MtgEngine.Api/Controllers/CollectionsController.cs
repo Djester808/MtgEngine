@@ -182,10 +182,13 @@ public sealed class CollectionsController : ControllerBase
     }
 
     /// <summary>
-    /// Update a card's quantity, foil status, or notes in a collection.
+    /// Update a card's finish counts, printing, notes or location in a collection.
+    /// A fold returns the surviving row with removedIds and omits summary so the client reloads the page.
     /// </summary>
     [HttpPut("{collectionId:guid}/cards/{cardId:guid}")]
-    public async Task<ActionResult<CollectionCardChangedDto>> UpdateCollectionCard(
+    [ProducesResponseType(typeof(CollectionCardChangedDto), StatusCodes.Status200OK,
+        Description = "The edited row with summary (null for a deck). A fold returns the surviving row with removedIds (UUID array) and no summary.")]
+    public async Task<ActionResult<CollectionCardDto>> UpdateCollectionCard(
         Guid collectionId,
         Guid cardId,
         [FromBody] UpdateCollectionCardRequest request, [FromServices] CollectionCardChanges cards, CancellationToken ct)
