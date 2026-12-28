@@ -222,12 +222,13 @@ public sealed record AddCardToCollectionRequest(
 }
 
 /// <summary>The board and finish counts shown before editing, moving or removing the row.
-/// BindRequired keeps a missing DELETE query count distinct from an explicit zero.</summary>
+/// BindRequired keeps a missing DELETE query count distinct from an explicit zero.
+/// The counts have no 9,999 cap: a row can hold more after a second add or a move (#997).</summary>
 public sealed record SeenCollectionCard(
     [Required, AllowedValues("main", "side", "maybe")] string Board,
-    [BindRequired, System.ComponentModel.DataAnnotations.Range(0, 9999)] int Quantity,
-    [BindRequired, System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityFoil,
-    [BindRequired, System.ComponentModel.DataAnnotations.Range(0, 9999)] int QuantityEtched
+    [BindRequired, System.ComponentModel.DataAnnotations.Range(0, int.MaxValue)] int Quantity,
+    [BindRequired, System.ComponentModel.DataAnnotations.Range(0, int.MaxValue)] int QuantityFoil,
+    [BindRequired, System.ComponentModel.DataAnnotations.Range(0, int.MaxValue)] int QuantityEtched
 );
 
 /// <summary>Only bind a snapshot when the DELETE query includes fields under seen.</summary>
