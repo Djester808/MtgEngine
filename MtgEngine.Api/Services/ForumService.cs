@@ -14,8 +14,8 @@ public interface IForumService
     /// </summary>
     Task<ForumPostSummaryDto[]> GetAllPostsAsync(int offset = 0, int limit = 50, string? viewerId = null, CancellationToken ct = default);
 
-    /// <summary>Every post a user has published, newest first. Backs their profile.</summary>
-    Task<ForumPostSummaryDto[]> GetPostsByAuthorAsync(string authorId, CancellationToken ct = default);
+    /// <summary>The author's posts visible to the viewer, newest first. Backs their profile.</summary>
+    Task<ForumPostSummaryDto[]> GetPostsByAuthorAsync(string authorId, string? viewerId = null, CancellationToken ct = default);
 
     /// <summary>
     /// One post and a page of its comments, or null. Null too when the signed-in
@@ -55,15 +55,16 @@ public sealed class ForumService : IForumService
         return await SummariseAsync(posts, viewerId, ct);
     }
 
-    public async Task<ForumPostSummaryDto[]> GetPostsByAuthorAsync(string authorId, CancellationToken ct = default)
+    public async Task<ForumPostSummaryDto[]> GetPostsByAuthorAsync(string authorId, string? viewerId = null, CancellationToken ct = default)
     {
         var posts = await _context.ForumPosts
             .AsNoTracking()
             .Where(p => p.AuthorId == authorId)
+            .VisibleTo(_context, viewerId)
             .OrderByDescending(p => p.PublishedAt)
             .ToListAsync(ct);
 
-        return await SummariseAsync(posts, viewerId: null, ct);
+        return await SummariseAsync(posts, viewerId, ct);
     }
 
     /// <summary>

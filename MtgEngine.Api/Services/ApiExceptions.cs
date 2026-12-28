@@ -17,6 +17,12 @@ public sealed class AiUpstreamException : Exception
     public HttpStatusCode UpstreamStatus { get; }
     public string UpstreamBody { get; }
 
+    // A provider error logged at the client already has the operation and stream error type.
+    internal bool Logged { get; init; }
+
+    // The body is our own fixed reason, not the provider's, so the log can keep it.
+    internal bool OwnReason { get; init; }
+
     public AiUpstreamException(string provider, Exception inner)
         : base($"{provider} connection failed.", inner)
     {
@@ -80,6 +86,12 @@ public sealed class SeatSignInException(int seat, string message) : Exception(me
 {
     public int Seat { get; } = seat;
 }
+
+/// <summary>
+/// The card catalogue has not been loaded yet, so a card cannot be checked. Maps to 503: the
+/// same request works once the load is done.
+/// </summary>
+public sealed class CardDataNotReadyException() : Exception("Card data is still loading. Try again in a minute.");
 
 /// <summary>
 /// The service is missing required configuration (e.g. an API key). Maps to 503 with a

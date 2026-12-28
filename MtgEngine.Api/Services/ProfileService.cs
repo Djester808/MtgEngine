@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Models;
+using MtgEngine.Domain.ValueObjects;
 
 namespace MtgEngine.Api.Services;
 
@@ -9,10 +10,10 @@ public interface IProfileService
 {
     Task<PlayerSummaryDto[]> GetPlayersAsync(int limit, CancellationToken ct = default);
 
-    Task<UserProfileDto> GetPublicProfileAsync(string username, CancellationToken ct = default);
+    Task<UserProfileDto> GetPublicProfileAsync(string username, string? viewerId = null, CancellationToken ct = default);
 
     Task<UserCommentPageDto> GetCommentHistoryAsync(
-        string username, int page, int pageSize, CancellationToken ct = default);
+        string username, int page, int pageSize, string? viewerId = null, CancellationToken ct = default);
 
     Task<MyProfileDto> GetMyProfileAsync(Guid userId, CancellationToken ct = default);
 
@@ -87,6 +88,7 @@ public sealed class ProfileService : IProfileService
         var take = Math.Clamp(limit, 1, MaxPlayerLimit);
 
         // Rank and cap in SQL before materializing the directory.
+        var publicComments = _db.ForumComments.AllowedByDeckAuthor(_db);
         var users = await _db.Users.AsNoTracking()
             .Select(u => new
             {
@@ -96,7 +98,7 @@ public sealed class ProfileService : IProfileService
                 u.CreatedAt,
                 u.AvatarUpdatedAt,
                 DeckCount = u.HideProfileDecks ? 0 : _db.ForumPosts.Count(p => p.AuthorId == u.Id.ToString().ToLower()),
-                CommentCount = _db.ForumComments.Count(c => c.AuthorId == u.Id.ToString().ToLower()),
+                CommentCount = publicComments.Count(c => c.AuthorId == u.Id.ToString().ToLower()),
             })
             .OrderByDescending(u => u.DeckCount)
             .ThenByDescending(u => u.CommentCount)
@@ -110,14 +112,14 @@ public sealed class ProfileService : IProfileService
             DeckCount = u.DeckCount, CommentCount = u.CommentCount,
         })];
     }
-    public async Task<UserProfileDto> GetPublicProfileAsync(string username, CancellationToken ct = default)
+    public async Task<UserProfileDto> GetPublicProfileAsync(string username, string? viewerId = null, CancellationToken ct = default)
     {
         var user = await FindUserAsync(username, ct);
-        return await BuildProfileAsync(user, includePrivateDecks: false, ct);
+        return await BuildProfileAsync(user, includePrivateDecks: false, viewerId, ct);
     }
 
     public async Task<UserCommentPageDto> GetCommentHistoryAsync(
-        string username, int page, int pageSize, CancellationToken ct = default)
+        string username, int page, int pageSize, string? viewerId = null, CancellationToken ct = default)
     {
         var user = await FindUserAsync(username, ct);
         var authorId = user.Id.ToString();
@@ -125,12 +127,11 @@ public sealed class ProfileService : IProfileService
         var size = Math.Clamp(pageSize, 1, MaxCommentPageSize);
         var pageIndex = Math.Max(page, 1);
 
-        var query = _db.ForumComments.AsNoTracking().Where(c => c.AuthorId == authorId);
+        var query = CommentHistory(authorId, viewerId);
 
         var total = await query.CountAsync(ct);
 
         var comments = await query
-            .OrderByDescending(c => c.CreatedAt)
             .Skip((pageIndex - 1) * size)
             .Take(size)
             .ToListAsync(ct);
@@ -142,6 +143,20 @@ public sealed class ProfileService : IProfileService
             PageSize = size,
             Items = await ToCommentDtosAsync(comments, ct),
         };
+    }
+
+    // A history row names and links its parent deck. Both must be visible before counting or paging.
+    private IOrderedQueryable<ForumComment> CommentHistory(string authorId, string? viewerId)
+    {
+        var comments = _db.ForumComments.AsNoTracking()
+            .Where(c => c.AuthorId == authorId)
+            .VisibleTo(_db, viewerId, ownHistory: viewerId == authorId);
+        if (viewerId is not null)
+        {
+            var posts = _db.ForumPosts.VisibleTo(_db, viewerId);
+            comments = comments.Where(c => posts.Any(p => p.Id == c.ForumPostId));
+        }
+        return comments.OrderByDescending(c => c.CreatedAt).ThenBy(c => c.Id);
     }
 
     // ---- Read: owner -------------------------------------------------------
@@ -165,8 +180,11 @@ public sealed class ProfileService : IProfileService
         user.Tagline = Clean(request.Tagline);
         user.Bio = Clean(request.Bio);
         user.FavoriteFormat = Clean(request.FavoriteFormat);
-        user.FavoriteCommanderOracleId = await ValidateCommanderAsync(
-            Clean(request.FavoriteCommanderOracleId), ct);
+        // Only a changed commander is checked, so an unrelated save works while the catalogue loads.
+        var commander = CardId.Normalize(Clean(request.FavoriteCommanderOracleId));
+        user.FavoriteCommanderOracleId = commander == CardId.Normalize(user.FavoriteCommanderOracleId)
+            ? commander
+            : await ValidateCommanderAsync(commander, ct);
         user.ProfileUpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
@@ -239,7 +257,7 @@ public sealed class ProfileService : IProfileService
 
     private async Task<MyProfileDto> BuildMyProfileAsync(User user, CancellationToken ct)
     {
-        var profile = await BuildProfileAsync(user, includePrivateDecks: true, ct);
+        var profile = await BuildProfileAsync(user, includePrivateDecks: true, user.Id.ToString(), ct);
         return new MyProfileDto
         {
             Profile = profile,
@@ -248,7 +266,7 @@ public sealed class ProfileService : IProfileService
         };
     }
 
-    private async Task<UserProfileDto> BuildProfileAsync(User user, bool includePrivateDecks, CancellationToken ct)
+    private async Task<UserProfileDto> BuildProfileAsync(User user, bool includePrivateDecks, string? viewerId, CancellationToken ct)
     {
         var userId = user.Id.ToString();
 
@@ -276,14 +294,13 @@ public sealed class ProfileService : IProfileService
         var decks = owned.Where(c => c.IsDeck && showDecks).ToList();
         var collections = owned.Where(c => !c.IsDeck).ToList();
 
-        var published = showDecks ? await _forum.GetPostsByAuthorAsync(userId, ct) : [];
+        var published = showDecks ? await _forum.GetPostsByAuthorAsync(userId, viewerId, ct) : [];
         var publishedByDeck = published
             .GroupBy(p => p.DeckId)
             .ToDictionary(g => g.Key, g => g.First());
 
-        var commentsPosted = await _db.ForumComments
-            .AsNoTracking()
-            .CountAsync(c => c.AuthorId == userId, ct);
+        var history = CommentHistory(userId, viewerId);
+        var commentsPosted = await history.CountAsync(ct);
 
         // Comments *others* left on their decks. Counting their own replies would let
         // anyone inflate the number by talking to themselves.
@@ -292,6 +309,7 @@ public sealed class ProfileService : IProfileService
             ? 0
             : await _db.ForumComments
                 .AsNoTracking()
+                .VisibleTo(_db, viewerId)
                 .CountAsync(c => postIds.Contains(c.ForumPostId) && c.AuthorId != userId, ct);
 
         var distinctCards = await _db.CollectionCards
@@ -307,13 +325,7 @@ public sealed class ProfileService : IProfileService
         ct.ThrowIfCancellationRequested();
 
         var recentComments = await ToCommentDtosAsync(
-            await _db.ForumComments
-                .AsNoTracking()
-                .Where(c => c.AuthorId == userId)
-                .OrderByDescending(c => c.CreatedAt)
-                .Take(EmbeddedCommentCount)
-                .ToListAsync(ct),
-            ct);
+            await history.Take(EmbeddedCommentCount).ToListAsync(ct), ct);
 
         var commanderCounts = decks
             .Where(d => !string.IsNullOrEmpty(d.CommanderOracleId))
@@ -389,6 +401,8 @@ public sealed class ProfileService : IProfileService
         return new UserProfileDto
         {
             Username = user.Username,
+            BlockedByViewer = viewerId is not null
+                && await ContentVisibility.BlockedAuthorIds(_db, viewerId).ContainsAsync(userId, ct),
             DisplayName = user.DisplayName,
             Tagline = user.Tagline,
             Bio = user.Bio,
@@ -693,11 +707,15 @@ public sealed class ProfileService : IProfileService
 
         ct.ThrowIfCancellationRequested();
 
-        var card = await _cards.GetByOracleIdAsync(oracleId, ct);
-        if (card is null)
-            throw new InvalidRequestException("That commander could not be found.");
+        InvalidRequestException NotFound() => new("That commander could not be found.");
+        if (!CardId.TryParse(oracleId, out var id))
+            throw NotFound();
 
-        return oracleId;
+        await _cards.RequireReadyAsync(ct);
+        if (await _cards.GetLocalByOracleIdAsync(CardId.Canonical(id), ct) is null)
+            throw NotFound();
+
+        return CardId.Canonical(id);
     }
 
     private static string? Clean(string? value) =>

@@ -357,7 +357,7 @@ const row = (line, status, end = line, replacement = '0') => ({
 });
 
 function splitFixture(t, n, source = lines(n)) {
-  const { gate, root, write } = fixtureRepo(t);
+  const { gate, root, write, git } = fixtureRepo(t);
   write(foo, source);
   write('runner.cjs', `
     const cp = require('node:child_process');
@@ -403,7 +403,7 @@ function splitFixture(t, n, source = lines(n)) {
   const shard = (id, ...replies) => invoke(['--shard', String(id), '--out', part(id)], replies);
   const merge = (env) => invoke(['--merge', 'parts'], [], env);
   const calls = () => read('calls').trim().split('\n').map((line) => JSON.parse(line));
-  return { root, write, read, invoke, report, shard, merge, calls, part };
+  return { root, write, read, invoke, report, shard, merge, calls, part, git };
 }
 
 test('balances disjoint hunks in path order, reserving a job for each .NET project', () => {
@@ -479,7 +479,11 @@ test('merge scores mutants together at exactly 80%, never votes by shard or acce
   assert.match(result.stdout, /Mutation score: 80%/);
   assert.equal(read('.mutation-gate/full.md'), read('.mutation-gate/summary.md'));
   assert.equal(merge({ MUTATION_THRESHOLD: '80.01' }).status, 1);
-  assert.equal(merge({ SHARD_RESULT: 'failure' }).status, 1);
+  const failed = merge({ SHARD_RESULT: 'failure' });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /100 of 100 changed lines tested, 5 of 5 known mutants tested/);
+  assert.match(failed.stdout, /A mutation job failed\. See the job log\./);
+  assert.doesNotMatch(failed.stdout, /before it produced a report/);
   assert.equal(calls().length, 2);
 });
 
@@ -604,7 +608,10 @@ test('workflow merges failed shards, keeps the time budget and isolates comment 
   assert.match(readOnly, /permissions:\n  contents: read/);
   assert.doesNotMatch(readOnly, /: write/);
   assert.match(readOnly, /MUTATION_THRESHOLD: '80'[\s\S]*MUTATION_MAX_LINES: '400'[\s\S]*MUTATION_TIMEOUT_MIN: '35'/);
-  assert.match(readOnly, /\n  shard:\n[\s\S]*timeout-minutes: 40\n/);
+  const limits = [...yaml.matchAll(/^  (\w+):\n(?:    .*\n)*?    timeout-minutes: (\d+)$/gm)];
+  assert.deepEqual(limits.map(([, job, minutes]) => [job, Number(minutes)]), [
+    ['plan', 5], ['shard', 40], ['mutation', 10], ['comment', 5],
+  ]);
   assert.match(comment, /compgen -G '\*-rerun\.config\.json'[\s\S]*only the tests that cover it/);
   assert.match(readOnly, /--matrix[\s\S]*fail-fast: false[\s\S]*fromJSON\(needs.plan.outputs.shards\)/);
   assert.match(readOnly, /--shard "\$SHARD"[\s\S]*!cancelled\(\)[\s\S]*name: mutation-shard-\$\{\{ matrix.shard \}\}/);
@@ -635,6 +642,35 @@ test('a no-source matrix skips .NET setup and passes without a shard download', 
   );
   for (const step of ['uses: actions/setup-dotnet@v4', 'run: dotnet tool restore'])
     assert.ok(workflow.replaceAll('\r\n', '\n').includes(step + "\n        if: needs.plan.outputs.empty != 'true'"));
+});
+
+test('an empty files object fails the shard and leaves its lines unmeasured', (t) => {
+  const { shard, merge } = splitFixture(t, 2);
+  const run = shard(1, { files: {} });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /Missing from Stryker report: MtgEngine\.Api\/Foo\.cs/);
+  const result = merge();
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /0 of 2 changed lines tested[\s\S]*Foo\.cs:1-2/);
+});
+
+test('merge rejects a report missing one planned file and keeps the other shard', (t) => {
+  const { shard, merge, report, read, write, part, git } = splitFixture(t, 98);
+  const extra = 'MtgEngine.Api/A.cs';
+  write(extra, lines(2));
+  git('add', '-N', extra);
+  const first = report(row(1, 'Killed'));
+  first.files[extra] = { source: lines(2), mutants: [] };
+  assert.equal(shard(1, first).status, 0);
+  assert.equal(shard(2, report(row(98, 'Killed'))).status, 0);
+  const name = part(1) + '/result.json';
+  const incomplete = JSON.parse(read(name));
+  delete incomplete.report.files[extra];
+  write(name, JSON.stringify(incomplete));
+  const result = merge();
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /50 of 100 changed lines tested, 1 of 1 known mutants tested/);
+  assert.deepEqual(result.stdout.match(/\w+\.cs:\d+-\d+/g), ['A.cs:1-2', 'Foo.cs:1-48']);
 });
 
 test('a malformed report cannot pass as zero mutants', (t) => {

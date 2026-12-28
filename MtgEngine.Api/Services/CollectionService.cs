@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
@@ -86,13 +87,28 @@ public sealed class CollectionService : ICollectionService
     private readonly MtgEngineDbContext _context;
     private readonly ICardLookup _scryfallService;
     private readonly ICardHistoryService _history;
+    private readonly string _imageHost;
 
     public CollectionService(
-        MtgEngineDbContext context, ICardLookup scryfallService, ICardHistoryService history)
+        MtgEngineDbContext context,
+        ICardLookup scryfallService,
+        ICardHistoryService history,
+        IOptions<ScryfallImageOptions>? images = null)
     {
+        _imageHost = images?.Value.ImageHost ?? ScryfallImageOptions.DefaultHost;
         _context = context;
         _scryfallService = scryfallService;
         _history = history;
+    }
+
+    /// <summary>
+    /// The client sends the stored cover back with a rename, and it may predate the host rule,
+    /// so only a changed address has to be on the image host.
+    /// </summary>
+    private void RequireCover(string? requested, string? stored)
+    {
+        if (requested != stored && !HttpUrlAttribute.IsCover(requested, _imageHost))
+            throw new InvalidRequestException("CoverUri must be an HTTPS URL on the Scryfall image host.");
     }
 
     // ---- Collections ----
@@ -165,7 +181,7 @@ public sealed class CollectionService : ICollectionService
 
     public async Task<CollectionDetailDto> CreateCollectionAsync(string userId, CreateCollectionRequest request, CancellationToken ct = default)
     {
-        var collection = new Collection(userId, request.Name, request.Description, isDeck: false)
+        var collection = new Collection(userId, request.Name, request.Description, isDeck: false, coverUri: request.CoverUri)
         {
             Kind = request.Kind ?? CollectionKinds.Collection
         };
@@ -205,6 +221,7 @@ public sealed class CollectionService : ICollectionService
 
         collection.Name = request.Name;
         collection.Description = request.Description;
+        RequireCover(request.CoverUri, collection.CoverUri);
         collection.CoverUri = request.CoverUri;
         collection.UpdatedAt = DateTime.UtcNow;
 
@@ -616,6 +633,7 @@ public sealed class CollectionService : ICollectionService
         CheckPrinting(collection, card, request, current, pinned);
         await StorageLocationService.EnsureCanFileAsync(_context, userId, collectionId, request.StorageLocationId, ct);
         var (shownBoard, board, moving, printing, rePinned, etched, qtyDelta, foilDelta, etchedDelta, whole) = current;
+        var updateNotes = request.Notes is not null || request.UpdateNotes;
         var updateLocation = request.StorageLocationId is not null || request.UpdateLocation;
 
         // One edit can do both, and they are different questions later ("when did I get the
@@ -634,13 +652,20 @@ public sealed class CollectionService : ICollectionService
             ? await ClearDepartingCommandersAsync(collection, [card], ct) : [];
         var target = card;
         if (moving || rePinned)
-            target = await TransferCopiesAsync(collection, card, printing, board,
-                request.Quantity, request.QuantityFoil, etched, null, ct);
+            target = await TransferCopiesAsync(
+                collection,
+                card,
+                (printing, board, updateNotes),
+                request.Quantity,
+                request.QuantityFoil,
+                etched,
+                null,
+                ct);
 
         // Explicit edits override the merge defaults on the survivor and also apply to any remainder.
         void ApplyMetadata(CollectionCard row)
         {
-            if (request.Notes is not null || request.UpdateNotes)
+            if (updateNotes)
                 row.Notes = request.Notes;
             if (updateLocation)
                 row.StorageLocationId = request.StorageLocationId;
@@ -695,11 +720,17 @@ public sealed class CollectionService : ICollectionService
         return cleared;
     }
 
-    private async Task<CollectionCard> TransferCopiesAsync(Collection collection, CollectionCard source,
-        string? printing, string board, int normal, int foil, int etched,
-        FoldTargets? targets, CancellationToken ct)
+    private async Task<CollectionCard> TransferCopiesAsync(
+        Collection collection,
+        CollectionCard source,
+        (string? Printing, string Board, bool ReplaceNotes) destination,
+        int normal,
+        int foil,
+        int etched,
+        FoldTargets? targets,
+        CancellationToken ct)
     {
-        var (target, created) = await FoldIntoAsync(collection, source, normal, foil, ct, etched, targets, (printing, board));
+        var (target, created) = await FoldIntoAsync(collection, source, normal, foil, ct, etched, targets, destination);
         if (target == source)
             return target;
 
@@ -805,8 +836,15 @@ public sealed class CollectionService : ICollectionService
                 ct.ThrowIfCancellationRequested();
                 if (NormalizeBoard(card.Board) == board)
                     continue;
-                var target = await TransferCopiesAsync(deck, card, card.ScryfallId, board,
-                    card.Quantity, card.QuantityFoil, card.QuantityEtched, targets, ct);
+                var target = await TransferCopiesAsync(
+                    deck,
+                    card,
+                    (card.ScryfallId, board, ReplaceNotes: false),
+                    card.Quantity,
+                    card.QuantityFoil,
+                    card.QuantityEtched,
+                    targets,
+                    ct);
                 changed[target.Id] = target;
                 if (target != card)
                     removed.Add(card.Id);
@@ -995,9 +1033,9 @@ public sealed class CollectionService : ICollectionService
     private async Task<(CollectionCard Row, bool Created)> FoldIntoAsync(
         Collection targetCollection, CollectionCard source, int quantity, int quantityFoil, CancellationToken ct, int quantityEtched = 0,
         FoldTargets? targets = null,
-        (string? Printing, string Board)? destination = null)
+        (string? Printing, string Board, bool ReplaceNotes)? destination = null)
     {
-        var (printing, board) = destination ?? (source.ScryfallId, source.Board);
+        var (printing, board, replaceNotes) = destination ?? (source.ScryfallId, source.Board, false);
         // The same physical copies stay in their box unless they move to a wishlist (#122).
         var location = targetCollection.Kind == CollectionKinds.Wishlist ? null : source.StorageLocationId;
         // Only the unpinned unique index includes OracleId. A pinned row can occupy the
@@ -1017,6 +1055,13 @@ public sealed class CollectionService : ICollectionService
             if (existing.OracleId != source.OracleId)
                 throw new InvalidResourceStateException(PrintingConflict);
 
+            // An explicit edit replaces or clears the survivor's note, so there is no join to validate.
+            if (!replaceNotes)
+            {
+                if (!CollectionMetadataService.TryMergeNote(existing.Notes, source.Notes, out var notes))
+                    throw CollectionMetadataService.NoteTooLong((await _scryfallService.GetLocalByOracleIdAsync(source.OracleId, ct))?.Name);
+                existing.Notes = notes;
+            }
             CollectionFinishData.CopyInto(source, existing, quantity, quantityFoil, quantityEtched);
             existing.Quantity += quantity;
             existing.QuantityFoil += quantityFoil;
@@ -1031,7 +1076,6 @@ public sealed class CollectionService : ICollectionService
                 existing.PriceUsdEtchedAtAdd = source.PriceUsdEtchedAtAdd;
             }
             existing.Condition ??= source.Condition;
-            existing.Notes ??= source.Notes;
             existing.StorageLocationId ??= location;
             if (targetCollection.Id == source.CollectionId)
                 existing.CategoryIds = DeckCategoryService.Combine(existing.CategoryIds, source.CategoryIds);
@@ -1431,7 +1475,10 @@ public sealed class CollectionService : ICollectionService
         if (request.HasName)
             deck.Name = request.Name!;
         if (request.HasCoverUri)
+        {
+            RequireCover(request.CoverUri, deck.CoverUri);
             deck.CoverUri = request.CoverUri;
+        }
         if (request.HasFormat)
             deck.Format = request.Format;
         if (request.HasCommanderOracleId)

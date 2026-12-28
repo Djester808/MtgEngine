@@ -114,14 +114,11 @@ public sealed class CollectionFilterChoicesTests : IDisposable
         var choices = await ChoicesAsync("ke");
         AssertUniform(choices, "types", "colors", "cmc", "rarities", "finish", "condition", "language", "set", "location", "tags");
         string Only(string field) => Assert.Single(Values(choices, field));
-        async Task<(int Rows, int Copies)> CountsAsync(CollectionPageQuery query)
-        {
-            var page = (await _reads.PageAsync(_binder.Id, Owner, query, default))!.PageData!;
-            return (page.Total, page.MatchingCopies);
-        }
+        async Task<CollectionDetailDto> PageAsync(CollectionPageQuery query) =>
+            (await _reads.PageAsync(_binder.Id, Owner, query, default))!;
 
-        var baseline = await CountsAsync(new());
-        Assert.Equal(two ? (2, 4) : (1, 1), baseline);
+        var baseline = await PageAsync(new());
+        Assert.Equal(two ? (2, 4) : (1, 1), (baseline.PageData!.Total, baseline.PageData.MatchingCopies));
         foreach (var field in Values(choices, "uniform"))
         {
             CollectionPageQuery filter = field switch
@@ -138,7 +135,10 @@ public sealed class CollectionFilterChoicesTests : IDisposable
                 "tags" => new() { Tag = Only(field) },
                 _ => throw new InvalidOperationException(field)
             };
-            Assert.Equal(baseline, await CountsAsync(filter));
+            var filtered = await PageAsync(filter);
+            Assert.Equal(baseline.Cards.Select(row => row.Id), filtered.Cards.Select(row => row.Id));
+            Assert.Equal(baseline.PageData.Total, filtered.PageData!.Total);
+            Assert.Equal(baseline.PageData.MatchingCopies, filtered.PageData.MatchingCopies);
         }
         AssertUniform(await ChoicesAsync("absent"), "types", "colors", "cmc", "rarities", "finish", "condition", "language", "set", "location");
     }
@@ -390,7 +390,7 @@ public sealed class CollectionFilterChoicesTests : IDisposable
         Assert.True(edited.GetProperty("duplicatesOnly").GetBoolean());
         Assert.False(edited.GetProperty("hasNoLocation").GetBoolean());
         Assert.Equal(_box.Id, Assert.Single(edited.GetProperty("location").EnumerateArray()).GetProperty("id").GetGuid());
-        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db));
+        var metadata = new CollectionMetadataService(_db, TimeProvider.System, new CardHistoryService(_db), new ImportCatalog());
         await metadata.UpdateAsync(_binder.Id, card.Id, Owner, new("ja", "LP", null, null, ["Trade"], "foil", UpdateLocation: true), default);
         var split = await ChoicesAsync("tr");
         Assert.Equal(["Trade"], Values(split, "tags"));

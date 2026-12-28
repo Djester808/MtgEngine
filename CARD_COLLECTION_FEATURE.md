@@ -313,8 +313,8 @@ Content-Type: application/json
 and `summary` (null for a deck), with no `removedIds` property.
 
 Changing `scryfallId` to a printing already held on the same board in the same language
-folds the edited copies into that row (#882). The survivor keeps its notes, condition and
-location, taking each missing value from the source. Wishlists have no location. Explicit
+folds the edited copies into that row (#882). The survivor joins the notes by the transfer
+rule below and takes missing condition and location from the source. Wishlists have no location. Explicit
 notes and location edits win, including clears. `CollectionCardFoldedDto` contains the
 surviving row and `removedIds: [cardId]`. The server skips the summary calculation and
 omits `summary` so the client reloads the page and owned counts. Undo restores both
@@ -424,8 +424,18 @@ true, un-hides the source. It is refused with 409 if either collection changed s
 **Transfer semantics for moves and merges**
 - Copies fold into the destination row for the same **(OracleId, ScryfallId, Board, Language)**.
   Tags combine, ignoring case. The destination keeps metadata for finishes it already holds.
-  It takes the source's notes, condition and location only where its own are missing.
+  It takes the source's condition and location only where its own are missing.
   A wishlist never takes a location.
+- **Card notes (#972).** The destination keeps its note and appends, on new lines, only the
+  source lines it does not already have. Lines are compared whole, ignoring edge spaces, and
+  keep their order, so moving the same note again adds nothing. Blank lines in the source stay
+  only between two appended lines with nothing else between them. With no new line the note is
+  unchanged. The same rule applies to language moves and imports. If the result would exceed
+  4,000 characters including the line breaks, the entire request returns 400 and writes
+  nothing: `The joined note of <card name> is longer than 4,000 characters. Shorten one of them.`
+  The name comes from the local catalogue, or `this card` when the catalogue lacks it.
+  Only a join is checked: a single note already past the limit (from an earlier migration)
+  moves or stays as it is.
 - **Acquisition data travels with the copies**: the moved row keeps its original
   `AddedAt` and price-at-add, because it is the same physical card. When two rows fold
   together the *earlier* acquisition wins, so the surviving row still describes the
@@ -513,8 +523,11 @@ Rows and categories return with their original ids and ordered assignments. Miss
 catalogue entries retain their oracle and printing ids. Deleted physical locations
 become null. A card moved to another deck or binder arrived there as a new row, so restoring
 the deck it left brings its row back with the old id and leaves the moved copy where it is:
-the owner then holds both. Restore writes no `CollectionCardEvent`, so the card's own trail
-does not show it. Outstanding Undo tokens keep their expiry and existing row and commander
+the owner then holds both. Restore and its reversal append owner-only `CollectionCardEvent` rows
+in the same transaction. Copies are compared by oracle, printing, board and language. A board
+move records a removal and an addition. A change in regular, foil or etched counts on a
+matching row records one `QuantityChanged`, even at the same total. Unchanged counts and
+metadata-only changes record nothing. Outstanding Undo tokens keep their expiry and existing row and commander
 checks. An incompatible restore makes Undo return 409.
 
 | Status | Detail or validation message |
@@ -551,8 +564,8 @@ A hidden deck retains its history subject to this policy until physical deletion
 - The printing applies to the edited copies. A known printing of another card returns 400.
   Whole moves keep the row id, date and prices unless the destination exists. Moves and
   printing changes use the transfer rule above, including the earlier acquisition's prices.
-  On a fold the destination keeps its notes, condition and location, taking each missing
-  value from the source. Explicit notes and location override those defaults and also
+  On a fold the destination joins the notes and takes missing condition and location
+  from the source. Explicit notes and location override those defaults and also
   apply to any remainder. To clear either field, send null with `updateNotes` or
   `updateLocation` set to true, respectively. The 200 response is the resulting flat card
   plus `remainder` (source row or null), `removedIds` and `clearedCommanders` (oracle ids).
@@ -1099,9 +1112,10 @@ stored as the metadata path stores them (trimmed, no blanks, no case-insensitive
 sorted; `CollectionMetadataService.NormalizeTags`), and the full CSV's notes cell is read with its
 leading and trailing spaces, as the edit path keeps a note as typed (#359). Notes are one per card
 (#121): the full CSV writes the card's note on each finish line, and the lines' notes join the row's
-note by the whole-note rule, so the same note on two finish lines is kept once, a different one
-becomes a line of its own, and committing the same file again adds nothing. A commit that would take
-a note past 4,000 characters is a 400 and writes nothing. Tests: `CollectionExportPresetTests`
+note by the line rule (see "Card notes" under the transfer semantics), so the same note on two finish
+lines is kept once, only the new lines of a different one are added, and committing the same file
+again adds nothing. A commit that would take a joined note past 4,000 characters is a 400 naming the
+card and writes nothing. Tests: `CollectionExportPresetTests`
 (export, preview, commit, compare every row, then commit again unchanged) and
 `CollectionImportFormatTests` (each owner column, its bounds, the formula guard, and an export ->
 import round trip of notes and tags that start with `'`).
@@ -1203,6 +1217,20 @@ imported back into the same collection that sets nonfoil to 6 and leaves foil at
 export limits (`tcgplayer-mass-entry` entry) warn before the file is made, and the preview row says the
 finish was not given. Tests: `CollectionTextImportTests`,
 `DeckListParserTests` (the line grammar).
+
+### AI build plan and the catalogue (#195)
+
+A plan holds only what applying it accepts, so both read the local catalogue.
+
+- Planning: the commander must be in the catalogue. A card or printing that only the live API
+  knows counts as `unknown-card` in `skippedByReason`, and a substitute fills the slot.
+- Applying: every card resolves by its ids before anything is written. One that does not is a
+  400, `Card N of the plan is not in the catalogue.` (N counts from 1), and nothing changes.
+- Printing: a pinned printing stays while it fits the price limit. Otherwise, and without a
+  pin, the cheapest catalogue printing that fits is stored (the newest with `any`). If none
+  fits, the card is skipped as `above-price-ceiling`; basic lands are kept without a printing.
+- While the catalogue loads, planning, applying and building answer 503
+  `Card data is still loading. Try again in a minute.`
 
 ### Not found and undo across the collection and deck endpoints (#66)
 
@@ -1444,7 +1472,8 @@ GET /api/cards/{oracleId}/history?limit=100
   is exactly the question the tab exists to answer. Names are the values as they read at
   the time; renaming a collection later does not rewrite its past events.
 - A notes-only edit records nothing — nothing about the card itself moved.
-- Within a deck, a board change in place records no copy event. A split or fold records
+- An in-place deck edit that only changes the board records no copy event. Restore
+  replaces the rows and records the loss and gain by board (see Deck history). A split or fold records
   the loss and gain on the two rows (`Removed` or `Added` for a row that disappears or
   appears, otherwise `QuantityChanged`). A re-pin records `PrintingChanged` on the survivor.
 - `SetCode`/`PriceUsd` are only populated where the server already had the card definition
@@ -1889,7 +1918,7 @@ Ownership now distinguishes nonfoil, foil and etched quantities on the printing/
 
 Each owned finish has independent condition, tags, private purchase price/currency, acquisition timestamp and price-at-add snapshot. FinishMetadataJson stores these details without splitting existing rows. Legacy rows fall back to their original metadata. The owner's `CollectionCardDto.FinishData` contains condition, tags, acquisition date and market snapshot; purchase details are returned only by the owner-only metadata endpoint.
 
-**One note per card (#121).** A card row has one note, `CollectionCard.Notes`, edited through `PUT …/cards/{rowId}` (`notes`, `updateNotes`) and returned as `CollectionCardDto.Notes`; finishes no longer carry their own. Migration `MergeFinishNotes` appended every per-finish note to the row note as a `Nonfoil: …` / `Foil: …` / `Etched: …` line, then removed `Notes` from every finish entry. A finish note is skipped only when its trimmed text equals the whole original row note or the whole note of an earlier finish; finishes that share one note share one line (`Nonfoil, Foil: x`). Whole notes are compared, never substrings. Nothing is truncated, so a merged note can be longer than the 4,000-character limit: it is stored and returned in full, a quantity-only update keeps it, and saving it again through `PUT …/cards` returns 400 until it is shortened. Rolling back (`Down`) keeps the row note in the database, but the previous code reads it only for a finish with no stored entry, so after a rollback a finish with stored details shows no note in the old metadata panel and the full export. When an older client sends `notes` to `PUT …/metadata`, the server ignores the field without error and leaves the card note unchanged (#376). The full CSV and text export write the row note on each finish line. A finish moved to another language takes the note along: a new row starts with it, an existing row has it appended unless its note already is that whole note or has it as one whole line. None of it reaches anonymous readers (see "Public deck rows (anonymous readers)" above).
+**One note per card (#121).** A card row has one note, `CollectionCard.Notes`, edited through `PUT …/cards/{rowId}` (`notes`, `updateNotes`) and returned as `CollectionCardDto.Notes`; finishes no longer carry their own. Migration `MergeFinishNotes` appended every per-finish note to the row note as a `Nonfoil: …` / `Foil: …` / `Etched: …` line, then removed `Notes` from every finish entry. A finish note is skipped only when its trimmed text equals the whole original row note or the whole note of an earlier finish; finishes that share one note share one line (`Nonfoil, Foil: x`). Whole notes are compared, never substrings. Nothing is truncated, so a merged note can be longer than the 4,000-character limit: it is stored and returned in full, a quantity-only update keeps it, and saving it again through `PUT …/cards` returns 400 until it is shortened. Rolling back (`Down`) keeps the row note in the database, but the previous code reads it only for a finish with no stored entry, so after a rollback a finish with stored details shows no note in the old metadata panel and the full export. When an older client sends `notes` to `PUT …/metadata`, the server ignores the field without error and leaves the card note unchanged (#376). The full CSV and text export write the row note on each finish line. A finish moved to another language takes the note along: a new row starts with it, an existing row has its new lines appended (see "Card notes" under the transfer semantics). None of it reaches anonymous readers (see "Public deck rows (anonymous readers)" above).
 
 **A fixed language list (#121).** A card's `Language` is one of Scryfall's 20 codes (`en ja de fr it es pt ko ru zhs zht he la grc ar sa ph qya dw tlh`). The list and its aliases (`jp`, `Japanese`, `zh_CN`, `kr` …, case and outer spaces ignored) live once, in `CollectionImportFormat`; `CollectionMetadataService.NormalizeLanguage` maps through it for add (`POST …/cards`), metadata edit (`PUT …/metadata`) and import commit, and anything else is a 400 ("Choose one of the listed card languages."). `GET /api/collections/languages` (signed in) returns `[{ code, name }]` in that order for the client's picker; the names are the export's (`CollectionExportPresets.Word`), so `zhs` is "Chinese" and `zht` "Traditional Chinese". Migration `CanonicalCardLanguages` maps every stored value through a snapshot of the alias table; a value it does not know becomes `en` with `Language before cleanup: <old>` appended to the row note (an empty or blank value becomes `en` with no line). Rows that then share a unique key (collection, printing or unpinned card, board, language) are merged before the language is written: the survivor is the row already on the code, else the earliest added, else the lowest id; quantities are summed, notes joined (blank or already-present lines skipped), tags unioned case-insensitively and sorted, and finish metadata is `json_patch`ed with the survivor winning field by field, except that a finish both rows carry gets the union of both rows' tags for it (trimmed, blanks dropped, case-insensitive, sorted). Every condition or purchase price the survivor replaced is appended to the note, one line each, after the joined notes: `Foil condition before merge: LP`, `Foil purchase price before merge: 2.50 USD`. Unreadable finish JSON is left out of the patch. **Merged tags can exceed 20.** The migration does not cap row or finish tags, so it never drops one. Such a row keeps all of them. Until it is cut to 20 or fewer, a metadata save that sends the whole list is a 400 (`[MaxLength(20)]`), and so is a bulk `tag` on it. A bulk `untag` still works. The client (#121 PR 3) shows the count as `n/20` and allows removal while the count is over 20. `Down` keeps the codes. The add and metadata `language` fields take up to 19 characters (`CardRowLimits.Language`, the longest alias, `Portuguese (Brazil)`), so every alias reaches the mapping. Tests: `CollectionLanguageTests` (every code and the aliases, rejects, the snapshot agrees with the live table, the migration's mapping, unknown → en + note, an empty value with no note, both collision merges, per-finish tag union and the condition and purchase-price note lines, and the language cap equal to the longest alias), `CollectionLanguageEndpointTests` (the list, add (including `Portuguese (Brazil)`) and metadata through the pipeline) and the import commit case in `CollectionImportServiceTests`.
 
@@ -1924,6 +1953,73 @@ Zoom runs from 50% to 200% in 25-point steps. **Reset** restores an ungrouped
 Grid with Half cards, ascending name order, 100% zoom and separate printings.
 Reset leaves search and filters intact. **Select** sits outside View. Entering Build
 ends selection. On phones the View sheet has Reset in the header and Done at the bottom.
+
+## Card catalogue search order (#954)
+
+`GET /api/cards/search` defaults to `sortBy=name`. A bare name, a quoted phrase or
+the name part of `(name:"Forest" or o:"Forest")` sets the order, including alongside
+filters such as `t:land`. The search ranks matches before applying `offset` and `limit`.
+Plain name matching ignores accents unless Match case is on. A bare word beside `o:`
+requires both to match. `name:"x"` beside `o:"x"` keeps either. An empty or unreadable
+text filter cannot match on its own. `GET /api/cards/sets` uses these text rules for
+cards and can also find a set by its own name or code.
+
+Search and sets accept up to 1,024 characters in `q`. Add Cards sends the text twice,
+in `name:` and `o:`, before appending filters. Quotes inside that pair, or inside the cover
+picker's single `name:"..."`, are part of the text, even while typing `Dr. Leonard "Bo`. Explore keeps its 200-character limit.
+`GET /api/cards/by-name` accepts up to 1,024 characters in `name`. Longer inputs
+return 400. After exact and live fuzzy lookups miss, the fallback ranks literal
+name matches. It ignores query syntax and does not expand creature subtypes.
+
+Brackets can group the name or the filters. `(goblin) t:creature`,
+`(goblin t:creature)` and `goblin AND t:creature` all narrow
+the creature search to goblins. For compatibility, `goblin or t:creature` keeps all
+creatures. A bare name joined to a filter by `or` adds no name requirement or
+extra results outside the filter. Names such as `Fact or Fiction`, `Rise and Shine`
+and `Erase (Not the Urza's Legacy One)` keep their words and parentheses.
+An `and` beside a filter is a joiner on either side, so `t:creature and goblin` finds goblins. Quotes around a single phrase
+are optional. Quotes within a name such as `Henzie "Toolbox" Torre` stay in place.
+
+Filter values can be quoted. The supported mana value comparisons are `cmc=`,
+`cmc<=` and `cmc>=`. Words with unsupported operators such as `cmc>3`, `mv<=3`
+and `-t:land` are ignored, even alongside other filters. On its own `cmc>3` leaves
+the search unrestricted. Unknown fields such as `foo:bar` and `x>y` remain name
+text, as do bare brackets such as `(((`.
+
+### Name ranking
+
+1. The whole name equals the text, ignoring case and accents.
+2. One face of a split name equals the text.
+3. The name starts with the text.
+4. The text appears between word boundaries in the name.
+5. The text appears elsewhere in the name.
+6. Only rules text or a subtype matched.
+
+Within each group, names beginning with a space or punctuation follow letters and
+digits. `sortDir=desc` reverses the names within those sections. Group priority and
+the final ascending Oracle ID tie-breaker stay fixed. Regex and filter-only queries
+use the same name order without groups. `sortBy=cmc` still orders by mana value.
+Explore card searches share the catalogue search. Binder queries have their own ordering.
+
+### Format legality in catalogue searches
+
+`f:commander` and `format:commander` keep cards marked `legal` or `restricted`.
+`-f:commander` and `-format:commander` keep the rest, including cards with no
+Commander legality data. Unknown format values are ignored, like unknown rarities.
+Search accepts `commander`, `brawl`, `standard`, `modern`, `pioneer`, `legacy`,
+`vintage` and `pauper` in any case. Brawl uses the deck rules' `standardbrawl` pool.
+
+Like repeated types or rarities, positive formats are alternatives.
+`(f:standard or f:modern)` and `f:standard f:modern` both accept cards in
+either pool. Every exclusion applies, regardless of order or joiner.
+`f:standard -f:modern` keeps Standard cards outside Modern.
+`f:"commander"` means the same as `f:commander`.
+
+Combine these filters with card text and color identity in `q`. For example,
+`c:bgc f:commander` finds Commander cards within black and green, including
+colorless cards, before sorting and paging. The filter also applies to
+`GET /api/cards/sets` (even for a set name match) and `GET /api/explore/search`
+with `kind=card`.
 
 ## Color identity filters (#749)
 
@@ -2125,12 +2221,12 @@ caps this issue added, beside the ones above and the AI caps of #74:
 | Add and update card | quantities | `quantity + quantityFoil + quantityEtched` at least 1 (`IValidatableObject`). An update that leaves out `quantityEtched` keeps the row's etched count, so the service makes that check against the counts the update leaves: a notes save on an etched-only row is a 200, and zeroing a row's last copy is still a 400 (#234) |
 | Update card | `notes` | at most 4000 characters |
 | Create/update collection, create deck | `name` | required and not blank |
-| Update collection, create/update deck | `coverUri` | null, or an absolute http(s) URL with no quote, bracket, backslash or whitespace (`[HttpUrl]`), because it is rendered into `background-image: url(...)` |
+| Create/update collection or deck | `coverUri` | null, or an HTTPS URL on `Scryfall:ImageHost` (default `cards.scryfall.io`) without user info or an explicit port, with no quote, bracket, backslash or whitespace (`[HttpUrl]`), because it is rendered into `background-image: url(...)`. An update may send the stored cover back unchanged, whatever its host (saved before this rule; the client sends it with every rename). A changed cover must pass. An empty or invalid `Scryfall:ImageHost` stops the start. |
 | Update deck | `tags` | each at most 200 characters (the service keeps the first 60; the client's tag box has no cap) |
 | Card metadata | `tags` | each at most 64 characters |
 | `POST /api/collections/{id}/rows` | body | at most 100 card ids, each a Guid |
 | Identify card | `imageBase64` | required; the frame itself is checked by `CardScanImage` (see "Card scanner cost" below) |
-| Apply build plan | each card | `board` main/side/maybe; ids at most 64, mana cost and type line 200, art URI 2048 characters |
+| Apply build plan | each card | `board` main/side/maybe; local oracle id and optional matching printing id (Guids up to 64 characters), mana cost and type line 200, art URI 2048 characters. See "AI build plan and the catalogue" below |
 | Mana fine-tune | `activeColors` | each one character |
 
 The controllers' own checks for blank names, blank comments, missing oracle ids, quantities and

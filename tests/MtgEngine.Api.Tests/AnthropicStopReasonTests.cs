@@ -98,6 +98,31 @@ public sealed class AnthropicStopReasonTests
         return ActivatorUtilities.CreateInstance<AnthropicClient>(services, factory, config, log);
     }
 
+    internal static AnthropicClient Answer(string body, string? second = null) =>
+        Client(new StubHandler(body, retryBody: second), new ListLogger(), new ManualClock());
+
+    internal static AnthropicClient OverloadedAfter(string? first)
+    {
+        var next = first;
+        var http = new Provider(() =>
+        {
+            var reply = next;
+            next = null;
+            return new HttpResponseMessage(reply is null ? (HttpStatusCode)529 : HttpStatusCode.OK)
+            {
+                Content = new TrackedContent(reply ?? BusyBody),
+            };
+        });
+        return Client(http, new ListLogger(), new ManualClock());
+    }
+
+    internal static string StreamAnswer(string text, string reason = "end_turn") =>
+        "data: " + JsonSerializer.Serialize(new
+        {
+            type = "content_block_delta",
+            delta = new { type = "text_delta", text },
+        }) + "\n\n" + $$$"""data: {"type":"message_delta","delta":{"stop_reason":"{{{reason}}}"}}""" + "\n\n" + Stop;
+
     private static AnthropicRequest Request() =>
         new(TestModels.Ids().Synergy, MaxTokens: 2048, Messages: [new { role = "user", content = "hi" }])
         {
@@ -183,6 +208,27 @@ public sealed class AnthropicStopReasonTests
         Assert.False(clock.HasTimers);
     }
 
+    [Fact]
+    public async Task Whitespace_delivered_to_a_callback_prevents_overload_replay()
+    {
+        var clock = new ManualClock();
+        using var http = new StubHandler(FirstDelta.Replace("first", "  ", StringComparison.Ordinal) + Busy);
+        var client = Client(http, new ListLogger(), clock);
+        var seen = new List<string>();
+        var call = client.StreamTextAsync(Request(), text =>
+        {
+            seen.Add(text);
+            return Task.CompletedTask;
+        });
+
+        Assert.True(call.IsCompleted);
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => call);
+        Assert.Equal(BusyBody, failure.UpstreamBody);
+        Assert.Equal(["  "], seen);
+        Assert.Single(http.Requests);
+        Assert.False(clock.HasTimers);
+    }
+
     [Theory]
     [InlineData(null, 3)]
     [InlineData(8, 3)]
@@ -245,6 +291,97 @@ public sealed class AnthropicStopReasonTests
         Assert.Equal(headersFirst ? BusyBody : "private upstream echo", failure.UpstreamBody);
         Assert.Equal(2, calls);
         Assert.False(clock.HasTimers);
+    }
+
+    [Fact]
+    public async Task A_malformed_stream_frame_cannot_be_skipped_to_accept_a_partial_answer()
+    {
+        var client = Answer(FirstDelta + "data: {broken\n\n" + Stop);
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
+            client.StreamTextAsync(Request(), CancellationToken.None));
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
+        Assert.Equal("Unreadable stream event.", failure.UpstreamBody);
+    }
+
+    [Theory]
+    [InlineData("data: {broken\n\n", "Unreadable stream event.")]
+    [InlineData("", "Stream ended without a stop signal.")]
+    [InlineData(Stop, "Response was not usable JSON.")]
+    public async Task The_log_of_an_unusable_answer_names_why(string rest, string reason)
+    {
+        var client = Answer(FirstDelta + rest);
+        using var log = new LogCapture();
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(async () =>
+            AnthropicResponse.RequireJson<object>(await client.StreamTextAsync(Request(), CancellationToken.None)));
+
+        await ProblemAsync(log, failure, 502);
+
+        Assert.EndsWith($": 200 {reason}", Assert.Single(log.Entries).Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""{"main":[null,42,"Forest Friend"],"side":false,"maybe":null,"other":[]}""")]
+    [InlineData("""{"main":{},"substitutes":["Forest Friend",null,["noise"]]}""")]
+    [InlineData("""{"main":[false],"substitutes":["Forest Friend"]}""")]
+    public async Task A_deck_keeps_usable_names_and_facts_even_when_assessment_is_refused(string text)
+    {
+        var plan = await AiBuildPlanTests.PlanWithAsync(Answer(StreamAnswer(text), StreamAnswer("{}", "refusal")));
+
+        Assert.Equal("Forest Friend", Assert.Single(plan.Cards).Name);
+        Assert.Equal(1, plan.Assessment.Facts.Cards);
+        Assert.Empty(plan.Assessment.Verdict);
+    }
+
+    [Fact]
+    public async Task A_swap_with_a_bad_explanation_still_reaches_preview()
+    {
+        const string text = """
+            {"swaps":[null,4,{"out":null,"in":"Strong Card"},
+             {"out":"Weak Card","in":"Strong Card","why":["noise"],"extra":true}]}
+            """;
+        var preview = await RefinePreviewTests.PreviewWithAsync(Answer(StreamAnswer(text)), Guid.NewGuid());
+
+        var swap = Assert.Single(preview.Swaps);
+        Assert.Equal("Weak Card", swap.Out);
+        Assert.Equal("Strong Card", swap.In);
+        Assert.Empty(swap.Why);
+        Assert.Equal(1, preview.RejectedByReason["incomplete-swap"]);
+    }
+
+    [Theory]
+    [InlineData("{\"main\":[1]}")]
+    [InlineData("No usable answer")]
+    public async Task An_unreadable_deck_is_a_provider_failure(string text)
+    {
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
+            AiBuildPlanTests.PlanWithAsync(Answer(StreamAnswer(text))));
+        Assert.Equal("Build response was not usable JSON.", failure.UpstreamBody);
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
+    }
+
+    [Theory]
+    [InlineData("{\"swaps\":[", "end_turn")]
+    [InlineData("Sorry, I cannot do that.", "end_turn")]
+    [InlineData("{\"swaps\":[]}", "max_tokens")]
+    [InlineData("{\"swaps\":[]}", "refusal")]
+    public async Task An_unusable_refine_answer_is_a_safe_502(string text, string reason)
+    {
+        var client = Answer(StreamAnswer(text, reason));
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
+            RefinePreviewTests.PreviewWithAsync(client, Guid.NewGuid()));
+        Assert.Equal((502, "AI provider unavailable", "The AI provider could not be reached or returned an error. Please retry."),
+            AiExceptionHandler.Describe(failure));
+    }
+
+    [Theory]
+    [InlineData("""data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":""}}""")]
+    [InlineData("""data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"private"}}""")]
+    [InlineData("""data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"swaps\":[]}"}}""")]
+    public async Task Completed_thinking_only_or_no_changes_keeps_an_empty_preview(string frame)
+    {
+        var client = Answer(frame + "\n\n" + Stop);
+        var preview = await RefinePreviewTests.PreviewWithAsync(client, Guid.NewGuid());
+        Assert.Empty(preview.Swaps);
     }
 
     [Fact]
@@ -431,7 +568,7 @@ public sealed class AnthropicStopReasonTests
 
     // Only a streaming request can receive events. Reject a buffered request even
     // when the caller would otherwise recover from a missing assessment.
-    private sealed class PlanProvider(Stream build) : HttpMessageHandler
+    private sealed class PlanProvider(Stream build, Stream? assessment = null) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -445,6 +582,8 @@ public sealed class AnthropicStopReasonTests
             return (model, budget) switch
             {
                 ("fake-build", 32000) => new HttpResponseMessage { Content = new StreamContent(build) },
+                ("fake-assess", 24000) when assessment is not null =>
+                    new HttpResponseMessage { Content = new StreamContent(assessment) },
                 ("fake-assess", 24000) => new HttpResponseMessage
                 {
                     Content = new StringContent("""
@@ -481,6 +620,28 @@ public sealed class AnthropicStopReasonTests
         Assert.Equal(TimeSpan.FromMinutes(10), clock.GetUtcNow() - start);
         Assert.Equal("Forest Friend", Assert.Single(plan.Cards).Name);
         Assert.Equal("Keep it.", plan.Assessment.Verdict);
+        Assert.False(clock.HasTimers);
+    }
+
+    [Fact]
+    public async Task The_assessment_deadline_keeps_the_deck_and_facts_but_discards_the_verdict()
+    {
+        var clock = new ManualClock();
+        var start = clock.GetUtcNow();
+        using var build = new MemoryStream(Encoding.UTF8.GetBytes(
+            """data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"main\":[\"Forest Friend\"]}"}}""" + "\n\n" + Stop));
+        const string verdict =
+            """data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"verdict\":\"Keep it.\"}"}}""" + "\n\n";
+        using var assessment = new SlowBody(clock, verdict, Ping, Ping, Ping, Ping, Stop, "");
+        using var provider = new PlanProvider(build, assessment);
+
+        var plan = await AiBuildPlanTests.PlanWithAsync(Client(provider, new ListLogger(), clock));
+
+        Assert.Equal(TimeSpan.FromMinutes(20), clock.GetUtcNow() - start);
+        Assert.Equal("Forest Friend", Assert.Single(plan.Cards).Name);
+        Assert.Equal(1, plan.Assessment.Facts.Cards);
+        Assert.Empty(plan.Assessment.Verdict);
+        Assert.Empty(plan.Assessment.Findings);
         Assert.False(clock.HasTimers);
     }
 
@@ -745,12 +906,13 @@ public sealed class AnthropicStopReasonTests
     }
 
     [Fact]
-    public async Task A_buffered_refusal_is_logged_as_a_warning_with_its_category()
+    public async Task A_buffered_refusal_fails_and_warns_with_its_category()
     {
         var (client, log, _) = Client(
             """{"content":[],"stop_reason":"refusal","stop_details":{"category":"cyber"}}""");
 
-        await client.SendAsync(Request());
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => client.SendAsync(Request()));
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
 
         var warning = Assert.Single(log.Warnings);
         Assert.Contains("refus", warning, StringComparison.OrdinalIgnoreCase);
@@ -762,7 +924,7 @@ public sealed class AnthropicStopReasonTests
     [InlineData("""{"delta":{"stop_reason":"refusal","stop_details":{"category":"cyber"}},"usage":{"output_tokens":3},"type":"message_delta"}""")]
     [InlineData("""{"delta":{"stop_reason":"refusal","stop_details":null},"stop_details":{"category":"cyber"},"usage":{"output_tokens":3},"type":"message_delta"}""")]
     [InlineData("""{"delta":{"stop_reason":"refusal","stop_details":{}},"stop_details":{"category":"cyber"},"usage":{"output_tokens":3},"type":"message_delta"}""")]
-    public async Task A_streamed_refusal_is_logged_as_a_warning(string frame)
+    public async Task A_streamed_refusal_fails_and_warns_with_its_category(string frame)
     {
         var sse = string.Join("\n",
             """data: {"type":"message_start","message":{}}""",
@@ -771,12 +933,9 @@ public sealed class AnthropicStopReasonTests
             "");
         var (client, log, _) = Client(sse);
 
-        var answer = await client.StreamTextAsync(Request(), _ => Task.CompletedTask);
-
-        Assert.Empty(AnthropicResponse.ExtractText(answer));
-        using var doc = JsonDocument.Parse(answer);
-        Assert.Equal("refusal", doc.RootElement.GetProperty("stop_reason").GetString());
-        Assert.Equal("cyber", doc.RootElement.GetProperty("stop_details").GetProperty("category").GetString());
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
+            client.StreamTextAsync(Request(), _ => Task.CompletedTask));
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
         Assert.Contains((LogLevel.Information, "probe tokens: cache_read=0 cache_write=0 uncached_input=0 output=3"), log.Entries);
         Assert.Equal("Anthropic probe was refused (category cyber). There is no answer to use.", Assert.Single(log.Warnings));
     }
@@ -810,23 +969,39 @@ public sealed class AnthropicStopReasonTests
         Assert.Contains((LogLevel.Information, "probe tokens: cache_read=37 cache_write=29 uncached_input=13 output=53"), bufferedLog.Entries);
     }
 
-    [Fact]
-    public async Task A_stream_cut_off_at_max_tokens_keeps_the_fragment_and_warns_with_the_actual_counts()
+    [Theory]
+    [InlineData("max_tokens")]
+    [InlineData("model_context_window_exceeded")]
+    public async Task A_cut_stream_rejects_the_fragment_and_warns_with_the_actual_counts(string reason)
     {
-        var (client, log, _) = Client("""
+        var (client, log, _) = Client($$$$"""
             data: {"type":"message_start","message":{"usage":{"input_tokens":11,"output_tokens":1}}}
             data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"abc"}}
             data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"main\":["}}
-            data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":2047}}
+            data: {"type":"message_delta","delta":{"stop_reason":"{{{{reason}}}}"},"usage":{"output_tokens":2047}}
             """);
 
-        var answer = await client.StreamTextAsync(Request(), _ => Task.CompletedTask);
-        Assert.Equal("{\"main\":[", AnthropicResponse.ExtractText(answer));
-        using var doc = JsonDocument.Parse(answer);
-        Assert.Equal("max_tokens", doc.RootElement.GetProperty("stop_reason").GetString());
-        Assert.Equal("Anthropic probe truncated at max_tokens: 2047 output tokens (budget 2048), 9 chars of text, 3 chars of thinking",
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
+            client.StreamTextAsync(Request(), _ => Task.CompletedTask));
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
+        Assert.Equal($"Anthropic probe truncated at {reason}: 2047 output tokens (budget 2048), 9 chars of text, 3 chars of thinking",
             Assert.Single(log.Warnings));
         Assert.Contains((LogLevel.Information, "probe tokens: cache_read=0 cache_write=0 uncached_input=11 output=2047"), log.Entries);
+    }
+
+    [Theory]
+    [InlineData("max_tokens")]
+    [InlineData("model_context_window_exceeded")]
+    public async Task A_buffered_cut_rejects_even_complete_JSON(string reason)
+    {
+        var (client, log, _) = Client($$"""
+            {"content":[{"type":"text","text":"{}"}],"stop_reason":"{{reason}}"}
+            """);
+
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => client.SendAsync(Request()));
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
+        Assert.Equal($"Anthropic probe truncated at {reason} (budget 2048, effort low). The answer is incomplete.",
+            Assert.Single(log.Warnings));
     }
 
     [Fact]
@@ -928,6 +1103,8 @@ public sealed class AnthropicStopReasonTests
     [Theory]
     [InlineData(HttpStatusCode.BadRequest, "invalid_request_error", "Unknown model")]
     [InlineData(HttpStatusCode.OK, "api_error", "Generation failed")]
+    [InlineData(HttpStatusCode.OK, "rate_limit_error", "Slow down")]
+    [InlineData(HttpStatusCode.OK, "overloaded_error", "Busy")]
     public async Task Stream_failures_log_the_provider_error_but_return_a_fixed_502_detail(
         HttpStatusCode status, string type, string message)
     {
@@ -942,10 +1119,12 @@ public sealed class AnthropicStopReasonTests
         var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
             client.StreamTextAsync(Request(), _ => Task.CompletedTask));
 
-        Assert.Equal((LogLevel.Error, $"Anthropic probe {status}: {body}"), Assert.Single(log.Entries));
+        var level = type == "rate_limit_error" ? LogLevel.Warning : LogLevel.Error;
+        var expected = $"Anthropic probe {status}: {type}: {message.PadRight(2000, 'x')}...";
+        Assert.Equal((level, expected), Assert.Single(log.Entries));
         using var handlerLog = new LogCapture();
         var problem = await ProblemAsync(handlerLog, failure, 502);
-        Assert.EndsWith($"{(int)status} {body[..2000]}...", Assert.Single(handlerLog.Entries).Message, StringComparison.Ordinal);
+        Assert.Empty(handlerLog.Entries);
         Assert.Equal("The AI provider could not be reached or returned an error. Please retry.",
             problem.GetProperty("detail").GetString());
         Assert.DoesNotContain("req_probe", problem.GetRawText(), StringComparison.Ordinal);
@@ -953,16 +1132,69 @@ public sealed class AnthropicStopReasonTests
         Assert.DoesNotContain(message, problem.GetRawText(), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task A_rate_limited_call_is_a_warning_not_an_error()
+    [Theory]
+    [InlineData("api_error", "test-key", "api_error: [redacted]")]
+    [InlineData("test-key", "hi", "[redacted]: hi")]
+    [InlineData("api_error", "test\\u002dkey", "api_error: [redacted]")]
+    [InlineData("api_error", "Invalid input: hi", "api_error: Invalid input: hi")]
+    public async Task Provider_fields_may_quote_input_but_never_the_key(string type, string message, string expected)
     {
-        var (client, log, _) = Client("""{"type":"error","error":{"type":"rate_limit_error"}}""", HttpStatusCode.TooManyRequests);
+        var (client, log, _) = Client($$$"""
+            data: {"type":"error","error":{"type":"{{{type}}}","message":"{{{message}}}","other":"private"}}
+            """);
+
+        await Assert.ThrowsAsync<AiUpstreamException>(() => client.StreamTextAsync(Request(), CancellationToken.None));
+        Assert.Equal((LogLevel.Error, $"Anthropic probe OK: {expected}"), Assert.Single(log.Entries));
+    }
+
+    [Theory]
+    [InlineData("<html>private input</html>")]
+    [InlineData("""{"other":"private input"}""")]
+    [InlineData("""{"error":{"message":["private input"],"type":42}}""")]
+    [InlineData("""{"error":"private input"}""")]
+    [InlineData("[]")]
+    public async Task Other_error_bodies_log_only_length_and_content_type(string body)
+    {
+        var (client, log, _) = Client(body, HttpStatusCode.BadGateway);
 
         await Assert.ThrowsAsync<AiUpstreamException>(() => client.SendAsync(Request()));
 
-        var line = Assert.Single(log.Entries);
-        Assert.Equal(LogLevel.Warning, line.Level);
-        Assert.Contains("TooManyRequests", line.Message, StringComparison.Ordinal);
+        Assert.Equal((LogLevel.Error, $"Anthropic probe BadGateway: {body.Length} chars (application/json)"),
+            Assert.Single(log.Entries));
+    }
+
+    [Theory]
+    [InlineData("""{"error":{"type":"invalid_request_error","extra":"private"}}""", "invalid_request_error")]
+    [InlineData("""{"error":{"message":"denied","type":false}}""", "denied")]
+    [InlineData("private", "7 chars")]
+    public async Task A_missing_content_type_or_error_field_does_not_expose_other_fields(string body, string expected)
+    {
+        using var provider = new Provider(() => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new ByteArrayContent(Encoding.UTF8.GetBytes(body)),
+        });
+        var log = new ListLogger();
+        var client = Client(provider, log);
+
+        await Assert.ThrowsAsync<AiUpstreamException>(() => client.SendAsync(Request()));
+
+        Assert.Equal((LogLevel.Error, $"Anthropic probe BadRequest: {expected}"), Assert.Single(log.Entries));
+    }
+
+    [Theory]
+    [InlineData(2000, "")]
+    [InlineData(2001, "...")]
+    public async Task A_buffered_provider_error_logs_at_most_2000_characters_once(int length, string suffix)
+    {
+        var body = JsonSerializer.Serialize(new { error = new { type = "busy", message = new string('x', length) } });
+        var (client, log, _) = Client(body, HttpStatusCode.TooManyRequests);
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => client.SendAsync(Request()));
+        using var handlerLog = new LogCapture();
+        await ProblemAsync(handlerLog, failure, 502);
+
+        Assert.Equal((LogLevel.Warning, "Anthropic probe TooManyRequests: busy: " + new string('x', 2000) + suffix),
+            Assert.Single(log.Entries));
+        Assert.Empty(handlerLog.Entries);
     }
 
     [Fact]

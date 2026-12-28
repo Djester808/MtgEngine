@@ -1,10 +1,12 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
@@ -67,6 +69,18 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         await sut.AnalyseAsync(Card("cmd", "Whenever you attack with a creature with power 4 or greater, draw a card."), CancellationToken.None);
 
         AssertRoute(model.Last, "fake-cmdr-analysis", "low");
+    }
+
+    [Fact]
+    public async Task Commander_analysis_stores_requirements_under_the_commander_reqs_cache_kind()
+    {
+        using var db = Db();
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var sut = new CommanderAnalysis(cache, new Recorder(), TestModels.Options, NullLogger<CommanderAnalysis>.Instance);
+
+        await sut.AnalyseAsync(Card("cmd", "Flying."), CancellationToken.None);
+
+        Assert.Equal("commander-reqs", await db.AiResponseCache.Select(row => row.Kind).SingleAsync());
     }
 
     [Fact]
@@ -133,6 +147,318 @@ public sealed class AnthropicModelRoutingTests : IDisposable
         Assert.Contains("DOCTRINE", JsonSerializer.Serialize(model.Requests[1].System), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("analysis")]
+    [InlineData("mana")]
+    [InlineData("single")]
+    [InlineData("missing-score")]
+    [InlineData("batch")]
+    public async Task An_unreadable_required_answer_fails_before_any_cache_write(string pass)
+    {
+        var client = AnthropicStopReasonTests.Answer(Reply(pass == "missing-score" ? "{}" : "{broken"));
+        using var db = Db();
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var options = TestModels.Options;
+        Task Call() => pass switch
+        {
+            "analysis" => new CommanderAnalysis(cache, client, options, NullLogger<CommanderAnalysis>.Instance)
+                .AnalyseAsync(Card("cmd"), CancellationToken.None),
+            "mana" => new ManaFineTuneService(
+                client,
+                options,
+                new Doctrine(),
+                cache,
+                new Cards(),
+                NullLogger<ManaFineTuneService>.Instance).GetFineTuneAsync(new ManaFineTuneRequest()),
+            "single" or "missing-score" => Synergy(client, options, db)
+                .GetSynergyAsync(new SynergyRequest { CommanderOracleId = "cmd", CardOracleId = "card" }),
+            _ => Synergy(client, options, db).ScoreCardsAsync("cmd", ["card"]),
+        };
+
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(Call);
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
+        Assert.Empty(await db.AiResponseCache.ToListAsync());
+        Assert.Empty(await db.CardSynergyScores.ToListAsync());
+    }
+
+    private static string Reply(string text, string stop = "end_turn") =>
+        JsonSerializer.Serialize(new
+        {
+            content = new[] { new { type = "text", text } },
+            stop_reason = stop,
+        });
+
+    [Theory]
+    [InlineData(false, "busy")]
+    [InlineData(true, "busy")]
+    [InlineData(false, "refusal")]
+    [InlineData(false, "max_tokens")]
+    [InlineData(false, "end_turn")]
+    [InlineData(true, "refusal")]
+    [InlineData(true, "max_tokens")]
+    [InlineData(true, "end_turn")]
+    public async Task Failed_optional_pass_preserves_ranked_cards_and_retries_until_cached(bool judge, string stop)
+    {
+        var grounded = Reply("""
+            {"reasons":[{"name":"Pick","reason":"Draws.","cardQuote":"Draw a card for each creature"}]}
+            """);
+        var failure = Reply(stop == "end_turn" ? "{broken" : "{}", stop);
+        var client = stop == "busy"
+            ? AnthropicStopReasonTests.OverloadedAfter(judge ? grounded : null)
+            : AnthropicStopReasonTests.Answer(judge ? grounded : failure, failure);
+        using var db = Db();
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var request = new DeckSuggestionsRequest { CommanderOracleId = "cmd" };
+        // This action takes the suggestions service directly. It never edits a collection.
+        var controller = new DecksController(new NoCollections(), changes: null!);
+        var response = await controller.GetSuggestions(request, Suggestions(client, cache, TestModels.Options), CancellationToken.None);
+        var ok = Assert.IsType<OkObjectResult>(response.Result);
+        Assert.Equal(200, ok.StatusCode);
+        var result = Assert.IsType<DeckSuggestionsDto>(ok.Value);
+
+        var pick = Assert.Single(result.TopSynergy);
+        Assert.Equal("Pick", pick.Name);
+        Assert.Equal(80, pick.Score);
+        Assert.Equal(judge ? "Draws." : "r", pick.Reason);
+        Assert.Equal(1, result.Diagnostics.Accepted);
+        Assert.Empty(result.Diagnostics.Rejected);
+        Assert.Empty(await db.AiResponseCache.ToListAsync());
+
+        var retry = new Recorder();
+        var service = Suggestions(retry, cache, TestModels.Options);
+        Assert.Equal("Draws.", Assert.Single((await service.GetSuggestionsAsync(request)).TopSynergy).Reason);
+        Assert.Equal("suggestions", (await db.AiResponseCache.SingleAsync()).Kind);
+        Assert.Equal("Draws.", Assert.Single((await service.GetSuggestionsAsync(request)).TopSynergy).Reason);
+        Assert.Equal(2, retry.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Missing_analysis_still_scores_but_neither_scores_nor_suggestions_are_cached()
+    {
+        using var db = Db();
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var options = TestModels.Options;
+        var analysis = new CommanderAnalysis(
+            cache,
+            AnthropicStopReasonTests.Answer(Reply("{}", "refusal")),
+            options,
+            NullLogger<CommanderAnalysis>.Instance);
+        var model = new Recorder();
+        var cards = new SuggestionCards();
+        var synergy = new SynergyService(
+            db,
+            new NoCollections(),
+            CommanderAndCard(),
+            model,
+            options,
+            new Doctrine(),
+            analysis,
+            NullLogger<SynergyService>.Instance);
+        var service = new DeckSuggestionsService(
+            cards,
+            model,
+            options,
+            cache,
+            synergy,
+            new CandidateRanking(cards, synergy, NullLogger<CandidateRanking>.Instance),
+            new Doctrine(),
+            new NoEdhrec(),
+            NullLogger<DeckSuggestionsService>.Instance);
+
+        var result = await service.GetSuggestionsAsync(new DeckSuggestionsRequest { CommanderOracleId = "cmd" });
+
+        var pick = Assert.Single(result.TopSynergy);
+        Assert.Equal("card", pick.Name);
+        Assert.Equal(70, pick.Score);
+        Assert.Equal("r", pick.Reason);
+        Assert.Empty(await db.CardSynergyScores.ToListAsync());
+        Assert.Empty(await db.AiResponseCache.ToListAsync());
+    }
+
+    private sealed class DeckWithOneCard : StubCollectionService
+    {
+        public override Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
+            Task.FromResult<DeckDetailDto?>(new DeckDetailDto
+            {
+                Id = deckId,
+                CommanderOracleId = "cmd",
+                Cards =
+                [
+                    new CollectionCardDto
+                    {
+                        OracleId = "card",
+                        Quantity = 1,
+                        CardDetails = new CardDto { OracleId = "card", Name = "card" },
+                    },
+                ],
+            });
+    }
+
+    [Fact]
+    public async Task Deck_score_without_analysis_is_visible_but_only_a_successful_retry_writes_scores()
+    {
+        using var db = Db();
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var options = TestModels.Options;
+        var analysis = new CommanderAnalysis(
+            cache,
+            AnthropicStopReasonTests.Answer(Reply("{cut"), Reply("""{"keywords":["Flying"]}""")),
+            options,
+            NullLogger<CommanderAnalysis>.Instance);
+        var service = new SynergyService(
+            db,
+            new DeckWithOneCard(),
+            CommanderAndCard(),
+            new Recorder(),
+            options,
+            new Doctrine(),
+            analysis,
+            NullLogger<SynergyService>.Instance);
+        var deck = Guid.NewGuid();
+
+        var result = await service.ScoreDeckAsync(deck, "user");
+        Assert.Equal(70, result.AverageScore);
+        Assert.Equal("card", Assert.Single(result.Cards).Name);
+        Assert.Empty(await db.AiResponseCache.ToListAsync());
+        Assert.Empty(await db.CardSynergyScores.ToListAsync());
+
+        Assert.Equal(70, (await service.ScoreDeckAsync(deck, "user")).AverageScore);
+        Assert.Equal("commander-reqs", (await db.AiResponseCache.SingleAsync()).Kind);
+        Assert.Equal(70, (await db.CardSynergyScores.SingleAsync()).Score);
+    }
+
+    [Fact]
+    public async Task One_cut_scoring_batch_fails_the_required_pass_before_persisting_other_batches()
+    {
+        using var db = Db();
+        var cards = CommanderAndCard();
+        for (int i = 0; i < 8; i++)
+            cards.ById[$"extra{i}"] = Card($"extra{i}");
+        var model = AnthropicStopReasonTests.Answer(
+            Reply("""{"scores":[{"name":"card","score":83}]}"""),
+            Reply("""{"scores":[]}""", "max_tokens"));
+        var service = new SynergyService(
+            db,
+            new NoCollections(),
+            cards,
+            model,
+            TestModels.Options,
+            new Doctrine(),
+            new NoAnalysis(),
+            NullLogger<SynergyService>.Instance);
+
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
+            service.ScoreCardsAsync("cmd", [.. cards.ById.Keys.Where(id => id != "cmd")]));
+
+        Assert.Equal("max_tokens", failure.UpstreamBody);
+        Assert.Empty(await db.CardSynergyScores.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Requirements_keep_only_usable_thresholds_tribes_and_keywords()
+    {
+        const string text = """
+            {"thresholds":[null,{"attribute":"power","value":{}},{"attribute":"power","value":4,"orGreater":true}],
+             "tribes":["Wolf",null,5],"keywords":[[],"Flying",null],"extra":true}
+            """;
+        var analysis = new CommanderAnalysis(
+            new PassThroughCache(),
+            AnthropicStopReasonTests.Answer(Reply(text)),
+            TestModels.Options,
+            NullLogger<CommanderAnalysis>.Instance);
+
+        var result = await analysis.AnalyseAsync(Card("cmd", "Create a Wolf token."), CancellationToken.None);
+
+        Assert.Equal(new Threshold("power", 4, true), Assert.Single(result.Thresholds));
+        Assert.Equal(["Wolf"], result.Tribes);
+        Assert.Equal(["Flying"], result.NamedKeywords);
+    }
+
+    [Theory]
+    [InlineData("123", "null", "123")]
+    [InlineData("\"00123a\"", "false", "00123")]
+    [InlineData("{}", "null", null)]
+    [InlineData("null", "[]", null)]
+    public async Task Scan_keeps_a_verified_name_and_reads_numeric_or_printed_numbers(
+        string number, string set, string? expected)
+    {
+        var text = $$"""{"cardName":" CARD ","collectorNumber":{{number}},"setName":{{set}},"extra":1}""";
+        var scan = new CardVisionService(
+            AnthropicStopReasonTests.Answer(Reply(text)),
+            TestModels.Options,
+            CommanderAndCard(),
+            NullLogger<CardVisionService>.Instance);
+
+        var result = await scan.IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
+
+        Assert.True(result.Verified);
+        Assert.Equal("card", result.CardName);
+        Assert.Equal(expected, result.CollectorNumber);
+        Assert.Null(result.SetName);
+    }
+
+    [Fact]
+    public async Task Bad_land_entries_do_not_erase_usable_mana_advice()
+    {
+        const string text = """{"advice":[false,null,"Add a land."],"landSuggestions":[null,{"name":[]}]}""";
+        var service = new ManaFineTuneService(
+            AnthropicStopReasonTests.Answer(Reply(text)),
+            TestModels.Options,
+            new Doctrine(),
+            new PassThroughCache(),
+            new Cards(),
+            NullLogger<ManaFineTuneService>.Instance);
+
+        var result = await service.GetFineTuneAsync(new ManaFineTuneRequest());
+
+        Assert.Equal(["Add a land."], result.Advice);
+        Assert.Empty(result.LandSuggestions);
+    }
+
+    [Fact]
+    public async Task A_bad_batch_entry_does_not_erase_a_valid_score_with_a_bad_reason()
+    {
+        const string text = """
+            {"scores":[null,{"name":"other","score":true},{"name":"card","score":81,"reason":{},"extra":true}]}
+            """;
+        using var db = Db();
+        var service = Synergy(AnthropicStopReasonTests.Answer(Reply(text)), TestModels.Options, db);
+
+        var card = Assert.Single(await service.ScoreCardsAsync("cmd", ["card"]));
+
+        Assert.Equal(81, card.Score);
+        Assert.Empty(card.Reason);
+        Assert.Equal(81, (await db.CardSynergyScores.SingleAsync()).Score);
+    }
+
+    [Theory]
+    [InlineData("""{"content":[{"type":"text","text":"{\"cardName\":\"Partial\"}"}],"stop_reason":"max_tokens"}""")]
+    [InlineData("""{"content":[{"type":"text","text":"{\"cardName\":"}],"stop_reason":"end_turn"}""")]
+    [InlineData("<html>gateway failed</html>")]
+    public async Task A_broken_scan_is_a_provider_failure(string body)
+    {
+        var scan = new CardVisionService(
+            AnthropicStopReasonTests.Answer(body),
+            TestModels.Options,
+            new Cards(),
+            NullLogger<CardVisionService>.Instance);
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
+            scan.IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None));
+        Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
+    }
+
+    [Fact]
+    public async Task A_completed_thinking_only_scan_returns_no_card()
+    {
+        const string body = """{"content":[{"type":"thinking","thinking":"private"}],"stop_reason":"end_turn"}""";
+        var scan = new CardVisionService(
+            AnthropicStopReasonTests.Answer(body),
+            TestModels.Options,
+            new Cards(),
+            NullLogger<CardVisionService>.Instance);
+        Assert.Equal(new CardVisionResult(), await scan.IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None));
+    }
+
     // ---- Cache versions follow every model behind the answer --------------------
 
     /// <summary>
@@ -188,6 +514,16 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     };
 
     public static TheoryData<string> CachedServices => [.. Caches.Keys];
+
+    [Theory]
+    [InlineData("DeckSuggestions", "-judge-suggestions-v27")]
+    [InlineData("CommanderAnalysis", "-commander-reqs-v3")]
+    [InlineData("ManaTune", "-manatune-v6")]
+    [InlineData("Synergy", "-doctrine-v9-ideal")]
+    public async Task A_cache_uses_the_first_version_after_unreadable_answers_were_excluded(string service, string suffix)
+    {
+        Assert.EndsWith(suffix, await Caches[service].Version(TestModels.Ids()), StringComparison.Ordinal);
+    }
 
     [Theory]
     [MemberData(nameof(CachedServices))]

@@ -152,29 +152,75 @@ public sealed class CardIdValidationTests : IDisposable
 
     private string CacheFile(string folder, string id) => Path.Combine(CacheDir, folder, id + ".json");
 
+    private const string OracleSearch = "/cards/search?q=oracleid%3A" + RealId;
+    private static string Results => $$"""{"data":[{{Card(RealId)}},{{Card(PrintingId)}}]}""";
+
+    [Fact]
+    public async Task OracleSearchCachesOnlyAnUpstream404AsMissing()
+    {
+        var handler = new StubHandler { Status = HttpStatusCode.NotFound };
+        using var service = Service(handler);
+
+        Assert.Null(await service.GetByOracleIdAsync(RealId));
+        handler.Status = HttpStatusCode.OK;
+        handler.Body = Results;
+        Assert.Null(await service.GetByOracleIdAsync(RealId));
+        Assert.Equal([OracleSearch], handler.Requests);
+        Assert.False(File.Exists(CacheFile("by-oracle", RealId)));
+    }
+
+    [Theory]
+    [InlineData("not JSON")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("""{"data":{}}""")]
+    [InlineData("""{"data":[]}""")]
+    [InlineData("""{"data":[{}]}""")]
+    [InlineData("""{"data":[{"oracle_id":"00037840-6089-42ec-8c5c-281f9f474504","name":"Missing type"}]}""")]
+    [InlineData("""{"data":[{"oracle_id":"0000419b-0bba-4488-8f7a-6194544ce91e","name":"Other","type_line":"Artifact"}]}""")]
+    public async Task UnusableSearchResultsAreRetriedWithoutCaching(string body)
+    {
+        var handler = new StubHandler { Body = body };
+        using var service = Service(handler);
+        Assert.Null(await service.GetByOracleIdAsync(RealId));
+        Assert.False(File.Exists(CacheFile("by-oracle", RealId)));
+
+        handler.Body = Results;
+        Assert.Equal(RealId, (await service.GetByOracleIdAsync(RealId))?.OracleId);
+        Assert.Equal([OracleSearch, OracleSearch], handler.Requests);
+    }
+
     [Fact]
     public async Task OracleLookupFetchesThatIdAndFilesTheCardUnderIt()
     {
-        var handler = new StubHandler { Body = Card(RealId) };
+        var handler = new StubHandler { Body = Results };
         using var service = Service(handler);
 
-        Assert.Equal("Planted", (await service.GetByOracleIdAsync(RealId, CancellationToken.None))!.Name);
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["BulkData:Directory"] = _root;
+        using var bulk = new BulkDataService(service, new StubFactory(handler), NullLogger<BulkDataService>.Instance, config);
+        await bulk.RebuildIndexesAsync();
 
-        Assert.Equal(["/cards/" + RealId], handler.Requests);
-        Assert.True(File.Exists(CacheFile("by-oracle", RealId)));
+        Assert.Null(await bulk.GetLocalByOracleIdAsync(RealId));
+        Assert.Equal("Planted", (await bulk.GetByOracleIdAsync(RealId))?.Name);
+
+        Assert.Equal([OracleSearch], handler.Requests);
+        using var cold = Service(handler);
+        Assert.Equal(RealId, (await cold.GetByOracleIdAsync(RealId))?.OracleId);
+        Assert.Single(handler.Requests);
     }
 
     [Theory]
     [MemberData(nameof(OtherSpellings))]
     public async Task OtherGuidSpellingsAreFetchedAndFiledUnderTheCanonicalId(string spelling)
     {
-        var handler = new StubHandler { Body = Card(RealId) };
+        var handler = new StubHandler { Body = Results };
         using var service = Service(handler);
 
         Assert.NotNull(await service.GetByOracleIdAsync(spelling, CancellationToken.None));
         Assert.NotNull(await service.GetByOracleIdAsync(RealId, CancellationToken.None)); // same memory entry
 
-        Assert.Equal(["/cards/" + RealId], handler.Requests);
+        Assert.Equal([OracleSearch], handler.Requests);
         Assert.Equal([CacheFile("by-oracle", RealId)], Directory.GetFiles(Path.Combine(CacheDir, "by-oracle")));
     }
 

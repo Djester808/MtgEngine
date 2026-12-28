@@ -662,7 +662,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
 
         var error = await Assert.ThrowsAsync<InvalidRequestException>(() =>
             CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 3, Notes: new string('b', 10))));
-        Assert.Equal("A card's note would pass 4,000 characters. Shorten it first.", error.Message);
+        Assert.Equal("The joined note of Sol Ring is longer than 4,000 characters. Shorten one of them.", error.Message);
         Assert.Equal((2, 3990), (await RowsAsync()).Select(r => (r.Quantity, r.Notes!.Length)).Single());
 
         Assert.Equal(new CollectionImportResultDto(0, 1, 0, 3), await CommitAsync(new CollectionImportLine(ImportCatalog.Id(91), "en", "nonfoil", 3, Notes: new string('b', 9))));

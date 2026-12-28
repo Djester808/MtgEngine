@@ -47,9 +47,15 @@ public sealed class ProfileServiceTests : IDisposable
     }
 
     /// <summary>Cards the tests register by oracle id; anything else resolves to a plain spell.</summary>
-    private sealed class Lookup : StubScryfallService
+    private sealed class Lookup : StubScryfallService, ICardLookup
     {
         public Dictionary<string, CardDefinition> Cards { get; } = [];
+        public bool Loaded { get; set; } = true;
+
+        Task<bool> ICardLookup.WaitReadyAsync(CancellationToken ct) => Task.FromResult(Loaded);
+
+        Task<CardDefinition?> ICardLookup.GetLocalByOracleIdAsync(string oracleId, CancellationToken ct) =>
+            Task.FromResult(Cards.GetValueOrDefault(oracleId));
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             Task.FromResult<CardDefinition?>(
@@ -62,6 +68,62 @@ public sealed class ProfileServiceTests : IDisposable
                 Cards.TryGetValue(scryfallId, out var card)
                     ? card
                     : new CardDefinition { OracleId = scryfallId, Name = scryfallId });
+    }
+
+    private const string Pinned = "00037840-6089-42ec-8c5c-281f9f474504";
+    private const string Other = "021b91ea-18d8-4b50-97da-dd003380cd68";
+
+    private async Task SeedPinAsync(string? pin)
+    {
+        _user.FavoriteCommanderOracleId = pin;
+        await _db.SaveChangesAsync();
+    }
+
+    private Task<MyProfileDto> SaveAsync(string? commander) =>
+        _sut.UpdateMyProfileAsync(_user.Id, new UpdateProfileRequest { Tagline = "new", FavoriteCommanderOracleId = commander });
+
+    [Theory]
+    [InlineData(Pinned, Pinned, Pinned)]
+    [InlineData("00037840-6089-42EC-8C5C-281F9F474504", Pinned, Pinned)]
+    [InlineData(Pinned, "00037840-6089-42EC-8C5C-281F9F474504", Pinned)]
+    [InlineData(Pinned, "  ", null)]
+    [InlineData(null, null, null)]
+    public async Task A_save_that_keeps_or_clears_the_commander_does_not_need_the_catalogue(string? stored, string? sent, string? after)
+    {
+        _cards.Loaded = false;
+        await SeedPinAsync(stored);
+
+        await SaveAsync(sent);
+
+        Assert.Equal(("new", after), (_user.Tagline, _user.FavoriteCommanderOracleId));
+    }
+
+    [Fact]
+    public async Task A_new_commander_waits_for_the_catalogue_and_nothing_is_saved()
+    {
+        _cards.Loaded = false;
+        await SeedPinAsync(Pinned);
+
+        var failure = await Assert.ThrowsAsync<CardDataNotReadyException>(() => SaveAsync(Other));
+
+        Assert.Equal(
+            (503, "Service unavailable", "Card data is still loading. Try again in a minute."),
+            AiExceptionHandler.Describe(failure));
+        var saved = await _db.Users.AsNoTracking().SingleAsync();
+        Assert.Equal((null, Pinned), (saved.Tagline, saved.FavoriteCommanderOracleId));
+    }
+
+    [Theory]
+    [InlineData(true, "not-a-card")]
+    [InlineData(false, "not-a-card")]
+    [InlineData(true, Other)]
+    public async Task A_commander_that_is_no_card_is_refused(bool loaded, string sent)
+    {
+        _cards.Loaded = loaded;
+
+        var failure = await Assert.ThrowsAsync<InvalidRequestException>(() => SaveAsync(sent));
+
+        Assert.Equal("That commander could not be found.", failure.Message);
     }
 
     [Fact]
@@ -460,38 +522,28 @@ public sealed class ProfileServiceTests : IDisposable
     [Fact]
     public async Task A_pinned_commander_the_card_data_does_not_know_is_refused()
     {
-        _cards.Cards.Clear();
-        var unknown = new Lookup();
-        var sut = new ProfileService(
-            _db, new MissingCardLookup(), new ForumService(_db, unknown));
-
         await Assert.ThrowsAsync<InvalidRequestException>(() =>
-            sut.UpdateMyProfileAsync(_user.Id, new UpdateProfileRequest
+            _sut.UpdateMyProfileAsync(_user.Id, new UpdateProfileRequest
             {
-                FavoriteCommanderOracleId = "not-a-card",
+                FavoriteCommanderOracleId = "11111111-1111-4111-8111-111111111111",
             }));
-    }
-
-    private sealed class MissingCardLookup : StubScryfallService
-    {
-        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
-            Task.FromResult<CardDefinition?>(null);
     }
 
     [Fact]
     public async Task A_pinned_commander_is_returned_with_the_decks_it_leads()
     {
-        _cards.Cards["atraxa"] = new CardDefinition
+        const string atraxa = "00037840-6089-42ec-8c5c-281f9f474504";
+        _cards.Cards[atraxa] = new CardDefinition
         {
-            OracleId = "atraxa",
+            OracleId = atraxa,
             Name = "Atraxa",
             ColorIdentity = [ManaColor.White, ManaColor.Blue, ManaColor.Black, ManaColor.Green],
         };
-        AddDeck("Superfriends", commanderOracleId: "atraxa");
+        AddDeck("Superfriends", commanderOracleId: atraxa);
 
         await _sut.UpdateMyProfileAsync(_user.Id, new UpdateProfileRequest
         {
-            FavoriteCommanderOracleId = "atraxa",
+            FavoriteCommanderOracleId = atraxa,
         });
 
         var profile = await _sut.GetPublicProfileAsync("Nissa");

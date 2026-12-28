@@ -21,7 +21,7 @@
 //
 // This advisory check uses up to three Windows jobs, targeting 85 lines per job.
 // Each job starts Stryker once for one project. Build, initial tests, compilation and
-// coverage cost about 14 of its 35 minutes. CI uses coverage selection throughout.
+// coverage took 15.0–15.4 of its 35 minutes in the trial. CI uses coverage selection throughout.
 // For a full-suite check of survivors, run the printed command locally.
 //
 // Stryker.NET is scoped with `mutate` spans. A span is in characters, not lines:
@@ -384,6 +384,12 @@ function scoped(report, files, alive) {
         }));
     });
     result[source] = { source: file.source, mutants };
+  }
+  // Only the initial run must cover every planned file. A survivor rerun targets a subset.
+  if (!wanted) {
+    for (const file of Object.keys(files)) {
+      if (!Object.hasOwn(result, file)) throw new Error(`Missing from Stryker report: ${file}`);
+    }
   }
   return { files: result };
 }

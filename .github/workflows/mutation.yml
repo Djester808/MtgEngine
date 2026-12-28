@@ -27,13 +27,14 @@ env:
   MUTATION_MAX_LINES: '400'
   # Up to three parallel jobs targeting 85 changed lines each, one Stryker start
   # per job. Build, initial tests, compilation and coverage on windows-latest
-  # take about 14 minutes before any mutant is tested. Allow 21 more for testing.
+  # took 15.0–15.4 minutes in the trial, leaving about 20 for mutant tests.
   MUTATION_TIMEOUT_MIN: '35'
   DOTNET_NOLOGO: '1'
   DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: '1'
 
 jobs:
   plan:
+    timeout-minutes: 5
     runs-on: windows-latest
     outputs:
       empty: ${{ steps.matrix.outputs.empty }}
@@ -89,6 +90,7 @@ jobs:
           retention-days: 14
 
   mutation:
+    timeout-minutes: 10
     needs: [plan, shard]
     if: ${{ !cancelled() }}
     runs-on: windows-latest
@@ -124,6 +126,7 @@ jobs:
   # no code from the PR and is the only job with write access. A PR from a fork gets a read-only
   # token, so it is skipped there; the job summary still carries the result.
   comment:
+    timeout-minutes: 5
     needs: mutation
     if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest

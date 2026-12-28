@@ -42,22 +42,51 @@ public sealed class AiBuildPlanTests
         Legalities = new Dictionary<string, string> { ["commander"] = "legal" },
     };
 
-    private sealed class Cards : StubScryfallService
+    private sealed class Cards : StubScryfallService, ICardLookup
     {
         public List<CardDefinition> Known { get; init; } = [];
         public decimal? PrintingPrice { get; init; }
         public CardDefinition Primary { get; init; } = CommanderCard();
+
+        /// <summary>Cards only the live lookup by name knows.</summary>
+        public List<CardDefinition> LiveOnly { get; init; } = [];
+        /// <summary>Printing ids the live printing list names and the catalogue does not hold.</summary>
+        public HashSet<string> LivePrintings { get; init; } = [];
+        /// <summary>Printing lists by oracle id; other cards have the one printing "print-{oracle}".</summary>
+        public Dictionary<string, PrintingDto[]> Printings { get; init; } = [];
+        /// <summary>The priced card each pinned printing id resolves to.</summary>
+        public Dictionary<string, CardDefinition> Pins { get; init; } = [];
+        public bool Loaded { get; init; } = true;
+        public List<string> LocalLookups { get; } = [];
+        public Action<string>? OnLocalLookup { get; set; }
+
+        Task<bool> ICardLookup.WaitReadyAsync(CancellationToken ct) => Task.FromResult(Loaded);
+
+        Task<CardDefinition?> ICardLookup.GetLocalByOracleIdAsync(string oracleId, CancellationToken ct)
+        {
+            LocalLookups.Add(oracleId);
+            OnLocalLookup?.Invoke(oracleId);
+            return Task.FromResult(Known.Concat([Primary]).FirstOrDefault(c => c.OracleId == oracleId));
+        }
+
+        Task<CardDefinition?> ICardLookup.GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct) =>
+            Task.FromResult(Pins.GetValueOrDefault(scryfallId) ?? Known.FirstOrDefault(c => "print-" + c.OracleId == scryfallId));
+
+        Task<PrintingDto?> ICardLookup.GetLocalPrintingAsync(string scryfallId, CancellationToken ct) =>
+            Task.FromResult(LivePrintings.Contains(scryfallId) ? null : new PrintingDto { ScryfallId = scryfallId });
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             Task.FromResult(Known.Concat([Primary])
                 .FirstOrDefault(c => c.OracleId == oracleId));
 
         public override Task<CardDefinition?> GetByNameAsync(string name) =>
-            Task.FromResult(Known.FirstOrDefault(
+            Task.FromResult(Known.Concat(LiveOnly).FirstOrDefault(
                 c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)));
 
         public override Task<PrintingDto[]> GetPrintingsAsync(string oracleId) =>
-            Task.FromResult<PrintingDto[]>([new() { ScryfallId = "print-" + oracleId, Prices = new MtgEngine.Api.Dtos.CardPricesDto { Usd = PrintingPrice } }]);
+            Task.FromResult<PrintingDto[]>(Printings.TryGetValue(oracleId, out var listed)
+                ? listed
+                : [new() { ScryfallId = "print-" + oracleId, Prices = new MtgEngine.Api.Dtos.CardPricesDto { Usd = PrintingPrice } }]);
 
         public override Task<IReadOnlySet<string>> GetRecentSetCodesAsync(
             int monthsBack = 6, int? maxSets = null) =>
@@ -91,6 +120,7 @@ public sealed class AiBuildPlanTests
         public CollectionCardDto[] Existing { get; init; } = [];
         public string? Secondary { get; init; }
         public List<string> WrittenOracleIds { get; } = [];
+        public Dictionary<string, string?> WrittenPrintings { get; } = [];
 
         public override Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
             Task.FromResult<DeckDetailDto?>(new DeckDetailDto { Id = deckId, Name = "Deck", Cards = Existing, CommanderOracleId = CommanderOracleId, SecondaryCommanderOracleId = Secondary });
@@ -100,6 +130,7 @@ public sealed class AiBuildPlanTests
         {
             Writes++;
             WrittenOracleIds.Add(request.OracleId);
+            WrittenPrintings[request.OracleId] = request.ScryfallId;
             return Task.FromResult((new CollectionCardDto { OracleId = request.OracleId }, true));
         }
     }
@@ -316,7 +347,19 @@ public sealed class AiBuildPlanTests
         // The plan travels through the client and back, so it is a request like any other.
         // A card outside the commander's colours must be refused on the way in, whatever
         // the payload claims was previously approved.
-        var (sut, deck, _) = Build("Forest Friend");
+        var green = Card("Forest Friend", ManaColor.Green);
+        var red = Card("Mountain Friend", ManaColor.Red);
+        var cards = new Cards { Known = [green, red] };
+        var deck = new ReadOnlyDeck();
+        var sut = new AiBuildService(
+            cards,
+            deck,
+            new NoEdhrec(),
+            new ScriptedModel(),
+            TestModels.Options,
+            new Doctrine(),
+            new NoAnalysis(),
+            NullLogger<AiBuildService>.Instance);
 
         var result = await sut.ApplyPlanAsync(DeckId, UserId, new AiApplyPlanRequest
         {
@@ -324,8 +367,8 @@ public sealed class AiBuildPlanTests
             Bracket = 3,
             Cards =
             [
-                new PlannedCardDto { Name = "Forest Friend", Board = "main" },
-                new PlannedCardDto { Name = "Definitely Not A Real Card", Board = "main" },
+                new PlannedCardDto { OracleId = green.OracleId, Name = green.Name, Board = "main" },
+                new PlannedCardDto { OracleId = red.OracleId, Name = red.Name, Board = "main" },
             ],
         });
 
@@ -333,6 +376,29 @@ public sealed class AiBuildPlanTests
         Assert.Equal(2, deck.Writes);
         Assert.Equal(1, result.CardsAdded);
         Assert.Equal(1, result.CardsSkipped);
+        Assert.Contains(green.OracleId, deck.WrittenOracleIds);
+        Assert.DoesNotContain(red.OracleId, deck.WrittenOracleIds);
+    }
+
+    [Fact]
+    public async Task UnknownPlanCardsAreRejectedBeforeWaitingForTheDeckLock()
+    {
+        var (sut, deck, _) = Build("Forest Friend");
+        var request = new AiApplyPlanRequest
+        {
+            CommanderOracleId = CommanderOracleId,
+            Cards = [new PlannedCardDto { OracleId = "11111111-1111-4111-8111-111111111111", Name = "Forest Friend" }],
+        };
+
+        await AiBuildService.WithDeckLockAsync(DeckId, async () =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var error = await Assert.ThrowsAsync<InvalidRequestException>(
+                () => sut.ApplyPlanAsync(DeckId, UserId, request, timeout.Token));
+            Assert.Equal("Card 1 of the plan is not in the catalogue.", error.Message);
+            return true;
+        }, CancellationToken.None);
+        Assert.Empty(deck.WrittenOracleIds);
     }
 
     [Fact]
@@ -622,4 +688,274 @@ public sealed class AiBuildPlanTests
         Assert.Equal([cancellation.Token, cancellation.Token], model.StreamTokens);
     }
 
+    // ---- A plan holds only what applying accepts ----------------------------
+
+    private static AiBuildService Service(Cards cards, ReadOnlyDeck deck, IAnthropicClient model) =>
+        new(cards, deck, new NoEdhrec(), model, TestModels.Options, new Doctrine(), new NoAnalysis(), NullLogger<AiBuildService>.Instance);
+
+    private static AiApplyPlanRequest Apply(IReadOnlyList<PlannedCardDto> cards, string priceRange = "any") => new()
+    {
+        CommanderOracleId = CommanderOracleId,
+        Bracket = 3,
+        PriceRange = priceRange,
+        Cards = [.. cards],
+    };
+
+    [Fact]
+    public async Task A_card_only_the_live_lookup_knows_leaves_its_slot_to_a_substitute_and_the_plan_applies()
+    {
+        var cards = new Cards
+        {
+            Known = [Card("Forest Friend", ManaColor.Green)],
+            LiveOnly = [Card("Live Friend", ManaColor.Green)],
+        };
+        var deck = new ReadOnlyDeck();
+        var sut = Service(cards, deck, new ScriptedModel("Live Friend", "Forest Friend"));
+
+        var plan = await sut.PlanDeckAsync(DeckId, UserId, Request());
+        var result = await sut.ApplyPlanAsync(DeckId, UserId, Apply(plan.Cards));
+
+        Assert.Equal("Forest Friend", Assert.Single(plan.Cards).Name);
+        Assert.Equal(1, plan.SkippedByReason[CardGrounding.Rejection.UnknownCard]);
+        Assert.Equal(1, result.CardsAdded);
+    }
+
+    [Fact]
+    public async Task A_card_with_only_live_printings_is_not_planned_and_a_live_printing_is_not_chosen()
+    {
+        var unheld = Card("Unheld", ManaColor.Green);
+        var held = Card("Held", ManaColor.Green);
+        var cards = new Cards
+        {
+            Known = [unheld, held],
+            Printings = new()
+            {
+                [unheld.OracleId] = [new() { ScryfallId = "live-a" }],
+                [held.OracleId] = [new() { ScryfallId = "live-b" }, new() { ScryfallId = "old-b" }],
+            },
+            LivePrintings = ["live-a", "live-b"],
+        };
+        var deck = new ReadOnlyDeck();
+        var sut = Service(cards, deck, new ScriptedModel("Unheld", "Held"));
+
+        var plan = await sut.PlanDeckAsync(DeckId, UserId, Request());
+        cards.Pins["old-b"] = held;
+        var result = await sut.ApplyPlanAsync(DeckId, UserId, Apply(plan.Cards));
+
+        Assert.Equal("old-b", Assert.Single(plan.Cards).ScryfallId);
+        Assert.Equal(1, plan.SkippedByReason[CardGrounding.Rejection.UnknownCard]);
+        Assert.Equal(1, result.CardsAdded);
+        Assert.Equal("old-b", deck.WrittenPrintings[held.OracleId]);
+    }
+
+    [Fact]
+    public async Task A_commander_the_catalogue_lacks_fails_the_plan_before_the_model_runs()
+    {
+        var model = new ScriptedModel("Forest Friend");
+        var cards = new Cards { Primary = new CardDefinition { OracleId = "other", Name = "Other" } };
+        var sut = Service(cards, new ReadOnlyDeck(), model);
+
+        await Assert.ThrowsAsync<ResourceNotFoundException>(() => sut.PlanDeckAsync(DeckId, UserId, Request()));
+
+        Assert.Null(model.LastBuild);
+    }
+
+    [Fact]
+    public async Task Planning_and_applying_wait_for_the_catalogue()
+    {
+        var model = new ScriptedModel("Forest Friend");
+        var cards = new Cards { Known = [Card("Forest Friend", ManaColor.Green)], Loaded = false };
+        var deck = new ReadOnlyDeck();
+        var sut = Service(cards, deck, model);
+
+        var planning = await Assert.ThrowsAsync<CardDataNotReadyException>(() => sut.PlanDeckAsync(DeckId, UserId, Request()));
+        var applying = await Assert.ThrowsAsync<CardDataNotReadyException>(() => sut.ApplyPlanAsync(DeckId, UserId, Apply([])));
+
+        Assert.Equal("Card data is still loading. Try again in a minute.", planning.Message);
+        Assert.Equal(503, AiExceptionHandler.Describe(applying).Status);
+        Assert.Null(model.LastBuild);
+        Assert.Empty(cards.LocalLookups);
+        Assert.Equal(0, deck.Writes);
+    }
+
+    // ---- Which printing is stored -------------------------------------------
+
+    private static PrintingDto Priced(string id, decimal? usd) =>
+        new() { ScryfallId = id, Prices = new MtgEngine.Api.Dtos.CardPricesDto { Usd = usd } };
+
+    /// <param name="pinUsd">The pinned printing's price; ignored without a pin.</param>
+    private static async Task<(ReadOnlyDeck Deck, AiBuildResultDto Result, string OracleId)> ApplyOneAsync(
+        string priceRange, bool pinned, decimal? pinUsd, params PrintingDto[] printings)
+    {
+        var card = Card("Forest Friend", ManaColor.Green);
+        var cards = new Cards
+        {
+            Known = [card],
+            Printings = new() { [card.OracleId] = printings },
+            Pins = new()
+            {
+                ["pin"] = new CardDefinition
+                {
+                    OracleId = card.OracleId,
+                    Name = card.Name,
+                    ColorIdentity = card.ColorIdentity,
+                    CardTypes = card.CardTypes,
+                    Legalities = card.Legalities,
+                    Prices = new MtgEngine.Domain.ValueObjects.CardPrices { Usd = pinUsd },
+                },
+            },
+        };
+        var deck = new ReadOnlyDeck();
+        var result = await Service(cards, deck, new ScriptedModel()).ApplyPlanAsync(
+            DeckId,
+            UserId,
+            Apply([new PlannedCardDto { OracleId = card.OracleId, ScryfallId = pinned ? "pin" : null, Board = "main" }], priceRange));
+        return (deck, result, card.OracleId);
+    }
+
+    private static PrintingDto[] Shelf() =>
+        [Priced("newest", 5.00m), Priced("dearer", 2.50m), Priced("cheapest", 2.00m), Priced("unpriced", null), Priced("free", 0m)];
+
+    [Theory]
+    [InlineData("budget", true, "3.00", "pin")]
+    [InlineData("budget", true, "0.01", "pin")]
+    [InlineData("budget", true, "3.01", "cheapest")]
+    [InlineData("budget", true, null, "cheapest")]
+    [InlineData("budget", true, "0", "cheapest")]
+    [InlineData("budget", false, null, "cheapest")]
+    [InlineData("any", true, "50", "pin")]
+    [InlineData("any", true, null, "pin")]
+    [InlineData("any", false, null, "newest")]
+    public async Task The_stored_printing_is_the_pin_while_it_fits_else_the_cheapest_that_does(
+        string priceRange, bool pinned, string? pinUsd, string expected)
+    {
+        var price = pinUsd is null ? (decimal?)null : decimal.Parse(pinUsd, System.Globalization.CultureInfo.InvariantCulture);
+
+        var (deck, _, oracle) = await ApplyOneAsync(priceRange, pinned, price, Shelf());
+
+        Assert.Equal(expected, deck.WrittenPrintings[oracle]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_card_with_no_printing_inside_the_limit_is_left_out(bool pinned)
+    {
+        var (deck, result, oracle) = await ApplyOneAsync(
+            "budget", pinned, 3.01m, Priced("dear", 3.01m), Priced("unpriced", null), Priced("free", 0m));
+
+        Assert.Equal(1, result.SkippedByReason["above-price-ceiling"]);
+        Assert.DoesNotContain(oracle, deck.WrittenOracleIds);
+    }
+
+    [Fact]
+    public async Task A_printing_at_exactly_the_limit_fits()
+    {
+        var (deck, _, oracle) = await ApplyOneAsync("budget", false, null, Priced("limit", 3.00m));
+
+        Assert.Equal("limit", deck.WrittenPrintings[oracle]);
+    }
+
+    // ---- What applying resolves ---------------------------------------------
+
+    private static (Cards Cards, ReadOnlyDeck Deck, AiBuildService Sut, CardDefinition First, CardDefinition Second) TwoCards()
+    {
+        var first = Card("First", ManaColor.Green);
+        var second = Card("Second", ManaColor.Green);
+        var cards = new Cards { Known = [first, second] };
+        var deck = new ReadOnlyDeck();
+        return (cards, deck, Service(cards, deck, new ScriptedModel()), first, second);
+    }
+
+    private static PlannedCardDto Row(string oracleId, string name = "") => new() { OracleId = oracleId, Name = name, Board = "main" };
+
+    [Fact]
+    public async Task The_id_decides_which_card_is_added_even_when_another_has_the_same_name()
+    {
+        var first = Card("Twin", ManaColor.Green);
+        var second = new CardDefinition
+        {
+            OracleId = "oracle-other-twin",
+            Name = first.Name,
+            ColorIdentity = first.ColorIdentity,
+            CardTypes = first.CardTypes,
+            Legalities = first.Legalities,
+        };
+        var deck = new ReadOnlyDeck();
+        var sut = Service(new Cards { Known = [first, second] }, deck, new ScriptedModel());
+
+        await sut.ApplyPlanAsync(DeckId, UserId, Apply([Row(second.OracleId, first.Name)]));
+
+        Assert.Contains(second.OracleId, deck.WrittenOracleIds);
+        Assert.DoesNotContain(first.OracleId, deck.WrittenOracleIds);
+    }
+
+    [Fact]
+    public async Task The_commander_listed_among_the_cards_is_skipped_once_looked_up()
+    {
+        var (cards, deck, sut, first, _) = TwoCards();
+
+        var result = await sut.ApplyPlanAsync(DeckId, UserId, Apply([Row(CommanderOracleId), Row(first.OracleId)]));
+
+        Assert.Equal(1, result.CardsAdded);
+        Assert.Equal(1, result.SkippedByReason[CardGrounding.Rejection.Duplicate]);
+        Assert.Single(cards.LocalLookups, CommanderOracleId);
+        Assert.Single(deck.WrittenOracleIds, CommanderOracleId);
+    }
+
+    [Theory]
+    [InlineData("not-a-card", null)]
+    [InlineData("oracle-second", "no-such-printing")]
+    [InlineData("oracle-second", "print-oracle-first")]
+    public async Task A_card_the_catalogue_cannot_resolve_is_named_by_its_position(string oracleId, string? printing)
+    {
+        var (_, deck, sut, first, _) = TwoCards();
+
+        var failure = await Assert.ThrowsAsync<InvalidRequestException>(() => sut.ApplyPlanAsync(
+            DeckId, UserId, Apply([Row(first.OracleId), new PlannedCardDto { OracleId = oracleId, ScryfallId = printing, Board = "main" }])));
+
+        Assert.Equal("Card 2 of the plan is not in the catalogue.", failure.Message);
+        Assert.Equal(0, deck.Writes);
+    }
+
+    [Fact]
+    public async Task A_missing_row_is_named_by_its_position()
+    {
+        var (_, _, sut, first, _) = TwoCards();
+
+        var failure = await Assert.ThrowsAsync<InvalidRequestException>(
+            () => sut.ApplyPlanAsync(DeckId, UserId, Apply([Row(first.OracleId), null!])));
+
+        Assert.Equal("Card 2 of the plan is not in the catalogue.", failure.Message);
+    }
+
+    [Fact]
+    public async Task An_apply_cancelled_before_it_starts_looks_nothing_up()
+    {
+        var (cards, deck, sut, first, _) = TwoCards();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => sut.ApplyPlanAsync(DeckId, UserId, Apply([Row(first.OracleId)]), new CancellationToken(true)));
+
+        Assert.Empty(cards.LocalLookups);
+        Assert.Equal(0, deck.Writes);
+    }
+
+    [Fact]
+    public async Task An_apply_cancelled_between_cards_stops_looking_them_up()
+    {
+        var (cards, deck, sut, first, second) = TwoCards();
+        using var cancel = new CancellationTokenSource();
+        cards.OnLocalLookup = id =>
+        {
+            if (id == first.OracleId)
+                cancel.Cancel();
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => sut.ApplyPlanAsync(DeckId, UserId, Apply([Row(first.OracleId), Row(second.OracleId)]), cancel.Token));
+
+        Assert.DoesNotContain(second.OracleId, cards.LocalLookups);
+        Assert.Equal(0, deck.Writes);
+    }
 }

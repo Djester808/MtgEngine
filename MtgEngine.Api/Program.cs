@@ -5,8 +5,10 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using MtgEngine.Api;
 using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Errors;
 using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Security;
@@ -33,6 +35,7 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
     c.SwaggerDoc("v1", new() { Title = "Compleat API", Version = "v1" });
+    c.ParameterFilter<CardQueryParameterFilter>();
 });
 
 // ---- HTTP clients ----------------------------------------
@@ -148,6 +151,7 @@ builder.Services.AddSingleton<IAnthropicClient, AnthropicClient>();
 // Which model each AI role runs on. Validated at boot, like the key above: a missing id
 // would otherwise first appear as a 400 from the provider on whichever request needed it.
 builder.Services.AddAnthropicModels();
+builder.Services.AddScryfallImageOptions();
 
 // Game execution is absent while the foundation models are rebuilt.
 
