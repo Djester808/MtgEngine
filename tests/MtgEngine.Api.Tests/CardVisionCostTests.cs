@@ -117,14 +117,17 @@ public sealed class CardVisionCostTests : IDisposable
         Assert.Equal(0, _provider.Calls);
     }
 
-    [Fact]
-    public async Task The_model_is_told_the_type_the_bytes_are_not_a_guess()
+    [Theory]
+    [InlineData("png")]
+    [InlineData("jpeg")]
+    public async Task The_model_is_told_the_type_the_bytes_are_not_a_guess(string type)
     {
         _provider.Answers.Enqueue(HttpStatusCode.OK);
+        var frame = type == "png" ? TestImages.Png(800, 600) : TestImages.Jpeg(800, 600);
 
-        await Vision().IdentifyCardAsync(Convert.ToBase64String(TestImages.Png(800, 600)), CancellationToken.None);
+        await Vision().IdentifyCardAsync(Convert.ToBase64String(frame), CancellationToken.None);
 
-        Assert.Contains("\"media_type\":\"image/png\"", _provider.LastBody, StringComparison.Ordinal);
+        Assert.Contains($"\"media_type\":\"image/{type}\"", _provider.LastBody, StringComparison.Ordinal);
     }
 
     /// <summary>The provider's socket: answers in order from a script, and counts the calls.</summary>
