@@ -165,7 +165,7 @@ public sealed class ViewerVisibilityEndpointTests : IDisposable
         var reply = await CommentAsync(bob, other, 3);
         await ChangeAsync(alice, Block);
 
-        async Task CheckAsync(Member? viewer, bool blocked)
+        async Task CheckAsync(Member? viewer, bool blocked, Guid[] comments)
         {
             const string path = "/api/users/bob";
             var body = await ReadAsync<JsonElement>(path, viewer);
@@ -173,7 +173,6 @@ public sealed class ViewerVisibilityEndpointTests : IDisposable
             var history = await ReadAsync<UserCommentPageDto>(path + "/comments", viewer);
             Assert.Equal("bob", profile.Username);
             Guid[] posts = blocked ? [] : [deck.Id];
-            Guid[] comments = blocked ? [] : [reply];
             Assert.Equal(posts, profile.PublishedDecks.Select(p => p.Id));
             Assert.Equal(posts, profile.TopDecks.Select(p => p.Id));
             Assert.Equal(posts.Select(id => (Guid?)id), profile.RecentlyActive.Select(d => d.ForumPostId));
@@ -188,19 +187,114 @@ public sealed class ViewerVisibilityEndpointTests : IDisposable
             Assert.Equal(blocked, body.GetProperty("blockedByViewer").GetBoolean());
         }
 
-        await CheckAsync(alice, true);
-        await CheckAsync(bob, false);
-        await CheckAsync(carol, false);
-        await CheckAsync(null, false);
+        await CheckAsync(alice, true, []);
+        await CheckAsync(bob, false, [reply]);
+        await CheckAsync(carol, false, []);
+        await CheckAsync(null, false, []);
         var reverse = await ReadAsync<JsonElement>("/api/users/alice", bob);
         Assert.False(reverse.GetProperty("blockedByViewer").GetBoolean());
         Assert.Equal(other.Id, Assert.Single(reverse.GetProperty("publishedDecks").EnumerateArray()).GetProperty("id").GetGuid());
         var directory = await ReadAsync<PlayerSummaryDto[]>("/api/users", alice);
         var entry = Assert.Single(directory, p => p.Username == "bob");
-        Assert.Equal((1, 1), (entry.DeckCount, entry.CommentCount));
+        Assert.Equal((1, 0), (entry.DeckCount, entry.CommentCount));
 
         await ChangeAsync(alice, Block, remove: true);
-        await CheckAsync(alice, false);
+        await CheckAsync(alice, false, [reply]);
+    }
+
+    [Fact]
+    public async Task Blocking_removes_only_that_authors_comments_on_the_owners_decks_from_pages_and_counts_until_unblock()
+    {
+        var alice = await JoinAsync("alice");
+        var bob = await JoinAsync("bob");
+        var carol = await JoinAsync("carol");
+        var mine = await PublishAsync(alice, 1);
+        var other = await PublishAsync(carol, 2);
+        var elsewhere = await CommentAsync(bob, other, 3);
+        var removed = await CommentAsync(bob, mine, 4);
+        var retained = await CommentAsync(carol, mine, 5);
+
+        async Task CheckAsync(bool blocked)
+        {
+            Guid[] expected = blocked ? [retained] : [removed, retained];
+            foreach (var viewer in new Member?[] { null, carol, alice, bob })
+            {
+                var page = await ReadAsync<ForumPostDetailDto>($"/api/forum/{mine.Id}", viewer);
+                Assert.Equal(expected, page.Comments.Select(c => c.Id));
+                var feed = await ReadAsync<ForumPostSummaryDto[]>("/api/forum", viewer);
+                var owner = await ReadAsync<UserProfileDto>("/api/users/alice", viewer);
+                Assert.Equal(expected.Length, Assert.Single(feed, p => p.Id == mine.Id).CommentCount);
+                Assert.Equal(expected.Length, Assert.Single(owner.PublishedDecks).CommentCount);
+                Assert.Equal(expected.Length, Assert.Single(owner.TopDecks).CommentCount);
+                Assert.Equal(expected.Length, owner.Stats.CommentsReceived);
+
+                Guid[] onOther = blocked && viewer == alice ? [] : [elsewhere];
+                var untouched = await ReadAsync<ForumPostDetailDto>($"/api/forum/{other.Id}", viewer);
+                Assert.Equal(onOther, untouched.Comments.Select(c => c.Id));
+                Assert.Equal(onOther.Length, Assert.Single(feed, p => p.Id == other.Id).CommentCount);
+            }
+            using var publish = ApiFactory.Post("/api/forum", new { deckId = mine.DeckId }, alice.Token);
+            using var response = await _http.SendAsync(publish);
+            var summary = await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<ForumPostSummaryDto>();
+            Assert.Equal(expected.Length, summary!.CommentCount);
+        }
+
+        await CheckAsync(false);
+        await ChangeAsync(alice, Block);
+        await CheckAsync(true);
+        await ChangeAsync(alice, Block, remove: true);
+        await CheckAsync(false);
+    }
+
+    [Fact]
+    public async Task A_block_keeps_the_authors_history_but_excludes_the_comment_before_public_paging_and_directory_ranking()
+    {
+        var alice = await JoinAsync("alice");
+        var bob = await JoinAsync("bob");
+        var carol = await JoinAsync("carol");
+        var mine = await PublishAsync(alice, 1);
+        var other = await PublishAsync(carol, 2);
+        var elsewhere = await CommentAsync(bob, other, 3);
+        var latest = await CommentAsync(bob, mine, 4);
+        Guid[] both = [latest, elsewhere];
+        // Equal deck counts. With one public comment each, Alice wins the tie by name.
+        var reverse = await PublishAsync(bob, 5);
+        await CommentAsync(alice, reverse, 6);
+
+        async Task CheckAsync(bool blocked)
+        {
+            foreach (var viewer in new Member?[] { null, carol, alice, bob })
+            {
+                Guid[] expected = !blocked || viewer == bob ? both : viewer == alice ? [] : [elsewhere];
+                var profile = await ReadAsync<UserProfileDto>("/api/users/bob", viewer, expectNoStore: true);
+                Assert.Equal(expected, profile.RecentComments.Select(c => c.CommentId));
+                Assert.Equal(expected.Length, profile.CommentCount);
+                Assert.Equal(expected.Length, profile.Stats.CommentsPosted);
+                var history = await ReadAsync<UserCommentPageDto>("/api/users/bob/comments?pageSize=1", viewer, expectNoStore: true);
+                Assert.Equal(expected.Take(1), history.Items.Select(c => c.CommentId));
+                Assert.Equal(expected.Length, history.Total);
+                var directory = await ReadAsync<PlayerSummaryDto[]>("/api/users", viewer, expectNoStore: true);
+                Assert.Equal(blocked ? 1 : 2, Assert.Single(directory, p => p.Username == "bob").CommentCount);
+                Assert.Equal(blocked ? "alice" : "bob", directory[0].Username);
+            }
+            var me = await ReadAsync<MyProfileDto>("/api/profile/me", bob);
+            Assert.Equal(both, me.Profile.RecentComments.Select(c => c.CommentId));
+            Assert.Equal(2, me.Profile.Stats.CommentsPosted);
+        }
+
+        await CheckAsync(false);
+        await ChangeAsync(alice, Block);
+        await CheckAsync(true);
+        await ChangeAsync(alice, Block, remove: true);
+        await CheckAsync(false);
+    }
+
+    [Fact]
+    public async Task Anonymous_forum_pages_and_counts_cannot_be_cached_across_a_block()
+    {
+        var deck = await PublishAsync(await JoinAsync("alice"), 1);
+        await ReadAsync<ForumPostSummaryDto[]>("/api/forum", null, expectNoStore: true);
+        await ReadAsync<ForumPostDetailDto>($"/api/forum/{deck.Id}", null, expectNoStore: true);
     }
 
     [Fact]
@@ -287,7 +381,7 @@ public sealed class ViewerVisibilityEndpointTests : IDisposable
 
         await CheckAsync(alice, [.. kept], kept[^1]);
         foreach (var viewer in new Member?[] { bob, carol, null })
-            await CheckAsync(viewer, [first, onBlocked, onHidden, hiddenReply, .. kept.Skip(1)], oldest);
+            await CheckAsync(viewer, [first, onBlocked, onHidden, hiddenReply, .. kept.Skip(1)], kept[^1]);
 
         await ChangeAsync(alice, Block, remove: true);
         await CheckAsync(alice, [first, onBlocked, .. kept.Skip(1)], oldest);

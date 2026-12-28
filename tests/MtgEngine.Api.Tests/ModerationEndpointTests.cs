@@ -178,6 +178,90 @@ public sealed class ModerationEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task A_deck_owner_block_makes_the_comment_not_found_for_reports_and_hides_until_unblock()
+    {
+        var alice = await SignInAsync("alice");
+        var bob = await SignInAsync("bob");
+        var carol = await SignInAsync("carol");
+        var post = await PublishAsync(alice);
+        var path = $"/api/forum/{post}/comments";
+        using var created = await SendAsync(HttpMethod.Post, path, bob, new { content = "original" });
+        var id = (await created.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var report = new { kind = "Comment", targetId = id.ToString(), reason = "Spam" };
+        var hide = $"/api/safety/hidden/Comment/{id}";
+        const string block = "/api/safety/blocks/bob";
+
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Put, block, alice)).StatusCode);
+        using var refused = await SendAsync(HttpMethod.Post, "/api/safety/reports", carol, report);
+        using var hidden = await SendAsync(HttpMethod.Put, hide, carol);
+        foreach (var response in new[] { refused, hidden })
+        {
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("That content was not found.", problem.GetProperty("detail").GetString());
+        }
+        using var edit = await SendAsync(HttpMethod.Put, $"{path}/{id}", bob, new { content = "changed" });
+        Assert.Equal(HttpStatusCode.Conflict, edit.StatusCode);
+        Assert.Equal("You can't comment on this deck.", (await edit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, block, alice)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Put, hide, carol)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Post, "/api/safety/reports", alice, report)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Put, block, alice)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Delete, $"{path}/{id}", alice)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"{path}/{id}", bob)).StatusCode);
+        using var history = await SendAsync(HttpMethod.Get, "/api/users/bob/comments", bob);
+        Assert.Empty((await history.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>()).GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task A_reported_comment_disappears_from_personal_hides_and_public_pages_but_moderators_can_resolve_it()
+    {
+        var alice = await SignInAsync("alice");
+        var bob = await SignInAsync("bob");
+        var carol = await SignInAsync("carol");
+        var mod = await SignInAsync("moderator", ModeratorId);
+        var post = await PublishAsync(alice);
+        using var created = await SendAsync(HttpMethod.Post, $"/api/forum/{post}/comments", bob, new { content = "original" });
+        var id = (await created.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Post, "/api/safety/reports", carol,
+            new { kind = "Comment", targetId = id.ToString(), reason = "Spam" })).StatusCode);
+
+        async Task<JsonElement> ReadAsync(string path, string token)
+        {
+            using var response = await SendAsync(HttpMethod.Get, path, token);
+            return await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        async Task CheckAsync(Guid[] expected)
+        {
+            var detail = await ReadAsync($"/api/forum/{post}", mod);
+            Assert.Equal(expected, detail.GetProperty("comments").EnumerateArray().Select(c => c.GetProperty("id").GetGuid()));
+            var feed = Assert.Single((await ReadAsync("/api/forum", mod)).EnumerateArray());
+            Assert.Equal(expected.Length, feed.GetProperty("commentCount").GetInt32());
+            var hidden = await ReadAsync("/api/safety/hidden", carol);
+            Assert.Equal(expected, hidden.EnumerateArray().Select(c => c.GetProperty("id").GetGuid()));
+        }
+
+        const string block = "/api/safety/blocks/bob";
+        const string queue = "/api/moderation/reports";
+        await CheckAsync([id]);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Put, block, alice)).StatusCode);
+        await CheckAsync([]);
+        var entry = Assert.Single((await ReadAsync(queue, mod)).EnumerateArray());
+        Assert.Equal(id, entry.GetProperty("targetId").GetGuid());
+        Assert.Equal("original", entry.GetProperty("excerpt").GetString());
+        Assert.False(entry.GetProperty("isHidden").GetBoolean());
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Post, "/api/moderation/actions", mod,
+            new { kind = "Comment", targetId = id.ToString(), action = "Dismiss" })).StatusCode);
+        Assert.Empty((await ReadAsync(queue, mod)).EnumerateArray());
+        await CheckAsync([]);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, block, alice)).StatusCode);
+        await CheckAsync([id]);
+    }
+
+    [Fact]
     public void A_report_cap_below_one_stops_startup()
     {
         using var api = new ApiFactory(("Moderation:MaxReportsPerDay", "0"));

@@ -181,9 +181,9 @@ and `SafetyController` (member tools), `ModerationService` and `ModerationContro
 ### The privacy line
 
 **Nobody can learn who reported or blocked them.** No response carries a reporter or a
-blocker: the moderation queue shows counts, reasons and notes, never who filed them. The only
-signal a blocked member ever gets is the 409 "You can't comment on this deck." when they try
-to comment on the blocker's deck; they can still read it.
+blocker: the moderation queue shows counts, reasons and notes, never who filed them. A blocked
+member can still read the deck. Their older comments disappear from its discussion, and
+posting or editing a comment there returns 409 "You can't comment on this deck."
 
 ### Member endpoints — `SafetyController`, `[Authorize]`, `api/safety`
 
@@ -209,12 +209,37 @@ Filtered in the queries, before paging, so a page stays full. `GET /api/forum` a
 - A post page is a 404 when the viewer hid the post or blocked its author; its comments leave
   out comments the viewer hid and comments by members the viewer blocked.
 - Commenting on a deck whose author blocked you is a 409.
-- An anonymous reader sees everything the global filters allow.
+- Anonymous readers also observe the deck author's blocks on comments.
+
+### Comments on the blocker's decks (MtgEngine#290)
+
+When Alice blocks Bob, Bob's comments on every deck Alice published disappear from the
+discussion for everyone, including Bob. Other people's comments stay in place. Comments
+are flat, so there is no parent thread to remove. Bob's comments on other decks remain
+public and Alice's personal block still hides them from her. Unblocking restores the same
+rows, subject to any other hides or blocks. A block never deletes or edits a comment.
+
+- `ContentVisibility.AllowedByDeckAuthor` checks the post author and commenter against
+  the same block row in SQL. It applies before paging and counting. Forum detail, feed
+  and publish summaries, published and top deck rails, comments received, and public
+  directory counts and ranking all exclude those comments. Forum and user JSON reads
+  send `Cache-Control: no-store` so the next request sees a block or unblock.
+- Bob still sees those comments in his own profile, including `/api/profile/me`, and
+  paged history. Personal hides, parent visibility and moderation still apply. Everyone
+  else's view of Bob's recent comments, history, totals and comments posted excludes
+  them. Following a history link opens the deck without the withheld comment.
+- Reporting or hiding a withheld comment by ID returns the usual 404. Its excerpt
+  disappears from personal hidden lists. Existing personal hides survive unblocking.
+  Bob can still delete his own comment. Moderators use the same public views as other
+  readers but can review and resolve existing reports in the moderation queue. A block
+  leaves the moderator's `HiddenAt` and the queue's `isHidden` unchanged.
+
+HTTP tests over SQLite live in `ViewerVisibilityEndpointTests` and `ModerationEndpointTests`.
 
 ### Visibility beyond the forum (MtgEngine#279)
 
 Send the bearer token on public reads to apply the viewer's choices. Anonymous requests
-see the globally visible rows. A personal hide affects only the viewer who set it. A block
+see the public rows described above. A personal hide affects only the viewer who set it. A block
 works in one direction, so the blocked member can still read the blocker's content.
 
 - `GET /api/commanders/{oracleId}/decks` applies `ContentVisibility` before `limit`.
