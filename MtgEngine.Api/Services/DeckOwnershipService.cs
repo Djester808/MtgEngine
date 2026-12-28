@@ -9,6 +9,8 @@ namespace MtgEngine.Api.Services;
 /// <summary>Compare one deck with the owner's physical inventory, without reserving copies for other decks.</summary>
 public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup cards)
 {
+    private const int MaxShortfallAttempts = 3;
+
     private sealed record Row(string OracleId, string? Pin, bool Maybe, int Normal, int Foil, int Etched)
     {
         public int Copies => Normal + Foil + Etched;
@@ -41,7 +43,7 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
         // release the writer for its lookup and read fresh quantities again.
         var deck = await ReadDeckAsync(userId, deckId, ct);
         var printings = new Dictionary<(string, string?), CardDefinition?>();
-        while (true)
+        for (var attempt = 0; attempt < MaxShortfallAttempts; attempt++)
         {
             await ResolveAsync(deck, printings, ct);
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -56,6 +58,7 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
             await transaction.CommitAsync(ct);
             return result;
         }
+        throw new InvalidResourceStateException("This deck kept changing while saving. Try again.");
     }
 
     private async Task ResolveAsync(List<Row> deck, Dictionary<(string, string?), CardDefinition?> printings, CancellationToken ct)

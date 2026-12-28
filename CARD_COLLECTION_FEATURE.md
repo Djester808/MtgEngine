@@ -203,7 +203,7 @@ are owned and count everywhere owned cards count.
 |---|---|
 | `POST /api/wishlist/cards` `{ oracleId, quantity }` | Want at least `quantity` (1–99) copies of a card. Creates the user's wishlist ("Wishlist") on first use; otherwise uses their oldest wishlist. |
 | `POST /api/wishlist/from-deck/{deckId}` | Raise each wanted count to at least the positive `missing` count from deck ownership (#880). The optional JSON body `{ "includeBasicLands": true }` counts basic lands. No body, `{}` and `false` for the field all assume them. Another user's deck or a collection id is 404 ProblemDetails. |
-| `GET /api/wishlist/wanted-by-decks` | `WantedCardDto[]` `{ oracleId, name, missing, decks }`: each card some deck needs more copies of than are owned. `missing` is the largest single deck's need less owned copies (one set of copies serves one deck at a time); `decks` names the decks that are short. Sorted by name. |
+| `GET /api/wishlist/wanted-by-decks` | Returns `WantedCardDto[]` sorted by name. Counts every board except `maybe`, including `commander`, and assumes basic lands are owned. Each row gives `oracleId`, `name`, `missing` (the largest single deck's need less owned copies) and `decks` (names of the decks that are short). |
 | `GET /api/public-collections/{username}/trade` | Anonymous, `no-store`, `public-read` rate limit. `PublicTradeList` `{ username, cards: [{ oracleId, name, count }], total }`: every trade-kind collection summed by card over all finishes. At most `MaxTradeCards` (500) cards, the first 500 by oracle id so the cut is stable, then sorted by name; `total` is how many cards the list holds in all. |
 
 **Adds are idempotent.** A wanted count is *raised* to the requested one, never added to and never
@@ -218,6 +218,7 @@ time (a keyed `SemaphoreSlim`), so two first adds cannot create two wishlists. E
 The from-deck action resolves printings before taking the SQLite write lock, then reads the
 deck, inventory and wishlist and saves in one write transaction. If a deck edit introduced a new
 selection during lookup, it releases the lock, resolves that selection and reads again.
+If all three attempts find a new selection, the action returns 409 without saving a wishlist.
 
 The user lock does not cover the generic `POST /api/collections/{wishlistId}/cards`. When that route writes the
 same row between a wishlist add's read and its save, the save fails on the unpinned unique index
