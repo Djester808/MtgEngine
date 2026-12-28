@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MtgEngine.Api.Services;
 
@@ -22,11 +23,15 @@ internal static class AnthropicResponse
     /// thinking or a server-side tool puts a different block type first, which would
     /// make a positional lookup throw.
     /// </remarks>
-    public static string ExtractText(string responseJson)
+    public static string ExtractText(string responseJson) => ExtractText(responseJson, out _);
+
+    private static string ExtractText(string responseJson, out bool thinking)
     {
+        thinking = false;
         using var doc = JsonDocument.Parse(responseJson);
 
-        if (!doc.RootElement.TryGetProperty("content", out var content)
+        if (doc.RootElement.ValueKind != JsonValueKind.Object
+            || !doc.RootElement.TryGetProperty("content", out var content)
             || content.ValueKind != JsonValueKind.Array)
         {
             return string.Empty;
@@ -34,9 +39,13 @@ internal static class AnthropicResponse
 
         foreach (var block in content.EnumerateArray())
         {
-            if (block.TryGetProperty("type", out var type)
-                && type.ValueKind == JsonValueKind.String
-                && type.ValueEquals("text")
+            if (block.ValueKind != JsonValueKind.Object
+                || !block.TryGetProperty("type", out var type)
+                || type.ValueKind != JsonValueKind.String)
+                continue;
+
+            thinking |= type.ValueEquals("thinking");
+            if (type.ValueEquals("text")
                 && block.TryGetProperty("text", out var text)
                 && text.ValueKind == JsonValueKind.String)
             {
@@ -95,15 +104,21 @@ internal static class AnthropicResponse
     /// Convenience: response JSON -&gt; first text block -&gt; first JSON object -&gt; T.
     /// Returns default when the payload cannot be parsed.
     /// </summary>
-    public static T? DeserializeJson<T>(string responseJson)
+    public static T? DeserializeJson<T>(string responseJson, bool allowThinkingOnly = false)
     {
         try
         {
             // ExtractText parses responseJson itself, so it belongs inside the guard —
             // a 2xx body that is not JSON (proxy HTML, truncated stream) used to throw
             // straight past this method's documented "returns default" contract.
-            var json = ExtractJsonObject(ExtractText(responseJson));
-            return JsonSerializer.Deserialize<T>(json, JsonOptions);
+            var text = ExtractText(responseJson, out bool thinking);
+            // ExtractJsonObject's "{}" fallback is not evidence of a readable answer.
+            // Only non-cached callers can accept a completed thinking-only turn.
+            if (!text.Contains('{') && !(allowThinkingOnly && thinking && string.IsNullOrWhiteSpace(text)))
+                return default;
+
+            var json = ExtractJsonObject(text);
+            return JsonSerializer.Deserialize<T>(json, AnswerOptions);
         }
         catch (JsonException)
         {
@@ -111,6 +126,69 @@ internal static class AnthropicResponse
         }
     }
 
+    /// <summary>Fail before an unreadable answer can become a successful result or cache entry.</summary>
+    public static T RequireJson<T>(string responseJson, bool allowThinkingOnly = false) where T : class =>
+        DeserializeJson<T>(responseJson, allowThinkingOnly)
+        ?? throw new AiUpstreamException("Anthropic", System.Net.HttpStatusCode.OK, "Response was not usable JSON.") { OwnReason = true };
+
     internal static readonly JsonSerializerOptions JsonOptions =
         new() { PropertyNameCaseInsensitive = true };
+
+    // Only model replies are approximate. Cache serialization keeps the normal contract.
+    private static readonly JsonSerializerOptions AnswerOptions = new(JsonOptions)
+    {
+        Converters = { new AnswerText(), new AnswerArrays() },
+    };
+
+    private sealed class AnswerText : JsonConverter<string>
+    {
+        public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.String)
+                return reader.GetString();
+
+            reader.Skip();
+            return null;
+        }
+
+        public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(value);
+    }
+
+    private sealed class AnswerArrays : JsonConverterFactory
+    {
+        public override bool CanConvert(Type typeToConvert) => typeToConvert.IsArray;
+
+        public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options) =>
+            (JsonConverter)Activator.CreateInstance(typeof(AnswerArray<>).MakeGenericType(typeToConvert.GetElementType()!))!;
+    }
+
+    private sealed class AnswerArray<T> : JsonConverter<T[]>
+    {
+        public override T[] Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            // Parse the whole array first. A bad entry can be skipped, a cut array cannot.
+            var array = JsonElement.ParseValue(ref reader);
+            if (array.ValueKind != JsonValueKind.Array)
+                return [];
+
+            var items = new List<T>();
+            foreach (var entry in array.EnumerateArray())
+            {
+                try
+                {
+                    if (entry.Deserialize<T>(options) is { } item)
+                        items.Add(item);
+                }
+                catch (JsonException)
+                {
+                    // A malformed score or threshold must not discard its neighbours.
+                }
+            }
+            return [.. items];
+        }
+
+        public override void Write(Utf8JsonWriter writer, T[] value, JsonSerializerOptions options) =>
+            JsonSerializer.Serialize(writer, value, JsonOptions);
+    }
 }

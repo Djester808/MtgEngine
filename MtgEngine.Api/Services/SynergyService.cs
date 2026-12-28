@@ -6,6 +6,7 @@ using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
+using Polly.Timeout;
 
 namespace MtgEngine.Api.Services;
 
@@ -54,6 +55,11 @@ public interface ISynergyService
         ScoringMode mode = ScoringMode.Ideal,
         DeckProfile? profile = null,
         IReadOnlyList<string>? focus = null, CancellationToken ct = default);
+
+    /// <summary>Ranking must not cache a list built from scores missing commander analysis.</summary>
+    async Task<(ScoredCardDto[] Scores, bool Cacheable)> ScoreForRankingAsync(
+        string commanderOracleId, IReadOnlyList<string> ids, IReadOnlyList<string>? focus, CancellationToken ct) =>
+        (await ScoreCardsAsync(commanderOracleId, ids, focus: focus, ct: ct), true);
 }
 
 public sealed class SynergyService : ISynergyService
@@ -84,7 +90,8 @@ public sealed class SynergyService : ISynergyService
     // v8: scoring moves to a configured 5.5 model that thinks by default, at low effort, with
     //     ceilings sized for thinking. The version now leads with a hash of the Synergy and
     //     CommanderAnalysis model ids, so moving either role turns the cache over by itself.
-    private const string CacheSuffix = "doctrine-v8";
+    // v9: discard synthetic zeroes and scores based on unreadable commander analysis.
+    private const string CacheSuffix = "doctrine-v9";
 
     public SynergyService(
         MtgEngineDbContext db,
@@ -255,10 +262,10 @@ public sealed class SynergyService : ISynergyService
 
         var mode = profile.IsTooSmallForGapAnalysis ? ScoringMode.Ideal : ScoringMode.DeckAware;
 
-        var requirements = await _analysis.AnalyseAsync(cmdDef, ct);
+        var requirements = await TryAnalyseAsync(cmdDef, ct);
 
         var scores = await ScoreAllAsync(
-            CommanderContext.From(cmdDef, requirements),
+            CommanderContext.From(cmdDef, requirements ?? CommanderRequirements.None),
             [.. cards.Select(c => ToFactCard(c.OracleId, c.CardDetails!))],
             mode,
             mode == ScoringMode.DeckAware ? profile : null,
@@ -280,7 +287,8 @@ public sealed class SynergyService : ISynergyService
             .Where(s => s.Score > 0)   // unscored cards would drag the average to zero
             .ToArray();
 
-        await PersistScoresAsync(deck.CommanderOracleId, scored, CacheVersionFor(_models, mode, profile, null), ct);
+        if (requirements is not null)
+            await PersistScoresAsync(deck.CommanderOracleId, scored, CacheVersionFor(_models, mode, profile, null), ct);
 
         return new DeckScoreDto
         {
@@ -312,6 +320,22 @@ public sealed class SynergyService : ISynergyService
     private static string? PtOf(int? power, int? toughness) =>
         power is null && toughness is null ? null : $"{power?.ToString() ?? "?"}/{toughness?.ToString() ?? "?"}";
 
+    // The scoring prompt still has the commander's rules text. A missing analysis
+    // means we can show the scores, but cannot reuse them as fully informed ones.
+    private async Task<CommanderRequirements?> TryAnalyseAsync(CardDefinition commander, CancellationToken ct)
+    {
+        try
+        {
+            return await _analysis.AnalyseAsync(commander, ct);
+        }
+        catch (Exception ex) when (ex is AiUpstreamException or TimeoutException or TimeoutRejectedException)
+        {
+            if (ex is not AiUpstreamException { Logged: true })
+                _logger.LogWarning(ex, "Scoring without commander analysis for {Commander}", commander.Name);
+            return null;
+        }
+    }
+
     public async Task<ScoredCardDto[]> ScoreCardsAsync(
         string commanderOracleId,
         IReadOnlyList<string> cardOracleIds,
@@ -319,13 +343,29 @@ public sealed class SynergyService : ISynergyService
         DeckProfile? profile = null,
         IReadOnlyList<string>? focus = null, CancellationToken ct = default)
     {
+        var result = await ScoreCardsCoreAsync(commanderOracleId, cardOracleIds, mode, profile, focus, ct);
+        return result.Scores;
+    }
+
+    public Task<(ScoredCardDto[] Scores, bool Cacheable)> ScoreForRankingAsync(
+        string commanderOracleId, IReadOnlyList<string> ids, IReadOnlyList<string>? focus, CancellationToken ct) =>
+        ScoreCardsCoreAsync(commanderOracleId, ids, ScoringMode.Ideal, null, focus, ct);
+
+    private async Task<(ScoredCardDto[] Scores, bool Cacheable)> ScoreCardsCoreAsync(
+        string commanderOracleId,
+        IReadOnlyList<string> cardOracleIds,
+        ScoringMode mode,
+        DeckProfile? profile,
+        IReadOnlyList<string>? focus,
+        CancellationToken ct)
+    {
         var wanted = cardOracleIds
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         if (wanted.Count == 0)
-            return [];
+            return ([], true);
 
         var cmdDef = await _scryfall.GetByOracleIdAsync(commanderOracleId, ct)
             ?? throw new ResourceNotFoundException($"Commander not found: {commanderOracleId}");
@@ -373,11 +413,12 @@ public sealed class SynergyService : ISynergyService
                 missing.Add(CardFactSheet.From(id, def));
         }
 
+        bool cacheable = true;
         if (missing.Count > 0)
         {
-            var requirements = await _analysis.AnalyseAsync(cmdDef, ct);
+            var requirements = await TryAnalyseAsync(cmdDef, ct);
             var scores = await ScoreAllAsync(
-                CommanderContext.From(cmdDef, requirements), missing, mode, profile, focus, ct);
+                CommanderContext.From(cmdDef, requirements ?? CommanderRequirements.None), missing, mode, profile, focus, ct);
 
             var fresh = missing
                 .Select(c =>
@@ -394,7 +435,9 @@ public sealed class SynergyService : ISynergyService
                 .Where(s => s.Score > 0)
                 .ToArray();
 
-            await PersistScoresAsync(commanderOracleId, fresh, version, ct);
+            cacheable = requirements is not null;
+            if (cacheable)
+                await PersistScoresAsync(commanderOracleId, fresh, version, ct);
             results.AddRange(fresh);
         }
 
@@ -404,7 +447,7 @@ public sealed class SynergyService : ISynergyService
             NormaliseFocus(focus) is { Count: > 0 } f ? string.Join("/", f) : "none",
             cached.Count, missing.Count);
 
-        return [.. results];
+        return ([.. results], cacheable);
     }
 
     /// <summary>The commander half of the prompt, gathered once and passed around whole.</summary>
@@ -579,11 +622,11 @@ public sealed class SynergyService : ISynergyService
             Operation = "deck-scoring",
         }, ct);
 
+        var parsed = AnthropicResponse.RequireJson<DeckScoreJson>(respJson);
         WarnIfDoctrineUncached(respJson);
-        var parsed = AnthropicResponse.DeserializeJson<DeckScoreJson>(respJson);
 
         var map = new Dictionary<string, SynergyJson>(StringComparer.OrdinalIgnoreCase);
-        foreach (var s in parsed?.Scores ?? [])
+        foreach (var s in parsed.Scores ?? [])
             if (!string.IsNullOrWhiteSpace(s.Name))
                 map[s.Name] = new SynergyJson { Score = s.Score, Reason = s.Reason };
 
@@ -662,11 +705,11 @@ public sealed class SynergyService : ISynergyService
         try
         {
             using var doc = JsonDocument.Parse(responseJson);
-            if (!doc.RootElement.TryGetProperty("usage", out var usage))
+            if (!doc.RootElement.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
                 return;
 
             int Read(string name) =>
-                usage.TryGetProperty(name, out var v) && v.TryGetInt32(out var i) ? i : 0;
+                usage.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : 0;
 
             if (Read("cache_creation_input_tokens") != 0 || Read("cache_read_input_tokens") != 0)
                 return;
@@ -730,18 +773,18 @@ public sealed class SynergyService : ISynergyService
             Operation = "single-card scoring",
         }, ct);
 
-        var parsed = AnthropicResponse.DeserializeJson<SynergyJson>(respJson);
+        var parsed = AnthropicResponse.RequireJson<SynergyJson>(respJson);
 
         return new SynergyResultDto
         {
-            Score = Math.Clamp(parsed?.Score ?? 0, 0, 100),
-            Reason = parsed?.Reason ?? string.Empty,
+            Score = Math.Clamp(parsed.Score, 0, 100),
+            Reason = parsed.Reason ?? string.Empty,
         };
     }
 
     private sealed class SynergyJson
     {
-        [JsonPropertyName("score")] public int Score { get; set; }
+        [JsonRequired, JsonPropertyName("score")] public int Score { get; set; }
         [JsonPropertyName("reason")] public string Reason { get; set; } = string.Empty;
     }
 }

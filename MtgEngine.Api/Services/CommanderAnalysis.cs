@@ -58,8 +58,9 @@ public sealed class CommanderAnalysis : ICommanderAnalysis
     /// </summary>
     // v2: moves to a configured 5.5 model that thinks by default, with low effort and a
     //     ceiling sized for thinking.
+    // v3: older empty requirements may be unreadable answers.
     private static string CacheVersionFor(AnthropicModels models) =>
-        ModelCacheVersion.For("commander-reqs-v2", models.CommanderAnalysis);
+        ModelCacheVersion.For("commander-reqs-v3", models.CommanderAnalysis);
 
     private readonly IAiCacheService _cache;
     private readonly IAnthropicClient _anthropic;
@@ -201,7 +202,7 @@ public sealed class CommanderAnalysis : ICommanderAnalysis
             Operation = "commander analysis",
         }, ct);
 
-        return AnthropicResponse.DeserializeJson<ExtractedJson>(json) ?? new ExtractedJson();
+        return AnthropicResponse.RequireJson<ExtractedJson>(json);
     }
 
     private sealed class ExtractedJson

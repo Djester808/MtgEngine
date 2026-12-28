@@ -117,10 +117,10 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     //      shapes the cached answer: the reason writer and the judge, and the synergy scores
     //      the ranking puts on each card -- which in turn read the commander analysis.
     // v26: each cached card carries its printing's finishes (#633); older rows have none.
+    // v27: discard suggestions from before invalid model replies failed the cache fill.
     private static string CacheVersionFor(AnthropicModels models) =>
         ModelCacheVersion.For(
-            // mutation-gate equivalent `""`: any text other than v25's turns the cache over, which is all the bump does.
-            "judge-suggestions-v26",
+            "judge-suggestions-v27",
             models.DeckSuggestions, models.SuggestionsJudge, models.Synergy, models.CommanderAnalysis);
 
     public DeckSuggestionsService(
@@ -179,8 +179,9 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             .Append("|sets|")
             .Concat(recentForKey.Select(s => s.Code).OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
 
-        return await _cache.GetOrCreateAsync(
+        var result = await _cache.GetOrCreateAsync(
             "suggestions", CacheVersionFor(_models), keyParts, () => BuildAsync(request, emit, ct), ct: ct);
+        return result.Suggestions;
     }
 
     /// <summary>Reports one coarse progress stage. Never throws — a dead client must not fail the build.</summary>
@@ -193,7 +194,11 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         catch { /* best-effort: the build is cacheable and must complete regardless */ }
     }
 
-    private async Task<DeckSuggestionsDto> BuildAsync(
+    private sealed record BuildResult(
+        [property: JsonRequired] DeckSuggestionsDto Suggestions,
+        bool Cacheable) : IConditionalCacheEntry;
+
+    private async Task<BuildResult> BuildAsync(
         DeckSuggestionsRequest request, SuggestionEmit? emit, CancellationToken ct)
     {
         var cmdDef = await _scryfall.GetByOracleIdAsync(request.CommanderOracleId, ct)
@@ -292,7 +297,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         // commander" reached the UI for a commander with no such ability.
         var proposed = latest.Length + gameChangers.Length + top.Length;
         ct.ThrowIfCancellationRequested();
-        var dropped = await GroundReasonsAsync(request, [latest, gameChangers, top], emit, ct);
+        var (dropped, grounded) = await GroundReasonsAsync(request, [latest, gameChangers, top], emit, ct);
 
         if (dropped.Count > 0)
         {
@@ -328,7 +333,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             cmdDef.Name, focus.Length > 0 ? string.Join("/", focus) : "none",
             dto.LatestSet.Length, dto.GameChangers.Length, dto.TopSynergy.Length, dropped.Count);
 
-        return dto;
+        return new BuildResult(dto, grounded && pools.All(p => p.Cacheable));
     }
 
     /// <summary>
@@ -431,12 +436,12 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     /// Rewrites each suggestion's reason against the card's actual rules text, in place.
     /// </summary>
     /// <remarks>
-    /// Costs one extra call, but the whole response is cached, so it is paid once per
-    /// commander + deck. A reason that misstates what a card does is worse than no
+    /// A complete response is cached per commander and deck. A failed pass leaves
+    /// the previous reasons usable for this request only. A reason that misstates what a card does is worse than no
     /// reason: it makes every other explanation on the page suspect.
     /// </remarks>
-    /// <returns>Names the judge rejected outright; the caller removes them.</returns>
-    private async Task<HashSet<string>> GroundReasonsAsync(
+    /// <returns>Names the judge rejected outright and whether all attempted passes completed.</returns>
+    private async Task<(HashSet<string> Dropped, bool Complete)> GroundReasonsAsync(
         DeckSuggestionsRequest request, SuggestedCardDto[][] groups, SuggestionEmit? emit = null, CancellationToken ct = default)
     {
         var dropped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -449,7 +454,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             .ToArray();
 
         if (resolved.Length == 0)
-            return dropped;
+            return (dropped, true);
 
         try
         {
@@ -460,7 +465,8 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             // converts Smaug's Treasures into damage" are quotable; the inference
             // joining them is what is false, so a separate pass attacks the inference.
             await StageAsync(emit, 4, "Fact-checking suggestions…");
-            (reasons, dropped) = await CritiqueReasonsAsync(request, resolved, reasons, ct);
+            bool judged;
+            (reasons, dropped, judged) = await CritiqueReasonsAsync(request, resolved, reasons, ct);
 
             int verified = 0, fallback = 0;
             foreach (var group in groups)
@@ -499,15 +505,16 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             _logger.LogInformation(
                 "Grounded reasons for {Commander}: {Verified} verified, {Fallback} fell back to rules text",
                 request.CommanderName, verified, fallback);
+            return (dropped, judged);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Keep the first-pass reasons rather than failing the request. They may be
             // imprecise, but the suggestions themselves are still valid.
-            _logger.LogWarning(ex, "Reason grounding failed for {Commander}", request.CommanderName);
+            if (ex is not AiUpstreamException { Logged: true })
+                _logger.LogWarning(ex, "Reason grounding failed for {Commander}", request.CommanderName);
+            return (dropped, false);
         }
-
-        return dropped;
     }
 
     private async Task<Dictionary<string, string>> CallReasonPassAsync(
@@ -572,7 +579,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         var commanderText = Normalize(request.CommanderText ?? string.Empty);
 
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var r in parsed?.Reasons ?? [])
+        foreach (var r in parsed.Reasons ?? [])
         {
             if (string.IsNullOrWhiteSpace(r.Name) || string.IsNullOrWhiteSpace(r.Reason))
                 continue;
@@ -611,7 +618,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     /// sentence to check it does not work -- it has already committed to the claim.
     /// A reason that survives here is worth more than four that read well.
     /// </remarks>
-    private async Task<(Dictionary<string, string> Reasons, HashSet<string> Dropped)> CritiqueReasonsAsync(
+    private async Task<(Dictionary<string, string> Reasons, HashSet<string> Dropped, bool Complete)> CritiqueReasonsAsync(
         DeckSuggestionsRequest request,
         SuggestedCardDto[] cards,
         Dictionary<string, string> reasons, CancellationToken ct)
@@ -625,7 +632,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             .ToArray();
 
         if (toCheck.Length == 0)
-            return (reasons, dropped);
+            return (reasons, dropped, true);
 
         var claimList = string.Join("\n", toCheck.Select((c, i) =>
             $"{i + 1}. {c.Name} — {c.TypeLine}\n   rules text: {c.Text}\n   claim: {c.Reason}"));
@@ -706,7 +713,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             var parsed = await CallJsonAsync<CritiquePassJson>(SuggestionPass.Judge, prompt, ct);
 
             int corrected = 0, unusable = 0;
-            foreach (var check in parsed?.Checks ?? [])
+            foreach (var check in parsed.Checks ?? [])
             {
                 if (string.IsNullOrWhiteSpace(check.Name) || !reasons.ContainsKey(check.Name))
                     continue;
@@ -753,10 +760,12 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // An unchecked reason is still quote-grounded; keep it rather than fail.
-            _logger.LogWarning(ex, "Reason critique failed for {Commander}", request.CommanderName);
+            if (ex is not AiUpstreamException { Logged: true })
+                _logger.LogWarning(ex, "Reason critique failed for {Commander}", request.CommanderName);
+            return (reasons, dropped, false);
         }
 
-        return (reasons, dropped);
+        return (reasons, dropped, true);
     }
 
     /// <summary>
@@ -932,8 +941,8 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     }
 
     /// <summary>One JSON-in, JSON-out call to the model for one pass.</summary>
-    private async Task<T?> CallJsonAsync<T>(SuggestionPass pass, string prompt, CancellationToken ct) =>
-        AnthropicResponse.DeserializeJson<T>(await _anthropic.SendAsync(RequestFor(pass, prompt), ct));
+    private async Task<T> CallJsonAsync<T>(SuggestionPass pass, string prompt, CancellationToken ct) where T : class =>
+        AnthropicResponse.RequireJson<T>(await _anthropic.SendAsync(RequestFor(pass, prompt), ct));
 
     private sealed class ReasonPassJson
     {

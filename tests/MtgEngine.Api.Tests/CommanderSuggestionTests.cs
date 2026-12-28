@@ -104,11 +104,44 @@ public sealed class CommanderSuggestionTests
         new { name, commanderQuote = quote, reason = "r", archetype = "a", plan = "p" };
 
     private static CommanderSuggestionService Build(
-        Cards cards, ScriptedModel model, Collections? collections = null) =>
+        Cards cards, IAnthropicClient model, Collections? collections = null) =>
         new(cards, collections ?? new Collections(), model, TestModels.Options, new Doctrine(),
             NullLogger<CommanderSuggestionService>.Instance);
 
     // ---- Grounding ----------------------------------------------------------
+
+    [Theory]
+    [InlineData("{\"commanders\":[", "end_turn")]
+    [InlineData("{\"commanders\":[]}", "model_context_window_exceeded")]
+    [InlineData("{\"commanders\":[]}", "refusal")]
+    public async Task Broken_picks_are_a_provider_failure_even_with_a_nonempty_pool(string text, string reason)
+    {
+        var cards = new Cards { Pool = { Commander("Green Legend", [ManaColor.Green]) } };
+        var model = AnthropicStopReasonTests.Answer(AnthropicStopReasonTests.StreamAnswer(text, reason));
+        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
+            Build(cards, model).SuggestAsync("u1", new CommanderSuggestionRequest()));
+
+        Assert.Equal((502, "AI provider unavailable", "The AI provider could not be reached or returned an error. Please retry."),
+            AiExceptionHandler.Describe(failure));
+    }
+
+    [Fact]
+    public async Task A_bad_plan_and_unusable_entries_do_not_lose_a_grounded_pick()
+    {
+        var cards = new Cards { Pool = { Commander("Green Legend", [ManaColor.Green]) } };
+        const string text = """
+            {"commanders":[null,42,{"name":false},{"name":"Green Legend","plan":{"bad":1},
+             "archetype":null,"reason":"Makes tokens.","extra":true}]}
+            """;
+        var model = AnthropicStopReasonTests.Answer(AnthropicStopReasonTests.StreamAnswer(text));
+        var result = await Build(cards, model).SuggestAsync("u1", new CommanderSuggestionRequest());
+
+        var pick = Assert.Single(result.Commanders);
+        Assert.Equal("Green Legend", pick.Name);
+        Assert.Equal("Makes tokens.", pick.Reason);
+        Assert.Empty(pick.Plan);
+        Assert.Empty(pick.Archetype);
+    }
 
     [Fact]
     public async Task Returns_the_commanders_the_model_picked_from_the_pool()

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
+using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Tests;
@@ -41,6 +42,8 @@ internal static class AiFakes
                     },
                 },
                 "suggestions (doctrine)" => new { checks = Array.Empty<object>() },
+                "single-card scoring" => new { score = 70, reason = "r" },
+                "vision" => new { cardName = (string?)null },
                 _ => new { },
             };
             return Task.FromResult(JsonSerializer.Serialize(new
@@ -76,7 +79,8 @@ internal static class AiFakes
         public Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default) =>
             Task.FromResult(ById.TryGetValue(oracleId, out var d) ? d : null);
 
-        public Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
+        public Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default) =>
+            Task.FromResult(ById.Values.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)));
 
         public Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
 
@@ -90,6 +94,16 @@ internal static class AiFakes
     {
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             Task.FromResult<CardDefinition?>(oracleId == "cmd" ? Card("cmd") : null);
+
+        public override Task<(CardDefinition[] Cards, int Total)> GetCandidatePoolAsync(
+            IReadOnlySet<ManaColor> commanderColors, CardDefinition? commander = null, string? query = null,
+            IReadOnlySet<string>? setCodes = null, bool gameChangersOnly = false,
+            CardType types = CardType.None, int? cmcMin = null, int? cmcMax = null,
+            int limit = 50, int offset = 0)
+        {
+            CardDefinition[] cards = gameChangersOnly || setCodes is not null ? [] : [Card("card")];
+            return Task.FromResult((cards, cards.Length));
+        }
 
         public override Task<IReadOnlyList<RecentSetDto>> GetRecentSetsAsync(int monthsBack = 6, int? maxSets = null) =>
             Task.FromResult<IReadOnlyList<RecentSetDto>>([]);
@@ -147,12 +161,12 @@ internal static class AiFakes
         return cards;
     }
 
-    internal static SynergyService Synergy(Recorder model, IOptions<AnthropicModels> models, MtgEngineDbContext db) =>
+    internal static SynergyService Synergy(IAnthropicClient model, IOptions<AnthropicModels> models, MtgEngineDbContext db) =>
         new(db, new NoCollections(), CommanderAndCard(), model, models, new Doctrine(), new NoAnalysis(),
             NullLogger<SynergyService>.Instance);
 
     internal static DeckSuggestionsService Suggestions(
-        Recorder model, IAiCacheService cache, IOptions<AnthropicModels> models) =>
+        IAnthropicClient model, IAiCacheService cache, IOptions<AnthropicModels> models) =>
         new(new SuggestionCards(), model, models, cache, new NoSynergy(), new OnePick(), new Doctrine(),
             new NoEdhrec(), NullLogger<DeckSuggestionsService>.Instance);
     /// <summary>Every string in the request's messages, in order: the prompt as the model reads it.</summary>

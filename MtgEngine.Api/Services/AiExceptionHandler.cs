@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using MtgEngine.Api.Errors;
@@ -125,16 +126,19 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
         };
 
     /// <summary>
-    /// One log line for a mapped failure: the upstream body for an AI failure, the exception
+    /// One log line per mapped failure, unless already logged by the provider client:
+    /// a bounded provider diagnostic for an AI failure, the exception
     /// for anything else at 500 and above, and a short line for a caller's own mistake.
     /// </summary>
     internal static void LogFailure(ILogger logger, PathString path, Exception exception, int status)
     {
         if (exception is AiUpstreamException up)
         {
+            if (up.Logged)
+                return;
             logger.LogError(exception,
-                "AI upstream failure on {Path}: {Status} {Body}",
-                path, (int)up.UpstreamStatus, Truncate(up.UpstreamBody, 2000));
+                "AI upstream failure on {Path}: {Status} {Diagnostic}",
+                path, (int)up.UpstreamStatus, up.OwnReason ? up.UpstreamBody : ProviderDiagnostic(up.UpstreamBody));
         }
         else if (status >= 500)
         {
@@ -146,6 +150,38 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
         }
     }
 
-    private static string Truncate(string s, int max) =>
-        string.IsNullOrEmpty(s) || s.Length <= max ? s : s[..max] + "...";
+    // The provider's message can quote input. Accept that within the 2,000-character
+    // limit. Redact the key without serializing or searching the request.
+    internal static string ProviderDiagnostic(string body, string? contentType = null, string? key = null)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error)
+                && error.ValueKind == JsonValueKind.Object)
+            {
+                string? Field(string name) =>
+                    error.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+                        ? SafeField(value.GetString()!, key) : null;
+
+                var fields = new[] { Field("type"), Field("message") }.OfType<string>().ToArray();
+                if (fields.Length > 0)
+                    return string.Join(": ", fields);
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            // A proxy may have sent HTML or broken JSON.
+        }
+
+        return $"{body.Length} chars" + (contentType is null ? "" : $" ({SafeField(contentType, key)})");
+    }
+
+    internal static string SafeField(string value, string? key)
+    {
+        if (key is not null && value.Contains(key, StringComparison.Ordinal))
+            return "[redacted]";
+        return value.Length <= 2000 ? value : value[..2000] + "...";
+    }
 }
