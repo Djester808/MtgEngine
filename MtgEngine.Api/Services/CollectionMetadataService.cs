@@ -107,10 +107,15 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
             throw new InvalidRequestException("Enter a tag up to 64 characters.");
         var condition = NormalizeCondition(request.Condition);
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        var seen = request.Action == "remove" ? request.Seen : null;
+        if (seen is not null)
+            CollectionService.ForgetStoredRows(db, collectionId);
         var collection = await OwnAsync(collectionId, owner, ct).ConfigureAwait(false);
         var rows = await db.CollectionCards.Where(c => c.CollectionId == collectionId && ids.Contains(c.Id)).ToListAsync(ct).ConfigureAwait(false);
         if (rows.Count != ids.Length)
             throw new ResourceNotFoundException("One or more selected cards are no longer in this collection.");
+        if (seen is not null)
+            CollectionService.CheckBulkSeen(rows, request.CardIds, seen);
         var before = Serialize(rows.Select(Snapshot.From));
         if (request.Action == "location")
             await SetLocationAsync(collectionId, owner, ids, request.LocationId, ct).ConfigureAwait(false);

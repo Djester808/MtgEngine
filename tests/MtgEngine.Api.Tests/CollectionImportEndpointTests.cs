@@ -96,6 +96,64 @@ public sealed class CollectionImportEndpointTests : IDisposable
                 condition = r.GetProperty("condition").GetString(),
             })];
 
+    [Fact]
+    public async Task A_supplied_import_snapshot_requires_three_nonnegative_counts()
+    {
+        var token = await SignInAsync("importcounts");
+        var collection = await CreateCollectionAsync(token);
+        object[] invalid =
+        [
+            new { foil = 0, etched = 0 },
+            new { nonfoil = 0, etched = 0 },
+            new { nonfoil = 0, foil = 0 },
+            new { nonfoil = -1, foil = 0, etched = 0 },
+            new { nonfoil = 0, foil = -1, etched = 0 },
+            new { nonfoil = 0, foil = 0, etched = -1 },
+        ];
+        foreach (var seen in invalid)
+        {
+            var line = new { scryfallId = ImportCatalog.Id(91), language = "en", finish = "nonfoil", quantity = 1, seen };
+            using var response = await SendAsync(HttpMethod.Post, $"/api/collections/{collection}/import", token,
+                JsonContent.Create(new { lines = new[] { line } }));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
+        Assert.Equal(0, await CardCountAsync(token));
+    }
+
+    [Fact]
+    public async Task A_legacy_set_invalidates_the_preview_and_a_fresh_preview_can_set_the_same_printing()
+    {
+        var token = await SignInAsync("importseen");
+        var collection = await CreateCollectionAsync(token);
+        var path = $"/api/collections/{collection}/import";
+        async Task<JsonElement> CountsAsync()
+        {
+            using var preview = await PreviewAsync(token, collection, Upload("Count,Name\n1,Sol Ring\n"));
+            var body = await preview.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+            return body.GetProperty("rows")[0].GetProperty("match").GetProperty("owned");
+        }
+        Task<HttpResponseMessage> SetAsync(object line) =>
+            SendAsync(HttpMethod.Post, path, token, JsonContent.Create(new { lines = new[] { line } }));
+
+        var scryfallId = ImportCatalog.Id(91);
+        using var seed = await SetAsync(new { scryfallId, language = "en", finish = "nonfoil", quantity = 2 });
+        seed.EnsureSuccessStatusCode();
+        var initial = await CountsAsync();
+        Assert.Equal(2, initial.GetProperty("nonfoil").GetInt32());
+        using var legacy = await SetAsync(new { scryfallId, language = "en", finish = "nonfoil", quantity = 5 });
+        legacy.EnsureSuccessStatusCode();
+        var line = new { scryfallId, language = "en", finish = "nonfoil", quantity = 1, seen = initial };
+        using var stale = await SetAsync(line);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal("Preview the file again.", await DetailAsync(stale));
+        Assert.False(stale.Headers.Contains("X-Compleat-Undo"));
+        var fresh = await CountsAsync();
+        Assert.Equal(5, fresh.GetProperty("nonfoil").GetInt32());
+        using var retry = await SetAsync(line with { seen = fresh });
+        retry.EnsureSuccessStatusCode();
+        Assert.Equal(1, await CardCountAsync(token));
+    }
+
     private async Task<int> CardCountAsync(string token)
     {
         var list = await SendAsync(HttpMethod.Get, "/api/collections", token);
