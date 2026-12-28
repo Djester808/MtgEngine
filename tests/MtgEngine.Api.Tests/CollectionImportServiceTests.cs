@@ -741,5 +741,24 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
         Assert.Equal((7, 0, "binder page 3"), (restored.Quantity, restored.QuantityFoil, restored.Notes));
     }
 
+    [Theory]
+    [InlineData(9999, null)] // two such lines pass the copy limit of one finish
+    [InlineData(1, 'n')] // with the taken line's note, one such line passes the note limit
+    public async Task A_refused_line_does_not_count_towards_the_copy_or_note_limit(int quantity, char? noteOf)
+    {
+        var printing = ImportCatalog.Id(91);
+        var catalogue = new ImportCatalog().Add("Sol Ring", ImportCatalog.Oracle(9),
+            ImportCatalog.P(printing, "cmr", "Commander Legends", "472") with { Finishes = ["nonfoil"] });
+        var importer = new CollectionImportService(_db, catalogue, new CardHistoryService(_db), TimeProvider.System, NullLogger<CollectionImportService>.Instance);
+        string? Note(char? of) => of is { } letter ? new string(letter, CardRowLimits.Notes) : null;
+        var taken = new CollectionImportLine(printing, "en", "nonfoil", 1, Notes: Note(noteOf is null ? null : 't'));
+        var refusedLine = new CollectionImportLine(printing, "en", "foil", quantity, Notes: Note(noteOf));
+
+        var refusal = await Assert.ThrowsAsync<RefusedImportLinesException>(() => importer.PlanAsync(
+            _collection, Owner, new CollectionImportRequest([taken, refusedLine, refusedLine]), default));
+
+        Assert.Equal(2, refusal.Total);
+    }
+
     public void Dispose() => _connection.Dispose();
 }

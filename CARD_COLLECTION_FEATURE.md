@@ -1275,12 +1275,16 @@ A plan holds only what applying it accepts, so both read the local catalogue.
   1% of its rows are unreadable, or it is a broken array file. It never replaces a catalogue
   already loaded; with none, what could be read is loaded and counts as incomplete. Fewer
   unreadable rows are skipped, their count is logged, and the file counts as whole.
+- A new card file that gives under 95% of the loaded cards is refused as well (#1034): the loaded
+  catalogue stays and each refusal logs an error with both counts. The refused file is on disk, so
+  a restart, with nothing loaded, takes it.
 - A download whose last line is cut never replaces the file already on disk. The same
   `updated_at` is fetched once more for either fault (kept in `<file>.refetched` and, for a
   refused download, `<file>.refused`, so across a restart too), then a newer version is waited
   for.
-- After a load that did not read both files in full, Scryfall is checked again after 1, 2, 4, 8,
-  16 and then every 30 minutes. The same files are not parsed twice.
+- After a load that did not read both files in full, or that was refused for too few cards,
+  Scryfall is checked again after 1, 2, 4, 8, 16 and then every 30 minutes. The same files are not
+  parsed twice.
 - A catalogue with no cards is never ready. Once the first load has ended, live lookups stop
   waiting for it and go to Scryfall; catalogue-only features still answer 503.
 

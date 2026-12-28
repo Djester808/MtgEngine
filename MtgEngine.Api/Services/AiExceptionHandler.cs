@@ -99,18 +99,16 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
                 (StatusCodes.Status502BadGateway, "AI provider unavailable",
                  "The AI provider could not be reached or returned an error. Please retry."),
 
-            // The resilience pipeline exhausted its retries or the total timeout.
-            // Polly.Timeout.TimeoutRejectedException is matched by name rather than by type:
-            // it does not derive from TimeoutException, so it fell through this arm and
-            // surfaced as a bare framework 500 — the exact outcome CLAUDE.md forbids. The
-            // name check avoids taking a Polly reference into this file for one arm.
-            { } ex when ex.GetType().Name == "TimeoutRejectedException" =>
+            // Thrown only where the provider is called (AnthropicClient), so only it names the AI.
+            AiTimeoutException =>
                 (StatusCodes.Status504GatewayTimeout, "AI provider timed out",
                  "The AI provider did not respond in time. Please retry."),
 
-            TaskCanceledException or TimeoutException =>
-                (StatusCodes.Status504GatewayTimeout, "AI provider timed out",
-                 "The AI provider did not respond in time. Please retry."),
+            // Polly.Timeout.TimeoutRejectedException is matched by name rather than by type:
+            // it does not derive from TimeoutException, so it would surface as a bare framework
+            // 500. The name check avoids taking a Polly reference into this file.
+            { } ex when ex is TaskCanceledException or TimeoutException || ex.GetType().Name == "TimeoutRejectedException" =>
+                (StatusCodes.Status504GatewayTimeout, "Request timed out", "The server took too long. Try again."),
 
             // Kestrel refusing a body past the endpoint's [RequestSizeLimit]. Fixed detail: the
             // framework message names the configured byte limit.

@@ -305,6 +305,116 @@ public sealed class BulkDataRecoveryTests : IDisposable
         await worker.StopAsync(default);
     }
 
+    [Theory]
+    [InlineData(95, true)] // five cards in 100 fewer is exactly the share still taken
+    [InlineData(94, false)]
+    public async Task A_new_catalogue_with_clearly_fewer_cards_does_not_replace_the_loaded_one(int readable, bool taken)
+    {
+        var log = new LogCapture();
+        using var service = _files.Restart(log.For<BulkDataService>());
+        _files.Write("oracle_cards.json", Catalogue(readable: 100));
+        _files.Write("default_cards.json", BulkFiles.PrintingLine);
+        await service.RefreshAsync();
+
+        _files.Write("oracle_cards.json", Catalogue(readable));
+        await service.RebuildIndexesAsync();
+
+        Assert.Equal(taken, await service.GetLocalByOracleIdAsync(Filler(99)) is null);
+        Assert.True(service.IsComplete);
+        Assert.Contains(log.Entries, e => e.Message.Contains($"{100 - readable} card rows rejected", StringComparison.Ordinal));
+        var refusals = log.Entries.Where(e => e.Level == LogLevel.Error).Select(e => e.Message).ToArray();
+        if (taken)
+            Assert.Empty(refusals);
+        else
+            Assert.Equal(
+                "The new card data holds 94 cards where 100 are loaded, under 95% of them; keeping the loaded catalogue. If the drop is real, restart the API to take it",
+                Assert.Single(refusals));
+    }
+
+    [Fact]
+    public async Task A_refused_smaller_file_is_not_fetched_again_and_a_later_larger_one_is_taken()
+    {
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 100));
+        await _files.Service.RefreshAsync();
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 94));
+        await _files.Service.RefreshAsync();
+        var downloads = _files.Network.Downloads;
+        var version = _files.Service.CatalogVersion;
+
+        await _files.Service.RefreshAsync();
+        await _files.Service.RefreshAsync();
+
+        Assert.Equal(downloads, _files.Network.Downloads);
+        Assert.Equal(version, _files.Service.CatalogVersion);
+        Assert.True(_files.Service.NeedsRetry);
+
+        _files.Network.Stamp = "2026-01-03T00:00:00.0000000+00:00";
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 96));
+        await _files.Service.RefreshAsync();
+
+        Assert.Null(await _files.Service.GetLocalByOracleIdAsync(Filler(99)));
+        Assert.NotNull(await _files.Service.GetLocalByOracleIdAsync(Filler(95)));
+        Assert.False(_files.Service.NeedsRetry);
+    }
+
+    [Fact]
+    public async Task A_start_with_no_catalogue_takes_what_it_can_read()
+    {
+        var log = new LogCapture();
+        using var service = _files.Restart(log.For<BulkDataService>());
+        _files.Write("oracle_cards.json", Catalogue(readable: 10));
+        _files.Write("default_cards.json", BulkFiles.PrintingLine);
+
+        await service.RefreshAsync();
+
+        Assert.NotNull(await service.GetLocalByOracleIdAsync(Filler(9)));
+        Assert.Null(await service.GetLocalByOracleIdAsync(Filler(10)));
+        Assert.Contains(log.Entries, e => e.Message.Contains("90 card rows rejected", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_refused_record_that_cannot_be_read_does_not_stop_the_refresh()
+    {
+        _files.Write("oracle_cards.json", BulkFiles.OracleLine);
+        _files.Write("default_cards.json", BulkFiles.PrintingLine);
+        var refused = _files.PathOf("oracle_cards.json") + ".refused";
+        File.WriteAllText(refused, BulkNetwork.Updated);
+
+        await using (new FileStream(refused, FileMode.Open, FileAccess.Read, FileShare.None))
+            await _files.Service.RefreshAsync();
+
+        Assert.NotNull(await _files.Service.GetLocalByOracleIdAsync(Bear));
+    }
+
+    [Fact]
+    public async Task A_refused_record_that_cannot_be_written_is_a_warning_not_a_failed_download()
+    {
+        var log = new LogCapture();
+        using var service = _files.Restart(log.For<BulkDataService>());
+        await service.RefreshAsync();
+        // A folder where the record goes: writing it fails.
+        Directory.CreateDirectory(_files.PathOf("oracle_cards.json") + ".refused");
+        _files.Network.Stamp = NewStamp;
+        Cut("oracle_cards.json");
+
+        await service.RefreshAsync();
+        await service.RefreshAsync();
+
+        Assert.NotNull(await service.GetLocalByOracleIdAsync(Bear));
+        Assert.Contains(log.Entries, e => e.Message == "Could not record the cut download of oracle_cards.json");
+        Assert.DoesNotContain(log.Entries, e => e.Level == LogLevel.Error);
+    }
+
+    /// <summary>
+    /// A card file of 100 rows, the first a digital-only card, of which the parser takes only the
+    /// first <paramref name="readable"/>: the rest have no type line.
+    /// </summary>
+    private static string Catalogue(int readable) => string.Join('\n', Fillers(BulkFiles.OracleLine, 100).Select((line, i) =>
+        i == 0 ? line[..^1] + ",\"digital\":true}" : i < readable ? line : line.Replace("\"type_line\"", "\"kind\"")));
+
+    private static string Filler(int i) => $"{i:D8}-0000-4000-8000-000000000000";
+
     /// <summary>Lines for other cards, in the shape of <paramref name="line"/>.</summary>
     private static IEnumerable<string> Fillers(string line, int count) => Enumerable.Range(0, count).Select(i => line
         .Replace(Bear, $"{i:D8}-0000-4000-8000-000000000000")
