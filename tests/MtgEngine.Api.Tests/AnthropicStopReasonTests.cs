@@ -933,7 +933,7 @@ public sealed class AnthropicStopReasonTests
     [InlineData(typeof(TaskCanceledException))]
     [InlineData(typeof(TimeoutRejectedException))]
     public void A_timeout_outside_an_AI_call_does_not_name_the_AI_provider(Type timeout) =>
-        Assert.Equal((504, "Request timed out", "The server took too long. Try again."),
+        Assert.Equal((504, "Request timed out", "The server took too long. Try again in a moment."),
             AiExceptionHandler.Describe((Exception)Activator.CreateInstance(timeout)!));
 
     [Fact]

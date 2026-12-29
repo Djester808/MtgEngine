@@ -319,6 +319,58 @@ public sealed class ViewerVisibilityEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task The_hidden_list_limit_counts_only_the_rows_it_can_show()
+    {
+        var alice = await JoinAsync("alice");
+        var bob = await JoinAsync("bob");
+        var mine = await PublishAsync(alice, 1);
+        var theirs = await PublishAsync(bob, 2);
+        ForumComment[] Replies(Member by, ForumPost on, int count) => [.. Enumerable.Range(0, count).Select(i => new ForumComment
+        {
+            AuthorId = by.User.Id.ToString(),
+            AuthorUsername = by.User.Username,
+            ForumPostId = on.Id,
+            Content = $"Reply {i}",
+        })];
+        // One more of Bob's than the list serves; 199 of Alice's own plus her post; one a moderator hid.
+        var shown = Replies(bob, theirs, 201);
+        var own = Replies(alice, mine, 199);
+        var moderated = Replies(bob, theirs, 1)[0];
+        moderated.HiddenAt = DateTime.UnixEpoch;
+        HiddenContent Hide(ContentKind kind, Guid id, int second) =>
+            new() { UserId = alice.User.Id.ToString(), Kind = kind, TargetId = id, HiddenAt = DateTime.UnixEpoch.AddSeconds(second) };
+        await _api.WithDbAsync(db =>
+        {
+            db.ForumComments.AddRange([.. shown, .. own, moderated]);
+            db.HiddenContents.AddRange(shown.Select((c, i) => Hide(ContentKind.Comment, c.Id, i)));
+            // Every row that cannot be listed is newer than every row that can.
+            db.HiddenContents.AddRange(own.Select((c, i) => Hide(ContentKind.Comment, c.Id, 1000 + i)));
+            db.HiddenContents.Add(Hide(ContentKind.Post, mine.Id, 2000));
+            db.HiddenContents.Add(Hide(ContentKind.Comment, moderated.Id, 3000));
+            return db.SaveChangesAsync();
+        });
+
+        var listed = await ReadAsync<JsonElement>("/api/safety/hidden", alice);
+
+        Assert.Equal(shown.Skip(1).Reverse().Select(c => c.Id), listed.EnumerateArray().Select(h => h.GetProperty("id").GetGuid()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Hiding_your_own_post_that_is_gone_from_view_is_not_found(bool deckDeleted)
+    {
+        var alice = await JoinAsync("alice");
+        var post = await PublishAsync(alice, 1);
+        await _api.WithDbAsync(db => deckDeleted
+            ? db.Collections.Where(c => c.Id == post.DeckId).ExecuteUpdateAsync(s => s.SetProperty(c => c.DeletedAt, DateTime.UnixEpoch))
+            : db.ForumPosts.Where(p => p.Id == post.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.HiddenAt, DateTime.UnixEpoch)));
+
+        Assert.Equal((HttpStatusCode.NotFound, "That content was not found."), await HideAsync(alice, "Post", post.Id));
+        Assert.Empty(await _api.WithDbAsync(db => db.HiddenContents.ToListAsync()));
+    }
+
+    [Fact]
     public async Task A_hide_of_your_own_content_stored_earlier_changes_nothing_and_can_still_be_removed()
     {
         var alice = await JoinAsync("alice");
