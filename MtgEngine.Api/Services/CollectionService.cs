@@ -478,7 +478,9 @@ public sealed class CollectionService : ICollectionService
                 throw CollectionMetadataService.NoteTooLong(cardDef?.Name);
             cardRecord.Notes = notes;
         }
-        CollectionFinishData.Initialize(cardRecord, request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0, cardDef, DateTime.UtcNow);
+        // A deck has no tag editor to shorten a list with, so a new finish there takes it whole (#1057).
+        if (CollectionFinishData.Initialize(cardRecord, request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0, cardDef, DateTime.UtcNow, keepAll: collection.IsDeck) is { } full)
+            throw CollectionMetadataService.NewFinishTooManyTags(cardDef?.Name, full, CollectionMetadataService.Tags(cardRecord.TagsJson).Length);
         cardRecord.StorageLocationId = request.StorageLocationId ?? cardRecord.StorageLocationId;
         await _context.CollectionCards.Where(c => c.Id == cardRecord.Id).ExecuteUpdateAsync(setters => setters
             .SetProperty(c => c.Notes, cardRecord.Notes)
@@ -653,7 +655,8 @@ public sealed class CollectionService : ICollectionService
             card.Quantity = request.Quantity;
             card.QuantityFoil = request.QuantityFoil;
             card.QuantityEtched = etched;
-            CollectionFinishData.Initialize(card, qtyDelta, foilDelta, etchedDelta, definition, DateTime.UtcNow);
+            if (CollectionFinishData.Initialize(card, qtyDelta, foilDelta, etchedDelta, definition, DateTime.UtcNow, keepAll: collection.IsDeck) is { } full)
+                throw CollectionMetadataService.NewFinishTooManyTags(definition?.Name, full, CollectionMetadataService.Tags(card.TagsJson).Length);
             CollectionFinishData.ClearEmpty(card);
         }
 
@@ -1087,7 +1090,9 @@ public sealed class CollectionService : ICollectionService
                     throw CollectionMetadataService.NoteTooLong(await JoinSubjectAsync(source, targetCollection.Id, printing, ct));
                 existing.Notes = notes;
             }
-            if (CollectionFinishData.CopyInto(source, existing, quantity, quantityFoil, quantityEtched) is { } full)
+            // A deck has no tag editor, and a move inside it adds no tag: it keeps them all (#1057).
+            var keepAll = targetCollection.IsDeck && targetCollection.Id == source.CollectionId;
+            if (CollectionFinishData.CopyInto(source, existing, quantity, quantityFoil, quantityEtched, keepAll) is { } full)
                 throw CollectionMetadataService.TooManyTags(await JoinSubjectAsync(source, targetCollection.Id, printing, ct), full);
             existing.Quantity += quantity;
             existing.QuantityFoil += quantityFoil;
