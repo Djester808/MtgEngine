@@ -607,6 +607,9 @@ public sealed class DeckLibraryTests : IDisposable
         Assert.True(paths[Decks + "/order"].GetProperty("put").GetProperty("responses").TryGetProperty("409", out _));
         Assert.True(paths[Decks + "/{deckId}/duplicate"].GetProperty("post").GetProperty("responses").TryGetProperty("201", out _));
         var fields = spec.GetProperty("components").GetProperty("schemas").GetProperty("DeckDto").GetProperty("properties");
+        var cover = fields.GetProperty("autoCoverUri");
+        Assert.Equal("string", cover.GetProperty("type").GetString());
+        Assert.True(cover.GetProperty("nullable").GetBoolean());
         foreach (var name in new[] { "folderId", "priceUsd", "unpricedCount", "commanderName", "secondaryCommanderName", "brokenRuleCount", "updatedAt" })
             Assert.True(fields.TryGetProperty(name, out _), name);
     }
