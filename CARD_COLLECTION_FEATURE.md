@@ -629,8 +629,11 @@ edit to those rows or that pair returns 409.
 
 **Remove one finish (#1077).** `POST /api/collections/{collectionId}/cards/bulk` with `remove`
 also takes an optional `finish`: `nonfoil`, `foil` or `etched`, the names the row metadata uses.
-It is for a view filtered to one finish. The deck route does not take it, and the other bulk
-actions ignore it.
+It is for a view filtered to one finish. Where rows change or move whole, a `finish` that is not
+null is a 400 and nothing is read or written: the other bulk actions, the deck bulk route and
+`POST .../cards/move`. The `detail` is `A finish can be chosen only for a collection bulk remove.`,
+or `Choose nonfoil, foil or etched.` for a value that is not a finish. A value over 8 characters
+fails binding on every bulk route, with that second text under `errors`.
 
 ```json
 {"action":"remove","cardIds":["550e8400-e29b-41d4-a716-446655440000"],"finish":"etched"}

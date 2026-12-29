@@ -106,7 +106,9 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         if (request.Action is "tag" or "untag" && (string.IsNullOrEmpty(tag) || tag.Length > 64))
             throw new InvalidRequestException("Enter a tag up to 64 characters.");
         var condition = NormalizeCondition(request.Condition);
-        var finish = request.Action == "remove" && request.Finish is not null ? CollectionFinishData.Normalize(request.Finish) : null;
+        if (request.Action != "remove")
+            CollectionFinishData.RefuseFinish(request.Finish);
+        var finish = request.Finish is null ? null : CollectionFinishData.Normalize(request.Finish);
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         var seen = request.Action == "remove" ? request.Seen : null;
         if (seen is not null)

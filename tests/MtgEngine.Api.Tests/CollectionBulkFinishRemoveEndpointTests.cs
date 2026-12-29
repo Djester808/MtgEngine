@@ -219,6 +219,7 @@ public sealed class CollectionBulkFinishRemoveEndpointTests : IAsyncLifetime, ID
 
     [Theory]
     [InlineData("shiny")]
+    [InlineData("regular")]
     [InlineData("")]
     [InlineData("foil-and-etched")]
     public async Task An_unknown_finish_is_a_400_with_a_fixed_text(string finish)
@@ -229,13 +230,21 @@ public sealed class CollectionBulkFinishRemoveEndpointTests : IAsyncLifetime, ID
         var response = await RemoveAsync(finish, row.Id);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        var problem = await JsonAsync(response);
-        var text = problem.TryGetProperty("errors", out var errors)
-            ? errors.EnumerateObject().Single().Value.EnumerateArray().Single().GetString()
-            : problem.GetProperty("detail").GetString();
-        Assert.Equal("Choose nonfoil, foil or etched.", text);
+        Assert.Equal("Choose nonfoil, foil or etched.", await RefusalAsync(response));
         await AssertNothingWrittenAsync(before);
     }
+
+    /// <summary>The text of a 400: <c>detail</c>, or the one model-binding error of a value too long to bind.</summary>
+    private static async Task<string?> RefusalAsync(HttpResponseMessage response)
+    {
+        var problem = await JsonAsync(response);
+        return problem.TryGetProperty("errors", out var errors)
+            ? errors.EnumerateObject().Single().Value.EnumerateArray().Single().GetString()
+            : problem.GetProperty("detail").GetString();
+    }
+
+    private async Task<Guid> CreateAsync(string path, string name) =>
+        (await JsonAsync(await SendAsync(path, new { name }))).GetProperty("id").GetGuid();
 
     [Fact]
     public async Task Two_removals_of_one_finish_at_once_take_it_once()
@@ -265,17 +274,63 @@ public sealed class CollectionBulkFinishRemoveEndpointTests : IAsyncLifetime, ID
         Assert.Empty(await RowsAsync());
     }
 
-    [Fact]
-    public async Task A_finish_sent_with_a_tag_is_ignored_and_every_finish_is_tagged()
+    [Theory]
+    [InlineData("tag")]
+    [InlineData("untag")]
+    [InlineData("condition")]
+    [InlineData("location")]
+    [InlineData("deck move")]
+    [InlineData("deck remove")]
+    [InlineData("move")]
+    public async Task A_finish_where_none_is_supported_is_refused_and_nothing_changes(string place) =>
+        await AssertRefusedAsync(place, "foil", "A finish can be chosen only for a collection bulk remove.");
+
+    [Theory]
+    [InlineData("tag", "regular")]
+    [InlineData("untag", "regular")]
+    [InlineData("condition", "regular")]
+    [InlineData("location", "regular")]
+    [InlineData("deck move", "regular")]
+    [InlineData("deck remove", "regular")]
+    [InlineData("move", "regular")]
+    [InlineData("tag", "foil-and-etched")]
+    [InlineData("untag", "foil-and-etched")]
+    [InlineData("condition", "foil-and-etched")]
+    [InlineData("location", "foil-and-etched")]
+    [InlineData("deck move", "foil-and-etched")]
+    [InlineData("deck remove", "foil-and-etched")]
+    [InlineData("move", "foil-and-etched")]
+    public async Task An_unknown_finish_gets_the_same_400_where_none_is_supported(string place, string finish) =>
+        await AssertRefusedAsync(place, finish, "Choose nonfoil, foil or etched.");
+
+    /// <summary>
+    /// Sends a request that would change the seeded row without <paramref name="finish"/>, and
+    /// expects the 400 and every row, event and Undo as before.
+    /// </summary>
+    private async Task AssertRefusedAsync(string place, string finish, string expected)
     {
-        var row = await SeedAsync("mixed", 2, 3, 0);
+        var deck = place.StartsWith("deck", StringComparison.Ordinal);
+        var source = deck ? await CreateAsync("/api/decks", "Deck") : _collection;
+        var target = place == "move" ? await CreateAsync("/api/collections", "Other") : Guid.Empty;
+        var row = await SeedAsync("mixed", 2, 3, 0, source);
+        var cardIds = new[] { row.Id };
+        var (path, body) = place switch
+        {
+            "tag" => (BulkPath, (object)new { cardIds, action = "tag", tag = "trade", finish }),
+            "untag" => (BulkPath, new { cardIds, action = "untag", tag = "keep", finish }),
+            "condition" => (BulkPath, new { cardIds, action = "condition", condition = "NM", finish }),
+            "location" => (BulkPath, new { cardIds, action = "location", finish }),
+            "deck move" => ($"/api/decks/{source}/cards/bulk", new { cardIds, action = "move", board = "side", finish }),
+            "deck remove" => ($"/api/decks/{source}/cards/bulk", new { cardIds, action = "remove", finish }),
+            _ => ($"/api/collections/{source}/cards/move", new { targetCollectionId = target, cardIds, finish }),
+        };
+        var before = await StateAsync();
 
-        var response = await SendAsync(BulkPath, new { cardIds = new[] { row.Id }, action = "tag", tag = "trade", finish = "foil" });
+        var response = await SendAsync(path, body);
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var kept = (await RowsAsync())[row.Id];
-        Assert.Equal((2, 3), (kept.Quantity, kept.QuantityFoil));
-        Assert.All(CollectionFinishData.All(kept).Values, v => Assert.Contains("trade", v.Tags!));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(expected, await RefusalAsync(response));
+        await AssertNothingWrittenAsync(before);
     }
 
     /// <summary>Holds write transactions until every request of a race has reached one.</summary>
@@ -315,9 +370,9 @@ public sealed class CollectionBulkFinishRemoveEndpointTests : IAsyncLifetime, ID
     private static (int, int, int) Deltas(string finish, int delta) =>
         (finish == "nonfoil" ? delta : 0, finish == "foil" ? delta : 0, finish == "etched" ? delta : 0);
 
-    private async Task<CollectionCard> SeedAsync(string oracle, int quantity, int quantityFoil, int quantityEtched)
+    private async Task<CollectionCard> SeedAsync(string oracle, int quantity, int quantityFoil, int quantityEtched, Guid? collection = null)
     {
-        var row = new CollectionCard(_collection, oracle, $"{oracle}-print", quantity, quantityFoil)
+        var row = new CollectionCard(collection ?? _collection, oracle, $"{oracle}-print", quantity, quantityFoil)
         {
             QuantityEtched = quantityEtched,
             Notes = "from the draft",
@@ -354,9 +409,10 @@ public sealed class CollectionBulkFinishRemoveEndpointTests : IAsyncLifetime, ID
 
     /// <summary>Every stored field of every row, to compare before and after.</summary>
     private async Task<string> StateAsync() =>
-        JsonSerializer.Serialize((await RowsAsync()).Values.OrderBy(r => r.Id).Select(r => new
+        JsonSerializer.Serialize((await WithDbAsync(db => db.CollectionCards.AsNoTracking().ToArrayAsync())).OrderBy(r => r.Id).Select(r => new
         {
             r.Id,
+            r.CollectionId,
             r.OracleId,
             r.ScryfallId,
             r.Quantity,
