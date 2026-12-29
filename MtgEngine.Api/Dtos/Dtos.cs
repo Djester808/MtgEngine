@@ -285,7 +285,9 @@ public sealed record MoveCardsRequest(
     [Required] Guid TargetCollectionId,
     [Required][MaxLength(500)] Guid[] CardIds,
     // One displayed row per id in CardIds order.
-    [MaxLength(500)] SeenCollectionCard[]? Seen = null
+    [MaxLength(500)] SeenCollectionCard[]? Seen = null,
+    // Bound only to be refused: rows move whole (#1077).
+    [StringLength(8, ErrorMessage = "Choose nonfoil, foil or etched.")] string? Finish = null
 );
 
 public sealed record MoveCardsResultDto
@@ -334,7 +336,9 @@ public sealed record DeckBulkRequest(
     [Required, AllowedValues("move", "remove")] string Action,
     [AllowedValues(null, "main", "side", "maybe")] string? Board = null,
     // For remove, one displayed row per id in CardIds order.
-    [MaxLength(500)] SeenCollectionCard[]? Seen = null);
+    [MaxLength(500)] SeenCollectionCard[]? Seen = null,
+    // Bound only to be refused: deck rows move and go whole (#1077).
+    [StringLength(8, ErrorMessage = "Choose nonfoil, foil or etched.")] string? Finish = null);
 
 public sealed record DeckBulkResultDto(CollectionCardDto[] Rows, Guid[] RemovedIds, string[] ClearedCommanders);
 
