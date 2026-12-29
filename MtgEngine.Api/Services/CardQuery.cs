@@ -507,6 +507,31 @@ internal static class CardQuery
         return false;
     }
 
+    private const CompareOptions NameOptions = CompareOptions.IgnoreNonSpace | CompareOptions.IgnoreCase;
+    internal static readonly StringComparer NameComparer = StringComparer.Create(CultureInfo.InvariantCulture, NameOptions);
+
+    internal static bool HasLetterOrDigit(string name) => name.EnumerateRunes().Any(Rune.IsLetterOrDigit);
+
+    // Accept typographic quotes and the split-card spellings used by deck exporters.
+    // Keep empty parts so a missing face or an extra slash cannot turn into a match.
+    internal static string NameKey(string name)
+    {
+        name = name.Replace('‘', '\'').Replace('’', '\'').Replace('“', '"').Replace('”', '"');
+        return name.Contains('/')
+            ? string.Join(" // ", name.Replace("//", "/", StringComparison.Ordinal).Split('/', StringSplitOptions.TrimEntries))
+            : name;
+    }
+
+    // The faces a card's own name prints, apart by " // ". Slashes inside a face stay:
+    // "SP//dr, Piloted by Peni" is one face, whatever its key looks like.
+    internal static string[] FaceKeys(string cardName) => [.. cardName.Split(" // ").Select(NameKey)];
+
+    internal static bool MatchesWholeNameOrFace(string name, string input)
+    {
+        var key = NameKey(input);
+        return NameComparer.Equals(NameKey(name), key) || FaceKeys(name).Contains(key, NameComparer);
+    }
+
     // Keep the common scan ordinal. For accents the matching span can have a
     // different length from the query (e.g. a separate combining acute accent).
     // Match case stays ordinal: ICU's search drops case once it ignores accents.
@@ -518,7 +543,7 @@ internal static class CardQuery
             return name.IndexOf(text, matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
         }
         var index = CultureInfo.InvariantCulture.CompareInfo.IndexOf(
-            name, text, CompareOptions.IgnoreNonSpace | CompareOptions.IgnoreCase, out length);
+            name, text, NameOptions, out length);
         return length == 0 ? -1 : index;
     }
 

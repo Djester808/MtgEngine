@@ -1077,6 +1077,9 @@ The 200 answer keeps `deck`, `cardsResolved` (added lines), `cardsTotal` (includ
 and `unresolvedCards` (skipped lines). Comments, headings and blanks do not count.
 Each entry in `issues` gives `line` (1-based physical start), `text` (first 200 characters
 of that source line) and a fixed `reason`. One line can have several issues.
+The optional `suggestion` (string or null) is the full name returned by a live lookup
+when it differs from the requested card or face. The line stays `unmatched` and is
+listed in `unresolvedCards`. No copies of the suggestion are added (#1120).
 
 | Reason | Result |
 |---|---|
@@ -1088,7 +1091,7 @@ of that source line) and a fixed `reason`. One line can have several issues.
 | `board` | Skipped an unknown CSV board. |
 | `sideboardGuess` | Added to the sideboard by the two-group guess; not in `unresolvedCards`. |
 | `commanderNotAllowed` | Added to the main board; the given format has no commander. |
-| `unmatched` | No matching card within the lookup budget. |
+| `unmatched` | Not added. No matching name within the lookup budget. |
 | `invalid` | Unreadable row, missing name without a usable pin, name over 200 characters or invalid CSV data. |
 
 The local Scryfall id takes precedence. Otherwise set and collector number select the printing
@@ -1098,11 +1101,18 @@ a line that names no finish asks for nonfoil. With none, the newest is used, and
 finish then takes the first it has in nonfoil, foil, etched order. An explicit finish the chosen
 printing lacks skips the line. Text marks foil `*F*` and etched `*E*`.
 
-Names resolve against the bulk catalogue first (`GetLocalByNameAsync`, which also matches a
-double-faced card by its front face). Only a miss may use the live API, and only while both
+Names resolve against the bulk catalogue first (`GetLocalByNameAsync`). A whole name
+takes precedence over a face. Local and live matches accept a whole name or any one face,
+ignoring case, accents and straight versus curly quotes. One or two slashes separate
+faces, with or without spaces. The catalogue also accepts a leading sequence of faces.
+A later face that two or more cards print ("Soul Tether") names none of them in the
+catalogue. A slash inside a face ("SP//dr") does not split it. Other punctuation counts:
+a name typed without its comma is not added, and the live lookup's card is the suggestion.
+A name with no letter or digit requires an exact whole name in the catalogue and spends
+neither allowance. For other names only a miss may use the live API, and only while both
 allowances have a lookup left; a lookup is never waited for, so an import does not queue behind
 another. Every live call in the process shares `ScryfallService`'s single slot at 110 ms a call.
-A lookup that finds a card the catalogue lacks costs one more live call for its printings, so
+A matching card the catalogue lacks costs one more live call for its printings, so
 sixty lookups a minute is at most 120 calls, about 13 seconds of that slot's minute, however many
 users import at once. The request's `CancellationToken` reaches the loop, the catalogue and live
 lookups and every database write: a client that disconnects stops the import at the next line,
@@ -1320,9 +1330,9 @@ has no Alchemy rebalanced (`A-`) cards any more, so none needs a rule of its own
 `Simple Name` is preferred over `Name`, which can carry a variant tag such as `(Borderless)`, and its
 `LIST` set code is Scryfall's `plst`. ManaBox grades condition on the European scale (excellent →
 LP, good and light_played → MP, played → HP, poor → DMG). Moxfield writes `Good (Lightly Played)` for
-LP and `Played` for MP. A name that is the front face of a multi-face card ("Fire" for "Fire // Ice")
-finds that card through an index built with the catalogue, so a miss costs one lookup, not a scan of
-every name. Columns are found by header name,
+LP and `Played` for MP. Binder preview uses the same indexed local name and face matches as
+deck import (#1120). A miss is `unmatched` without a live name lookup or suggestion.
+Columns are found by header name,
 case-insensitively, never by position. Cell text never reaches a log line or a cache key; the log
 gets counts only. The reader (`CsvFile`) handles quoted fields with commas, doubled quotes and line
 breaks, CRLF, LF and CR line ends, blank lines and a byte order mark.

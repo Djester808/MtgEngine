@@ -55,6 +55,8 @@ public sealed class CatalogNameLookupTests : IDisposable
         ("bolt", "Lightning Bolt"),
         ("three", "Who // What // When // Where // Why"),
         ("alone", "Ice"),
+        ("punctuation", "’"),
+        ("peni", "SP//dr, Piloted by Peni"),
     ]);
 
     [Theory]
@@ -62,11 +64,14 @@ public sealed class CatalogNameLookupTests : IDisposable
     [InlineData("Fire", "fire-ice")]
     [InlineData("fIRE", "fire-ice")]
     [InlineData("Who", "three")]
+    [InlineData("What", "three")]
     [InlineData("Who // What", "three")]
     [InlineData("Who // What // When // Where", "three")]
     [InlineData("Ice", "alone")]
+    [InlineData("’", "punctuation")]
     [InlineData("lightning bolt", "bolt")]
-    public async Task A_full_name_or_a_front_face_finds_the_card(string name, string oracleId)
+    [InlineData("sp//DR, piloted by peni", "peni")]
+    public async Task A_full_name_or_a_face_finds_the_card(string name, string oracleId)
     {
         await LoadNamedAsync();
 
@@ -75,12 +80,17 @@ public sealed class CatalogNameLookupTests : IDisposable
 
     [Theory]
     [InlineData("Lightning")]
-    [InlineData("What")]
+    [InlineData("Wha")]
+    [InlineData("Fire///Ice")]
+    [InlineData("'")]
     [InlineData("Fire //")]
     [InlineData("Fire // Ic")]
     [InlineData("Who // What // When // Where // Why // ")]
     [InlineData("")]
-    public async Task A_name_that_is_neither_a_card_nor_a_front_face_finds_nothing(string name)
+    [InlineData("Fire/")]
+    [InlineData("SP")]
+    [InlineData("dr, Piloted by Peni")]
+    public async Task A_name_that_is_neither_a_card_nor_a_face_finds_nothing(string name)
     {
         await LoadNamedAsync();
 
@@ -96,6 +106,15 @@ public sealed class CatalogNameLookupTests : IDisposable
         await cancelled.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _catalog.GetLocalByNameAsync("Fire", cancelled.Token));
+    }
+
+    // A later face that two cards print names neither: picking one would be a guess (#1120).
+    [Fact]
+    public async Task A_later_face_on_two_cards_finds_nothing()
+    {
+        await LoadAsync([("first", "Improviser // Soul Tether"), ("second", "Crafter // Soul Tether")]);
+
+        Assert.Null(await _catalog.GetLocalByNameAsync("Soul Tether", CancellationToken.None));
     }
 
     // The first-loaded card keeps a front face that two cards share, as the old scan did.

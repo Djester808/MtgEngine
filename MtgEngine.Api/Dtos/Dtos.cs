@@ -516,7 +516,7 @@ public sealed record ImportDeckResult(
 );
 
 /// <summary>One warning or skipped card, with the 1-based source line and up to 200 characters as sent.</summary>
-public sealed record DeckImportIssue(int Line, string Text, string Reason);
+public sealed record DeckImportIssue(int Line, string Text, string Reason, string? Suggestion = null);
 
 /// <summary>
 /// A browsable candidate. Carries a printing id so the card can be added to a deck
