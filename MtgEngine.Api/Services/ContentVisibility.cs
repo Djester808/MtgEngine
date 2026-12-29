@@ -17,7 +17,10 @@ internal static class ContentVisibility
     public static IQueryable<string> BlockedAuthorIds(MtgEngineDbContext db, string viewerId) =>
         db.UserBlocks.Where(b => b.BlockerId == viewerId).Select(b => b.BlockedId);
 
-    /// <summary>Posts the viewer has not hidden, by authors they have not blocked. An anonymous viewer sees every post.</summary>
+    /// <summary>
+    /// Posts the viewer has not hidden, by authors they have not blocked. An anonymous viewer sees every post.
+    /// A hide of the viewer's own content, stored before hiding it was refused, has no effect (#990).
+    /// </summary>
     public static IQueryable<ForumPost> VisibleTo(this IQueryable<ForumPost> posts, MtgEngineDbContext db, string? viewerId)
     {
         if (viewerId is null)
@@ -26,7 +29,8 @@ internal static class ContentVisibility
         var blocked = BlockedAuthorIds(db, viewerId);
         return posts.Where(p =>
             !blocked.Contains(p.AuthorId)
-            && !db.HiddenContents.Any(h => h.UserId == viewerId && h.Kind == ContentKind.Post && h.TargetId == p.Id));
+            && (p.AuthorId == viewerId
+                || !db.HiddenContents.Any(h => h.UserId == viewerId && h.Kind == ContentKind.Post && h.TargetId == p.Id)));
     }
 
     /// <summary>Even anonymous readers lose the blocked author's comments, only on the blocker's decks.</summary>
@@ -48,7 +52,8 @@ internal static class ContentVisibility
         var blocked = BlockedAuthorIds(db, viewerId);
         return comments.Where(c =>
             !blocked.Contains(c.AuthorId)
-            && !db.HiddenContents.Any(h => h.UserId == viewerId && h.Kind == ContentKind.Comment && h.TargetId == c.Id));
+            && (c.AuthorId == viewerId
+                || !db.HiddenContents.Any(h => h.UserId == viewerId && h.Kind == ContentKind.Comment && h.TargetId == c.Id)));
     }
 
     /// <summary>The first <see cref="ExcerptLength"/> characters of <paramref name="text"/>, or all of it when shorter.</summary>
