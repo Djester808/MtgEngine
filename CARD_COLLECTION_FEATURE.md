@@ -1204,8 +1204,8 @@ finish's own. Condition, price and currency stay as first given. Past 20 tags:
   and nothing is written. A commit line carries no file line number.
 
 **A new finish with no tags in the file (#1057).** On a row whose own list is past 20, preview
-marks each line of that finish `invalid` when no line states tags for it, with the commit's
-sentence: `<card name> has 30 tags, and a new <finish> finish takes at most 20. Remove some with the
+marks each line of that finish `invalid` when no line states tags for it (a line awaiting its
+printing counts for every candidate it offers, #1069), with the commit's sentence: `<card name> has 30 tags, and a new <finish> finish takes at most 20. Remove some with the
 Remove tag bulk action first.`
 
 **Exporting a list past 20 (#1057).** The export writes every tag. Its line is `invalid` in preview,

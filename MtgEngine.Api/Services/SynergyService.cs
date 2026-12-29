@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using MtgEngine.Api.Data;
@@ -703,17 +704,39 @@ public sealed class SynergyService : ISynergyService
     private async Task PersistScoresAsync(
         string commanderOracleId, ScoredCardDto[] scored, string version, CancellationToken ct)
     {
-        if (await TrySaveScoresAsync(commanderOracleId, scored, version, ct))
+        var failure = await TrySaveScoresAsync(commanderOracleId, scored, version, ct);
+        if (failure is null)
             return;
 
         // One row that cannot be saved takes the whole save with it, and every score lost is paid
-        // for again. Row by row, only then, keeps the others.
-        foreach (var score in scored)
-            await TrySaveScoresAsync(commanderOracleId, [score], version, ct);
+        // for again. Row by row, only then, keeps the others. Not while the database is locked:
+        // each try would wait out the whole timeout again (#1074).
+        var lost = scored.Length;
+        if (failure is DbUpdateException && !IsLocked(failure) && scored.Length > 1)
+        {
+            foreach (var score in scored)
+            {
+                var rowFailure = await TrySaveScoresAsync(commanderOracleId, [score], version, ct);
+                if (rowFailure is null)
+                {
+                    lost--;
+                    continue;
+                }
+
+                failure = rowFailure;
+                if (IsLocked(rowFailure))
+                    break;
+            }
+        }
+
+        _logger.LogWarning(failure, "Failed to persist {Lost} of {Count} synergy scores", lost, scored.Length);
     }
 
-    /// <returns>False when the database refused the save.</returns>
-    private async Task<bool> TrySaveScoresAsync(
+    /// <summary>SQLITE_BUSY or SQLITE_LOCKED: another writer holds the database.</summary>
+    private static bool IsLocked(Exception ex) => ex.GetBaseException() is SqliteException { SqliteErrorCode: 5 or 6 };
+
+    /// <returns>Null when the scores were saved, or what stopped them.</returns>
+    private async Task<Exception?> TrySaveScoresAsync(
         string commanderOracleId, ScoredCardDto[] scored, string version, CancellationToken ct)
     {
         try
@@ -752,7 +775,7 @@ public sealed class SynergyService : ISynergyService
             }
 
             await _db.SaveChangesAsync(ct);
-            return true;
+            return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -760,8 +783,7 @@ public sealed class SynergyService : ISynergyService
             // go, or the request's next save would try them again and fail with them.
             foreach (var entry in _db.ChangeTracker.Entries<CardSynergyScore>().ToList())
                 entry.State = EntityState.Detached;
-            _logger.LogWarning(ex, "Failed to persist batch synergy scores");
-            return ex is not DbUpdateException;
+            return ex;
         }
     }
 

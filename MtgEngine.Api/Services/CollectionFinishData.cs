@@ -63,7 +63,7 @@ public static class CollectionFinishData
             if (added <= 0 || Quantity(row, finish) != added)
                 continue;
             var previous = Read(row, finish, values);
-            if (!keepAll && retagged?.Contains(finish) != true && InheritsTooMany(row, finish))
+            if (!keepAll && InheritsTooMany(row, finish, retagged?.Contains(finish) == true))
                 return finish;
             values[finish] = previous with { AddedAt = now, PriceAtAdd = finish switch { "foil" => card?.Prices.UsdFoil, "etched" => card?.Prices.UsdEtched, _ => card?.Prices.Usd } };
             changed = true;
@@ -73,10 +73,12 @@ public static class CollectionFinishData
         return null;
     }
     /// <summary>
-    /// Whether a finish the row does not hold yet would start with more than 20 tags. The add, the
+    /// Whether a finish the row does not hold yet would start with more than 20 tags. A finish that
+    /// is <paramref name="retagged"/> takes the caller's tags instead of the row's. The add, the
     /// edit, the import commit and its preview all ask here.
     /// </summary>
-    public static bool InheritsTooMany(CollectionCard row, string finish) => Read(row, finish).Tags is { Length: > 20 };
+    public static bool InheritsTooMany(CollectionCard row, string finish, bool retagged) =>
+        !retagged && Read(row, finish).Tags is { Length: > 20 };
     public static void ClearEmpty(CollectionCard row)
     {
         var values = All(row);
