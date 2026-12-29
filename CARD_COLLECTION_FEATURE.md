@@ -627,6 +627,30 @@ All three routes offer one five-second Undo through the `X-Compleat-Undo` header
 `POST /api/collections/undo/{token}` restores the rows and any changed commander pair. A newer
 edit to those rows or that pair returns 409.
 
+**Remove one finish (#1077).** `POST /api/collections/{collectionId}/cards/bulk` with `remove`
+also takes an optional `finish`: `nonfoil`, `foil` or `etched`, the names the row metadata uses.
+It is for a view filtered to one finish. The deck route does not take it, and the other bulk
+actions ignore it.
+
+```json
+{"action":"remove","cardIds":["550e8400-e29b-41d4-a716-446655440000"],"finish":"etched"}
+```
+
+Only that finish's copies and details leave each named row. A row that holds another finish
+stays with its tags, location, condition, notes, price paid and date, and its history records
+`QuantityChanged`. A row left empty is removed, as without `finish`. A named row with no copy in
+that finish refuses the whole request with 409
+(`Some selected cards have no copy in that finish. Reload and try again.`) and writes nothing.
+Any other value is a 400 (`Choose nonfoil, foil or etched.`). `seen` is checked first and works
+as above, with all three counts.
+
+The response is `CollectionBulkResponse` `{ undoToken, expiresAt, affected, copiesRemoved,
+changes }`. `affected` counts the rows that lost copies, `copiesRemoved` the copies (sent only
+with `finish`), `changes.rows` holds the rows that stayed and `changes.removedIds` the rows that
+went. The one `undoToken` goes to `POST /api/collections/undo/{token}` for five seconds, once. It
+puts back every copy and row, and is refused with 409, restoring nothing, when a named row changed
+or its printing was added again in between. Tests: `CollectionBulkFinishRemoveEndpointTests`.
+
 #### Deck card categories (#863)
 
 Deck detail returns `categories` in deck order, including empty categories. Every card

@@ -106,6 +106,7 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         if (request.Action is "tag" or "untag" && (string.IsNullOrEmpty(tag) || tag.Length > 64))
             throw new InvalidRequestException("Enter a tag up to 64 characters.");
         var condition = NormalizeCondition(request.Condition);
+        var finish = request.Action == "remove" && request.Finish is not null ? CollectionFinishData.Normalize(request.Finish) : null;
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         var seen = request.Action == "remove" ? request.Seen : null;
         if (seen is not null)
@@ -116,6 +117,11 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
             throw new ResourceNotFoundException("One or more selected cards are no longer in this collection.");
         if (seen is not null)
             CollectionService.CheckBulkSeen(rows, request.CardIds, seen);
+        // The client names rows it showed with a copy in this finish, so a row without one has changed.
+        if (finish is not null && rows.Any(row => CollectionFinishData.Quantity(row, finish) == 0))
+            throw new InvalidResourceStateException("Some selected cards have no copy in that finish. Reload and try again.");
+        var copies = finish is null ? (int?)null : rows.Sum(row => CollectionFinishData.Quantity(row, finish));
+        var emptied = new List<Guid>();
         var before = Serialize(rows.Select(Snapshot.From));
         if (request.Action == "location")
             await SetLocationAsync(collectionId, owner, ids, request.LocationId, ct).ConfigureAwait(false);
@@ -139,8 +145,14 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
                 row.TagsJson = JsonSerializer.Serialize(Tags(row.TagsJson).Where(t => !string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)).ToArray());
             else if (request.Action == "condition")
                 row.Condition = condition;
+            else if (finish is not null && row.Quantity + row.QuantityFoil + row.QuantityEtched > CollectionFinishData.Quantity(row, finish))
+                RemoveFinish(collection, row, finish);
             else
-            { Record(collection, row, CollectionCardEventType.Removed, -row.Quantity, -row.QuantityFoil, 0, 0); db.CollectionCards.Remove(row); }
+            {
+                Record(collection, row, CollectionCardEventType.Removed, -row.Quantity, -row.QuantityFoil, 0, 0);
+                db.CollectionCards.Remove(row);
+                emptied.Add(row.Id);
+            }
         }
         collection.UpdatedAt = Now;
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
@@ -152,7 +164,17 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         collection.UpdatedAt = Now;
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
-        return new(undo.Id, undo.ExpiresAt, ids.Length);
+        return new(undo.Id, undo.ExpiresAt, ids.Length) { CopiesRemoved = copies, EmptiedIds = [.. emptied] };
+    }
+
+    /// <summary>Takes one finish's copies and details from a row that holds another finish (#1077).</summary>
+    private void RemoveFinish(Collection collection, CollectionCard row, string finish)
+    {
+        var (regular, foil, etched) = (row.Quantity, row.QuantityFoil, row.QuantityEtched);
+        CollectionFinishData.SetQuantity(row, finish, 0);
+        CollectionFinishData.ClearEmpty(row);
+        history.RecordFinishes(collection, row, CollectionCardEventType.QuantityChanged, row.Quantity - regular, row.QuantityFoil - foil,
+            row.Quantity, row.QuantityFoil, quantityEtchedDelta: row.QuantityEtched - etched, quantityEtchedAfter: row.QuantityEtched);
     }
 
     /// <summary>Points the selected rows at one of the owner's storage locations, or clears it (#122).
@@ -187,7 +209,15 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
             if (restored.StorageLocationId is { } locationId && !locations.Contains(locationId))
                 restored.StorageLocationId = null;
             if (existing.TryGetValue(snapshot.Id, out var row))
-            { db.Entry(row).CurrentValues.SetValues(restored); db.Entry(row).State = EntityState.Modified; }
+            {
+                // Only a remove of one finish (#1077) leaves a row with fewer copies to give back.
+                var (regular, foil, etched) = (restored.Quantity - row.Quantity, restored.QuantityFoil - row.QuantityFoil, restored.QuantityEtched - row.QuantityEtched);
+                db.Entry(row).CurrentValues.SetValues(restored);
+                db.Entry(row).State = EntityState.Modified;
+                if (regular != 0 || foil != 0 || etched != 0)
+                    history.RecordFinishes(collection, row, CollectionCardEventType.QuantityChanged, regular, foil,
+                        row.Quantity, row.QuantityFoil, quantityEtchedDelta: etched, quantityEtchedAfter: row.QuantityEtched);
+            }
             else
             { db.CollectionCards.Add(restored); Record(collection, restored, CollectionCardEventType.Added, restored.Quantity, restored.QuantityFoil, restored.Quantity, restored.QuantityFoil); }
         }

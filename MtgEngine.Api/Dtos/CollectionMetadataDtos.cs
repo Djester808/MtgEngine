@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace MtgEngine.Api.Dtos;
 
@@ -24,9 +25,19 @@ public sealed record CollectionBulkRequest(
     // For "location": one of the caller's storage locations, or null to clear it (#122).
     Guid? LocationId = null,
     // For remove, one displayed row per id in CardIds order.
-    [MaxLength(500)] SeenCollectionCard[]? Seen = null);
+    [MaxLength(500)] SeenCollectionCard[]? Seen = null,
+    // For remove, take only this finish's copies from each row; null takes the whole rows (#1077).
+    [StringLength(8, ErrorMessage = "Choose nonfoil, foil or etched.")] string? Finish = null);
 public sealed record CollectionBulkResponse(Guid UndoToken, DateTime ExpiresAt, int Affected)
 {
+    /// <summary>The copies a remove of one finish took (#1077); omitted otherwise.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? CopiesRemoved { get; init; }
+
+    /// <summary>The rows such a remove emptied; it travels to the reply inside <see cref="Changes"/>.</summary>
+    [JsonIgnore]
+    public Guid[] EmptiedIds { get; init; } = [];
+
     /// <summary>The edited rows as they now stand, the removed row ids and the collection's new
     /// totals, so the page updates without refetching (#115).</summary>
     public CollectionCardsChangedDto? Changes { get; init; }
