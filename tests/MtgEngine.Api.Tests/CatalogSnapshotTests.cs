@@ -735,6 +735,57 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.False((await single.Content.ReadFromJsonAsync<JsonElement>()).TryGetProperty("commanderFormats", out _));
     }
 
+    [Fact] // CR 712.4b, 903.3: a meld result is no card of a deck, so it cannot be a commander.
+    public async Task A_meld_result_is_no_commander_and_its_part_still_is()
+    {
+        // all_parts may carry another printing's id, so only the name says which part this card is.
+        const string parts = """
+            "layout":"meld","all_parts":[{"id":"90000000-0000-0000-0000-000000000001","component":"meld_part","name":"Gisela, the Broken Blade"},{"id":"90000000-0000-0000-0000-000000000002","component":"meld_result","name":"Brisela, Voice of Nightmares"}],"legalities":{"commander":"legal","standardbrawl":"legal"}
+            """;
+        await File.WriteAllTextAsync(
+            Path.Combine(_dir, "default_cards.json"),
+            """
+            {"id":"1","oracle_id":"20000000-0000-0000-0000-000000000001","set":"abc","image_uris":{"normal":"https://img.invalid/brisela"}}
+            """);
+        await LoadSearchCardsAsync(
+            $$"""
+            {"oracle_id":"20000000-0000-0000-0000-000000000001","name":"Brisela, Voice of Nightmares","type_line":"Legendary Creature — Eldrazi Angel","power":"9","toughness":"10",{{parts}}}
+            {"oracle_id":"20000000-0000-0000-0000-000000000002","name":"Gisela, the Broken Blade","type_line":"Legendary Creature — Angel Horror","power":"4","toughness":"3",{{parts}}}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        using var response = await client.SendAsync(ApiFactory.Get("/api/cards/search?q=cmc%3E%3D0", token));
+        response.EnsureSuccessStatusCode();
+        var cards = (await response.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray()
+            .ToDictionary(row => row.GetProperty("name").GetString()!);
+        var result = cards["Brisela, Voice of Nightmares"];
+        Assert.Equal("https://img.invalid/brisela", result.GetProperty("imageUriNormal").GetString());
+        Assert.Empty(result.GetProperty("commanderFormats").EnumerateArray());
+        Assert.Equal(2, cards["Gisela, the Broken Blade"].GetProperty("commanderFormats").GetArrayLength());
+        Assert.Equal("Gisela, the Broken Blade", Assert.Single(await _catalog.SearchCommandersAsync(null)).Name);
+    }
+
+    [Fact]
+    public async Task Partner_search_matches_a_name_without_its_accents()
+    {
+        await LoadSearchCardsAsync(
+            """
+            {"oracle_id":"30000000-0000-0000-0000-000000000001","name":"Leader","type_line":"Legendary Creature","oracle_text":"Partner","legalities":{"commander":"legal"}}
+            {"oracle_id":"30000000-0000-0000-0000-000000000002","name":"Séance Keeper","type_line":"Legendary Creature","oracle_text":"Partner","legalities":{"commander":"legal"}}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        using var response = await client.SendAsync(ApiFactory.Get(
+            "/api/commanders/30000000-0000-0000-0000-000000000001/partners?format=commander&q=seance", token));
+        response.EnsureSuccessStatusCode();
+        var page = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Séance Keeper", Assert.Single(page.GetProperty("cards").EnumerateArray()).GetProperty("name").GetString());
+    }
+
     private const string Thrasios = "3d867016-2601-4a37-a73d-308898d3bd37";
 
     [Theory]
@@ -767,6 +818,9 @@ public sealed class CatalogSnapshotTests : IDisposable
         await Check("23af0a0a-1d12-47c7-b191-2bd3f84eea93", "", true, 1, "Clara Oswald");
         await Check("542eae01-058d-4959-92a8-49d6b1e33ecd", "", true, 1, "The Tenth Doctor");
         await Check("50b14338-9318-4327-a1dd-c0ef38903cc4", "", false, 0);
+        // Kraum is outside Brawl's pool, so it gets no partner there.
+        string[] withKraum = format == "brawl" ? [] : ["Thrasios, Triton Hero", "Tymna the Weaver"];
+        await Check("5f694f2d-9349-4988-b2b4-788136d4293e", "", withKraum.Length > 0, withKraum.Length, withKraum);
         await Check(Thrasios, "&q=nobody", true, 0);
         await Check(Thrasios, "&q=TYM", true, 1, "Tymna the Weaver");
         // Kraum is outside Brawl's pool; a planeswalker with Partner leads only in Brawl.

@@ -573,7 +573,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         {
             ct.ThrowIfCancellationRequested();
             canPair = true;
-            if (!string.IsNullOrEmpty(name) && !partner.Name.Contains(name, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(name)
+                && !CardQuery.MatchesName(partner.Name, name, matchCase: false, matchWord: false, useRegex: false, compiled: null))
                 continue;
             if (total >= offset && cards.Count < limit)
                 cards.Add(DomainMapper.ToDto(partner.ImageUriSmall is null ? EnrichWithNewestPrinting(catalog, partner) : partner));

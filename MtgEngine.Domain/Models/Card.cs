@@ -31,6 +31,8 @@ public sealed class CardDefinition
         get => field || Power.HasValue && Toughness.HasValue;
         init;
     }
+    /// <summary>The combined face of a meld pair. It is no card of a deck (CR 712.4b).</summary>
+    public bool IsMeldResult { get; init; }
     public int? StartingLoyalty { get; init; }
 
     /// <summary>

@@ -2512,13 +2512,17 @@ the box, CR 903.3). Explicit permission in rules text also qualifies (CR 903.3a)
 Grist, a creature card off the battlefield. A Background that is not a creature needs a
 chooser (CR 702.124k). Faceless One is a creature, so it leads alone too.
 Brawl adds legendary planeswalkers (CR 903.12a, 903.12c). Tokens never qualify.
+A meld result never qualifies (CR 712.4b); its parts are judged as usual.
+There is no search filter for the mark. A Find Commander search must send the format filter
+with its type filter (`t:legendary f:commander`, or `t:legendary f:brawl`) and then keep the
+cards marked for that format; without the format filter its totals are wrong.
 The mark and the partner search require `legal` in the format's pool (`commander` or
 `standardbrawl`). The deck verdict differs for Brawl only: it reports a pool violation on
 the card and judges the designation apart from it.
 
 **GET `/api/commanders/{oracleId}/partners?format=commander&q=tym&limit=20&offset=0`**
 requires authentication. Supply the first card's Oracle ID (GUID) and `format`
-(`commander` or `brawl`). Optional `q` is a literal, case-insensitive name substring
+(`commander` or `brawl`). Optional `q` is a literal name substring, ignoring case and accents
 (up to 200 characters, blank means all). `limit` is 1–60, default 20. `offset` is
 0–10000, default 0. Invalid filters return 400, a malformed or unknown ID returns
 404 and a catalogue still loading returns 503. No deck or remote card lookup is involved.

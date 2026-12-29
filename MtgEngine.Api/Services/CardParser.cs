@@ -145,6 +145,7 @@ internal static class CardParser
                 Toughness = toughness,
                 HasPowerToughnessBox = pw.ValueKind == JsonValueKind.String && th.ValueKind == JsonValueKind.String
                     && !string.IsNullOrWhiteSpace(pw.GetString()) && !string.IsNullOrWhiteSpace(th.GetString()),
+                IsMeldResult = IsMeldResult(json, name),
                 StartingLoyalty = loyalty,
                 Keywords = keywords,
                 ColorIdentity = colorId,
@@ -195,6 +196,7 @@ internal static class CardParser
             Power = oracle.Power,
             Toughness = oracle.Toughness,
             HasPowerToughnessBox = oracle.HasPowerToughnessBox,
+            IsMeldResult = oracle.IsMeldResult,
             StartingLoyalty = oracle.StartingLoyalty,
             Keywords = oracle.Keywords,
             ColorIdentity = oracle.ColorIdentity,
@@ -376,6 +378,14 @@ internal static class CardParser
         var supers = new[] { "Legendary", "Basic", "Snow", "World" };
         return supers.Where(front.Contains).ToArray();
     }
+
+    // A part and its result both list the result, so match the card's own name. The id there can
+    // be another printing's.
+    private static bool IsMeldResult(JsonElement card, string name) =>
+        card.TryGetProperty("all_parts", out var parts) && parts.ValueKind == JsonValueKind.Array
+        && parts.EnumerateArray().Any(part =>
+            part.TryGetProperty("component", out var component) && component.GetString() == "meld_result"
+            && part.TryGetProperty("name", out var partName) && partName.GetString() == name);
 
     internal static string FrontText(CardDefinition card) =>
         card.FrontFaceOracleText ?? FrontFace(card.OracleText);

@@ -42,7 +42,8 @@ internal static class CommanderRules
     /// </summary>
     public static bool IsCommanderEligible(CardDefinition card, bool brawl = false, bool paired = false)
     {
-        if (card.CardTypes.HasFlag(CardType.Token) || !brawl && !IsLegalInCommander(card))
+        // CR 903.3 asks for a card; a meld result is two cards' combined face (CR 712.4b).
+        if (card.IsMeldResult || card.CardTypes.HasFlag(CardType.Token) || !brawl && !IsLegalInCommander(card))
             return false;
         var legendary = card.Supertypes.Contains("Legendary");
         if (IsBackground(card) && !card.IsCreature)

@@ -24,7 +24,7 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
                     parameter.Schema.Enum = [new OpenApiString("commander"), new OpenApiString("brawl")];
                     break;
                 case "q":
-                    parameter.Description = "Optional literal substring of the second commander's name, ignoring case.";
+                    parameter.Description = "Optional literal substring of the second commander's name, ignoring case and accents.";
                     parameter.Schema.MaxLength = 200;
                     break;
                 case "limit":
