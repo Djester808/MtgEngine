@@ -728,11 +728,22 @@ edits. The deck id breaks ties. Existing accounts start with all decks unfiled a
 | `folderId` | Folder id or null. Also returned on deck detail. |
 | `updatedAt` | Last deck change in UTC. Reordering, deleting a folder and a PUT with only `folderId` preserve this time. |
 | `commanderName`, `secondaryCommanderName` | Name for the corresponding oracle id, null if absent or unresolved. |
+| `coverUri` | The saved cover chosen by the owner, or null. |
+| `autoCoverUri` | Display-only fallback (#1099). Null when a cover was chosen or no eligible picture is available. Never copy it into `coverUri` on save. |
 | `priceUsd` | USD subtotal of priced Main copies, including seeded commanders. Null if there are no priced copies. An absent or unavailable pin uses the default printing. Each finish uses its own price on the selected printing. |
 | `unpricedCount` | Main copies still missing a price after printing selection. A positive count means the subtotal is incomplete. |
 | `brokenRuleCount` | Number of deck issues plus the number of issues on each flagged card. Null for an unsupported or missing format. Show Legal only when this is zero and `legalityComplete` is true. |
 | `legalityComplete` | The verdict's `isComplete`. False for Oathbreaker, for unread copies on judged boards, or when there is no verdict. A complete check can still report violations. |
 | `unreadCopies` | Copies across all finishes the catalogue could not resolve on judged boards. Includes Side for constructed and Oathbreaker, never Maybe. Zero when there is no verdict. |
+
+For an automatic cover, try the primary commander, then the secondary. For each,
+prefer a printing held on Main, falling back to the catalogue default even if the
+commander has no row. Then try Main nonlands, then Main lands, each by descending
+USD price per copy (the highest priced finish actually held on each row, unpriced
+last). Break ties by name ignoring case, then oracle id, then printing id. As in the cover picker, use the front art crop or normal front image.
+Skip images that fail the configured cover URL check and keep looking when neither
+image works. The list reuses the local definitions read for prices and commander
+names. Nothing is saved, and a catalogue timeout leaves `autoCoverUri` null.
 
 The list reads decks, publication and rows in one SQL query. It waits for the local
 catalogue before looking up commanders, oracle ids or pins and never calls live Scryfall.
