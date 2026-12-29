@@ -133,12 +133,31 @@ public sealed class CollectionImportService(
         }
 
         var newLocations = await FlagLocationsAsync(collectionId, owner, rows, ct).ConfigureAwait(false);
+        FlagJoinedTags(rows);
         await IncludeOwnedAsync(collectionId, rows, ct).ConfigureAwait(false);
         int Count(string status) => rows.Count(r => r.Status == status);
         var preview = new CollectionImportPreviewDto(source, Count("matched"), Count("ambiguous"), Count("unmatched"), Count("invalid"), [.. rows], newLocations);
         logger.LogInformation("Import preview ({Source}): {Rows} rows, {Matched} matched, {Ambiguous} ambiguous, {Unmatched} unmatched, {Invalid} invalid",
             preview.Source, rows.Count, preview.Matched, preview.Ambiguous, preview.Unmatched, preview.Invalid);
         return preview;
+    }
+
+    // The commit joins the tags of one finish's lines and refuses past 20, so the line that would
+    // pass it is refused here, by its number. An ambiguous row has no printing to group by yet.
+    private static void FlagJoinedTags(List<CollectionImportRowDto> rows)
+    {
+        var held = new Dictionary<(string, string, string, string), string[]>();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.Status != "matched" || row.Tags is null)
+                continue;
+            var key = (row.Match!.ScryfallId, row.Language, row.Board, row.Finish);
+            if (CollectionFinishData.JoinTags(held.GetValueOrDefault(key), row.Tags) is { } joined)
+                held[key] = joined;
+            else
+                rows[i] = row with { Status = "invalid", Reason = $"With the lines above, this card would have more than 20 {row.Finish} tags. Remove some from this line." };
+        }
     }
 
     // Use the commit's row identity. The user can still skip lines and change printings, so each
@@ -374,9 +393,13 @@ public sealed class CollectionImportService(
             var finish = group.Finishes.GetValueOrDefault(line.Finish) ?? new Finish(0, null, null, null, null);
             if (finish.Quantity + line.Quantity > CollectionImportLimits.MaxCopies)
                 throw new InvalidRequestException("One finish of a printing can hold at most 9,999 copies.");
-            // The first row that states a detail decides it; a row holds one of each per finish.
+            // The tags of every line join (#1055); of each other detail the first one stated wins,
+            // as a row holds one of each per finish.
+            var tags = FileTags(line.Tags) is not { } stated ? finish.Tags
+                : CollectionFinishData.JoinTags(finish.Tags, stated)
+                    ?? throw CollectionMetadataService.TooManyTags(group.Card.Name, line.Finish);
             group.Finishes[line.Finish] = new Finish(finish.Quantity + line.Quantity, finish.Condition ?? line.Condition,
-                finish.PurchasePrice ?? line.PurchasePrice, finish.Currency ?? line.Currency, finish.Tags ?? FileTags(line.Tags));
+                finish.PurchasePrice ?? line.PurchasePrice, finish.Currency ?? line.Currency, tags);
             // The full CSV writes the card's one note on every finish line; the line rule (#972)
             // keeps it once, and the new lines of a different note join it.
             group.Notes = JoinNote(group.Notes, line.Notes, group.Card);
@@ -483,7 +506,9 @@ public sealed class CollectionImportService(
             foreach (var (finish, value) in group.Finishes)
                 CollectionFinishData.SetQuantity(row, finish, value.Quantity);
             int Added(string finish) => before[finish] == 0 ? CollectionFinishData.Quantity(row, finish) : 0;
-            CollectionFinishData.Initialize(row, Added("nonfoil"), Added("foil"), Added("etched"), group.Card, now);
+            var retagged = group.Finishes.Where(f => f.Value.Tags is not null).Select(f => f.Key).ToArray();
+            if (CollectionFinishData.Initialize(row, Added("nonfoil"), Added("foil"), Added("etched"), group.Card, now, retagged) is { } full)
+                throw CollectionMetadataService.NewFinishTooManyTags(group.Card.Name, full, CollectionMetadataService.Tags(row.TagsJson).Length, deck: false);
             // A detail the file states sets that finish's value, as the count does; one it leaves
             // empty keeps the row's own. Price and date at add stay the import's own.
             foreach (var (finish, value) in group.Finishes)

@@ -103,4 +103,10 @@ public sealed partial class CollectionMetadataService
 
     internal static InvalidRequestException TooManyTags(string? card, string finish) =>
         new($"{card ?? "This card"} would have more than 20 {finish} tags. Remove some first.");
+
+    // A deck has no tag editor, so its sentence names a step that works there: a row on another
+    // board starts with no tags, and the move brings that finish as it is.
+    internal static InvalidRequestException NewFinishTooManyTags(string? card, string finish, int held, bool deck) =>
+        new($"{card ?? "This card"} has {held} tags, and a new {finish} finish takes at most 20. "
+            + (deck ? "Add that copy to another board, then move it here." : "Remove some with the Remove tag bulk action first."));
 }
