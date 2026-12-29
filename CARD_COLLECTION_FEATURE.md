@@ -1276,9 +1276,19 @@ A plan holds only what applying it accepts, so both read the local catalogue.
   already loaded; with none, what could be read is loaded and counts as incomplete. Fewer
   unreadable rows are skipped, their count is logged, and the file counts as whole.
 - A new card file that gives under 95% of the loaded cards is refused as well (#1034): the loaded
-  catalogue stays and each refusal logs an error with both counts. The refused file is on disk, so
-  a restart, with nothing loaded, takes it.
-- A download whose last line is cut never replaces the file already on disk. The same
+  catalogue stays and each refusal logs an error with both counts.
+- A download over a file already there waits in `<file>.tmp` until a load has read it (#1039). It
+  takes the file's place only when it is whole and holds at least 95% of the entries (cards in
+  `oracle_cards.json`, printings in `default_cards.json`) of the last accepted version, whose count
+  is kept in `<file>.count`. So a restart after a refusal still has every card. A `.tmp` left by a
+  crash is not read. A file with too few entries is not fetched again until a newer version.
+- To accept a much smaller file, move the old one out of the bulk-data folder and restart the API.
+  The 95% share for printings is an assumption; only the card counts were measured.
+- A file in place that cannot be read refuses nothing: when it gives no entries, the download is
+  taken, even a damaged one (which is then fetched once more).
+- When a file is in use and the download cannot take its place, the files in place are read and the
+  waiting `.tmp` is tried again at the next checks without a new download.
+- A download that is cut or damaged never replaces the file already on disk. The same
   `updated_at` is fetched once more for either fault (kept in `<file>.refetched` and, for a
   refused download, `<file>.refused`, so across a restart too), then a newer version is waited
   for.

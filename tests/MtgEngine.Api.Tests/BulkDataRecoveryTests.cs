@@ -406,6 +406,345 @@ public sealed class BulkDataRecoveryTests : IDisposable
         Assert.DoesNotContain(log.Entries, e => e.Level == LogLevel.Error);
     }
 
+    [Theory]
+    [InlineData(95, true)]
+    [InlineData(94, false)]
+    public async Task A_restart_after_a_smaller_download_has_every_card_unless_it_was_near_enough(int readable, bool taken)
+    {
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable));
+        await _files.Service.RefreshAsync();
+        var downloads = _files.Network.Downloads;
+
+        // With the source up, a refused version is not fetched again by the restart or a later check.
+        using var restarted = _files.Restart();
+        await restarted.RefreshAsync();
+        await restarted.RefreshAsync();
+
+        Assert.Equal(downloads, _files.Network.Downloads);
+        Assert.Equal(taken, await restarted.GetLocalByOracleIdAsync(Filler(99)) is null);
+        Assert.True(restarted.IsComplete);
+        Assert.Equal(taken ? NewStamp : BulkNetwork.Updated, File.ReadAllText(_files.PathOf("oracle_cards.json") + ".meta"));
+        Assert.False(File.Exists(_files.PathOf("oracle_cards.json") + ".tmp"));
+    }
+
+    [Theory]
+    [InlineData(95, true)]
+    [InlineData(94, false)]
+    public async Task A_restart_after_a_download_with_fewer_printings_has_every_printing_unless_near_enough(int count, bool taken)
+    {
+        _files.Network.Default = Printings(100);
+        await _files.Service.RefreshAsync();
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Default = Printings(count);
+        await _files.Service.RefreshAsync();
+
+        _files.Network.Down = true;
+        using var restarted = _files.Restart();
+        await restarted.RefreshAsync();
+
+        Assert.Equal(taken, await restarted.GetLocalPrintingAsync(FillerPrint(99)) is null);
+        Assert.NotNull(await restarted.GetLocalPrintingAsync(FillerPrint(0)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_start_that_finds_a_much_smaller_newer_version_keeps_the_good_file(bool countRecorded)
+    {
+        await ServeCardsAsync(100);
+        // An install from before the count was recorded has no record of it.
+        if (!countRecorded)
+            File.Delete(_files.PathOf("oracle_cards.json") + ".count");
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 94));
+        var log = new LogCapture();
+
+        using var restarted = _files.Restart(log.For<BulkDataService>());
+        await restarted.RefreshAsync();
+
+        Assert.NotNull(await restarted.GetLocalByOracleIdAsync(Filler(99)));
+        Assert.True(restarted.IsComplete);
+        Assert.Contains("94", File.ReadAllText(_files.PathOf("oracle_cards.json") + ".refused") == NewStamp
+            ? Assert.Single(log.Entries, e => e.Level == LogLevel.Error).Message
+            : "no refusal recorded");
+        Assert.Contains(Path.GetDirectoryName(_files.PathOf("oracle_cards.json"))!, log.Entries.Single(e => e.Level == LogLevel.Error).Message);
+    }
+
+    [Theory]
+    [InlineData("oracle_cards.json")]
+    [InlineData("default_cards.json")]
+    public async Task A_download_broken_in_the_middle_never_replaces_the_good_file(string file)
+    {
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        _files.Network.Default = Encoding.UTF8.GetBytes(BothPrintings);
+        await _files.Service.RefreshAsync();
+        var good = File.ReadAllText(_files.PathOf(file));
+        // Whole last line, so only reading it shows the damage.
+        var broken = Encoding.UTF8.GetBytes("not a card\n" + (file == "oracle_cards.json" ? BulkFiles.OracleLine : BulkFiles.PrintingLine));
+        if (file == "oracle_cards.json")
+            _files.Network.Oracle = broken;
+        else
+            _files.Network.Default = broken;
+        _files.Network.Stamp = NewStamp;
+
+        for (var refresh = 0; refresh < 4; refresh++)
+            await _files.Service.RefreshAsync();
+
+        Assert.Equal(good, File.ReadAllText(_files.PathOf(file)));
+        // The first two downloads, the other new file once, and the broken one twice.
+        Assert.Equal(5, _files.Network.Downloads);
+        Assert.False(File.Exists(_files.PathOf(file) + ".tmp"));
+    }
+
+    [Fact]
+    public async Task A_download_left_unfinished_by_a_crash_is_not_read_at_the_next_start()
+    {
+        await ServeCardsAsync(100);
+        File.WriteAllText(_files.PathOf("oracle_cards.json") + ".tmp", Catalogue(readable: 10));
+        _files.Network.Down = true;
+
+        using var restarted = _files.Restart();
+        await restarted.RefreshAsync();
+
+        Assert.NotNull(await restarted.GetLocalByOracleIdAsync(Filler(99)));
+        Assert.True(restarted.IsComplete);
+    }
+
+    [Fact]
+    public async Task The_owner_takes_a_smaller_catalogue_by_moving_the_kept_file_away_and_restarting()
+    {
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 94));
+        await _files.Service.RefreshAsync();
+        File.Move(_files.PathOf("oracle_cards.json"), _files.PathOf("oracle_cards.json") + ".old");
+
+        using var restarted = _files.Restart();
+        await restarted.RefreshAsync();
+
+        Assert.Null(await restarted.GetLocalByOracleIdAsync(Filler(99)));
+        Assert.NotNull(await restarted.GetLocalByOracleIdAsync(Filler(93)));
+
+        // The smaller count is now the one held to.
+        _files.Network.Stamp = "2026-01-03T00:00:00.0000000+00:00";
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 90));
+        using var again = _files.Restart();
+        await again.RefreshAsync();
+        Assert.Null(await again.GetLocalByOracleIdAsync(Filler(92)));
+    }
+
+    [Theory]
+    [InlineData(".count")]
+    [InlineData(".refused")]
+    public async Task A_record_that_cannot_be_written_is_a_warning_and_the_good_file_still_stays(string record)
+    {
+        // A folder where the record goes: writing it fails.
+        Directory.CreateDirectory(_files.PathOf("oracle_cards.json") + record);
+        var log = new LogCapture();
+        using var service = _files.Restart(log.For<BulkDataService>());
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 100));
+        await service.RefreshAsync();
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 94));
+
+        await service.RefreshAsync();
+
+        Assert.NotNull(await service.GetLocalByOracleIdAsync(Filler(99)));
+        Assert.Equal(BulkNetwork.Updated, File.ReadAllText(_files.PathOf("oracle_cards.json") + ".meta"));
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning && e.Message == (record == ".count"
+            ? "Could not record how many entries oracle_cards.json holds"
+            : "Could not record that oracle_cards.json was refused"));
+    }
+
+    [Fact]
+    public async Task A_count_record_that_cannot_be_read_does_not_stop_a_new_download()
+    {
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 96));
+        using var restarted = _files.Restart();
+
+        await using (new FileStream(_files.PathOf("oracle_cards.json") + ".count", FileMode.Open, FileAccess.Read, FileShare.None))
+            await restarted.RefreshAsync();
+
+        Assert.Null(await restarted.GetLocalByOracleIdAsync(Filler(99)));
+        Assert.NotNull(await restarted.GetLocalByOracleIdAsync(Filler(95)));
+    }
+
+    [Fact]
+    public async Task New_printings_taken_beside_a_refused_card_file_complete_a_catalogue_that_had_none()
+    {
+        _files.Network.DefaultDown = true;
+        await ServeCardsAsync(100);
+        _files.Write("default_cards.json", "");
+        _files.Network.DefaultDown = false;
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 94));
+
+        await _files.Service.RefreshAsync();
+        await _files.Service.RefreshAsync();
+
+        Assert.True(_files.Service.IsComplete);
+        Assert.NotNull(await _files.Service.GetLocalPrintingAsync(Print));
+        Assert.NotNull(await _files.Service.GetLocalByOracleIdAsync(Filler(99)));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".meta")]
+    public async Task A_file_held_at_start_is_read_in_place_and_the_new_one_is_still_taken(string held)
+    {
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 96));
+        using var restarted = _files.Restart();
+        var downloads = _files.Network.Downloads;
+
+        await using (new FileStream(_files.PathOf("oracle_cards.json") + held, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await restarted.RefreshAsync();
+            await restarted.RefreshAsync();
+
+            Assert.True(await restarted.WaitReadyAsync(default));
+            // A held card file leaves the old cards; a held version record does not stop the new ones.
+            Assert.Equal(held == "", await restarted.GetLocalByOracleIdAsync(Filler(99)) is not null);
+        }
+        Assert.Equal(downloads + 2, _files.Network.Downloads);
+
+        _files.Network.Down = true;
+        await restarted.RefreshAsync();
+
+        Assert.Null(await restarted.GetLocalByOracleIdAsync(Filler(99)));
+        Assert.NotNull(await restarted.GetLocalByOracleIdAsync(Filler(95)));
+    }
+
+    [Fact]
+    public async Task A_download_that_cannot_take_its_place_while_running_is_tried_again_without_a_new_download()
+    {
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 96));
+        var downloads = _files.Network.Downloads;
+        var version = _files.Service.CatalogVersion;
+
+        await using (new FileStream(_files.PathOf("oracle_cards.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await _files.Service.RefreshAsync();
+            var afterFirst = _files.Service.CatalogVersion;
+            await _files.Service.RefreshAsync();
+            await _files.Service.RefreshAsync();
+
+            Assert.True(_files.Service.NeedsRetry);
+            Assert.NotNull(await _files.Service.GetLocalByOracleIdAsync(Filler(99)));
+            // Nothing in place changes on a retry, so the catalogue is not swapped again.
+            Assert.Equal(afterFirst, _files.Service.CatalogVersion);
+        }
+        await _files.Service.RefreshAsync();
+
+        Assert.Equal(downloads + 2, _files.Network.Downloads);
+        Assert.Null(await _files.Service.GetLocalByOracleIdAsync(Filler(99)));
+        Assert.True(version < _files.Service.CatalogVersion);
+        Assert.False(_files.Service.NeedsRetry);
+    }
+
+    [Fact]
+    public async Task A_broken_transfer_over_a_waiting_download_drops_the_waiting_one()
+    {
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        var good = File.ReadAllText(_files.PathOf("oracle_cards.json"));
+
+        await using (new FileStream(_files.PathOf("oracle_cards.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await _files.Service.RefreshAsync();
+            // A newer version whose body stops with an error part way through.
+            _files.Network.Stamp = "2026-01-03T00:00:00.0000000+00:00";
+            _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 100) + "\n" + BulkFiles.ForWolf(BulkFiles.OracleLine));
+            _files.Network.OracleBreaks = true;
+            await _files.Service.RefreshAsync();
+        }
+        _files.Network.Down = true;
+        await _files.Service.RefreshAsync();
+
+        Assert.Equal(good, File.ReadAllText(_files.PathOf("oracle_cards.json")));
+        Assert.Equal(BulkNetwork.Updated, File.ReadAllText(_files.PathOf("oracle_cards.json") + ".meta"));
+    }
+
+    [Fact]
+    public async Task An_empty_file_in_place_does_not_refuse_the_smaller_new_one()
+    {
+        await ServeCardsAsync(100);
+        _files.Write("oracle_cards.json", "");
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 94));
+        using var restarted = _files.Restart();
+
+        await restarted.RefreshAsync();
+
+        Assert.NotNull(await restarted.GetLocalByOracleIdAsync(Filler(93)));
+        Assert.True(restarted.IsComplete);
+    }
+
+    [Fact]
+    public async Task A_damaged_download_over_an_empty_file_is_read_and_fetched_again()
+    {
+        await ServeCardsAsync(100);
+        _files.Write("oracle_cards.json", "");
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes("not a card\n" + BulkFiles.OracleLine);
+        using var restarted = _files.Restart();
+
+        await restarted.RefreshAsync();
+
+        Assert.NotNull(await restarted.GetLocalByOracleIdAsync(Bear));
+        Assert.False(restarted.IsComplete);
+        Assert.False(File.Exists(_files.PathOf("oracle_cards.json") + ".meta"));
+    }
+
+    [Fact]
+    public async Task Refused_printings_do_not_hold_back_the_new_cards_in_the_running_app()
+    {
+        _files.Network.Default = Printings(100);
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 100) + "\n" + BulkFiles.ForWolf(BulkFiles.OracleLine));
+        _files.Network.Default = Printings(10);
+
+        await _files.Service.RefreshAsync();
+
+        Assert.NotNull(await _files.Service.GetLocalByOracleIdAsync(Wolf));
+        Assert.NotNull(await _files.Service.GetLocalPrintingAsync(FillerPrint(99)));
+    }
+
+    [Fact]
+    public async Task A_refusal_that_cannot_be_recorded_is_not_downloaded_again_while_running()
+    {
+        Directory.CreateDirectory(_files.PathOf("oracle_cards.json") + ".refused");
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 94));
+        await _files.Service.RefreshAsync();
+        var downloads = _files.Network.Downloads;
+
+        await _files.Service.RefreshAsync();
+        await _files.Service.RefreshAsync();
+
+        Assert.Equal(downloads, _files.Network.Downloads);
+    }
+
+    /// <summary>One refresh from a source whose card file has <paramref name="readable"/> cards.</summary>
+    private async Task ServeCardsAsync(int readable)
+    {
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable));
+        await _files.Service.RefreshAsync();
+    }
+
+    private static byte[] Printings(int count) => Encoding.UTF8.GetBytes(string.Join('\n', Fillers(BulkFiles.PrintingLine, count)));
+
+    private static string FillerPrint(int i) => $"{i:D8}-0000-4000-9000-000000000000";
+
     /// <summary>
     /// A card file of 100 rows, the first a digital-only card, of which the parser takes only the
     /// first <paramref name="readable"/>: the rest have no type line.
@@ -644,6 +983,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
         public string Stamp { get; set; } = Updated;
         public byte[] Oracle { get; set; } = Encoding.UTF8.GetBytes(BulkFiles.OracleLine);
         public byte[] Default { get; set; } = Encoding.UTF8.GetBytes(BulkFiles.PrintingLine);
+        public bool OracleBreaks { get; set; }
         public int Checks { get; private set; }
         public int Downloads { get; private set; }
         public int DefaultDownloads { get; private set; }
@@ -670,7 +1010,15 @@ public sealed class BulkDataRecoveryTests : IDisposable
                 Downloads++;
             if (path == "/default")
                 DefaultDownloads++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) });
+            HttpContent content = OracleBreaks && path == "/oracle" ? new StreamContent(new BrokenStream(body)) : new ByteArrayContent(body);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         }
+    }
+
+    /// <summary>Gives all its bytes, then fails where the end of the stream should be.</summary>
+    private sealed class BrokenStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Read(buffer.Span) is var read and > 0 ? ValueTask.FromResult(read) : throw new IOException("The connection was lost.");
     }
 }

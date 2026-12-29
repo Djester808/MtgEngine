@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
 using MtgEngine.Api.Dtos;
@@ -79,15 +80,30 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// <summary>
     /// A new catalogue with fewer cards than this share of the loaded one is not taken. Scryfall's
     /// cards only grow: 34,835 in its file of October 2026 and 35,124 in December, with no row
-    /// rejected in either, so 5% fewer (about 1,700 cards) is rows we could not read.
+    /// rejected in either, so 5% fewer (about 1,700 cards) is rows we could not read. Printings are
+    /// held to the same share; for them that threshold is an assumption, not measured.
     /// </summary>
     private const int MinCardsKeptPercent = 95;
+
+    private const string OracleFile = "oracle_cards.json";
+    private const string DefaultFile = "default_cards.json";
+
+    /// <summary>
+    /// Downloads over a file already in place, by file name, with their version. Each waits in its
+    /// <c>.tmp</c> file until a load has read it and counted it (#1039). One left there by a crash is
+    /// not listed here, so it is never read.
+    /// </summary>
+    private readonly Dictionary<string, string> _pending = [];
+
+    /// <summary>Versions not to fetch again in this run, for when the record on disk could not be written.</summary>
+    private readonly Dictionary<string, string> _leftAlone = [];
 
     private readonly SemaphoreSlim _loadLock = new(1, 1);
     private volatile bool _ready = false;
     private volatile bool _complete;
     private volatile bool _loadedCleanly;
     private volatile bool _cardsClean;
+    private volatile bool _printingsClean;
     /// <summary>Files whose download arrived cut and has one more attempt coming.</summary>
     private readonly HashSet<string> _cutDownloads = [];
     /// <summary>The two bulk files as the last load that ran to its end saw them.</summary>
@@ -1114,23 +1130,23 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         bool changed = false;
 
         if (meta?.OracleCards is not null)
-            changed |= await DownloadIfStaleAsync(meta.OracleCards, "oracle_cards.json", ct);
+            changed |= await DownloadIfStaleAsync(meta.OracleCards, OracleFile, ct);
 
         if (meta?.DefaultCards is not null)
-            changed |= await DownloadIfStaleAsync(meta.DefaultCards, "default_cards.json", ct);
+            changed |= await DownloadIfStaleAsync(meta.DefaultCards, DefaultFile, ct);
 
         // Load on first run regardless of whether we downloaded, and again after a load that did not
         // finish. A load that ran to its end is not repeated over the same files.
-        if (changed || (NeedsRetry && BulkFilesSeen() != _loadedFiles))
+        if (changed || _pending.Count > 0 || (NeedsRetry && BulkFilesSeen() != _loadedFiles))
             await RebuildIndexesAsync();
     }
 
-    private string BulkFilesSeen() => string.Join('|', new[] { "oracle_cards.json", "default_cards.json" }
+    private string BulkFilesSeen() => string.Join('|', new[] { OracleFile, DefaultFile }
         .Select(name => new FileInfo(Path.Combine(_bulkDir, name)))
         .Select(file => file.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}" : "-"));
 
     /// <summary>True until the last load read both bulk files whole, or while a cut download is owed another try.</summary>
-    internal bool NeedsRetry => !_loadedCleanly || _cutDownloads.Count > 0;
+    internal bool NeedsRetry => !_loadedCleanly || _cutDownloads.Count > 0 || _pending.Count > 0;
 
     /// <summary>True when the loaded catalogue holds both cards and printings.</summary>
     public bool IsComplete => _complete;
@@ -1161,64 +1177,224 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         await _loadLock.WaitAsync();
         try
         {
-            var catalog = new CatalogSnapshot();
-
-            var oraclePath = Path.Combine(_bulkDir, "oracle_cards.json");
-            var defaultPath = Path.Combine(_bulkDir, "default_cards.json");
-
-            var sw = Stopwatch.StartNew();
-            _loadedCleanly = false;
-            var seen = BulkFilesSeen();
-
-            var cards = await LoadFileAsync(oraclePath, stats => LoadOracleCards(oraclePath, catalog, stats),
-                () => catalog._byOracleId.Count + catalog._digitalOnlyByOracleId.Count);
-            var printings = await LoadFileAsync(defaultPath, stats => LoadDefaultCards(defaultPath, catalog, stats),
-                () => catalog._byScryfallId.Count);
-            SettleDigitalCards(catalog);
-            _loadedFiles = seen;
-
-            // A bad or vanished file never takes away what an earlier load could answer.
-            var complete = cards.Whole && printings.Whole;
-            if ((_complete && !complete) || (_ready && !cards.Any) || (_cardsClean && !cards.Whole))
+            // With nothing loaded and no recorded count, only the files in place can say what a
+            // download is held to, so they are read first.
+            var read = _ready;
+            if (!read && _pending.Keys.Any(file => RecordedCount(file) == 0))
             {
-                _logger.LogWarning("Card data is incomplete; keeping the catalogue already loaded");
-                return;
+                await LoadCatalogAsync(takeDownloads: false);
+                read = true;
             }
 
-            // A format change that CardParser rejects row by row leaves a whole-looking file with
-            // few cards (#1034). With nothing loaded the count held is zero, so a start takes what it can.
-            var held = _catalog.CardCount;
-            if (catalog.CardCount * 100 < held * MinCardsKeptPercent)
-            {
-                _logger.LogError(
-                    "The new card data holds {New} cards where {Held} are loaded, under {Percent}% of them; "
-                    + "keeping the loaded catalogue. If the drop is real, restart the API to take it",
-                    catalog.CardCount, held, MinCardsKeptPercent);
-                return;
-            }
-
-            sw.Stop();
-            _logger.LogInformation(
-                "Bulk indexes ready: {Oracle} oracle cards, {Prints} printing groups, {Scryfall} scryfall IDs ({Ms}ms)",
-                catalog._byOracleId.Count, catalog._printingsByOracleId.Count, catalog._byScryfallId.Count, sw.ElapsedMilliseconds);
-
-            // The derived caches are computed lazily from the indexes just replaced;
-            // without this reset they keep serving the previous corpus until restart.
-            catalog.Commanders = null;
-            catalog.Subtypes = null;
-
-            Volatile.Write(ref _catalog, catalog);
-            Interlocked.Increment(ref _catalogVersion);
-            _complete = complete;
-            _loadedCleanly = complete;
-            _cardsClean = cards.Whole;
-            // A catalogue with no cards is never ready: every lookup would answer "not found".
-            _ready = cards.Any;
+            // Nothing is refused before the files in place have been read: then it is tried once more.
+            if (!await TryTakeDownloadsAsync(read) && !read)
+                await TryTakeDownloadsAsync(read: true);
         }
         finally
         {
             _firstLoad.TrySetResult();
             _loadLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Loads with the waiting downloads. When one is not taken, refused or because a file is in use,
+    /// the files in place are read instead, unless nothing in them changed since they were loaded.
+    /// </summary>
+    private async Task<bool> TryTakeDownloadsAsync(bool read)
+    {
+        var before = BulkFilesSeen();
+        try
+        {
+            if (await LoadCatalogAsync(takeDownloads: true, read))
+                return true;
+        }
+        catch (Exception ex) when (_pending.Count > 0 && ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "A bulk file is in use; the download is kept and tried again later");
+        }
+        if (!_ready || BulkFilesSeen() != before)
+            await LoadCatalogAsync(takeDownloads: false);
+        // Something newer was not taken, so the next check comes soon.
+        _loadedCleanly = false;
+        return false;
+    }
+
+    /// <summary>
+    /// Reads both bulk files and swaps the catalogue in if it may replace the loaded one. With
+    /// <paramref name="takeDownloads"/>, a waiting download is read in place of its file and then
+    /// takes that file's place or not. False, with nothing swapped, when one was not taken.
+    /// </summary>
+    private async Task<bool> LoadCatalogAsync(bool takeDownloads, bool read = false)
+    {
+        var catalog = new CatalogSnapshot();
+
+        var oraclePath = SourcePath(OracleFile, takeDownloads);
+        var defaultPath = SourcePath(DefaultFile, takeDownloads);
+
+        var sw = Stopwatch.StartNew();
+        _loadedCleanly = false;
+        var seen = BulkFilesSeen();
+
+        var cards = await LoadFileAsync(oraclePath, stats => LoadOracleCards(oraclePath, catalog, stats),
+            () => catalog._byOracleId.Count + catalog._digitalOnlyByOracleId.Count);
+        var printings = await LoadFileAsync(defaultPath, stats => LoadDefaultCards(defaultPath, catalog, stats),
+            () => catalog._byScryfallId.Count);
+        SettleDigitalCards(catalog);
+        _loadedFiles = seen;
+
+        if (takeDownloads && !TakeDownloads(catalog, cards, printings, read))
+            return false;
+
+        // A bad or vanished file never takes away what an earlier load could answer.
+        var complete = cards.Whole && printings.Whole;
+        if ((_complete && !complete) || (_ready && !cards.Any) || (_cardsClean && !cards.Whole))
+        {
+            _logger.LogWarning("Card data is incomplete; keeping the catalogue already loaded");
+            return true;
+        }
+
+        // A format change that CardParser rejects row by row leaves a whole-looking file with
+        // few cards (#1034). With nothing loaded the count held is zero, so a start takes what it can.
+        var held = _catalog.CardCount;
+        if (IsFarFewer(catalog.CardCount, held))
+        {
+            _logger.LogError(
+                "The new card data holds {New} cards where {Held} are loaded, under {Percent}% of them; "
+                + "keeping the loaded catalogue. If the drop is real, restart the API to take it",
+                catalog.CardCount, held, MinCardsKeptPercent);
+            return true;
+        }
+
+        sw.Stop();
+        _logger.LogInformation(
+            "Bulk indexes ready: {Oracle} oracle cards, {Prints} printing groups, {Scryfall} scryfall IDs ({Ms}ms)",
+            catalog._byOracleId.Count, catalog._printingsByOracleId.Count, catalog._byScryfallId.Count, sw.ElapsedMilliseconds);
+
+        // The derived caches are computed lazily from the indexes just replaced;
+        // without this reset they keep serving the previous corpus until restart.
+        catalog.Commanders = null;
+        catalog.Subtypes = null;
+
+        Volatile.Write(ref _catalog, catalog);
+        Interlocked.Increment(ref _catalogVersion);
+        _complete = complete;
+        _loadedCleanly = complete;
+        _cardsClean = cards.Whole;
+        _printingsClean = printings.Whole;
+        // A catalogue with no cards is never ready: every lookup would answer "not found".
+        _ready = cards.Any;
+        if (cards.Whole)
+            RecordCount(OracleFile, catalog.CardCount);
+        if (printings.Whole)
+            RecordCount(DefaultFile, catalog._byScryfallId.Count);
+        return true;
+    }
+
+    private string SourcePath(string file, bool takeDownloads) =>
+        Path.Combine(_bulkDir, takeDownloads && _pending.ContainsKey(file) ? file + ".tmp" : file);
+
+    private static bool IsFarFewer(int count, int held) => count * 100 < held * MinCardsKeptPercent;
+
+    /// <summary>
+    /// Puts each waiting download that read whole, with about as many entries as before or more, in
+    /// its file's place; the others are deleted and the file stays. False when any was not taken.
+    /// With <paramref name="read"/> false the files in place have not been read, so none is deleted.
+    /// </summary>
+    private bool TakeDownloads(CatalogSnapshot catalog, FileLoad cards, FileLoad printings, bool read)
+    {
+        var passed = true;
+        foreach (var (file, version) in _pending.ToArray())
+        {
+            var path = Path.Combine(_bulkDir, file);
+            var oracle = file == OracleFile;
+            var count = oracle ? catalog.CardCount : catalog._byScryfallId.Count;
+            var loaded = oracle ? _catalog.CardCount : _catalog._byScryfallId.Count;
+            var whole = (oracle ? cards : printings).Whole;
+            // A file in place that was read and is not whole refuses only as far as it could be read,
+            // and one that gave nothing refuses nothing: a damaged download is better than no cards.
+            var held = !read || (oracle ? _cardsClean : _printingsClean) ? Math.Max(RecordedCount(file), loaded) : loaded;
+            var nothingInPlace = read && loaded == 0 && count > 0;
+
+            if ((!whole && !nothingInPlace) || IsFarFewer(count, held))
+            {
+                passed = false;
+                if (!read)
+                    continue;
+                if (!whole)
+                    Refuse(path, version);
+                else
+                {
+                    _logger.LogError(
+                        "The downloaded {File} holds {New} entries where {Held} were held, under {Percent}% of them; "
+                        + "keeping the file already there. If the drop is real, move {File} out of {Folder} "
+                        + "and restart the API", file, count, held, MinCardsKeptPercent, file, _bulkDir);
+                    RecordRefused(path, version);
+                }
+                File.Delete(path + ".tmp");
+                _pending.Remove(file);
+            }
+            else
+            {
+                // The version is written after the file: a crash between the two only downloads it again.
+                File.Move(path + ".tmp", path, overwrite: true);
+                _pending.Remove(file);
+                try
+                {
+                    File.WriteAllText(path + ".meta", version);
+                    if (!whole)
+                        FetchAgainOnce(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not record the version of {File}", file);
+                    _leftAlone[file] = version;
+                }
+            }
+        }
+        return passed;
+    }
+
+    /// <summary>
+    /// How many entries the last accepted version of a file held, kept beside it so that a restart
+    /// can still tell a much smaller download. Zero when there is no readable record.
+    /// </summary>
+    private int RecordedCount(string file)
+    {
+        try
+        {
+            return int.TryParse(ReadMarker(Path.Combine(_bulkDir, file + ".count")), out var count) ? count : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not read how many entries {File} held", file);
+            return 0;
+        }
+    }
+
+    private void RecordCount(string file, int count)
+    {
+        try
+        {
+            File.WriteAllText(Path.Combine(_bulkDir, file + ".count"), count.ToString(CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not record how many entries {File} holds", file);
+        }
+    }
+
+    /// <summary>Leaves this version alone from now on, across restarts.</summary>
+    private void RecordRefused(string path, string version)
+    {
+        _leftAlone[Path.GetFileName(path)] = version;
+        try
+        {
+            File.WriteAllText(path + ".refused", version);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not record that {File} was refused", Path.GetFileName(path));
         }
     }
 
@@ -1315,14 +1491,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     }
 
     /// <summary>
-    /// A download that arrived cut over a file already there. It gets one more attempt, soon; after
-    /// that the version is left alone, and <c>.refused</c> remembers that across a restart.
+    /// A download that arrived cut or damaged over a file already there. It gets one more attempt, soon;
+    /// after that the version is left alone, and <c>.refused</c> remembers that across a restart.
     /// </summary>
     private void Refuse(string path, string version)
     {
         var name = Path.GetFileName(path);
         _cutDownloads.Remove(name);
-        _logger.LogWarning("The download of {File} arrived cut off; keeping the file already there", name);
+        _logger.LogWarning("The download of {File} arrived cut off or damaged; keeping the file already there", name);
         try
         {
             if (ReadMarker(path + ".refetched") == version)
@@ -1873,7 +2049,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var metaPath = localPath + ".meta";
 
         var version = entry.UpdatedAt.ToString("O");
-        if (File.Exists(localPath) && IsRefused(localPath, version))
+        if (File.Exists(localPath) && (_leftAlone.GetValueOrDefault(fileName) == version || IsRefused(localPath, version)))
+            return false;
+        // A download already waiting for this version is tried again, not fetched again.
+        if (_pending.GetValueOrDefault(fileName) == version && File.Exists(localPath + ".tmp"))
             return false;
 
         if (File.Exists(localPath) && File.Exists(metaPath))
@@ -1897,6 +2076,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             await using (var raw = await response.Content.ReadAsStreamAsync(ct))
             await using (var dest = File.Create(tmpPath))
             {
+                // The file that waited is overwritten from here on.
+                _pending.Remove(fileName);
                 // Whether the body still needs decompressing depends on the URL, the
                 // Content-Encoding header, and whether the handler already unwrapped it.
                 // The first two bytes settle it without having to reason about all three.
@@ -1915,19 +2096,25 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 }
             }
 
-            // With no file yet, a cut one is still worth reading: the load marks it as cut.
-            if (File.Exists(localPath) && await IsCutAsync(tmpPath, ct))
+            var size = new FileInfo(tmpPath).Length / 1_048_576.0;
+
+            // With no file yet, even a cut one is worth reading: the load marks it as cut. Over a file
+            // already there, the download stays aside until a load has read and counted it.
+            if (!File.Exists(localPath))
+            {
+                File.Move(tmpPath, localPath);
+                await File.WriteAllTextAsync(metaPath, version, ct);
+            }
+            else if (await IsCutAsync(tmpPath, ct))
             {
                 File.Delete(tmpPath);
                 Refuse(localPath, version);
                 return false;
             }
+            else
+                _pending[fileName] = version;
 
-            File.Move(tmpPath, localPath, overwrite: true);
             _cutDownloads.Remove(fileName);
-            await File.WriteAllTextAsync(metaPath, version, ct);
-
-            var size = new FileInfo(localPath).Length / 1_048_576.0;
             _logger.LogInformation("Downloaded {File} ({Size:F1} MB)", fileName, size);
             return true;
         }
