@@ -405,6 +405,8 @@ public sealed record DeckDto
     public Guid Id { get; init; }
     public string Name { get; init; } = string.Empty;
     public string? CoverUri { get; init; }
+    /// <summary>Display-only fallback when no cover was chosen. Never send this as CoverUri.</summary>
+    public string? AutoCoverUri { get; init; }
     public string? Format { get; init; }
     public string? CommanderOracleId { get; init; }
     public string? SecondaryCommanderOracleId { get; init; }
