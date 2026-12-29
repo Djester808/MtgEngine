@@ -747,6 +747,8 @@ namespace MtgEngine.Api.Migrations
 
                     b.HasIndex("ForumPostId");
 
+                    b.HasIndex("AuthorId", "CreatedAt");
+
                     b.ToTable("ForumComments");
                 });
 

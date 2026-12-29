@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using MtgEngine.Api.Dtos;
@@ -287,6 +288,72 @@ public sealed class ViewerVisibilityEndpointTests : IDisposable
         await CheckAsync(true);
         await ChangeAsync(alice, Block, remove: true);
         await CheckAsync(false);
+    }
+
+    private async Task<(HttpStatusCode Status, string? Detail)> HideAsync(Member viewer, string kind, Guid id)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"/api/safety/hidden/{kind}/{id}");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", viewer.Token);
+        using var response = await _http.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+        return (response.StatusCode, body.Length == 0 ? null : JsonDocument.Parse(body).RootElement.GetProperty("detail").GetString());
+    }
+
+    [Theory]
+    [InlineData("Post", "You can't hide your own post.")]
+    [InlineData("Comment", "You can't hide your own comment.")]
+    public async Task Hiding_your_own_content_is_refused_while_someone_elses_is_hidden(string kind, string detail)
+    {
+        var alice = await JoinAsync("alice");
+        var bob = await JoinAsync("bob");
+        var post = await PublishAsync(alice, 1);
+        var id = kind == "Post" ? post.Id : await CommentAsync(alice, post, 2);
+
+        Assert.Equal((HttpStatusCode.BadRequest, detail), await HideAsync(alice, kind, id));
+        Assert.Empty(await _api.WithDbAsync(db => db.HiddenContents.ToListAsync()));
+
+        Assert.Equal((HttpStatusCode.NoContent, (string?)null), await HideAsync(bob, kind, id));
+        var stored = Assert.Single(await _api.WithDbAsync(db => db.HiddenContents.ToListAsync()));
+        Assert.Equal((bob.User.Id.ToString(), id), (stored.UserId, stored.TargetId));
+        Assert.Equal((HttpStatusCode.NotFound, "That content was not found."), await HideAsync(alice, kind, Guid.NewGuid()));
+    }
+
+    [Fact]
+    public async Task A_hide_of_your_own_content_stored_earlier_changes_nothing_and_can_still_be_removed()
+    {
+        var alice = await JoinAsync("alice");
+        var bob = await JoinAsync("bob");
+        var post = await PublishAsync(alice, 1);
+        var comment = await CommentAsync(alice, post, 2);
+        var aliceId = alice.User.Id.ToString();
+        await _api.WithDbAsync(db =>
+        {
+            db.HiddenContents.AddRange(
+                new HiddenContent { UserId = aliceId, Kind = ContentKind.Post, TargetId = post.Id },
+                new HiddenContent { UserId = aliceId, Kind = ContentKind.Comment, TargetId = comment },
+                new HiddenContent { UserId = bob.User.Id.ToString(), Kind = ContentKind.Comment, TargetId = comment });
+            return db.SaveChangesAsync();
+        });
+
+        var me = await ReadAsync<MyProfileDto>("/api/profile/me", alice);
+        Assert.Equal(post.Id, Assert.Single(me.Profile.PublishedDecks).Id);
+        Assert.Equal((1, 1), (me.Profile.DeckCount, me.Profile.Stats.DecksPublished));
+        Assert.Equal(0, me.PrivateStats.UnpublishedDecks);
+        Assert.Equal((1, 1), (me.Profile.CommentCount, me.Profile.Stats.CommentsPosted));
+        var history = await ReadAsync<UserCommentPageDto>("/api/users/alice/comments", alice);
+        Assert.Equal(comment, Assert.Single(history.Items).CommentId);
+        Assert.Equal(1, Assert.Single(await ReadAsync<ForumPostSummaryDto[]>("/api/forum", alice)).CommentCount);
+        var page = await ReadAsync<ForumPostDetailDto>($"/api/forum/{post.Id}", alice);
+        Assert.Equal(comment, Assert.Single(page.Comments).Id);
+        Assert.Empty((await ReadAsync<JsonElement>("/api/safety/hidden", alice)).EnumerateArray());
+        // Another member's hide of the same comment still works.
+        Assert.Empty((await ReadAsync<ForumPostDetailDto>($"/api/forum/{post.Id}", bob)).Comments);
+        var listed = Assert.Single((await ReadAsync<JsonElement>("/api/safety/hidden", bob)).EnumerateArray());
+        Assert.Equal(comment, listed.GetProperty("id").GetGuid());
+
+        await ChangeAsync(alice, $"/api/safety/hidden/Post/{post.Id}", remove: true);
+        await ChangeAsync(alice, $"/api/safety/hidden/Comment/{comment}", remove: true);
+        Assert.Equal(bob.User.Id.ToString(), Assert.Single(await _api.WithDbAsync(db => db.HiddenContents.ToListAsync())).UserId);
     }
 
     [Fact]
