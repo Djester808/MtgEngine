@@ -13,8 +13,8 @@ public class DeckListParserTests
     [InlineData("4x Lightning Bolt", 4)]
     [InlineData("Lightning Bolt", 1)]
     [InlineData("0 Lightning Bolt", 1)]    // zero clamps up — a listed card exists at least once
-    [InlineData("500 Lightning Bolt", 99)] // absurd counts clamp to the per-line cap
-    public void Quantities_ParseAndClamp(string line, int expectedQty)
+    [InlineData("99 Lightning Bolt", 99)]
+    public void Quantities_parse_up_to_the_per_line_limit(string line, int expectedQty)
     {
         var result = DeckListParser.Parse(line);
         var (qty, name) = Assert.Single(result.Cards);
@@ -22,14 +22,15 @@ public class DeckListParserTests
         Assert.Equal("Lightning Bolt", name);
     }
 
-    [Fact]
-    public void QuantityBeyondInt_ClampsInsteadOfOverflowing()
+    // Clamping even an overflowing count to 99 would add a card here.
+    [Theory]
+    [InlineData("100")]
+    [InlineData("99999999999")]
+    public void Too_many_copies_are_reported_without_adding_the_line(string count)
     {
-        // int.Parse on this used to throw OverflowException → 500 for the whole import.
-        var result = DeckListParser.Parse("99999999999 Sol Ring");
-        var (qty, name) = Assert.Single(result.Cards);
-        Assert.Equal(DeckListParser.MaxQuantityPerLine, qty);
-        Assert.Equal("Sol Ring", name);
+        var result = DeckListParser.Parse($"{count} Sol Ring");
+        Assert.Empty(result.Cards);
+        Assert.Equal("quantity", Assert.Single(result.Lines).Error);
     }
 
     [Fact]
@@ -58,6 +59,13 @@ public class DeckListParserTests
     [InlineData("2 Sol Ring", 2, "Sol Ring", null, null, "nonfoil")]
     public void Line_reads_count_name_printing_and_finish(string line, int? qty, string name, string? set, string? number, string finish) =>
         Assert.Equal(new DeckListLine.Parsed(qty, name, set, number, finish, false), DeckListLine.Parse(line));
+
+    // Reading the commander marker last hides either the number or the finish.
+    [Theory]
+    [InlineData("1 Sol Ring (CMR) 472 *E* [Commander]")]
+    [InlineData("1 Sol Ring (CMR) 472 *CMDR* *E*")]
+    public void Commander_markers_keep_printing_and_finish(string line) =>
+        Assert.Equal(new DeckListLine.Parsed(1, "Sol Ring", "CMR", "472", "etched", true), DeckListLine.Parse(line));
 
     [Fact]
     public void Commander_marker_in_brackets_is_not_a_mass_entry_set()

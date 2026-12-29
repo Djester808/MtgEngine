@@ -193,12 +193,6 @@ builder.Services.AddHttpClient("EdhrecApi", client =>
 }).AddHttpMessageHandler<MtgEngine.Api.Services.Community.EdhrecRequestHandler>();
 
 // ---- Deck import -----------------------------------------
-builder.Services.AddHttpClient("DeckImport", client =>
-{
-    client.Timeout = TimeSpan.FromSeconds(20);
-    client.DefaultRequestHeaders.Add("User-Agent", "MtgEngineApp/1.0");
-    client.DefaultRequestHeaders.Add("X-Moxfield-Version", "2.0");
-});
 builder.Services.AddScoped<DeckImportService>();
 // The live Scryfall lookups all imports share (#28); an invalid value stops startup.
 builder.Services.AddOptions<DeckImportOptions>()

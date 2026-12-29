@@ -4,8 +4,10 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Errors;
 using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Services;
+using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Controllers;
 
@@ -167,19 +169,36 @@ public sealed class DecksController : ControllerBase
         return File(System.Text.Encoding.UTF8.GetBytes(file.Content), file.ContentType, file.FileName);
     }
 
+    /// <summary>Import a pasted list. A legacy URL alone is refused.</summary>
     [EnableRateLimiting(RateLimitPolicies.Import)]
     [HttpPost("import")]
+    [ProducesResponseType<ImportDeckResult>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<ImportDeckResult>> ImportDeck(
         [FromBody] ImportDeckRequest request,
         [FromServices] DeckImportService importer,
+        CancellationToken ct) =>
+        Ok(await importer.ImportAsync(UserId, request, ct));
+
+    /// <summary>Import a text list, MTGO .dek or CSV upload of up to 2 MB.</summary>
+    [EnableRateLimiting(RateLimitPolicies.Import)]
+    [HttpPost("import/file")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(CollectionImportLimits.MaxPreviewBodyBytes)]
+    [ReadFormFirst]
+    [ProducesResponseType<ImportDeckResult>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status408RequestTimeout)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status413PayloadTooLarge)]
+    public async Task<ActionResult<ImportDeckResult>> ImportFile(
+        IFormFile? file,
+        [FromQuery, StringLength(Collection.DeckNameLimit)] string? name,
+        [FromQuery, StringLength(40)] string? format,
+        [FromServices] DeckImportService importer,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.Text) && string.IsNullOrWhiteSpace(request.Url))
-            return Problem(detail: "Either 'text' or 'url' is required.", statusCode: StatusCodes.Status400BadRequest);
-        // Failures are typed by the importer and mapped by AiExceptionHandler: a bad URL or a
-        // deck the site does not have is a 400, a site that cannot be read a 502.
-        var result = await importer.ImportAsync(UserId, request, ct);
-        return Ok(result);
+        await using var stream = file?.OpenReadStream();
+        return Ok(await importer.ImportFileAsync(UserId, stream, file?.Length ?? 0, file?.FileName, name, format, ct));
     }
 
     /// <summary>Deletes a deck. It is hidden with its forum discussion, not removed, and the response offers Undo.</summary>

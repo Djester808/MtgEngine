@@ -1,4 +1,3 @@
-using System.Text;
 using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
@@ -63,24 +62,7 @@ public sealed class CollectionImportService(
         Guid collectionId, string owner, Stream? file, long length, string? source, CancellationToken ct)
     {
         await OwnCollectionAsync(collectionId, owner, ct).ConfigureAwait(false);
-        if (file is null || length == 0)
-            throw new InvalidRequestException("Choose a file to import.");
-        if (length > CollectionImportLimits.MaxFileBytes)
-            throw new ContentTooLargeException("The file is larger than 2 MB. Split it and import each part.");
-
-        string text;
-        using (var reader = new StreamReader(file, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
-        {
-            // The declared length was checked above; the read is capped too, so a body longer than
-            // its declared length is refused rather than read whole. A file never decodes to more
-            // characters than it has bytes, so the buffer is sized to the body, not to the cap.
-            var cap = (int)length;
-            var buffer = new char[cap + 1];
-            var read = await reader.ReadBlockAsync(buffer, ct).ConfigureAwait(false);
-            if (read > cap)
-                throw new ContentTooLargeException("The file is larger than 2 MB. Split it and import each part.");
-            text = new string(buffer, 0, read);
-        }
+        var text = await ImportFile.ReadAsync(file, length, ct).ConfigureAwait(false);
 
         // The text list is read when asked for, or when no source is named and the file starts
         // with a counted card line, which no CSV header does (#322).
@@ -94,17 +76,11 @@ public sealed class CollectionImportService(
         }
         else
         {
-            List<CsvRecord> records;
-            using (var reader = new StringReader(text))
-                records = CsvFile.Read(reader, CollectionImportLimits.MaxRows + 1, ct);
-            if (records.Count == 0 || records[0].Error is not null)
-                throw new InvalidRequestException("The file has no header row.");
-            var format = CollectionImportFormat.For(records[0].Fields, source);
+            var (format, records) = ImportFile.ReadCsv(text, source, false, ct);
             source = format.Source;
-            lines = [.. records.Skip(1).Select(record => Read(format, record))];
+            lines = [.. records.Skip(1).Select(record => ImportFile.ReadRow(format, record, false))];
         }
-        if (lines.Count > CollectionImportLimits.MaxRows)
-            throw new InvalidRequestException("A file can have at most 5,000 card rows. Split it and import each part.");
+        ImportFile.CheckRows(lines.Count);
 
         var rows = new List<CollectionImportRowDto>(lines.Count);
         // A name the catalogue lacks costs a scan of every name (the front-face match), so each
@@ -273,17 +249,6 @@ public sealed class CollectionImportService(
     private static CollectionImportRowDto Invalid(int line, string reason, string name = "") =>
         new(line, "invalid", reason, Cap(name), null, null, "nonfoil", 0, "en", null, null, null, []);
 
-    // One CSV row read through its source's columns: its cells, or why it cannot be imported.
-    private static (int Line, CollectionImportCells? Cells, string? Error, string Name, bool FinishGiven) Read(CollectionImportFormat format, CsvRecord record)
-    {
-        if (record.Error is not null)
-            return (record.Line, null, record.Error, "", true);
-        if (record.Fields.Length != format.Width)
-            return (record.Line, null, $"The row has {record.Fields.Length} columns; the header has {format.Width}.", "", true);
-        var cells = format.Read(record.Fields, out var error);
-        return (record.Line, cells, error, cells is null ? format.Name(record.Fields) : "", format.HasFinishColumn);
-    }
-
     private async Task<CollectionImportRowDto> MatchAsync(
         int line, CollectionImportCells cells, bool finishGiven, Dictionary<string, CardDefinition?> names, CancellationToken ct)
     {
@@ -315,17 +280,10 @@ public sealed class CollectionImportService(
                 cells.Notes,
                 cells.Location);
 
-        // Only an omitted finish follows the collection order (nonfoil, foil, etched): the first one
-        // any of the printings has. With none, keep the parser's default so an empty list still fails.
-        string FinishAmong(params IReadOnlyList<string>?[] offered) =>
-            finishGiven
-                ? cells.Finish
-                : CollectionFinishData.Finishes.FirstOrDefault(f => offered.Any(o => CollectionService.PrintingFinishError(o, f) is null)) ?? cells.Finish;
-
         // Check a resolved printing against its own finishes, never the name's default.
         CollectionImportRowDto Matched(CardDefinition definition, PrintingDto? printing, string scryfallId, IReadOnlyList<string>? finishes)
         {
-            var finish = FinishAmong(finishes);
+            var finish = ImportFile.FinishAmong(cells, finishGiven, finishes);
             return CollectionService.PrintingFinishError(finishes, finish) is { } error
                 ? Invalid(line, error, cells.Name)
                 : Row("matched", null, finish, definition.OracleId, Printing(definition, printing, scryfallId), []);
@@ -347,14 +305,7 @@ public sealed class CollectionImportService(
             return Row("unmatched", "No card has this name.", cells.Finish, null, null, []);
 
         var printings = await cards.GetPrintingsAsync(card.OracleId, ct).ConfigureAwait(false);
-        var inSet = cells.SetCode is { } code
-            ? printings.Where(p => string.Equals(p.SetCode, code, StringComparison.OrdinalIgnoreCase)).ToArray()
-            : cells.SetName is { } setName
-                ? printings.Where(p => string.Equals(p.SetName, setName, StringComparison.OrdinalIgnoreCase)).ToArray()
-                : printings;
-        var exact = cells.CollectorNumber is { } number
-            ? inSet.Where(p => string.Equals(p.CollectorNumber, number, StringComparison.OrdinalIgnoreCase)).ToArray()
-            : inSet;
+        var (inSet, exact) = ImportFile.Match(cells, printings);
         if (exact.Length == 1)
             return Matched(card, exact[0], exact[0].ScryfallId, exact[0].Finishes);
         var options = exact.Length > 1 ? exact : inSet.Length > 0 ? inSet : printings;
@@ -365,7 +316,7 @@ public sealed class CollectionImportService(
             : "Choose which printing.";
         // Offer only printings the commit accepts with the row's finish, and filter before the cap so
         // a fitting printing past it is still offered.
-        var offeredFinish = FinishAmong([.. options.Select(p => p.Finishes)]);
+        var offeredFinish = ImportFile.FinishAmong(cells, finishGiven, [.. options.Select(p => p.Finishes)]);
         var fitting = options.Where(p => CollectionService.PrintingFinishError(p.Finishes, offeredFinish) is null).ToArray();
         if (fitting.Length == 0 && options.Length > 0)
             return Invalid(line, CollectionService.PrintingFinishError(options[0].Finishes, offeredFinish)!, cells.Name);
