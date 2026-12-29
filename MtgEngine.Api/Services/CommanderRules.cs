@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
@@ -18,25 +19,53 @@ internal static class CommanderRules
     /// and standalone Universes Beyond products such as the Marvel sets. Those are not
     /// banned, so a banned-only check waved them straight through into decks.
     /// </remarks>
-    public static bool IsLegalInCommander(CardDefinition def) =>
-        def.Legalities.TryGetValue("commander", out var legality)
+    public static bool IsLegalInCommander(CardDefinition def) => IsLegalIn(def, "commander");
+
+    /// <summary>True when the card is in Brawl's pool, which is Scryfall's <c>standardbrawl</c>.</summary>
+    public static bool IsLegalInBrawl(CardDefinition def) => IsLegalIn(def, DeckLegality.StandardBrawl);
+
+    private static bool IsLegalIn(CardDefinition def, string format) =>
+        def.Legalities.TryGetValue(format, out var legality)
         && string.Equals(legality, "legal", StringComparison.OrdinalIgnoreCase);
 
+    // Grist: "As long as Grist isn't on the battlefield, it's a 1/1 Insect creature". The ability
+    // works during deck construction, so the card is a creature card for CR 903.3.
+    private static readonly Regex CreatureOffBattlefield = new(
+        @"isn't on the battlefield, it's an? [^.\n]*\bcreature\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(50));
+
     /// <summary>
-    /// Legendary creatures, plus the cards that explicitly say they may head a deck
-    /// (planeswalker commanders, backgrounds' partners, Grist, and similar).
+    /// CR 903.3, 903.3a and 903.12c, judged on the front face. Only Spacecraft require power and
+    /// toughness boxes. Brawl reports its pool violations on the card, independently of
+    /// designation. A Background that is not a creature needs a chooser (CR 702.124k).
     /// </summary>
-    public static bool IsCommanderEligible(CardDefinition d)
+    public static bool IsCommanderEligible(CardDefinition card, bool brawl = false, bool paired = false)
     {
-        if (!IsLegalInCommander(d))
+        if (card.CardTypes.HasFlag(CardType.Token) || !brawl && !IsLegalInCommander(card))
             return false;
-        if (d.CardTypes.HasFlag(CardType.Token))
-            return false;
+        var legendary = card.Supertypes.Contains("Legendary");
+        if (IsBackground(card) && !card.IsCreature)
+            return paired && legendary;
 
-        bool legendaryCreature =
-            d.Supertypes.Contains("Legendary") && d.CardTypes.HasFlag(CardType.Creature);
+        var text = CardParser.FrontText(card);
+        if (legendary && (card.IsCreature || CreatureOffBattlefield.IsMatch(text) || brawl && card.IsPlaneswalker
+            || card.Subtypes.Contains("Vehicle") || card.Subtypes.Contains("Spacecraft") && card.HasPowerToughnessBox))
+            return true;
+        return text.Contains("can be your commander", StringComparison.OrdinalIgnoreCase);
+    }
 
-        return legendaryCreature
-            || (d.OracleText?.Contains("can be your commander", StringComparison.OrdinalIgnoreCase) ?? false);
+    internal static bool IsBackground(CardDefinition card) =>
+        card.IsEnchantment && card.Subtypes.Contains("Background");
+
+    /// <summary>The formats in which this card can lead a deck on its own, pool included.</summary>
+    internal static string[] Formats(CardDefinition card)
+    {
+        var formats = new List<string>(2);
+        if (IsCommanderEligible(card))
+            formats.Add("commander");
+        if (IsLegalInBrawl(card) && IsCommanderEligible(card, brawl: true))
+            formats.Add("brawl");
+        return [.. formats];
     }
 }

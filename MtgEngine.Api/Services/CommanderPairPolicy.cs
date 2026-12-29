@@ -5,40 +5,67 @@ namespace MtgEngine.Api.Services;
 /// <summary>Compatibility of the two designated commanders under CR 702.124.</summary>
 public static class CommanderPairPolicy
 {
-    public static bool CanPair(CardDefinition first, CardDefinition second) =>
-        CommanderRules.IsLegalInCommander(first) && CommanderRules.IsLegalInCommander(second)
-        && CanPair(first, second, CommanderRules.IsCommanderEligible);
+    public static bool CanPair(CardDefinition first, CardDefinition second, bool brawl = false) =>
+        first.OracleId != second.OracleId
+        && CommanderRules.IsCommanderEligible(first, brawl, paired: true)
+        && CommanderRules.IsCommanderEligible(second, brawl, paired: true)
+        && Roles(first).Any(role => Roles(second).Contains(role.Reverse()));
 
-    /// <summary>The caller checks its format's pool and supplies eligibility for a Background's leader.</summary>
-    internal static bool CanPair(CardDefinition first, CardDefinition second, Func<CardDefinition, bool> eligible)
+    // The same reciprocal keys drive designation and the catalogue index. CR 702.124f–j:
+    // each ability stands alone, and named partners must name one another.
+    private readonly record struct Role(string Self, string Other, bool Named = false)
     {
-        if (first.OracleId == second.OracleId
-            || !first.Supertypes.Contains("Legendary") || !second.Supertypes.Contains("Legendary"))
-            return false;
-        var left = Abilities(first);
-        var right = Abilities(second);
-        if (left.Contains("Partner") && right.Contains("Partner"))
-            return true;
-        if (left.Any(ability => ability.StartsWith("Partner—", StringComparison.OrdinalIgnoreCase) && right.Contains(ability)))
-            return true;
-        if (left.Contains($"Partner with {second.Name}") && right.Contains($"Partner with {first.Name}"))
-            return true;
-        return Background(first, left, second, eligible) || Background(second, right, first, eligible)
-            || Doctor(first, left, second) || Doctor(second, right, first);
+        public Role Reverse() => new(Other, Self, Named);
     }
 
-    private static bool Background(CardDefinition leader, HashSet<string> abilities, CardDefinition background,
-        Func<CardDefinition, bool> eligible) =>
-        eligible(leader) && abilities.Contains("Choose a Background")
-        && background.IsEnchantment && background.Subtypes.Contains("Background");
+    private static IEnumerable<Role> Roles(CardDefinition card)
+    {
+        if (!card.Supertypes.Contains("Legendary"))
+            yield break;
+        if (CommanderRules.IsBackground(card))
+        {
+            yield return new("Background", "Choose");
+            // Faceless One is a creature too, and keeps its own "Choose a Background".
+            if (!card.IsCreature)
+                yield break;
+        }
+        if (card.IsCreature && card.Subtypes.Count == 2 && card.Subtypes.Contains("Time Lord") && card.Subtypes.Contains("Doctor"))
+            yield return new("Doctor", "Companion");
 
-    private static bool Doctor(CardDefinition companion, HashSet<string> abilities, CardDefinition doctor) =>
-        companion.IsCreature && doctor.IsCreature && abilities.Contains("Doctor's companion")
-        && doctor.Subtypes.Count == 2 && doctor.Subtypes.Contains("Time Lord") && doctor.Subtypes.Contains("Doctor");
+        const string named = "PARTNER WITH ";
+        foreach (var line in CardParser.FrontText(card).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var ability = line.Split('(')[0].Trim().TrimEnd('.').Replace('’', '\'').ToUpperInvariant();
+            if (ability == "FRIENDS FOREVER")
+                ability = "PARTNER—FRIENDS FOREVER";
+            if (ability == "PARTNER" || ability.StartsWith("PARTNER—", StringComparison.Ordinal))
+                yield return new(ability, ability);
+            else if (ability.StartsWith(named, StringComparison.Ordinal))
+                yield return new(CardParser.FrontFace(card.Name).Replace('’', '\'').ToUpperInvariant(), ability[named.Length..], true);
+            else if (ability == "CHOOSE A BACKGROUND")
+                yield return new("Choose", "Background");
+            else if (card.IsCreature && ability == "DOCTOR'S COMPANION")
+                yield return new("Companion", "Doctor");
+        }
+    }
 
-    private static HashSet<string> Abilities(CardDefinition card) => card.OracleText
-        .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-        .Select(line => line.Split('(')[0].Trim().TrimEnd('.').Replace('’', '\''))
-        .Select(line => string.Equals(line, "Friends forever", StringComparison.OrdinalIgnoreCase) ? "Partner—Friends forever" : line)
-        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Built once per catalogue. A request visits only the matching CR 702.124 groups.</summary>
+    internal sealed class PartnerIndex(IEnumerable<CardDefinition> cards)
+    {
+        private readonly ILookup<Role, CardDefinition> _byRole = cards
+            .SelectMany(card => Roles(card), (card, role) => (card, role))
+            .OrderBy(entry => entry.card.Name, StringComparer.OrdinalIgnoreCase)
+            .ToLookup(entry => entry.role, entry => entry.card);
+
+        /// <summary>
+        /// What a deck editor may offer. Unlike <see cref="CanPair"/>, which leaves a Brawl pool
+        /// violation to the verdict on the card, both cards must be in the pool here.
+        /// </summary>
+        internal IEnumerable<CardDefinition> Matches(CardDefinition first, bool brawl) =>
+            Roles(first).OrderByDescending(role => role.Named)
+                .SelectMany(role => _byRole[role.Reverse()])
+                .DistinctBy(card => card.OracleId)
+                .Where(card => CanPair(first, card, brawl)
+                    && (!brawl || CommanderRules.IsLegalInBrawl(first) && CommanderRules.IsLegalInBrawl(card)));
+    }
 }
