@@ -100,11 +100,21 @@ public sealed record CollectionImportLine(
     [StringLength(StorageLocation.NameMaxLength)] string? Location = null,
     CollectionImportCounts? Seen = null);
 
+/// <summary>Why a commit line is refused, as <see cref="RefusedImportLine.Reason"/> says it.</summary>
+public static class RefusedImportReasons
+{
+    /// <summary>The printing does not come in the line's finish.</summary>
+    public const string Finish = "finish";
+
+    /// <summary>The line's finish is new to the row, whose tags are more than a finish takes (#1070).</summary>
+    public const string Tags = "tags";
+}
+
 /// <summary>
-/// One commit line whose finish its printing does not have, as the 400 lists it (#1023).
+/// One refused commit line, as the 400 lists it (#1023, #1070).
 /// Index is the line's position in the request, from 0; Finishes are those the printing has.
 /// </summary>
-public sealed record RefusedImportLine(int Index, string ScryfallId, string Finish, IReadOnlyList<string> Finishes);
+public sealed record RefusedImportLine(int Index, string ScryfallId, string Finish, IReadOnlyList<string> Finishes, string Reason);
 
 /// <summary>Body of <c>POST api/collections/{id}/import</c>.</summary>
 public sealed record CollectionImportRequest(

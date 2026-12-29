@@ -547,7 +547,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
         Assert.Equal("Sol Ring (PFDN 1) doesn't come in nonfoil.", problem.GetProperty("detail").GetString());
         Assert.Equal(1, problem.GetProperty("refusedLineCount").GetInt32());
         Assert.Equal(
-            $$"""[{"index":1,"scryfallId":"{{SolRingPfdn}}","finish":"nonfoil","finishes":["foil"]}]""",
+            $$"""[{"index":1,"scryfallId":"{{SolRingPfdn}}","finish":"nonfoil","finishes":["foil"],"reason":"finish"}]""",
             problem.GetProperty("refusedLines").GetRawText());
     }
 
@@ -562,8 +562,96 @@ public sealed class CollectionImportEndpointTests : IDisposable
         Assert.Equal("2 lines can't be imported. First: Wastes (CMM 1056) doesn't come in etched.", problem.GetProperty("detail").GetString());
         Assert.Equal(2, problem.GetProperty("refusedLineCount").GetInt32());
         Assert.Equal(
-            $$"""[{"index":0,"scryfallId":"{{WastesCmm}}","finish":"etched","finishes":["nonfoil"]},{"index":2,"scryfallId":"{{SolRingPfdn}}","finish":"nonfoil","finishes":["foil"]}]""",
+            $$"""[{"index":0,"scryfallId":"{{WastesCmm}}","finish":"etched","finishes":["nonfoil"],"reason":"finish"},{"index":2,"scryfallId":"{{SolRingPfdn}}","finish":"nonfoil","finishes":["foil"],"reason":"finish"}]""",
             problem.GetProperty("refusedLines").GetRawText());
+    }
+
+    // #1070: a new finish starts from the row's tags, and a row can hold more than a finish takes.
+    private const string BoltHasTooMany =
+        "Lightning Bolt has 21 tags, and a new foil finish takes at most 20. Remove some with the Remove tag bulk action first.";
+
+    // A row of 21 tags with one nonfoil copy: a language cleanup can leave one.
+    private async Task<(string Token, Guid Collection)> OverTaggedBoltAsync()
+    {
+        AddFinishFixtures();
+        var token = await SignInAsync("overtagged");
+        var collection = await CreateCollectionAsync(token);
+        var row = await SeedBoltAsync(collection, "binder");
+        await _api.WithDbAsync(async db =>
+        {
+            var stored = await db.CollectionCards.SingleAsync(c => c.Id == row.Id);
+            stored.TagsJson = JsonSerializer.Serialize(Enumerable.Range(0, 21).Select(i => $"tag{i:D2}"));
+            return await db.SaveChangesAsync();
+        });
+        return (token, collection);
+    }
+
+    private async Task<JsonElement> RefusedForTagsAsync(params CollectionImportLine[] lines)
+    {
+        var (token, collection) = await OverTaggedBoltAsync();
+        var before = await _api.WithDbAsync(db => db.CollectionCards.AsNoTracking().SingleAsync());
+        using var response = await CommitAsync(token, collection, lines);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.False(response.Headers.Contains("X-Compleat-Undo"));
+        Assert.Equivalent(before, await _api.WithDbAsync(db => db.CollectionCards.AsNoTracking().SingleAsync()), strict: true);
+        Assert.False(await _api.WithDbAsync(db => db.CollectionUndos.AnyAsync()));
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return body.RootElement.Clone();
+    }
+
+    private static IEnumerable<string> Listed(JsonElement problem) => problem.GetProperty("refusedLines").EnumerateArray()
+        .Select(l => $"{l.GetProperty("index").GetInt32()} {l.GetProperty("finish").GetString()} {l.GetProperty("reason").GetString()}");
+
+    [Fact]
+    public async Task A_new_finish_that_would_start_with_too_many_tags_lists_its_line()
+    {
+        var problem = await RefusedForTagsAsync(
+            new(ImportCatalog.Bolt, "en", "nonfoil", 3),
+            new(ImportCatalog.Bolt, "en", "foil", 1));
+
+        Assert.Equal(BoltHasTooMany, problem.GetProperty("detail").GetString());
+        Assert.Equal(1, problem.GetProperty("refusedLineCount").GetInt32());
+        Assert.Equal(["1 foil tags"], Listed(problem));
+        Assert.Equal(ImportCatalog.Bolt, problem.GetProperty("refusedLines")[0].GetProperty("scryfallId").GetString());
+    }
+
+    [Fact]
+    public async Task Both_kinds_of_refused_line_come_in_one_answer_in_request_order()
+    {
+        var problem = await RefusedForTagsAsync(
+            new(ImportCatalog.Bolt, "en", "foil", 1),
+            new(SolRingPfdn, "en", "nonfoil", 2),
+            new(ImportCatalog.Bolt, "en", "nonfoil", 3),
+            new(ImportCatalog.Bolt, "en", "foil", 2));
+
+        Assert.Equal($"3 lines can't be imported. First: {BoltHasTooMany}", problem.GetProperty("detail").GetString());
+        Assert.Equal(3, problem.GetProperty("refusedLineCount").GetInt32());
+        Assert.Equal(["0 foil tags", "1 nonfoil finish", "3 foil tags"], Listed(problem));
+    }
+
+    [Fact]
+    public async Task The_500_listed_lines_are_the_first_of_both_kinds()
+    {
+        var problem = await RefusedForTagsAsync([.. Enumerable.Repeat(new CollectionImportLine(SolRingPfdn, "en", "nonfoil", 1), 500)
+            .Prepend(new CollectionImportLine(ImportCatalog.Bolt, "en", "foil", 1))]);
+
+        Assert.Equal(501, problem.GetProperty("refusedLineCount").GetInt32());
+        var listed = Listed(problem).ToArray();
+        Assert.Equal(500, listed.Length);
+        Assert.Equal(("0 foil tags", "499 nonfoil finish"), (listed[0], listed[^1]));
+    }
+
+    [Fact]
+    public async Task A_new_finish_whose_tags_the_file_states_on_a_later_line_is_saved()
+    {
+        var (token, collection) = await OverTaggedBoltAsync();
+
+        using var response = await CommitAsync(token, collection,
+            new(ImportCatalog.Bolt, "en", "foil", 1),
+            new(ImportCatalog.Bolt, "en", "foil", 1, Tags: ["traded"]));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(2, (await _api.WithDbAsync(db => db.CollectionCards.SingleAsync())).QuantityFoil);
     }
 
     [Fact]

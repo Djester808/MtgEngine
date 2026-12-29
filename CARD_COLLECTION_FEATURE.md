@@ -1112,25 +1112,29 @@ builds its own candidates) and lines without `seen`. A mismatch returns 400 Prob
 naming the card from the catalogue (`Sol Ring (PFDN 1) doesn't come in nonfoil.`) before
 writing any cards, locations or Undo entry. Commit never substitutes a different finish.
 
-**Every refused finish at once (#1023).** Commit checks all lines before it refuses. The 400 carries
-two ProblemDetails extensions: `refusedLines`, one entry per refused line in request order
+**Every refused line at once (#1023, #1070).** Commit checks all lines before it refuses. Two kinds
+of line are collected: a finish the printing does not come in (`reason` `finish`), and a finish new
+to a row whose own tags are more than 20, with no tags on any line for that finish (`reason` `tags`;
+every line of that printing, language, board and finish is listed). The 400 carries two
+ProblemDetails extensions: `refusedLines`, one entry per refused line in request order
 (`index`, the line's position in `lines` from 0; `scryfallId`; `finish`, the one refused;
-`finishes`, those the printing has, which may be empty), and `refusedLineCount`, the total. The
-list stops at 500 entries (`CollectionImportLimits.MaxRefusedLines`); the count does not. With one
-refused line `detail` is the sentence above. With more it reads
-`2 lines can't be imported. First: Sol Ring (PFDN 1) doesn't come in nonfoil.`
+`finishes`, those the printing has, which may be empty; `reason`), and `refusedLineCount`, the total.
+The list stops at 500 entries (`CollectionImportLimits.MaxRefusedLines`); the count does not. With
+one refused line `detail` is that line's sentence (the one above, or `Lightning Bolt has 21 tags, and
+a new foil finish takes at most 20. Remove some with the Remove tag bulk action first.`). With more
+it reads `2 lines can't be imported. First: Sol Ring (PFDN 1) doesn't come in nonfoil.`
 
 ```json
 {"status":400,"title":"Invalid request","detail":"2 lines can't be imported. First: Wastes (CMM 1056) doesn't come in etched.",
- "refusedLines":[{"index":0,"scryfallId":"2585d250-1cce-431c-a9d1-a3adce9d70cd","finish":"etched","finishes":["nonfoil"]},
-                 {"index":2,"scryfallId":"120e2b4b-afc7-4bf0-a09f-568e08f6bd8f","finish":"nonfoil","finishes":["foil"]}],
+ "refusedLines":[{"index":0,"scryfallId":"2585d250-1cce-431c-a9d1-a3adce9d70cd","finish":"etched","finishes":["nonfoil"],"reason":"finish"},
+                 {"index":2,"scryfallId":"120e2b4b-afc7-4bf0-a09f-568e08f6bd8f","finish":"nonfoil","finishes":["foil"],"reason":"finish"}],
  "refusedLineCount":2}
 ```
 
-Only the finish check is collected. A printing that is not in the catalogue, more than 9,999
-copies, a note past its cap and the 409 for counts that changed since the preview still answer at
-the first one found, without these extensions; one of the first three answers instead of the list
-even when an earlier line has a refused finish.
+Only those two checks are collected. A printing that is not in the catalogue, more than 9,999
+copies, the file's own tags joining past 20, a note past its cap and the 409 for counts that changed
+since the preview still answer at the first one found, without these extensions; all but the 409
+answer instead of the list even when an earlier line is refused. The list comes before the 409.
 
 **Exports that do not round-trip.** Any export, not only one of counts saved before #633, can
 hold a finish the printing does not come in (a deck's cards moved into a collection are not
