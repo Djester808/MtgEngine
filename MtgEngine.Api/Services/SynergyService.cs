@@ -57,10 +57,13 @@ public interface ISynergyService
         DeckProfile? profile = null,
         IReadOnlyList<string>? focus = null, CancellationToken ct = default);
 
-    /// <summary>Ranking must not cache a list built from scores missing commander analysis.</summary>
-    async Task<(ScoredCardDto[] Scores, bool Cacheable)> ScoreForRankingAsync(
+    /// <summary>
+    /// The scores, and what a ranked list built from them lacks: <c>Informed</c> is false without
+    /// the commander analysis, <c>Complete</c> is false when a card has no score.
+    /// </summary>
+    async Task<(ScoredCardDto[] Scores, bool Informed, bool Complete)> ScoreForRankingAsync(
         string commanderOracleId, IReadOnlyList<string> ids, IReadOnlyList<string>? focus, CancellationToken ct) =>
-        (await ScoreCardsAsync(commanderOracleId, ids, focus: focus, ct: ct), true);
+        (await ScoreCardsAsync(commanderOracleId, ids, focus: focus, ct: ct), true, true);
 }
 
 public sealed class SynergyService : ISynergyService
@@ -348,11 +351,11 @@ public sealed class SynergyService : ISynergyService
         return result.Scores;
     }
 
-    public Task<(ScoredCardDto[] Scores, bool Cacheable)> ScoreForRankingAsync(
+    public Task<(ScoredCardDto[] Scores, bool Informed, bool Complete)> ScoreForRankingAsync(
         string commanderOracleId, IReadOnlyList<string> ids, IReadOnlyList<string>? focus, CancellationToken ct) =>
         ScoreCardsCoreAsync(commanderOracleId, ids, ScoringMode.Ideal, null, focus, ct);
 
-    private async Task<(ScoredCardDto[] Scores, bool Cacheable)> ScoreCardsCoreAsync(
+    private async Task<(ScoredCardDto[] Scores, bool Informed, bool Complete)> ScoreCardsCoreAsync(
         string commanderOracleId,
         IReadOnlyList<string> cardOracleIds,
         ScoringMode mode,
@@ -366,7 +369,7 @@ public sealed class SynergyService : ISynergyService
             .ToList();
 
         if (wanted.Count == 0)
-            return ([], true);
+            return ([], true, true);
 
         var cmdDef = await _scryfall.GetByOracleIdAsync(commanderOracleId, ct)
             ?? throw new ResourceNotFoundException($"Commander not found: {commanderOracleId}");
@@ -414,11 +417,11 @@ public sealed class SynergyService : ISynergyService
                 missing.Add(CardFactSheet.From(id, def));
         }
 
-        bool cacheable = true;
+        var (informed, complete) = (true, true);
         if (missing.Count > 0)
         {
             var requirements = await TryAnalyseAsync(cmdDef, ct);
-            var (scores, complete) = await ScoreAllAsync(
+            (var scores, complete) = await ScoreAllAsync(
                 CommanderContext.From(cmdDef, requirements ?? CommanderRequirements.None), missing, mode, profile, focus,
                 haveStored: results.Count > 0, ct);
 
@@ -441,7 +444,7 @@ public sealed class SynergyService : ISynergyService
             // did not. A list ranked from them is not: the missing cards would rank at zero.
             if (requirements is not null)
                 await PersistScoresAsync(commanderOracleId, fresh, version, ct);
-            cacheable = requirements is not null && complete;
+            informed = requirements is not null;
             results.AddRange(fresh);
         }
 
@@ -451,7 +454,7 @@ public sealed class SynergyService : ISynergyService
             NormaliseFocus(focus) is { Count: > 0 } f ? string.Join("/", f) : "none",
             cached.Count, missing.Count);
 
-        return ([.. results], cacheable);
+        return ([.. results], informed, complete);
     }
 
     /// <summary>The commander half of the prompt, gathered once and passed around whole.</summary>
@@ -499,7 +502,11 @@ public sealed class SynergyService : ISynergyService
         {
             await gate.WaitAsync(ct);
             try
-            { return await CallDeckScoringAsync(cmd, req, chunk, mode, profile, focus, ct); }
+            {
+                var scores = await CallDeckScoringAsync(cmd, req, chunk, mode, profile, focus, ct);
+                AcceptFrontFaces(chunk, scores);
+                return scores;
+            }
             // Provider failures only. A reader who left is a cancellation and stays one.
             catch (Exception ex) when (ex is AiUpstreamException or TimeoutException)
             {
@@ -520,6 +527,24 @@ public sealed class SynergyService : ISynergyService
             ExceptionDispatchInfo.Throw(failure);
 
         return (merged, cards.All(c => merged.ContainsKey(c.Name)));
+    }
+
+    // The model may answer for "A // B" as "A". Unmatched, the card would be asked about, and
+    // paid for, again every time. Taken only when one card of the batch can be meant.
+    private static void AcceptFrontFaces(
+        IReadOnlyList<CardFactSheet.FactCard> batch, Dictionary<string, SynergyJson> scores)
+    {
+        foreach (var card in batch)
+        {
+            var split = card.Name.IndexOf(" // ", StringComparison.Ordinal);
+            if (split < 0 || scores.ContainsKey(card.Name))
+                continue;
+            var front = card.Name[..split];
+            var meant = batch.Count(c => c.Name.Equals(front, StringComparison.OrdinalIgnoreCase)
+                || c.Name.StartsWith(front + " // ", StringComparison.OrdinalIgnoreCase));
+            if (meant == 1 && scores.Remove(front, out var score))
+                scores[card.Name] = score;
+        }
     }
 
     private async Task<Dictionary<string, SynergyJson>> CallDeckScoringAsync(
