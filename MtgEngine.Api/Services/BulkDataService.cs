@@ -98,6 +98,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// <summary>Versions not to fetch again in this run, for when the record on disk could not be written.</summary>
     private readonly Dictionary<string, string> _leftAlone = [];
 
+    /// <summary>Versions fetched while their file in place gave nothing: a refused one is tried only once more.</summary>
+    private readonly Dictionary<string, string> _fetchedForNothing = [];
+
     private readonly SemaphoreSlim _loadLock = new(1, 1);
     private volatile bool _ready = false;
     private volatile bool _complete;
@@ -1312,11 +1315,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var loaded = oracle ? _catalog.CardCount : _catalog._byScryfallId.Count;
             var whole = (oracle ? cards : printings).Whole;
             // A file in place that was read and is not whole refuses only as far as it could be read,
-            // and one that gave nothing refuses nothing: a damaged download is better than no cards.
+            // and one that gave nothing refuses nothing: a damaged download is better than no cards,
+            // unless its version was already refused.
             var held = !read || (oracle ? _cardsClean : _printingsClean) ? Math.Max(RecordedCount(file), loaded) : loaded;
             var nothingInPlace = read && loaded == 0 && count > 0;
 
-            if ((!whole && !nothingInPlace) || IsFarFewer(count, held))
+            if ((!whole && (!nothingInPlace || WasRefused(path, version))) || IsFarFewer(count, held))
             {
                 passed = false;
                 if (!read)
@@ -1337,8 +1341,24 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             else
             {
                 // The version is written after the file: a crash between the two only downloads it again.
-                File.Move(path + ".tmp", path, overwrite: true);
+                try
+                {
+                    File.Move(path + ".tmp", path, overwrite: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // This file is in use and waits; the other one is still taken.
+                    _logger.LogWarning(ex, "{File} is in use; the download is kept and tried again later", file);
+                    passed = false;
+                    continue;
+                }
+
                 _pending.Remove(file);
+                var recorded = RecordedCount(file);
+                if (IsFarFewer(count, recorded))
+                    _logger.LogError(
+                        "Took the downloaded {File} with {New} entries where {Recorded} were recorded, under {Percent}% "
+                        + "of them: the file in place was damaged", file, count, recorded, MinCardsKeptPercent);
                 try
                 {
                     File.WriteAllText(path + ".meta", version);
@@ -1473,6 +1493,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     private static string? ReadMarker(string marker) => File.Exists(marker) ? File.ReadAllText(marker) : null;
 
+    /// <summary>Refused on disk, or in this run when that could not be written.</summary>
+    private bool WasRefused(string path, string version) =>
+        _leftAlone.GetValueOrDefault(Path.GetFileName(path)) == version || IsRefused(path, version);
+
     /// <summary>
     /// Whether this version was left alone after two cut downloads. An unreadable record counts as
     /// none, so it cannot stop the refresh.
@@ -1492,7 +1516,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     /// <summary>
     /// A download that arrived cut or damaged over a file already there. It gets one more attempt, soon;
-    /// after that the version is left alone, and <c>.refused</c> remembers that across a restart.
+    /// after that the version is left alone, and <c>.refused</c> remembers that across a restart, until
+    /// the file in place gives nothing.
     /// </summary>
     private void Refuse(string path, string version)
     {
@@ -2049,7 +2074,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var metaPath = localPath + ".meta";
 
         var version = entry.UpdatedAt.ToString("O");
-        if (File.Exists(localPath) && (_leftAlone.GetValueOrDefault(fileName) == version || IsRefused(localPath, version)))
+        // A refusal keeps a good file. Once a load has run and this one gave nothing, there is none to
+        // keep, so the version is fetched once more.
+        var nothingLoaded = _loadedFiles is not null
+            && (fileName == OracleFile ? _catalog.CardCount : _catalog._byScryfallId.Count) == 0;
+        if (File.Exists(localPath) && WasRefused(localPath, version)
+            && !(nothingLoaded && _fetchedForNothing.GetValueOrDefault(fileName) != version))
             return false;
         // A download already waiting for this version is tried again, not fetched again.
         if (_pending.GetValueOrDefault(fileName) == version && File.Exists(localPath + ".tmp"))
@@ -2097,6 +2127,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             }
 
             var size = new FileInfo(tmpPath).Length / 1_048_576.0;
+            if (nothingLoaded)
+                _fetchedForNothing[fileName] = version;
 
             // With no file yet, even a cut one is worth reading: the load marks it as cut. Over a file
             // already there, the download stays aside until a load has read and counted it.

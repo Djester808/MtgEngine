@@ -734,6 +734,117 @@ public sealed class BulkDataRecoveryTests : IDisposable
         Assert.Equal(downloads, _files.Network.Downloads);
     }
 
+    [Theory]
+    [InlineData(95, true, false)] // five fewer than recorded is near enough: nothing to report
+    [InlineData(94, true, true)]
+    [InlineData(60, true, true)] // no fewer than the damaged file still gives
+    [InlineData(56, false, false)]
+    public async Task A_damaged_file_in_place_refuses_only_as_far_as_it_reads_and_a_far_smaller_download_is_reported(
+        int served, bool taken, bool reported)
+    {
+        await ServeCardsAsync(100);
+        // 60 of the 100 recorded cards can still be read.
+        _files.Write("oracle_cards.json", string.Join('\n', Catalogue(readable: 100).Split('\n').Take(60)) + "\nnot a card");
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(served));
+        var log = new LogCapture();
+        using var restarted = _files.Restart(log.For<BulkDataService>());
+
+        await restarted.RefreshAsync();
+
+        Assert.Equal(taken, await restarted.GetLocalByOracleIdAsync(Filler(served - 1)) is not null && restarted.IsComplete);
+        var taking = log.Entries.Where(e => e.Level == LogLevel.Error
+            && e.Message.StartsWith("Took the downloaded", StringComparison.Ordinal)).Select(e => e.Message);
+        if (reported)
+            Assert.Equal(
+                $"Took the downloaded oracle_cards.json with {served} entries where 100 were recorded, under 95% of them: the file in place was damaged",
+                Assert.Single(taking));
+        else
+            Assert.Empty(taking);
+    }
+
+    [Theory]
+    [InlineData("oracle_cards.json")]
+    [InlineData("default_cards.json")]
+    public async Task A_refused_version_is_fetched_again_when_the_file_in_place_gives_nothing(string file)
+    {
+        var oracle = file == "oracle_cards.json";
+        _files.Network.Default = Printings(100);
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        if (oracle)
+            _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 94));
+        else
+            _files.Network.Default = Printings(94);
+        await _files.Service.RefreshAsync();
+        _files.Write(file, "");
+        var downloads = _files.Network.Downloads;
+        using var restarted = _files.Restart();
+
+        // The first check reads the files and finds nothing; the quick retry after it fetches.
+        await restarted.RefreshAsync();
+        await restarted.RefreshAsync();
+        await restarted.RefreshAsync();
+
+        Assert.Equal(downloads + 1, _files.Network.Downloads);
+        Assert.True(restarted.IsComplete);
+        if (oracle)
+            Assert.NotNull(await restarted.GetLocalByOracleIdAsync(Filler(93)));
+        else
+            Assert.NotNull(await restarted.GetLocalPrintingAsync(FillerPrint(93)));
+    }
+
+    [Theory]
+    [InlineData("not a card\n")] // damaged, with a whole last line
+    [InlineData("")] // cut: the last line stops part way
+    public async Task A_refused_version_that_is_still_bad_is_fetched_once_and_not_loaded(string damage)
+    {
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 94));
+        await _files.Service.RefreshAsync();
+        _files.Write("oracle_cards.json", "");
+        var served = Encoding.UTF8.GetBytes(damage + BulkFiles.OracleLine);
+        _files.Network.Oracle = damage.Length == 0 ? served[..^20] : served;
+        var downloads = _files.Network.Downloads;
+        using var restarted = _files.Restart();
+
+        for (var refresh = 0; refresh < 5; refresh++)
+            await restarted.RefreshAsync();
+
+        Assert.Equal(downloads + 1, _files.Network.Downloads);
+        Assert.Null(await restarted.GetLocalByOracleIdAsync(Bear));
+        Assert.Equal("", File.ReadAllText(_files.PathOf("oracle_cards.json")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_card_file_in_use_does_not_hold_back_the_waiting_printings(bool restart)
+    {
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(Catalogue(readable: 96));
+        _files.Network.Default = Encoding.UTF8.GetBytes(BothPrintings);
+        using var again = restart ? _files.Restart() : null;
+        var service = again ?? _files.Service;
+        var downloads = _files.Network.Downloads;
+
+        await using (new FileStream(_files.PathOf("oracle_cards.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await service.RefreshAsync();
+
+            Assert.NotNull(await service.GetLocalPrintingAsync(WolfPrint));
+            Assert.Equal(NewStamp, File.ReadAllText(_files.PathOf("default_cards.json") + ".meta"));
+            Assert.NotNull(await service.GetLocalByOracleIdAsync(Filler(99)));
+            Assert.True(service.NeedsRetry);
+        }
+        await service.RefreshAsync();
+
+        Assert.Equal(downloads + 2, _files.Network.Downloads);
+        Assert.Null(await service.GetLocalByOracleIdAsync(Filler(99)));
+    }
+
     /// <summary>One refresh from a source whose card file has <paramref name="readable"/> cards.</summary>
     private async Task ServeCardsAsync(int readable)
     {
