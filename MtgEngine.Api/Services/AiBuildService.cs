@@ -1947,24 +1947,21 @@ public sealed class AiBuildService : IAiBuildService
                 onThinking, ct);
         }
 
-        var parsed = AnthropicResponse.DeserializeJson<DeckJson>(respJson, allowThinkingOnly: true);
+        var parsed = AnthropicResponse.DeserializeJson<DeckJson>(respJson);
         // Distinguish an empty list from an entire main list of unreadable picks.
         // Substitutes can still fill the main deck when its primary picks are unusable.
         var main = parsed?.Main is { ValueKind: JsonValueKind.Array } picks
             ? picks.EnumerateArray().Where(p => p.ValueKind == JsonValueKind.String).Select(p => p.GetString()!).ToArray()
             : [];
-        if (parsed is null || (parsed.Main.ValueKind == JsonValueKind.Array
-            && parsed.Main.GetArrayLength() > 0
-            && main.Length == 0
+        if (parsed is null || (main.Length == 0
             && parsed.Substitutes is not { Length: > 0 }
             && parsed.Side is not { Length: > 0 }
             && parsed.Maybe is not { Length: > 0 }))
         {
-            // The response was not readable JSON — almost always an answer cut off at the
-            // token ceiling. Reported rather than returned empty: an unreadable answer used
-            // to fall through as zero candidates, which surfaced to the user as a deck with
-            // "0 of 99 slots filled" and no error anywhere, and read as the model having
-            // nothing to suggest.
+            // Not readable, or readable with no card anywhere (`{}`, a turn that only thought).
+            // Reported rather than returned empty: it used to fall through as zero candidates,
+            // which surfaced to the user as a deck with "0 of 99 slots filled" and no error
+            // anywhere, and read as the model having nothing to suggest.
             _logger.LogError(
                 "AI build response was not usable JSON ({Chars} chars). "
                 + "See the preceding client log for the stop reason.",
