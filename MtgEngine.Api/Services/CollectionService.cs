@@ -1435,13 +1435,13 @@ public sealed class CollectionService : ICollectionService
     private const string CommanderFormat = "commander";
     private const string BrawlFormat = "brawl";
 
+    internal static bool HasCommanders(string? format) => format is CommanderFormat or BrawlFormat;
+
     /// <summary>
     /// One rule for every screen that sets a format: a deck has commanders only in Commander
     /// (CR 903.3) and in its Brawl option (CR 903.12c), which keeps the Commander rules for partners
     /// (CR 903.12a, 702.124a). Any other format, or none, clears both.
     /// </summary>
-    internal static bool HasCommanders(string? format) => format is CommanderFormat or BrawlFormat;
-
     private static void KeepCommandersOnlyWhereTheFormatHasThem(Collection deck)
     {
         if (HasCommanders(deck.Format))

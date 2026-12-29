@@ -1054,7 +1054,7 @@ ends About; it ends Commander and Companion only after the section has a card. O
 by a blank imply the old Arena sideboard, and only when the second holds 15 copies or fewer
 (CR 100.4a); a larger second group stays in the main deck. Three or more groups, or a given
 `commander` or `brawl` format, make no guess. Every line the guess moves is added and reported as
-`board`. `SB:` overrides just one line.
+`sideboardGuess`. `SB:` overrides just one line.
 Where the whole of `Name (Word)` with no collector number is a card's name in the bulk catalogue
 (`Hazmat Suit (Used)`), the parenthesis is not read as a set code.
 A positive MTGO CatID of a foil object matches no printing id here and is reported as
@@ -1085,7 +1085,8 @@ of that source line) and a fixed `reason`. One line can have several issues.
 | `companion` | Skipped until decks have a companion slot. |
 | `quantity` | Skipped an invalid count or more than 99 copies. |
 | `finish` | Skipped an unknown or unavailable finish. |
-| `board` | Skipped an unknown CSV board. In a text list the line was added to the sideboard by the two-group guess; it is not in `unresolvedCards`. |
+| `board` | Skipped an unknown CSV board. |
+| `sideboardGuess` | Added to the sideboard by the two-group guess; not in `unresolvedCards`. |
 | `commanderNotAllowed` | Added to the main board; the given format has no commander. |
 | `unmatched` | No matching card within the lookup budget. |
 | `invalid` | Unreadable row, missing name without a usable pin, name over 200 characters or invalid CSV data. |

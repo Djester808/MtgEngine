@@ -169,7 +169,7 @@ public sealed class DeckImportService(
                 Language: cells.Language,
                 QuantityEtched: finish == "etched" ? cells.Quantity : 0);
             if (line.Guessed)
-                Report("board");
+                Report("sideboardGuess");
             adds.Add(new PreparedCardAdd(request, pinned, pinned ?? card));
             display[(card.OracleId, pin)] = pinned ?? card;
         }

@@ -110,7 +110,7 @@ public sealed class DeckImportFileTests : IDisposable
         var result = await FileAsync(list);
         Assert.Equal(2, Row(result, 5, "main").Quantity);
         Assert.Equal(1, Row(result, 8, board).Quantity);
-        Assert.Equal(board == "side" ? ["board"] : [], result.Issues.Select(i => i.Reason));
+        Assert.Equal(board == "side" ? ["sideboardGuess"] : [], result.Issues.Select(i => i.Reason));
     }
 
     private const string TwoBlocks = "2 Lightning Bolt (M11) 149\n\n1 Counterspell (DMR) 45";
@@ -144,7 +144,7 @@ public sealed class DeckImportFileTests : IDisposable
     {
         var result = await FileAsync("1 Lightning Bolt (M11) 149\n\n99999999999 Sol Ring (CMR) 472\n1 Counterspell (DMR) 45");
         Assert.Equal(1, Row(result, 8, "side").Quantity);
-        Assert.Equal([(3, "quantity"), (4, "board")], result.Issues.Select(i => (i.Line, i.Reason)));
+        Assert.Equal([(3, "quantity"), (4, "sideboardGuess")], result.Issues.Select(i => (i.Line, i.Reason)));
     }
 
     // Ending the section at any blank loses the commander; never ending it takes the whole deck.
@@ -165,6 +165,16 @@ public sealed class DeckImportFileTests : IDisposable
     {
         var result = await FileAsync("Commander\nDeck\n1 Sol Ring");
         Assert.Equal("commander", result.Deck.Format);
+    }
+
+    // Letting the marker win would add the companion to the deck as its commander.
+    [Fact]
+    public async Task A_commander_marker_in_a_companion_section_stays_a_companion()
+    {
+        var result = await FileAsync("1 Sol Ring\nCompanion\n1 Lightning Bolt *CMDR*");
+        Assert.Null(result.Deck.CommanderOracleId);
+        Assert.Equal(Oracle(9), Assert.Single(result.Deck.Cards).OracleId);
+        Assert.Equal([(3, "companion")], result.Issues.Select(i => (i.Line, i.Reason)));
     }
 
     [Fact]
