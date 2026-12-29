@@ -133,6 +133,54 @@ public sealed partial class DeckCardEditTests
         Assert.Equal(expected, await TagsAsync(merge.Target, "foil"));
     }
 
+    [Theory]
+    [InlineData("nonfoil", 1, 0)]
+    [InlineData("etched", 0, 1)]
+    public async Task The_refusal_names_the_finish_that_is_full(string finish, int normal, int etched)
+    {
+        var (source, target) = await TwoBindersAsync();
+        var from = Id(await AddAsync(source, normal, 0, etched, printing: AllFinishesA));
+        var into = Id(await AddAsync(target, normal, 0, etched, printing: AllFinishesA));
+        await SeedFinishAsync(from, finish, ["extra"]);
+        await SeedFinishAsync(into, finish, Numbered(20));
+
+        await AssertRefusedAsync(
+            () => _http.PostAsJsonAsync($"{source}/cards/{from}/move", new { targetCollectionId = Guid.Parse(target.Split('/')[^1]) }),
+            $"Lightning Bolt would have more than 20 {finish} tags. Remove some first.");
+    }
+
+    [Fact]
+    public async Task A_finish_that_does_not_move_keeps_its_details_on_both_sides()
+    {
+        var (source, target) = await TwoBindersAsync();
+        var from = Id(await AddAsync(source, 2, 3, 1, printing: AllFinishesA));
+        var into = Id(await AddAsync(target, 1, 1, printing: AllFinishesA));
+        await SeedFinishAsync(from, "nonfoil", ["from normal"], "MP", 4m);
+        await SeedFinishAsync(from, "foil", ["from foil"], "LP", 9m);
+        await SeedFinishAsync(from, "etched", ["from etched"], "HP", 6m);
+        await SeedFinishAsync(into, "nonfoil", ["into normal"], "NM", 2m);
+        await SeedFinishAsync(into, "foil", ["into foil"], "DMG", 1m);
+
+        (await _http.PostAsJsonAsync($"{source}/cards/{from}/move",
+            new { targetCollectionId = Guid.Parse(target.Split('/')[^1]), quantity = 0, quantityFoil = 1, quantityEtched = 0 }))
+            .EnsureSuccessStatusCode();
+
+        await AssertFinishAsync(from, "nonfoil", "from normal", "MP", 4m);
+        await AssertFinishAsync(from, "foil", "from foil", "LP", 9m);
+        await AssertFinishAsync(from, "etched", "from etched", "HP", 6m);
+        await AssertFinishAsync(into, "nonfoil", "into normal", "NM", 2m);
+        Assert.Equal(["from foil", "into foil"], await TagsAsync(into, "foil"));
+        Assert.DoesNotContain("etched", await _api.WithDbAsync(async db =>
+            CollectionFinishData.All(await db.CollectionCards.AsNoTracking().SingleAsync(c => c.Id == into)).Keys.ToArray()));
+    }
+
+    private async Task AssertFinishAsync(Guid row, string finish, string tag, string condition, decimal price)
+    {
+        var stored = await StoredFinishAsync(row, finish);
+        Assert.Equal([tag], stored.Tags!);
+        Assert.Equal((condition, price), (stored.Condition, stored.PurchasePrice));
+    }
+
     // The language cleanup can leave more than 20: only a join that adds tags is checked.
     [Theory]
     [InlineData(0, 22, 22)]
