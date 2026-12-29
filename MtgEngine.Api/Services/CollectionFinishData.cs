@@ -47,7 +47,14 @@ public static class CollectionFinishData
         values[finish] = value;
         row.FinishMetadataJson = JsonSerializer.Serialize(values);
     }
-    public static void Initialize(CollectionCard row, int normalAdded, int foilAdded, int etchedAdded, CardDefinition? card, DateTime now)
+    /// <summary>
+    /// Dates the finishes a row gains, which start from the row's own tags. Returns a new finish
+    /// that would start with more than 20 (#1057), and the caller then refuses the whole request;
+    /// a finish in <paramref name="retagged"/> gets its tags from the caller and is not checked, and
+    /// with <paramref name="keepAll"/> (a deck) none is.
+    /// </summary>
+    public static string? Initialize(CollectionCard row, int normalAdded, int foilAdded, int etchedAdded, CardDefinition? card, DateTime now,
+        IReadOnlyCollection<string>? retagged = null, bool keepAll = false)
     {
         var values = All(row);
         var changed = false;
@@ -56,12 +63,20 @@ public static class CollectionFinishData
             if (added <= 0 || Quantity(row, finish) != added)
                 continue;
             var previous = Read(row, finish, values);
+            if (!keepAll && retagged?.Contains(finish) != true && InheritsTooMany(row, finish))
+                return finish;
             values[finish] = previous with { AddedAt = now, PriceAtAdd = finish switch { "foil" => card?.Prices.UsdFoil, "etched" => card?.Prices.UsdEtched, _ => card?.Prices.Usd } };
             changed = true;
         }
         if (changed)
             row.FinishMetadataJson = JsonSerializer.Serialize(values);
+        return null;
     }
+    /// <summary>
+    /// Whether a finish the row does not hold yet would start with more than 20 tags. The add, the
+    /// edit, the import commit and its preview all ask here.
+    /// </summary>
+    public static bool InheritsTooMany(CollectionCard row, string finish) => Read(row, finish).Tags is { Length: > 20 };
     public static void ClearEmpty(CollectionCard row)
     {
         var values = All(row);
@@ -94,9 +109,10 @@ public static class CollectionFinishData
     /// <summary>
     /// Gives the target the details of the copies it takes. A finish it already owns keeps its own
     /// details and gains the source's tags; returns that finish when the joined tags do not fit,
-    /// and the caller then refuses the whole request.
+    /// and the caller then refuses the whole request. With <paramref name="keepAll"/> every tag is
+    /// kept, however many (#1057).
     /// </summary>
-    public static string? CopyInto(CollectionCard source, CollectionCard target, int normal, int foil, int etched)
+    public static string? CopyInto(CollectionCard source, CollectionCard target, int normal, int foil, int etched, bool keepAll)
     {
         PreserveOwned(target);
         var values = All(target);
@@ -108,7 +124,9 @@ public static class CollectionFinishData
             var incoming = Read(source, finish, sourceValues);
             if (Quantity(target, finish) == 0)
                 values[finish] = incoming;
-            else if (JoinTags(values[finish].Tags, incoming.Tags) is { } tags)
+            // With nothing held, the join has no list to push past 20, so it keeps both whole.
+            else if (JoinTags(keepAll ? null : values[finish].Tags,
+                keepAll ? [.. values[finish].Tags ?? [], .. incoming.Tags ?? []] : incoming.Tags) is { } tags)
                 values[finish] = values[finish] with { Tags = tags };
             else
                 return finish;
@@ -137,16 +155,26 @@ public static class CollectionFinishData
         }
         row.FinishMetadataJson = JsonSerializer.Serialize(values);
     }
-    public static void Bulk(CollectionCard row, string action, string? tag, string? condition)
+    /// <summary>
+    /// One bulk edit of every owned finish. Returns the finish a new tag does not fit, and the
+    /// caller then refuses the whole request; a step that adds no tag is never refused (#1057).
+    /// </summary>
+    public static string? Bulk(CollectionCard row, string action, string? tag, string? condition)
     {
         var values = All(row);
         foreach (var finish in Finishes.Where(f => Quantity(row, f) > 0))
         {
             var value = Read(row, finish, values);
-            values[finish] = action switch { "condition" => value with { Condition = condition }, "tag" => value with { Tags = [.. (value.Tags ?? []).Append(tag!).Distinct(StringComparer.OrdinalIgnoreCase)] }, "untag" => value with { Tags = [.. (value.Tags ?? []).Where(t => !string.Equals(t, tag, StringComparison.OrdinalIgnoreCase))] }, _ => value };
+            if (action == "tag")
+            {
+                if (JoinTags(value.Tags, [tag!]) is not { } tags)
+                    return finish;
+                values[finish] = value with { Tags = tags };
+            }
+            else
+                values[finish] = action switch { "condition" => value with { Condition = condition }, "untag" => value with { Tags = [.. (value.Tags ?? []).Where(t => !string.Equals(t, tag, StringComparison.OrdinalIgnoreCase))] }, _ => value };
         }
-        if (values.Values.Any(v => v.Tags?.Length > 20))
-            throw new InvalidRequestException("Use at most 20 tags per finish.");
         row.FinishMetadataJson = JsonSerializer.Serialize(values);
+        return null;
     }
 }

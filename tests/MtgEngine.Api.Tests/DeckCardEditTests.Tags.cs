@@ -106,8 +106,6 @@ public sealed partial class DeckCardEditTests
     [InlineData("merge")]
     [InlineData("intoDeck")]
     [InlineData("printing")]
-    [InlineData("boardEdit")]
-    [InlineData("boardBulk")]
     public async Task A_join_of_21_tags_is_refused_and_writes_nothing(string route)
     {
         var merge = await MergeAsync(route);

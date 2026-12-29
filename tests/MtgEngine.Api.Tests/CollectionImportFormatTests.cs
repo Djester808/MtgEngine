@@ -212,7 +212,8 @@ public sealed class CollectionImportFormatTests
         Assert.Equal(20, Cells(FullCsv, OwnedRow(tags: string.Join(";", tags), notes: new string('n', 4000))).Tags!.Length);
 
         const string tagError = "A card can have at most 20 tags of up to 64 characters.";
-        Assert.Equal(tagError, Error(FullCsv, OwnedRow(tags: string.Join(";", tags.Append("extra")))));
+        Assert.Equal("The line has 21 tags, and a card takes at most 20. Remove 1 and import again.",
+            Error(FullCsv, OwnedRow(tags: string.Join(";", tags.Append("extra")))));
         Assert.Equal(tagError, Error(FullCsv, OwnedRow(tags: new string('t', 65))));
         Assert.Equal("The note is longer than 4,000 characters.", Error(FullCsv, OwnedRow(notes: new string('n', 4001))));
     }

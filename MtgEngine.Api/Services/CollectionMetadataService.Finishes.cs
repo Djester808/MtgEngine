@@ -103,4 +103,17 @@ public sealed partial class CollectionMetadataService
 
     internal static InvalidRequestException TooManyTags(string? card, string finish) =>
         new($"{card ?? "This card"} would have more than 20 {finish} tags. Remove some first.");
+
+    // A commit line carries no line number, so the reader is sent to the file.
+    internal static InvalidRequestException TooManyFileTags(string card, string finish) =>
+        new($"{card} would have more than 20 {finish} tags in this file. Edit the file to remove some, then import again.");
+
+    private const string RemoveTagStep = "Remove some with the Remove tag bulk action first.";
+
+    internal static InvalidRequestException NewFinishTooManyTags(string? card, string finish, int held) =>
+        new($"{card ?? "This card"} has {held} tags, and a new {finish} finish takes at most 20. {RemoveTagStep}");
+
+    // The row's own list is full while the finishes may show none of it.
+    internal static InvalidRequestException RowTooManyTags(string? card, int held) =>
+        new($"{card ?? "This card"} has {held} tags, and a card takes at most 20. {RemoveTagStep}");
 }

@@ -311,7 +311,10 @@ public sealed class CollectionImportFormat
             error ??= "The currency is not a three-letter code.";
         var tags = Unquote(cell("tags"))?.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (tags is { Length: > 20 } || tags?.Any(t => t.Length > 64) == true)
+        // The export of a list past 20 lands here, so the reason says what to take out (#1057).
+        if (tags is { Length: > 20 })
+            error ??= $"The line has {tags.Length} tags, and a card takes at most 20. Remove {tags.Length - 20} and import again.";
+        if (tags?.Any(t => t.Length > 64) == true)
             error ??= "A card can have at most 20 tags of up to 64 characters.";
         var notes = Unquote(rawNotes);
         if (notes is { Length: > CardRowLimits.Notes })
