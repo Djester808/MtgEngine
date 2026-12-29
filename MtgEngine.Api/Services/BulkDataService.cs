@@ -42,6 +42,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public Dictionary<string, string> _byName = new(32_000, StringComparer.OrdinalIgnoreCase);
         // Whole names and faces under the local lookup's spelling rules → oracle_id
         public Dictionary<string, string> _byAlias = new(NameComparer);
+        // Letters-and-digits keys that fit two or more cards, by whole name or else by face
+        public HashSet<string> _sharedLetterKeys = new(NameComparer);
         // oracle_id → ordered array of all printings
         public Dictionary<string, PrintingDto[]> _printingsByOracleId = new(32_000);
         // oracle_id → cheapest USD price across every printing, where any printing has one
@@ -198,6 +200,19 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             if (owners.Distinct().Count() == 1)
                 index.TryAdd(owners.Key, owners.First());
         return index;
+    }
+
+    public bool NamesSeveralCards(string name) => Volatile.Read(ref _catalog)._sharedLetterKeys.Contains(LetterKey(name));
+
+    private static HashSet<string> BuildSharedLetterKeys(Dictionary<string, string> byName)
+    {
+        var wholes = byName.ToLookup(card => LetterKey(card.Key), card => card.Value, NameComparer);
+        var faces = byName.Where(card => card.Key.Contains(" // ", StringComparison.Ordinal))
+            .SelectMany(card => card.Key.Split(" // "), (card, face) => (Key: LetterKey(face), OracleId: card.Value))
+            .Where(face => !wholes.Contains(face.Key))
+            .ToLookup(face => face.Key, face => face.OracleId, NameComparer);
+        return wholes.Concat(faces).Where(owners => owners.Distinct().Count() > 1)
+            .Select(owners => owners.Key).ToHashSet(NameComparer);
     }
 
     public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default)
@@ -1870,6 +1885,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 catalog._digitalOnlyByOracleId[oracleId] = card;
         }
         catalog._byAlias = BuildAliasIndex(catalog._byName);
+        catalog._sharedLetterKeys = BuildSharedLetterKeys(catalog._byName);
         _logger.LogInformation("Digital-only cards, found by id alone: {Cards}", catalog._digitalOnlyByOracleId.Count);
     }
 

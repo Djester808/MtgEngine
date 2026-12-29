@@ -38,6 +38,8 @@ public interface ICardLookup
     Task<PrintingDto?> GetLocalPrintingAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<PrintingDto?>(null);
 
     Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
+    /// <summary>Whether the letters and digits of a name fit two or more catalogue cards.</summary>
+    bool NamesSeveralCards(string name) => false;
     Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default);
     Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default);
     Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default);

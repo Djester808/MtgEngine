@@ -115,7 +115,8 @@ public sealed class DeckImportService(
                     {
                         remaining--;
                         card = await cards.GetByNameAsync(cells.Name, ct);
-                        if (card is not null && !CardQuery.MatchesWholeNameOrFace(card.Name, cells.Name))
+                        if (card is not null && (cards.NamesSeveralCards(cells.Name)
+                            || !CardQuery.MatchesWholeNameOrFace(card.Name, cells.Name)))
                         {
                             suggestion = card.Name;
                             card = null;

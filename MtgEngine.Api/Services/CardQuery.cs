@@ -526,10 +526,14 @@ internal static class CardQuery
     // "SP//dr, Piloted by Peni" is one face, whatever its key looks like.
     internal static string[] FaceKeys(string cardName) => [.. cardName.Split(" // ").Select(NameKey)];
 
+    internal static string LetterKey(string name) => string.Concat(name.EnumerateRunes().Where(Rune.IsLetterOrDigit));
+
+    // A live answer is the card asked for when the letters and digits of its whole name, or of
+    // one face, are those of the text: punctuation and spacing do not count (#1120).
     internal static bool MatchesWholeNameOrFace(string name, string input)
     {
-        var key = NameKey(input);
-        return NameComparer.Equals(NameKey(name), key) || FaceKeys(name).Contains(key, NameComparer);
+        var key = LetterKey(input);
+        return name.Split(" // ").Prepend(name).Any(part => NameComparer.Equals(LetterKey(part), key));
     }
 
     // Keep the common scan ordinal. For accents the matching span can have a

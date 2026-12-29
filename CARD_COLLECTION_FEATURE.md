@@ -1106,8 +1106,12 @@ takes precedence over a face. Local and live matches accept a whole name or any 
 ignoring case, accents and straight versus curly quotes. One or two slashes separate
 faces, with or without spaces. The catalogue also accepts a leading sequence of faces.
 A later face that two or more cards print ("Soul Tether") names none of them in the
-catalogue. A slash inside a face ("SP//dr") does not split it. Other punctuation counts:
-a name typed without its comma is not added, and the live lookup's card is the suggestion.
+catalogue. A slash inside a face ("SP//dr") does not split it.
+The live answer is judged on letters and digits alone, so punctuation and spacing do not
+count there: "Krenko Mob Boss", "Urzas Saga" and "Fire Ice" are added. This needs a live
+lookup, so it spends the allowance and the binder does not do it. Where those letters and
+digits fit two or more catalogue cards ("Waste-Land": Wasteland or Waste Land), neither is
+added and the live card is the suggestion.
 A name with no letter or digit requires an exact whole name in the catalogue and spends
 neither allowance. For other names only a miss may use the live API, and only while both
 allowances have a lookup left; a lookup is never waited for, so an import does not queue behind

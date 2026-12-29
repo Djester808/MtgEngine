@@ -63,6 +63,11 @@ public sealed class ImportNameEndpointTests : IDisposable
                     => Card(8, "Wear // Tear"),
                 "/cards/named?fuzzy=Lim-Dul’s Paladin" => Card(10, "Lim-Dûl's Paladin"),
                 "/cards/named?fuzzy=SP" => Card(11, "SP//dr, Piloted by Peni"),
+                "/cards/named?fuzzy=Waste-Land" => Card(12, "Wasteland"),
+                "/cards/named?fuzzy=Krenko Mob Boss" => Card(14, "Krenko, Mob Boss"),
+                "/cards/named?fuzzy=Urzas Saga" => Card(15, "Urza's Saga"),
+                "/cards/named?fuzzy=Lim Duls Vault" => Card(2, "Lim-Dûl's Vault"),
+                "/cards/named?fuzzy=Fire Ice" => Card(1, "Fire // Ice"),
                 _ when path == Prints(7) => new { data = new[] { Card(7, "Sol Ring") } },
                 _ when path == Prints(8) => new { data = new[] { Card(8, "Wear // Tear") } },
                 _ when path == Prints(10) => new { data = new[] { Card(10, "Lim-Dûl's Paladin") } },
@@ -86,6 +91,10 @@ public sealed class ImportNameEndpointTests : IDisposable
             Card(4, "Ambitious Farmhand // Seasoned Cathar"),
             Card(5, "Lightning Bolt"),
             Card(9, "\"Ach! Hans, Run!\""),
+            Card(12, "Wasteland"),
+            Card(13, "Waste Land"),
+            Card(14, "Krenko, Mob Boss"),
+            Card(15, "Urza's Saga"),
         };
         var lines = cards.Select(c => JsonSerializer.Serialize(c)).ToArray();
         await File.WriteAllLinesAsync(Path.Combine(_dir, "oracle_cards.json"), lines);
@@ -150,6 +159,32 @@ public sealed class ImportNameEndpointTests : IDisposable
             [(Oracle(1), 11), (Oracle(2), 5), (Oracle(3), 7), (Oracle(4), 4), (Oracle(5), 1), (Oracle(9), 8)],
             result.Deck.Cards.OrderBy(c => c.OracleId).Select(c => (c.OracleId, c.Quantity)));
         Assert.Empty(_site.Requests);
+    }
+
+    [Theory]
+    [InlineData("Krenko Mob Boss", 14)]
+    [InlineData("Urzas Saga", 15)]
+    [InlineData("Lim Duls Vault", 2)]
+    [InlineData("Fire Ice", 1)]
+    public async Task A_name_that_differs_only_in_punctuation_or_spacing_is_added(string name, int card)
+    {
+        var result = await ImportAsync("1 " + name);
+
+        Assert.Empty(result.Issues);
+        var row = Assert.Single(result.Deck.Cards);
+        Assert.Equal((Oracle(card), 1), (row.OracleId, row.Quantity));
+    }
+
+    // Both names are real cards. Their own spellings add them; a third spelling picks neither.
+    [Fact]
+    public async Task A_spelling_that_fits_two_cards_adds_neither()
+    {
+        var result = await ImportAsync("1 Wasteland\n2 Waste Land\n3 Waste-Land");
+
+        Assert.Equal(new Issue(3, "3 Waste-Land", "unmatched", "Wasteland"), Assert.Single(result.Issues));
+        Assert.Equal(
+            [(Oracle(12), 1), (Oracle(13), 2)],
+            result.Deck.Cards.OrderBy(c => c.OracleId).Select(c => (c.OracleId, c.Quantity)));
     }
 
     [Fact]
