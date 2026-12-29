@@ -390,9 +390,9 @@ public sealed class CollectionImportService(
     {
         await OwnCollectionAsync(collectionId, owner, ct).ConfigureAwait(false);
         var groups = new Dictionary<(string, string, string), Group>();
-        var refused = new List<RefusedImportLine>();
-        var refusedCount = 0;
-        string? firstRefusal = null;
+        var refused = new List<(RefusedImportLine Line, string Message)>();
+        // The lines behind each finish of each group, for the tag check, which needs them all.
+        var sent = new Dictionary<((string, string, string) Key, string Finish), List<int>>();
         foreach (var (index, line) in request.Lines.Index())
         {
             ct.ThrowIfCancellationRequested();
@@ -408,12 +408,14 @@ public sealed class CollectionImportService(
             if (CollectionService.PrintingFinishError(group.Card.Finishes, line.Finish) is not null)
             {
                 // A commit covers many cards, so the refusal names this one, from the catalogue.
-                firstRefusal ??= $"{group.Card.Name} ({group.Card.SetCode?.ToUpperInvariant()} {group.Card.CollectorNumber}) doesn't come in {line.Finish}.";
-                refusedCount++;
-                if (refused.Count < CollectionImportLimits.MaxRefusedLines)
-                    refused.Add(new(index, scryfallId, line.Finish, group.Card.Finishes!));
+                refused.Add((new(index, scryfallId, line.Finish, group.Card.Finishes!, RefusedImportReasons.Finish),
+                    $"{group.Card.Name} ({group.Card.SetCode?.ToUpperInvariant()} {group.Card.CollectorNumber}) doesn't come in {line.Finish}."));
                 continue;
             }
+            var slot = ((scryfallId, language, line.Board), line.Finish);
+            if (!sent.TryGetValue(slot, out var lines))
+                sent[slot] = lines = [];
+            lines.Add(index);
             if (line.Seen is { } seen)
                 group.Seen.Add(new(line.Board, seen.Nonfoil, seen.Foil, seen.Etched));
             var finish = group.Finishes.GetValueOrDefault(line.Finish) ?? new Finish(0, null, null, null, null);
@@ -431,14 +433,43 @@ public sealed class CollectionImportService(
             group.Notes = JoinNote(group.Notes, line.Notes, group.Card);
             group.Location ??= string.IsNullOrWhiteSpace(line.Location) ? null : line.Location.Trim();
         }
+        refused.AddRange(await TagRefusalsAsync(collectionId, groups, sent, ct).ConfigureAwait(false));
         // One line keeps the sentence the client already reads.
-        if (firstRefusal is not null)
+        if (refused.Count != 0)
+        {
+            var inOrder = refused.OrderBy(r => r.Line.Index).ToArray();
             throw new RefusedImportLinesException(
-                refusedCount == 1 ? firstRefusal : $"{refusedCount} lines can't be imported. First: {firstRefusal}",
-                refused, refusedCount);
+                inOrder.Length == 1 ? inOrder[0].Message : $"{inOrder.Length} lines can't be imported. First: {inOrder[0].Message}",
+                [.. inOrder.Take(CollectionImportLimits.MaxRefusedLines).Select(r => r.Line)], inOrder.Length);
+        }
         if (groups.Values.Any(g => g.Seen.Count != 0))
             CollectionService.ForgetStoredRows(db, collectionId);
         return new Plan(collectionId, [.. groups.Values]);
+    }
+
+    // Every line of a finish the write would refuse for the row's tags (#1070), by the rule
+    // ApplyOnceAsync checks again inside the transaction. A row that does not exist has no tags.
+    private async Task<List<(RefusedImportLine Line, string Message)>> TagRefusalsAsync(
+        Guid collectionId, Dictionary<(string, string, string), Group> groups,
+        Dictionary<((string, string, string) Key, string Finish), List<int>> sent, CancellationToken ct)
+    {
+        var ids = groups.Values.Select(g => g.ScryfallId).Distinct().ToArray();
+        var existing = (await db.CollectionCards.AsNoTracking()
+                .Where(c => c.CollectionId == collectionId && c.ScryfallId != null && ids.Contains(c.ScryfallId))
+                .ToListAsync(ct).ConfigureAwait(false))
+            .ToDictionary(c => (c.ScryfallId!, c.Language, c.Board));
+        var refused = new List<(RefusedImportLine, string)>();
+        foreach (var ((key, finish), lines) in sent)
+        {
+            var group = groups[key];
+            if (!existing.TryGetValue(key, out var row) || CollectionFinishData.Quantity(row, finish) != 0
+                || !CollectionFinishData.InheritsTooMany(row, finish, group.Finishes[finish].Tags is not null))
+                continue;
+            var message = CollectionMetadataService.NewFinishTooManyTags(group.Card.Name, finish, CollectionMetadataService.Tags(row.TagsJson).Length).Message;
+            refused.AddRange(lines.Select(index =>
+                (new RefusedImportLine(index, group.ScryfallId, finish, group.Card.Finishes ?? [], RefusedImportReasons.Tags), message)));
+        }
+        return refused;
     }
 
     private static string? JoinNote(string? note, string? addition, CardDefinition card) =>

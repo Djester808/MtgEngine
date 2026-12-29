@@ -94,7 +94,8 @@ public sealed class SeatSignInException(int seat, string message) : Exception(me
 }
 
 /// <summary>
-/// An import commit names finishes its printings do not have (#1023). Maps to 400 with the lines
+/// An import commit has lines it cannot write: a finish the printing does not have (#1023), or a
+/// new finish that would start with too many tags (#1070). Maps to 400 with the lines
 /// as the <c>refusedLines</c> ProblemDetails extension and their total as <c>refusedLineCount</c>,
 /// so the client can mark every one from a single answer.
 /// </summary>
