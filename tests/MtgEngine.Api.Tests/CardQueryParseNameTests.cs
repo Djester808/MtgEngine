@@ -83,7 +83,7 @@ public class CardQueryParseNameTests
         // SearchAsync ORs the name and oracle filters, so a phantom oracle filter
         // from mid-word "o:" would quietly widen an unrecognised query's results.
         Assert.Null(CardQuery.ParseOracleText("foo:bar"));
-        Assert.Equal(Domain.Enums.CardType.None, CardQuery.ParseTypes("act:creature"));
+        Assert.Equal(Domain.Enums.CardType.None, CardQuery.ParseTypes("act:creature").Flags);
         Assert.Null(CardQuery.ParseSet("les:m21"));
         Assert.Empty(CardQuery.ParseRarities("centaur:mythic"));
         Assert.False(CardQuery.ParseColors("epic:rg").HasFilter);
@@ -94,15 +94,15 @@ public class CardQueryParseNameTests
     public void BoundaryToken_StillParses()
     {
         Assert.Equal("draw", CardQuery.ParseOracleText("goblin o:draw"));
-        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes("t:creature"));
+        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes("t:creature").Flags);
         Assert.Equal("<=", CardQuery.ParseCmc("cmc<=3").Op);
     }
 
     [Fact]
     public void QuotedFilterValuesKeepTheirOwnMeaning()
     {
-        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes("t:\"creature\""));
-        Assert.Equal("legendary", Assert.Single(CardQuery.ParseSupertypes("t:\"legendary\"")));
+        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes("t:\"creature\"").Flags);
+        Assert.Equal("legendary", Assert.Single(CardQuery.ParseTypes("t:\"legendary\"").Supertypes));
         Assert.Equal("m21", CardQuery.ParseSet("s:\"m21\""));
         Assert.Equal("rare", Assert.Single(CardQuery.ParseRarities("r:\"rare\"")));
         Assert.Equal(Domain.Enums.ManaColor.Green, Assert.Single(CardQuery.ParseColors("c:\"g\"").Colors));
@@ -116,7 +116,7 @@ public class CardQueryParseNameTests
     [InlineData("o:\"find a t:land card\"")]
     [InlineData("\"Note t:land\"")]
     public void PartialValuesAndWordsInsidePhrasesDoNotAddTypes(string query) =>
-        Assert.Equal(Domain.Enums.CardType.None, CardQuery.ParseTypes(query));
+        Assert.Equal(Domain.Enums.CardType.None, CardQuery.ParseTypes(query).Flags);
 
     [Theory]
     [InlineData("(a=b)", "(a=b)")]
@@ -138,8 +138,8 @@ public class CardQueryParseNameTests
         Assert.Equal(text, CardQuery.ParseName(text));
         Assert.Equal(text, CardQuery.ParseName($"t:creature {text}"));
         Assert.Equal(text, CardQuery.ParseName($"{text} t:creature"));
-        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes($"{text} t:creature"));
-        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes($"{text} t:\"creature\""));
+        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes($"{text} t:creature").Flags);
+        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes($"{text} t:\"creature\"").Flags);
     }
 
     [Theory]
@@ -163,7 +163,7 @@ public class CardQueryParseNameTests
         const string query = "(name:\"\"Bo t:land f:modern\" or o:\"\"Bo t:land f:modern\") t:creature";
         Assert.Equal("\"Bo t:land f:modern", CardQuery.ParseName(query));
         Assert.Equal("\"Bo t:land f:modern", CardQuery.ParseOracleText(query));
-        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes(query));
+        Assert.Equal(Domain.Enums.CardType.Creature, CardQuery.ParseTypes(query).Flags);
         Assert.Empty(CardQuery.ParseFormats(query));
     }
 
@@ -196,7 +196,7 @@ public class CardQueryParseNameTests
     {
         const string q = "(name:\"sol ring\" or o:\"sol ring\") t:artifact";
         Assert.Equal("sol ring", CardQuery.ParseName(q));
-        Assert.Equal(Domain.Enums.CardType.Artifact, CardQuery.ParseTypes(q));
+        Assert.Equal(Domain.Enums.CardType.Artifact, CardQuery.ParseTypes(q).Flags);
     }
 
     [Fact]

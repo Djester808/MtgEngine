@@ -271,16 +271,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var oracleFilter = ParseOracleText(q);
             var either = EitherText(q);
             var formats = ParseFormats(q);
-            var typeFlags = ParseTypes(q);
-            var supertypeFilter = ParseSupertypes(q);
+            var types = ParseTypes(q);
             var raritySet = ParseRarities(q);
             var (cmcOp, cmcVal) = ParseCmc(q);
             var (colorFilter, multicolor, colorless, colorSet) = ParseColors(q);
 
             var matchingCards = catalog._byOracleId.Values
                 .Where(d => MatchesFormats(d, formats))
-                .Where(d => typeFlags == CardType.None || (d.CardTypes & typeFlags) != CardType.None)
-                .Where(d => supertypeFilter.Count == 0 || supertypeFilter.All(s => d.Supertypes.Contains(s, StringComparer.OrdinalIgnoreCase)))
+                .WhereTypes(types)
                 .Where(d => raritySet.Count == 0 || (catalog._rarityByOracleId.TryGetValue(d.OracleId, out var r) && raritySet.Contains(r)))
                 .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
                 .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
@@ -288,10 +286,11 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             // A bare word is far more likely to name the set than a card inside it.
             // Matching only card text meant "hobbit" listed the Lord of the Rings sets
             // (they contain cards with Hobbit in the name) and not The Hobbit itself.
-            // With a format filter even a named set needs an eligible printing.
+            // With a format or subtype filter even a named set needs an eligible printing.
+            var requirePrinting = formats.Length != 0 || types.Subtypes.Count != 0;
             var namedSets = nameFilter == "" ? [] : MatchSetCodes(catalog, nameFilter ?? q).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var relevantSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (formats.Length == 0)
+            if (!requirePrinting)
                 relevantSets.UnionWith(namedSets);
             foreach (var card in matchingCards)
             {
@@ -300,7 +299,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                     nameFilter is null ? null : MatchesName(card.Name, nameFilter, matchCase: false, matchWord: false, useRegex: false, compiled: null),
                     oracleFilter is null ? null : MatchesOracleText(card, oracleFilter, matchCase: false),
                     either);
-                if (!matchesText && (formats.Length == 0 || namedSets.Count == 0))
+                if (!matchesText && (!requirePrinting || namedSets.Count == 0))
                     continue;
                 if (catalog._printingsByOracleId.TryGetValue(card.OracleId, out var prints))
                     foreach (var p in prints)
@@ -1041,8 +1040,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var oracleFilter = ParseOracleText(q);
         var either = EitherText(q);
         var formats = ParseFormats(q);
-        var typeFlags = ParseTypes(q);
-        var supertypeFilter = ParseSupertypes(q);
+        var types = ParseTypes(q);
         var setFilter = ParseSet(q);
         var raritySet = ParseRarities(q);
         var (cmcOp, cmcVal) = ParseCmc(q);
@@ -1080,8 +1078,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                     oracleFilter is null ? null : MatchesOracleText(d, oracleFilter, matchCase),
                     either);
             })
-            .Where(d => typeFlags == CardType.None || (d.CardTypes & typeFlags) != CardType.None)
-            .Where(d => supertypeFilter.Count == 0 || supertypeFilter.All(s => d.Supertypes.Contains(s, StringComparer.OrdinalIgnoreCase)))
+            .WhereTypes(types)
             .Where(d => raritySet.Count == 0 ||
                         (catalog._rarityByOracleId.TryGetValue(d.OracleId, out var r) && raritySet.Contains(r)))
             .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))

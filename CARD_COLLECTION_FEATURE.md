@@ -2208,6 +2208,20 @@ and `-t:land` are ignored, even alongside other filters. On its own `cmc>3` leav
 the search unrestricted. Unknown fields such as `foo:bar` and `x>y` remain name
 text, as do bare brackets such as `(((`.
 
+### Type words
+
+Use `t:` once per value. Card types are alternatives, so `t:artifact t:creature`
+and `(t:artifact OR t:creature)` both accept either type. Every supertype
+(`legendary`, `basic`, `snow`, `world`) and every subtype is required, even with
+`OR` or brackets. For example, `t:legendary t:vehicle` finds legendary Vehicles.
+
+Values ignore case and use the front face only: a Vehicle on the back of a two-faced
+card is not found. Any other word must match a whole subtype. Quote a multiword
+subtype as in `t:"Time Lord"`. A comma, semicolon or full stop after a word is dropped.
+A misspelling such as `t:goblni` gives no matches. So does `t:kindred`: the Kindred
+card type is not searchable yet. A set matching by name also needs a printing with
+the requested subtype. `type:` stays name text and `-t:` is ignored.
+
 ### Name ranking
 
 1. The whole name equals the text, ignoring case and accents.

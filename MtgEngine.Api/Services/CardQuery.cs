@@ -289,7 +289,11 @@ internal static class CardQuery
         var idx = IndexOfToken(q, token);
         if (idx < 0)
             return null;
-        var start = idx + token.Length;
+        return ReadTextValue(q, idx + token.Length, allowWord);
+    }
+
+    private static string ReadTextValue(string q, int start, bool allowWord)
+    {
         if (start < q.Length && q[start] == '"')
         {
             var close = QuoteEnd(q, start);
@@ -324,14 +328,32 @@ internal static class CardQuery
         return q[start..end];
     }
 
-    internal static CardType ParseTypes(string q)
+    internal sealed record TypeFilter(CardType Flags, HashSet<string> Supertypes, HashSet<string> Subtypes);
+
+    /// <summary>Card types are alternatives. Every supertype and subtype must be present on the front face.</summary>
+    internal static IEnumerable<CardDefinition> WhereTypes(this IEnumerable<CardDefinition> cards, TypeFilter types)
+    {
+        if (types.Flags == CardType.None && types.Supertypes.Count == 0 && types.Subtypes.Count == 0)
+            return cards;
+
+        return cards.Where(card =>
+            (types.Flags == CardType.None || (card.CardTypes & types.Flags) != CardType.None)
+            && types.Supertypes.IsSubsetOf(card.Supertypes)
+            && types.Subtypes.IsSubsetOf(card.Subtypes));
+    }
+
+    internal static TypeFilter ParseTypes(string q)
     {
         var flags = CardType.None;
+        var supertypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var subtypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var i = 0;
         while ((i = IndexOfToken(q, "t:", i)) >= 0)
         {
             i += 2;
-            flags |= ReadValue(q, i, char.IsLetterOrDigit).ToLowerInvariant() switch
+            // No type ends in punctuation, so "t:creature, goblin" still means creature.
+            var token = ReadTextValue(q, i, allowWord: true).TrimEnd(')', ']', ',', ';', '.').ToLowerInvariant();
+            var type = token switch
             {
                 "creature" => CardType.Creature,
                 "instant" => CardType.Instant,
@@ -345,22 +367,14 @@ internal static class CardQuery
                 "other" => CardType.Other,
                 _ => CardType.None
             };
+            if (type != CardType.None)
+                flags |= type;
+            else if (token is "legendary" or "basic" or "snow" or "world")
+                supertypes.Add(token);
+            else if (token.Length > 0)
+                subtypes.Add(token);
         }
-        return flags;
-    }
-
-    internal static HashSet<string> ParseSupertypes(string q)
-    {
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var i = 0;
-        while ((i = IndexOfToken(q, "t:", i)) >= 0)
-        {
-            i += 2;
-            var token = ReadValue(q, i, char.IsLetterOrDigit).ToLowerInvariant();
-            if (token is "legendary" or "basic" or "snow" or "world")
-                result.Add(token);
-        }
-        return result;
+        return new TypeFilter(flags, supertypes, subtypes);
     }
 
     internal static string? ParseSet(string q)

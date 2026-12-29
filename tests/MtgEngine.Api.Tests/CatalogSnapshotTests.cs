@@ -557,6 +557,91 @@ public sealed class CatalogSnapshotTests : IDisposable
         return [.. rows.EnumerateArray().Select(row => row.GetProperty("name").GetString()!)];
     }
 
+    [Theory]
+    [InlineData("t:vehicle", "Cart,Flagship")]
+    [InlineData("t:Background", "Heritage")]
+    [InlineData("t:legendary t:vehicle", "Flagship")]
+    [InlineData("(t:legendary OR t:snow) t:vehicle", "")]
+    [InlineData("t:creature t:goblin", "Scout")]
+    [InlineData("t:goblni", "")]
+    [InlineData("t:elf", "")]
+    [InlineData("t:\"Time Lord\"", "Doctor")]
+    [InlineData("t:lord", "")]
+    [InlineData("t:assembly-worker", "Builder")]
+    [InlineData("t:vehicle -t:artifact", "Cart,Flagship")]
+    [InlineData("type:creature OR t:vehicle", "Cart,Flagship")]
+    [InlineData("[t:creature OR t:instant] t:goblin", "Scout,Trick")]
+    [InlineData("(t:goblin OR t:warrior)", "Scout")]
+    [InlineData("t:pilot", "Driver // Ship")]
+    [InlineData("t:creature, t:goblin;", "Scout")]
+    public async Task TypeWordsRequireWholeFrontFaceSubtypesAlongsideTypeAndSupertypeFilters(string query, string expected)
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"cart","name":"Cart","type_line":"Snow Artifact — Vehicle"}
+            {"oracle_id":"ship","name":"Flagship","type_line":"Legendary Artifact — Vehicle"}
+            {"oracle_id":"background","name":"Heritage","type_line":"Legendary Enchantment — Background"}
+            {"oracle_id":"scout","name":"Scout","type_line":"Creature — Goblin Warrior"}
+            {"oracle_id":"spell","name":"Trick","type_line":"Kindred Instant — Goblin"}
+            {"oracle_id":"rite","name":"Rite","type_line":"Kindred Enchantment — Goblin"}
+            {"oracle_id":"shelf","name":"Shelf","type_line":"Artifact — Shelf"}
+            {"oracle_id":"doctor","name":"Doctor","type_line":"Legendary Snow Creature — Time Lord Doctor"}
+            {"oracle_id":"builder","name":"Builder","type_line":"Artifact Creature — Assembly-Worker Warrior"}
+            {"oracle_id":"driver","name":"Driver // Ship","type_line":"Creature — Human Pilot // Artifact — Vehicle"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+
+        Assert.Equal(expected.Split(',', StringSplitOptions.RemoveEmptyEntries), await SearchNamesAsync(client, token, query));
+    }
+
+    [Fact]
+    public async Task ExploreCardSearchRejectsAnUnknownSubtypeEvenBesideAKnownType()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"scout","name":"Scout","type_line":"Creature — Goblin Warrior"}
+            {"oracle_id":"guide","name":"Guide","type_line":"Creature — Elf"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+
+        const string url = "/api/explore/search?kind=card&q=t%3Acreature%20t%3A";
+        var hits = await client.GetFromJsonAsync<JsonElement>(url + "goblin");
+        Assert.Equal("Scout", Assert.Single(hits.EnumerateArray()).GetProperty("name").GetString());
+        var misses = await client.GetFromJsonAsync<JsonElement>(url + "goblni");
+        Assert.Empty(misses.EnumerateArray());
+    }
+
+    [Fact]
+    public async Task SetNameMatchesStillRequireAPrintingWithTheRequestedSubtype()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
+            {"id":"1","oracle_id":"sword","set":"abc","set_name":"Dawn","image_uris":{"normal":"https://img.invalid/1"}}
+            {"id":"2","oracle_id":"charm","set":"def","set_name":"Dawn Again","image_uris":{"normal":"https://img.invalid/2"}}
+            """);
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"sword","name":"Sword","type_line":"Artifact — Equipment"}
+            {"oracle_id":"charm","name":"Charm","type_line":"Enchantment — Aura"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        async Task<string[]> Sets(string query)
+        {
+            using var response = await client.SendAsync(ApiFactory.Get($"/api/cards/sets?q={Uri.EscapeDataString(query)}", token));
+            response.EnsureSuccessStatusCode();
+            var rows = await response.Content.ReadFromJsonAsync<JsonElement>();
+            return [.. rows.EnumerateArray().Select(row => row.GetProperty("code").GetString()!)];
+        }
+
+        Assert.Equal(["ABC"], await Sets("Dawn t:equipment"));
+        Assert.Equal(["DEF"], await Sets("t:aura"));
+        Assert.Empty(await Sets("Dawn t:goblni"));
+    }
+
     [Fact]
     public async Task ClientTextKeepsLiteralQuotesInBothHalvesAndAppliesTrailingFilters()
     {
