@@ -148,18 +148,20 @@ public sealed class RequestBodyLimitTests : IDisposable
         Assert.Equal("default-src 'none'; frame-ancestors 'none'", SecurityHeadersTests.Single(pastLimit, "Content-Security-Policy"));
     }
 
-    /// <summary>A multipart upload of one CSV file of <paramref name="bytes"/> bytes: a header row, then blank lines.</summary>
-    private async Task<HttpResponseMessage> PreviewImportAsync(string token, Guid collection, int bytes, int extraPart = 0)
+    /// <summary>A multipart upload of one CSV file of <paramref name="bytes"/> bytes: a header, a rejected deck row for deck uploads, then blank lines.</summary>
+    private async Task<HttpResponseMessage> PreviewImportAsync(string token, Guid? collection, int bytes, int extraPart = 0)
     {
-        var file = Padded("Count,Name\n", bytes);
-        for (var i = "Count,Name\n".Length; i < file.Length; i++)
+        var prefix = collection is null ? "Count,Name\n100,Sol Ring\n" : "Count,Name\n";
+        var file = Padded(prefix, bytes);
+        for (var i = prefix.Length; i < file.Length; i++)
             file[i] = (byte)'\n';
         using var form = new MultipartFormDataContent { { new ByteArrayContent(file), "file", "collection.csv" } };
         if (extraPart > 0)
             form.Add(new StringContent(new string('x', extraPart)), "padding");
         var content = new ByteArrayContent(await form.ReadAsByteArrayAsync());
         content.Headers.ContentType = form.Headers.ContentType;
-        var request = new HttpRequestMessage(HttpMethod.Post, $"/api/collections/{collection}/import/preview") { Content = content };
+        var path = collection is null ? "/api/decks/import/file" : $"/api/collections/{collection}/import/preview";
+        var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.ExpectContinue = true;
         return await _http.SendAsync(request);
@@ -191,19 +193,39 @@ public sealed class RequestBodyLimitTests : IDisposable
         await AssertTooLargeAsync(bodyTooLarge);
     }
 
+    // Removing the envelope allowance fails at 2 MB. Removing the file check accepts one byte too many.
+    [Fact]
+    public async Task Deck_upload_has_the_same_file_and_multipart_limits_as_preview()
+    {
+        var token = await TokenAsync();
+        var exact = await PreviewImportAsync(token, null, 2_097_152);
+        Assert.Equal(HttpStatusCode.OK, exact.StatusCode);
+        var body = await exact.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("quantity", Assert.Single(body.GetProperty("issues").EnumerateArray()).GetProperty("reason").GetString());
+        var large = await PreviewImportAsync(token, null, 2_097_153);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, large.StatusCode);
+        var problem = await large.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("The file is larger than 2 MB. Split it and import each part.", problem.GetProperty("detail").GetString());
+        await AssertTooLargeAsync(await PreviewImportAsync(token, null, 1024, extraPart: 2_113_536));
+    }
+
     // [ReadFormFirst] reads the form before binding does, so a broken upload throws in the
     // filter, not in the form reader. A malformed multipart body is the caller's 400 with a fixed
     // detail, never a 500 (#116 re-review). The stalled and short bodies are covered by
     // ReadFormFirstTests, deterministically: over a socket they race the server's own abort.
-    [Fact]
-    public async Task A_malformed_multipart_preview_is_a_400_with_a_fixed_detail()
+    // Without ReadFormFirst the model binder replaces the fixed detail.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_malformed_multipart_import_is_a_400_with_a_fixed_detail(bool deck)
     {
         var token = await TokenAsync();
         var created = await PostAsync(token, "/api/collections", Encoding.UTF8.GetBytes("""{"name":"Import"}"""));
         var collection = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString();
         var content = new ByteArrayContent(Encoding.ASCII.GetBytes("--b\r\nnot a header line\r\n\r\nCount,Name\r\n--b--\r\n"));
         content.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/form-data; boundary=b");
-        var request = new HttpRequestMessage(HttpMethod.Post, $"/api/collections/{collection}/import/preview") { Content = content };
+        var path = deck ? "/api/decks/import/file" : $"/api/collections/{collection}/import/preview";
+        var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         var response = await _http.SendAsync(request);

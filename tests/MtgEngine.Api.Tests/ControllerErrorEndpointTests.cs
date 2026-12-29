@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
@@ -19,23 +18,15 @@ namespace MtgEngine.Api.Tests;
 
 /// <summary>
 /// Status and ProblemDetails body of every controller failure path #66 moved out of the
-/// controllers, through the real pipeline: the ones that had to stay the same, and the three
-/// the issue changes (a framework exception's message, upstream deck-site failures, a missing
-/// claim).
+/// controllers, through the real pipeline. Card lookups answer "unknown card" from
+/// <see cref="NoCards"/>, so nothing reaches Scryfall.
 /// </summary>
-/// <remarks>
-/// The deck site is the one boundary faked: the named <c>DeckImport</c> client answers from
-/// <see cref="DeckSite"/>, so no test reaches Moxfield or Archidekt. Card lookups answer
-/// "unknown card" from <see cref="NoCards"/>, so nothing reaches Scryfall either.
-/// </remarks>
 public sealed class ControllerErrorEndpointTests : IDisposable
 {
     private const string Card = "00037840-6089-42ec-8c5c-281f9f474504";
     private const string Secret = "db01.internal.example";
 
     private readonly ApiFactory _api = new();
-    private readonly DeckSite _site = new();
-    private readonly LogCapture _logs = new();
     private WebApplicationFactory<Program> _host;
     private HttpClient _http;
     private string? _token;
@@ -51,8 +42,6 @@ public sealed class ControllerErrorEndpointTests : IDisposable
         {
             services.RemoveAll<ICardLookup>();
             services.AddSingleton<ICardLookup, NoCards>();
-            services.AddHttpClient("DeckImport").ConfigurePrimaryHttpMessageHandler(() => _site);
-            services.AddSingleton<ILoggerProvider>(_logs);
             extra(services);
         }));
         var http = host.CreateClient(new WebApplicationFactoryClientOptions
@@ -77,8 +66,6 @@ public sealed class ControllerErrorEndpointTests : IDisposable
         _http.Dispose();
         _host.Dispose();
         _api.Dispose();
-        _site.Dispose();
-        _logs.Dispose();
     }
 
     private sealed record TokenBody(string Token);
@@ -326,85 +313,78 @@ public sealed class ControllerErrorEndpointTests : IDisposable
     private Task<HttpResponseMessage> ImportAsync(string? url = null, string? text = null) =>
         SendAsync("POST", "/api/decks/import", new { name = "Imported", url, text });
 
-    [Fact]
-    public async Task An_unsupported_deck_url_is_a_400_saying_which_sites_work()
-    {
-        var problem = await ProblemAsync(await ImportAsync(url: "https://example.com/decks/1"), HttpStatusCode.BadRequest);
-
-        Assert.Equal(
-            "Unsupported deck URL. Paste a Moxfield or Archidekt link, or use the Text tab to paste a deck list directly.",
-            Detail(problem));
-    }
-
-    [Fact]
-    public async Task A_deck_the_site_does_not_have_is_a_400_without_the_sites_own_words()
-    {
-        _site.Answer = () => new HttpResponseMessage(HttpStatusCode.NotFound) { ReasonPhrase = $"Missing on {Secret}", Content = new StringContent(new string('b', 2001)) };
-
-        var problem = await ProblemAsync(await ImportAsync(url: "https://moxfield.com/decks/abc"), HttpStatusCode.BadRequest);
-
-        Assert.Equal("Failed to fetch deck: Moxfield returned 404 for that deck URL.", Detail(problem));
-        // The site's words go to the log, its body cut at 2,000 characters.
-        Assert.Contains(Warnings(), m => m == $"Moxfield returned 404 Missing on {Secret} for deck abc: {new string('b', 2000)}...");
-    }
-
-    [Fact]
-    public async Task An_archidekt_deck_the_site_does_not_have_is_a_400_in_the_same_words()
-    {
-        _site.Answer = () => new HttpResponseMessage(HttpStatusCode.NotFound) { ReasonPhrase = $"Missing on {Secret}", Content = new StringContent(new string('b', 2000)) };
-
-        var problem = await ProblemAsync(await ImportAsync(url: "https://archidekt.com/decks/123"), HttpStatusCode.BadRequest);
-
-        Assert.Equal("Failed to fetch deck: Archidekt returned 404 for that deck URL.", Detail(problem));
-        Assert.Contains(Warnings(), m => m == $"Archidekt returned 404 Missing on {Secret} for deck 123: {new string('b', 2000)}");
-    }
-
+    // Restoring the URL branch or requesting even an unused client fails these checks.
     [Theory]
-    [InlineData("<html>maintenance on " + Secret + "</html>")]
-    [InlineData("""{"name": 5}""")]
-    [InlineData("""{"name": "x", "boards": {"mainboard": {"cards": {"a": {"quantity": 1, "card": {"name": 7}}}}}}""")]
-    public async Task A_deck_site_body_that_cannot_be_read_is_a_fixed_502(string body)
+    [InlineData(null, "Paste the list or choose a file.")]
+    [InlineData("https://example.com/decks/1", "Paste the list or choose a file. Importing from a web address was removed.")]
+    public async Task Missing_text_is_a_fixed_400_without_a_network_client(string? url, string detail)
     {
-        _site.Answer = () => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
-
-        var problem = await ProblemAsync(await ImportAsync(url: "https://moxfield.com/decks/abc"), HttpStatusCode.BadGateway);
-
-        Assert.Equal("The deck site could not be read. Please retry, or paste the list as text.", Detail(problem));
-        Assert.DoesNotContain(Secret, problem.GetRawText());
-        Assert.DoesNotContain("String", problem.GetRawText());
-        AssertSiteFailureLogged("Moxfield");
+        var factory = new NoClients();
+        Restart(services => services.AddSingleton<IHttpClientFactory>(factory));
+        var problem = await ProblemAsync(await ImportAsync(url), HttpStatusCode.BadRequest);
+        Assert.Equal(detail, Detail(problem));
+        Assert.Empty(factory.Requested);
     }
 
+    // Giving the URL priority over text would refuse the paste or ask for a client.
     [Fact]
-    public async Task An_unreadable_archidekt_body_is_the_same_fixed_502()
+    public async Task A_paste_ignores_a_legacy_url_without_requesting_a_client()
     {
-        _site.Answer = () => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"deckFormat": "three"}""") };
-
-        var problem = await ProblemAsync(await ImportAsync(url: "https://archidekt.com/decks/123"), HttpStatusCode.BadGateway);
-
-        Assert.Equal("The deck site could not be read. Please retry, or paste the list as text.", Detail(problem));
-        AssertSiteFailureLogged("Archidekt");
+        var factory = new NoClients();
+        Restart(services => services.AddSingleton<IHttpClientFactory>(factory));
+        var response = await ImportAsync("https://example.com/decks/1", "1 Unknown");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("1x Unknown", Assert.Single(body.RootElement.GetProperty("unresolvedCards").EnumerateArray()).GetString());
+        Assert.Empty(factory.Requested);
     }
 
+    // A required name rejects the first request. Treating the literal as a placeholder renames the second.
     [Fact]
-    public async Task A_deck_site_that_cannot_be_reached_is_a_fixed_502()
+    public async Task Missing_name_uses_About_but_the_literal_Imported_Deck_wins()
     {
-        _site.Answer = () => throw new HttpRequestException($"No such host is known. ({Secret}:443)");
-
-        var problem = await ProblemAsync(await ImportAsync(url: "https://moxfield.com/decks/abc"), HttpStatusCode.BadGateway);
-
-        Assert.Equal("The deck site could not be read. Please retry, or paste the list as text.", Detail(problem));
-        Assert.DoesNotContain(Secret, problem.GetRawText());
-        Assert.Contains(_logs.Entries, e => e.Exception is HttpRequestException { Message: var m } && m.Contains(Secret));
+        const string list = "About\nName Actual\n\nDeck\n100 Sol Ring";
+        var missing = await SendAsync("POST", "/api/decks/import", new { text = list });
+        var named = await SendAsync("POST", "/api/decks/import", new { name = "Imported Deck", text = list });
+        Assert.Equal(HttpStatusCode.OK, missing.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, named.StatusCode);
+        var body = await missing.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Actual", body.GetProperty("deck").GetProperty("name").GetString());
+        var issue = Assert.Single(body.GetProperty("issues").EnumerateArray());
+        Assert.Equal(5, issue.GetProperty("line").GetInt32());
+        Assert.Equal("100 Sol Ring", issue.GetProperty("text").GetString());
+        Assert.Equal("quantity", issue.GetProperty("reason").GetString());
+        Assert.Equal("Imported Deck", (await named.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("deck").GetProperty("name").GetString());
     }
 
-    private string[] Warnings() => [.. _logs.Entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Message)];
-
-    /// <summary>The cause logged by the importer, and the site named on the exception the handler logs.</summary>
-    private void AssertSiteFailureLogged(string site)
+    // Dropping the owner predicate leaks this exact deck. Ignoring file binding loses its foil sideboard.
+    [Fact]
+    public async Task Uploaded_deck_belongs_only_to_the_caller_and_needs_no_http_client()
     {
-        Assert.Contains(_logs.Entries, e => e.Level == LogLevel.Warning && e.Message == $"{site} could not be read for a deck import" && e.Exception is not null);
-        Assert.Contains(_logs.Entries, e => e.Level == LogLevel.Error && e.Exception is DeckSourceException { Message: var m } && m == $"{site} could not be read.");
+        var factory = new NoClients();
+        Restart(services =>
+        {
+            services.AddSingleton<IHttpClientFactory>(factory);
+            services.AddSingleton<ICardLookup>(ImportCatalog.Samples());
+        });
+        var token = await TokenAsync();
+        using var form = new MultipartFormDataContent { { new StringContent("Sideboard\n2 Sol Ring (CMR) 472 *F*"), "file", "cards.txt" } };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/decks/import/file?name=Mine&format=modern") { Content = form };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var response = await _http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(factory.Requested);
+        var deck = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("deck");
+        Assert.Equal("Mine", deck.GetProperty("name").GetString());
+        Assert.Equal("modern", deck.GetProperty("format").GetString());
+        var card = Assert.Single(deck.GetProperty("cards").EnumerateArray());
+        Assert.Equal("side", card.GetProperty("board").GetString());
+        Assert.Equal(2, card.GetProperty("quantityFoil").GetInt32());
+        var path = $"/api/decks/{deck.GetProperty("id").GetGuid()}";
+        await _api.AddUserAsync("Other");
+        var login = await _http.SendAsync(ApiFactory.Post("/api/auth/login", new { username = "Other", password = ApiFactory.Password }));
+        var other = (await login.Content.ReadFromJsonAsync<TokenBody>())!.Token;
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync("GET", path, bearer: other)).StatusCode);
     }
 
     [Fact]
@@ -458,11 +438,10 @@ public sealed class ControllerErrorEndpointTests : IDisposable
     // ---- Timeouts: only a call to the model is named as the AI's (#989) ----
 
     [Fact]
-    public async Task A_deck_site_that_times_out_is_a_504_that_does_not_name_the_AI()
+    public async Task A_non_model_timeout_is_a_504_that_does_not_name_the_AI()
     {
-        _site.Answer = () => throw new TaskCanceledException($"The request to {Secret} timed out.");
-
-        var problem = await ProblemAsync(await ImportAsync(url: "https://moxfield.com/decks/abc"), HttpStatusCode.GatewayTimeout);
+        Restart(services => services.AddScoped<ICollectionService>(_ => new ThrowsOnCreate { Timeout = true }));
+        var problem = await ProblemAsync(await ImportAsync(text: "1 Unknown"), HttpStatusCode.GatewayTimeout);
 
         Assert.Equal("Request timed out", problem.GetProperty("title").GetString());
         Assert.Equal("The server took too long. Try again in a moment.", Detail(problem));
@@ -472,13 +451,11 @@ public sealed class ControllerErrorEndpointTests : IDisposable
     [Fact]
     public async Task A_model_call_that_times_out_is_a_504_naming_the_AI_provider()
     {
-        _site.Answer = () => throw new TaskCanceledException($"The request to {Secret} timed out.");
-        // The real Anthropic client, with its provider answering the way the deck site does above.
         Restart(services =>
         {
             services.RemoveAll<IAnthropicClient>();
             services.AddSingleton<IAnthropicClient, AnthropicClient>();
-            services.AddHttpClient("AnthropicApi").ConfigurePrimaryHttpMessageHandler(() => _site);
+            services.AddHttpClient("AnthropicApi").ConfigurePrimaryHttpMessageHandler(() => new TimedOutProvider());
         });
 
         var response = await SendAsync("POST", "/api/vision/identify-card", new { imageBase64 = TestImages.ScanFrame });
@@ -491,13 +468,21 @@ public sealed class ControllerErrorEndpointTests : IDisposable
 
     // ---- Fakes for the boundaries this class does not own ----
 
-    /// <summary>The deck sites, answering whatever the test set.</summary>
-    private sealed class DeckSite : HttpMessageHandler
+    private sealed class NoClients : IHttpClientFactory
     {
-        public Func<HttpResponseMessage> Answer { get; set; } = () => throw new InvalidOperationException("The test did not set a deck-site answer.");
+        public List<string> Requested { get; } = [];
 
+        public HttpClient CreateClient(string name)
+        {
+            Requested.Add(name);
+            throw new InvalidOperationException();
+        }
+    }
+
+    private sealed class TimedOutProvider : HttpMessageHandler
+    {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(Answer());
+            throw new TaskCanceledException($"The request to {Secret} timed out.");
     }
 
     /// <summary>A catalogue with no cards in it.</summary>
@@ -513,7 +498,13 @@ public sealed class ControllerErrorEndpointTests : IDisposable
     /// <summary>An EF-style failure whose message names a host — what the old catch sent to the client.</summary>
     private sealed class ThrowsOnCreate : StubCollectionService
     {
-        public override Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default) =>
+        public bool Timeout { get; init; }
+
+        public override Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default)
+        {
+            if (Timeout)
+                throw new TaskCanceledException(Secret);
             throw new InvalidOperationException($"A second operation was started on this context instance before a previous operation completed ({Secret}).");
+        }
     }
 }

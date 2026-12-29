@@ -272,7 +272,8 @@ answer with the page's totals" below).
 `This printing doesn't come in etched.` (or `nonfoil.` / `foil.`), checked before anything is
 written. An add without a printing, or for a printing the catalogue cannot read, is not checked.
 Nor is an add to a deck: a deck lists cards to play, and its adds (search, suggestions, AI build,
-deck import, copies of shared decks) pin the card's default printing without regard to finish.
+copies of shared decks) pin the card's default printing without regard to finish.
+Deck import checks the selected printing separately and reports refused finishes per line (#128).
 About 290 cards have a foil-only default printing in the oracle file (Zaffai C21 4, Master of
 Waves DDT 1), and about 860 have a foil-only newest printing, so checking decks would refuse those
 cards outright.
@@ -495,7 +496,7 @@ Writer inventory on origin/master, under `MtgEngine.Api/Services`. Method names 
 | UndoableCollectionChanges.cs, CollectionMutationUndoService.cs | Add, Update, Remove, DeckBulk, Move, MoveMany, Merge, DeleteDeck and DeleteCollection wrap the writers above via Record. TryUndo restores rows, visibility and commanders. |
 | DeckCategoryService.cs | Save (create or rename), Order, Delete and Assign. Delete and Assign write row choices directly in SQL. |
 | StorageLocationService.cs | Delete clears locations across decks, including hidden decks, in SQL. |
-| DeckImportService.cs, Community/ExploreDeckCopyService.cs | Import and Copy create a deck and add its cards. Import may also set the commander. |
+| DeckImportService.cs, Community/ExploreDeckCopyService.cs | Import and Copy create a deck and add its cards. Import sets both commanders on creation when supplied. |
 | DeckLibraryService.cs, CommanderDeckSeeder.cs | Duplicate copies rows and categories. Seed calls CreateDeck and saves several decks together. |
 | AiBuildService.cs | BuildDeckCore and ApplyPlanCore call EnsureCommanderCards, EnsureCommanderCard and WritePlan. RefineDeckCore and ApplySwapsCore use ApplyProposedSwaps and ReplaceCardCopies. |
 
@@ -1003,32 +1004,78 @@ no Commander line.
 |---|---|---|---|---|
 | `text` | `<name>.txt` | `N Name` under `Commander`, `Deck`, `Sideboard`, `Maybeboard` headers, a blank line between sections | `Commander` section | The headers `DeckListParser` reads and DECK-01 (#128) names |
 | `arena` | `<name>-arena.txt` | `About` / `Name <deck name>`, then `Commander`, `Deck` (always written), `Sideboard`; `N Name`, front face only for a multi-face card | `Commander` section | Wizards, [MTG Arena announcements, 19 Feb 2024](https://magic.wizards.com/en/news/mtg-arena/mtg-arena-announcements-february-19-2024) (About/Name, Deck); [Arena companion article](https://mtgarena-support.wizards.com/hc/en-us/articles/360042359531-MTG-Arena-Mechanic-Spotlight-Companion) (sideboard); real Arena exports name DFCs, adventures and split cards by their front face (`Fable of the Mirror-Breaker (NEO) 141`, `Bonecrusher Giant (ELD) 115`, `Discovery (GRN) 223`) |
-| `moxfield` | `<name>-moxfield.txt` | `N Name (SET) number`, one line per finish, `*F*` foil, `*E*` etched; an unpinned row by name only; the same section headers as `text` | `Commander` section | Moxfield publishes no format spec. This is the printing line most deck sites read (`N Name (SET) number`, e.g. ManaBox's import guide) with the `*F*`/`*E*` finish markers deck importers document |
+| `moxfield` | `<name>-moxfield.txt` | `N Name (SET) number`, one line per finish, `*F*` foil, `*E*` etched; an unpinned row by name only; the same section headers as `text` | `Commander` section | Printing text (`N Name (SET) number`, e.g. ManaBox's import guide) with the `*F*`/`*E*` finish markers deck importers document |
 | `mtgo` | `<name>.dek` | MTGO's XML: `<Deck>` with `NetDeckID`/`PreconstructedDeckID` 0 and one `<Cards CatID Quantity Sideboard Name />` per row, CRLF; a split card (and a Room) as `Refuse/Cooperate`, a double-faced, adventure or flip card by its front face; the catalog keeps no layout, so a one-image card whose first half is a permanent other than a Room counts as adventure or flip | `Sideboard="true"` | Real MTGO `.dek` files (CatID, Quantity, Sideboard, Name; `Refuse/Cooperate`, `Dead/Gone`, `Murderous Rider`, `Nezumi Shortfang`, `Kessig Prowler` in magefree/mage `testdeck.dek`); no real export with a Room was found, so its spelling follows the split rule; CatID is Scryfall's `mtgo_id`, "also known as the Catalog ID", 0 when the printing has none; MTGO keeps a Commander deck's commander in the sideboard |
 | `csv` | `<name>.csv` | `quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId,categories`, one row per row and finish, board `commander`/`main`/`side`/`maybe`, set and number blank when unpinned. Category names are separated by ` \| ` with the main one first, blank for none. | `board` = `commander` | RFC 4180. Every field goes through `CsvCell`, the same quoting and formula guard (`=`, `+`, `-`, `@`, and a leading `'` so the guard reverses) as the collection export |
 
-**Re-import.** `DeckListParser` reads `text`, `arena` and `moxfield` back to the same names,
-copies and commander: it skips Arena's `About` section (taking its `Name` as the new deck's name
-when the request names none), strips a trailing `*F*`/`*E*`, and accepts any collector number
-(`A-59`, `123★`). Putting the sideboard and maybeboard back on their boards, and reading `.dek`
-and CSV, is DECK-01 (#128). Tests: `DeckExportTests` (each format exactly, commander placement,
-copy totals, re-import), `DeckExportEndpointTests` (owner, deleted, collection, format, headers).
+**Re-import.** All five exports can be uploaded. Text and Arena preserve names and counts.
+Printing text and CSV also retain printings and finishes. Arena and MTGO omit Maybeboard.
+MTGO writes commanders as sideboard cards with no distinguishing flag. They return on Sideboard.
+A positive CatID selects a printing by its MTGO id. Zero carries no printing information.
+MTGO combines finishes. The deck importer does not rebuild categories from CSV.
 
-#### POST /api/decks/import — bounds (#28)
-Imports a pasted list (or, until DECK-01 #128 removes it, a Moxfield/Archidekt URL) into a new deck.
-One import is bounded so it cannot stall other users' card lookups:
+#### Deck import — POST /api/decks/import and /api/decks/import/file (#28, #128)
+
+Both authenticated routes create a new deck for the caller. POST JSON to `/api/decks/import`
+with `text`, optional `name` (200 characters) and optional game `format` (40 characters).
+A legacy `url` (up to 2,048 characters) is ignored alongside text. Sent alone it returns 400
+with `Paste the list or choose a file. Importing from a web address was removed.`
+
+POST multipart/form-data to `/api/decks/import/file` with part `file` and optional query
+parameters `name` and `format` under the same limits. The extension selects plain text
+(`.txt` or no extension), `.csv` or MTGO XML (`.dek`), ignoring case. Files use the same
+reader and request size as collection preview. XML prohibits DTDs and external resolution,
+limits the document to 2,097,152 characters and rejects depth above 8 (root at 0).
+Malformed XML returns 400 with `The file is not a valid MTGO deck.`
+
+A nonblank request name wins, including the literal `Imported Deck`. Otherwise the first
+`Name …` in Arena's About section supplies up to 200 characters, then the default is
+`Imported Deck`. The client should omit a blank name. A commander implies Commander format
+when no game format is given. The usual deck format rules still apply.
+
+Text accepts Commander, Deck/Main/Mainboard, Sideboard, Maybeboard/Considering and Companion
+with optional counts and colons. Type headings keep the current board. A blank ends About
+or Commander. Only two headerless groups of counted `N Name (SET) number` lines separated
+by a blank imply the old Arena sideboard, and only when the second holds 15 copies or fewer
+(CR 100.4a); a larger second group stays in the main deck. `SB:` overrides just one line.
+A positive MTGO CatID of a foil object matches no printing id here and is reported as
+`printingFallback`.
+`*CMDR*` and `[Commander]` mark individual commanders. The first two distinct resolved
+commanders have main-board copies. Further commanders stay as ordinary main-board cards.
+CSV reads the deck export or the collection header layouts below, including a board column.
 
 | Bound | Value | Past it |
 |---|---|---|
 | `text` card lines (blank lines are free) | 400 (`[MaxLines]`) | 400 ValidationProblemDetails, `errors.Text`: `Text is limited to 400 lines.` |
 | `text` characters | 50,000 | 400 ValidationProblemDetails |
-| Copies summed over all lines | 1,000 (`DeckImportService.MaxCopies`), checked before the deck is created | 400 ProblemDetails, `A deck import is limited to 1,000 cards.` |
+| File | 2 MB plus 16 KB for the multipart envelope, 5,000 card rows | 413 for file or body size, 400 for excess rows or malformed multipart, 408 for stalled uploads |
+| Copies summed over eligible lines before lookup | 1,000 (`DeckImportService.MaxCopies`), checked before the deck is created | 400 ProblemDetails, `A deck import is limited to 1,000 cards.` |
 | Imports per user | 5 a minute (`import` policy, #65) | 429 with `Retry-After` |
 | Live Scryfall lookups per import | `DeckImport:LiveLookupsPerImport`, default 10 (0 = bulk catalogue only) | name reported in `unresolvedCards` |
 | Live Scryfall lookups, all imports together | `DeckImport:LiveLookupsPerMinute`, default 60 (`DeckImportLookupBudget`) | name reported in `unresolvedCards` |
 
-A card line with no readable name appears verbatim in `unresolvedCards` and counts towards
-`cardsTotal`. Comments, section headings and blank lines do not count.
+The 200 answer keeps `deck`, `cardsResolved` (added lines), `cardsTotal` (including skips)
+and `unresolvedCards` (skipped lines). Comments, headings and blanks do not count.
+Each entry in `issues` gives `line` (1-based physical start), `text` (first 200 characters
+of that source line) and a fixed `reason`. One line can have several issues.
+
+| Reason | Result |
+|---|---|
+| `printingFallback` | The requested printing was unavailable. Try the default printing for the name. |
+| `extraCommander` | Added without commander designation. |
+| `companion` | Skipped until decks have a companion slot. |
+| `quantity` | Skipped an invalid count or more than 99 copies. |
+| `finish` | Skipped an unknown or unavailable finish. |
+| `board` | Skipped an unknown CSV board. |
+| `unmatched` | No matching card within the lookup budget. |
+| `invalid` | Unreadable row, missing name without a usable pin, name over 200 characters or invalid CSV data. |
+
+The local Scryfall id takes precedence. Otherwise set and collector number select the printing
+within the named card, using the collection rules. When several printings match, or the
+requested one does not exist (`printingFallback`), the newest that has the line's finish wins;
+a line that names no finish asks for nonfoil. With none, the newest is used, and an omitted
+finish then takes the first it has in nonfoil, foil, etched order. An explicit finish the chosen
+printing lacks skips the line. Text marks foil `*F*` and etched `*E*`.
 
 Names resolve against the bulk catalogue first (`GetLocalByNameAsync`, which also matches a
 double-faced card by its front face). Only a miss may use the live API, and only while both
@@ -1039,8 +1086,10 @@ sixty lookups a minute is at most 120 calls, about 13 seconds of that slot's min
 users import at once. The request's `CancellationToken` reaches the loop, the catalogue and live
 lookups and every database write: a client that disconnects stops the import at the next line,
 before it takes another lookup from the shared allowance.
-A cancelled import can still leave the deck it had created so far; one transaction for the whole
-import is DECK-01 (#128).
+Name and printing resolution finishes before the write transaction begins. The deck, row
+adds (same printing, language and board sum by finish), card events and one Import history
+entry commit together. The response reads the saved rows with the prepared catalogue data.
+A failure or cancellation before commit leaves no deck.
 
 The live-API cache keyed by name holds at most `ScryfallCache:MaxNameEntries` (default 5,000)
 names in memory and as many files in `card-cache/by-name`; when either is full it is emptied
@@ -1049,20 +1098,10 @@ write to it, so a cache miss lists the folder only when it is full and is being 
 stayed in memory for the life of the process. Tests: `DeckImportBoundsTests`,
 `ScryfallNameCacheTests`.
 
-**Import failures (#66).** `DeckImportService` throws typed exceptions and `AiExceptionHandler`
-answers; the controller catches nothing. No failure returns a message the importer did not write:
-
-| Cause | Answer |
-|---|---|
-| A URL that is not a Moxfield or Archidekt deck | 400, `Unsupported deck URL. Paste a Moxfield or Archidekt link, or use the Text tab to paste a deck list directly.` |
-| The site answers with an error status (no such deck) | 400, `Failed to fetch deck: Moxfield returned 404 for that deck URL.` (or Archidekt). The site's reason phrase and body are logged only. |
-| The site cannot be reached, or its body is not JSON or not the shape expected (`DeckSourceException`) | 502, `The deck site could not be read. Please retry, or paste the list as text.` The socket error or JSON reader message is logged only. |
-| The deck was deleted while looking up a card to add | 404, `Collection not found` |
-| Anything else (a database or framework fault) | the framework's 500, with no detail |
-
-Until #66 the controller returned the message of any `InvalidOperationException` (which included
-JSON type errors and EF Core messages) and of any `HttpRequestException` (host names, socket
-errors), and a body that was not JSON was a bare 500. Tests: `ControllerErrorEndpointTests`.
+**Import failures (#66).** The importer uses typed exceptions and the common ProblemDetails
+handler. Tests cover file parsing and rollback (`DeckImportFileTests`), upload boundaries
+(`RequestBodyLimitTests`, `ReadFormFirstTests`), caller isolation and URL refusal
+(`ControllerErrorEndpointTests`), lookup timing and history (`DeckHistoryTests`).
 
 #### CSV collection import — POST /api/collections/{collectionId}/import (#116)
 Imports a text list or a collection CSV exported from this app (the full CSV export), ManaBox,

@@ -175,13 +175,17 @@ public sealed class CollectionImportFormat
     /// one, otherwise the source whose own column names appear in it.
     /// </summary>
     /// <exception cref="InvalidRequestException">No known layout, or a required column is missing.</exception>
-    public static CollectionImportFormat For(string[] header, string? source)
+    public static CollectionImportFormat For(string[] header, string? source, bool deck = false)
     {
         var columns = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < header.Length; i++)
             columns.TryAdd(header[i].Trim(), i);
         bool Has(string name) => columns.ContainsKey(name);
 
+        // Deck CSV shares the full export's camel-case printing columns, without "unpinned".
+        if (deck && (Has("setCode") || Has("scryfallId") || Has("collectorNumber") || Has("oracleId")
+            || (Has("board") && !Has("Count") && !Has("Edition Code") && !Has("Foil") && !Has("Printing"))))
+            source = FullCsv;
         source ??= s_detection.FirstOrDefault(rule => rule.Matches(Has)) is { Source: { } found } ? found
             : throw new InvalidRequestException("The file's columns do not match this app's CSV or a ManaBox, Moxfield, Archidekt or TCGplayer export.");
 
@@ -221,11 +225,14 @@ public sealed class CollectionImportFormat
     private string? RawCell(string[] fields, string name) =>
         _columns.TryGetValue(name, out var i) && i < fields.Length && !string.IsNullOrWhiteSpace(fields[i]) ? fields[i] : null;
 
+    internal const string QuantityError = "The quantity must be a whole number from 1 to 9,999.";
+    internal const string FinishError = "The finish is not normal, foil or etched.";
+
     /// <summary>
     /// Reads one row's cells. Returns the reason in <paramref name="error"/> when the row cannot be
     /// used: no name, a quantity that is not 1 to 9,999, a finish or language this app does not know.
     /// </summary>
-    public CollectionImportCells? Read(string[] fields, out string? error)
+    public CollectionImportCells? Read(string[] fields, out string? error, bool deck = false)
     {
         string? Cell(string name) => this.Cell(fields, name);
 
@@ -240,7 +247,7 @@ public sealed class CollectionImportFormat
         if (!int.TryParse(Cell(Source == Moxfield ? "Count" : "Quantity"), System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out var quantity) || quantity is < 1 or > 9999)
         {
-            error = "The quantity must be a whole number from 1 to 9,999.";
+            error = QuantityError;
             return null;
         }
         // The full CSV spells the app's own finishes, one row per finish, and the export always writes
@@ -250,7 +257,7 @@ public sealed class CollectionImportFormat
             : finishCell is "nonfoil" or "foil" or "etched" ? finishCell : null;
         if (finish is null)
         {
-            error = "The finish is not normal, foil or etched.";
+            error = FinishError;
             return null;
         }
         var languageCell = Cell("Language");
@@ -286,6 +293,8 @@ public sealed class CollectionImportFormat
             _ => Cell("Collector number"),
         };
         var cells = new CollectionImportCells(name, setCode, setName, collector, scryfallId, finish, quantity, language!, condition);
+        if (deck)
+            return cells with { Name = Source == FullCsv ? Unquote(name)! : name, Board = Cell("board") ?? "main" };
         return Source == FullCsv ? Owned(cells, Cell, RawCell(fields, "notes"), out error) : cells;
     }
 

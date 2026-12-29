@@ -32,6 +32,9 @@ public static class DeckListLine
     /// <summary>Reads one trimmed, non-empty line; null when it names no card.</summary>
     public static Parsed? Parse(string line)
     {
+        var isCommander = CommanderMarker.IsMatch(line);
+        if (isCommander)
+            line = CommanderMarker.Replace(line, " ").Trim();
         var f = FinishMarker.Match(line);
         var finish = f.Success
             ? f.Groups[1].Value == "F" ? "foil" : "etched"
@@ -43,9 +46,6 @@ public static class DeckListLine
             (setCode, number, cleaned) = Printing(paren, cleaned);
         else if (BracketPrinting.Match(cleaned) is { Success: true } bracket)
             (setCode, number, cleaned) = Printing(bracket, cleaned);
-
-        var isCommander = CommanderMarker.IsMatch(cleaned);
-        cleaned = CommanderMarker.Replace(cleaned, " ").Trim();
 
         int? quantity = null;
         var name = cleaned;

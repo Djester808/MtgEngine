@@ -496,7 +496,7 @@ public sealed class UpdateDeckRequest
 /// holds a 400-line list with set codes and collector numbers on every line (#28).
 /// </param>
 public sealed record ImportDeckRequest(
-    [StringLength(200)] string Name,
+    [StringLength(Collection.DeckNameLimit)] string? Name = null,
     [StringLength(50_000), MaxLines(400)] string? Text = null,
     [StringLength(2048)] string? Url = null,
     [StringLength(40)] string? Format = null
@@ -506,8 +506,12 @@ public sealed record ImportDeckResult(
     DeckDetailDto Deck,
     int CardsResolved,
     int CardsTotal,
-    IReadOnlyList<string> UnresolvedCards
+    IReadOnlyList<string> UnresolvedCards,
+    IReadOnlyList<DeckImportIssue> Issues
 );
+
+/// <summary>One warning or skipped card, with the 1-based source line and up to 200 characters as sent.</summary>
+public sealed record DeckImportIssue(int Line, string Text, string Reason);
 
 /// <summary>
 /// A browsable candidate. Carries a printing id so the card can be added to a deck

@@ -61,7 +61,7 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
             // No test reaches a real model: an AI call answers ReachedService's fixed 404.
             services.RemoveAll<IAnthropicClient>();
             services.AddSingleton(_ => AiRequestLimitsEndpointTests.ReachedService.Create<IAnthropicClient>());
-            // Nor any other host: every named HttpClient (Scryfall, EDHREC, deck import) is
+            // Nor any other host: every named HttpClient (Scryfall, EDHREC) is
             // refused before it opens a socket. A test that fakes a site sets its own handler
             // afterwards, which wins.
             services.ConfigureAll<HttpClientFactoryOptions>(o =>

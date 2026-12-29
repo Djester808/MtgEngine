@@ -25,9 +25,7 @@ public sealed record CollectionExportLimitLine(CollectionExportLine Line, string
 /// (<c>Name</c>, <c>Set code</c>, <c>Collector number</c>, <c>Foil</c>, <c>Quantity</c>, <c>Scryfall ID</c>,
 /// <c>Condition</c>, <c>Language</c>). The guide does not list values; the spellings are ManaBox's own export's,
 /// as the #116 importer documents them.</item>
-/// <item>Moxfield, Archidekt, TCGplayer — moxfield.com/help and help.tcgplayer.com refuse automated
-/// fetches (403), and Archidekt's post (https://archidekt.com/news/5891613) lets the user map columns
-/// without naming value spellings. Their headers and value maps are from MtgCsvHelper's per-site
+/// <item>Moxfield, Archidekt, TCGplayer — CSV headers and value maps are from MtgCsvHelper's per-site
 /// configuration, https://raw.githubusercontent.com/StepKie/MtgCsvHelper/develop/MtgCsvHelper/appsettings.json,
 /// which reads and writes real exports of each.</item>
 /// </list>
