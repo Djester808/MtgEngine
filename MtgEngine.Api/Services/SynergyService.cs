@@ -59,11 +59,12 @@ public interface ISynergyService
 
     /// <summary>
     /// The scores, and what a ranked list built from them lacks: <c>Informed</c> is false without
-    /// the commander analysis, <c>Complete</c> is false when a card has no score.
+    /// the commander analysis, <c>ScoredShare</c> is the part of the cards that has a score, a
+    /// score of 0 included.
     /// </summary>
-    async Task<(ScoredCardDto[] Scores, bool Informed, bool Complete)> ScoreForRankingAsync(
+    async Task<(ScoredCardDto[] Scores, bool Informed, double ScoredShare)> ScoreForRankingAsync(
         string commanderOracleId, IReadOnlyList<string> ids, IReadOnlyList<string>? focus, CancellationToken ct) =>
-        (await ScoreCardsAsync(commanderOracleId, ids, focus: focus, ct: ct), true, true);
+        (await ScoreCardsAsync(commanderOracleId, ids, focus: focus, ct: ct), true, 1);
 }
 
 public sealed class SynergyService : ISynergyService
@@ -75,6 +76,7 @@ public sealed class SynergyService : ISynergyService
     private readonly AnthropicModels _models;
     private readonly ICommanderDoctrine _doctrine;
     private readonly ICommanderAnalysis _analysis;
+    private readonly UnansweredCards _unanswered;
     private readonly ILogger<SynergyService> _logger;
 
     // v4: prompts now carry the deckbuilding doctrine as a cached system prefix, and the
@@ -105,6 +107,7 @@ public sealed class SynergyService : ISynergyService
         IOptions<AnthropicModels> models,
         ICommanderDoctrine doctrine,
         ICommanderAnalysis analysis,
+        UnansweredCards unanswered,
         ILogger<SynergyService> logger)
     {
         _db = db;
@@ -114,6 +117,7 @@ public sealed class SynergyService : ISynergyService
         _models = models.Value;
         _doctrine = doctrine;
         _analysis = analysis;
+        _unanswered = unanswered;
         _logger = logger;
     }
 
@@ -275,24 +279,11 @@ public sealed class SynergyService : ISynergyService
             mode == ScoringMode.DeckAware ? profile : null,
             null, haveStored: false, ct);
 
-        var scored = cards
-            .Select(c =>
-            {
-                var name = c.CardDetails!.Name;
-                scores.TryGetValue(name, out var s);
-                return new ScoredCardDto
-                {
-                    OracleId = c.OracleId,
-                    Name = name,
-                    Score = Math.Clamp(s?.Score ?? 0, 0, 100),
-                    Reason = s?.Reason ?? string.Empty,
-                };
-            })
-            .Where(s => s.Score > 0)   // unscored cards would drag the average to zero
-            .ToArray();
+        var answered = Answered(cards.Select(c => (c.OracleId, c.CardDetails!.Name)), scores);
+        var scored = Listed(answered);
 
         if (requirements is not null)
-            await PersistScoresAsync(deck.CommanderOracleId, scored, CacheVersionFor(_models, mode, profile, null), ct);
+            await PersistScoresAsync(deck.CommanderOracleId, answered, CacheVersionFor(_models, mode, profile, null), ct);
 
         return new DeckScoreDto
         {
@@ -301,6 +292,20 @@ public sealed class SynergyService : ISynergyService
             WeakestCards = [.. scored.Where(s => s.Score < DeckScoreDto.WeakThreshold).OrderBy(s => s.Score)],
         };
     }
+
+    /// <summary>The cards the model gave a score, a 0 included: all of them are stored.</summary>
+    private static ScoredCardDto[] Answered(
+        IEnumerable<(string OracleId, string Name)> cards, Dictionary<string, SynergyJson> scores) =>
+        [.. cards.Where(c => scores.ContainsKey(c.Name)).Select(c => new ScoredCardDto
+        {
+            OracleId = c.OracleId,
+            Name = c.Name,
+            Score = Math.Clamp(scores[c.Name].Score, 0, 100),
+            Reason = scores[c.Name].Reason ?? string.Empty,
+        })];
+
+    /// <summary>A reader is not shown a card scored 0, and it does not count in an average.</summary>
+    private static ScoredCardDto[] Listed(IEnumerable<ScoredCardDto> scores) => [.. scores.Where(s => s.Score > 0)];
 
     /// <summary>Deck rows carry the DTO rather than the definition; same card, other shape.</summary>
     private static CardFactSheet.FactCard ToFactCard(string oracleId, CardDto d) => new(
@@ -351,11 +356,11 @@ public sealed class SynergyService : ISynergyService
         return result.Scores;
     }
 
-    public Task<(ScoredCardDto[] Scores, bool Informed, bool Complete)> ScoreForRankingAsync(
+    public Task<(ScoredCardDto[] Scores, bool Informed, double ScoredShare)> ScoreForRankingAsync(
         string commanderOracleId, IReadOnlyList<string> ids, IReadOnlyList<string>? focus, CancellationToken ct) =>
         ScoreCardsCoreAsync(commanderOracleId, ids, ScoringMode.Ideal, null, focus, ct);
 
-    private async Task<(ScoredCardDto[] Scores, bool Informed, bool Complete)> ScoreCardsCoreAsync(
+    private async Task<(ScoredCardDto[] Scores, bool Informed, double ScoredShare)> ScoreCardsCoreAsync(
         string commanderOracleId,
         IReadOnlyList<string> cardOracleIds,
         ScoringMode mode,
@@ -369,7 +374,7 @@ public sealed class SynergyService : ISynergyService
             .ToList();
 
         if (wanted.Count == 0)
-            return ([], true, true);
+            return ([], true, 1);
 
         var cmdDef = await _scryfall.GetByOracleIdAsync(commanderOracleId, ct)
             ?? throw new ResourceNotFoundException($"Commander not found: {commanderOracleId}");
@@ -397,6 +402,7 @@ public sealed class SynergyService : ISynergyService
 
         var results = new List<ScoredCardDto>(wanted.Count);
         var missing = new List<CardFactSheet.FactCard>();
+        var waiting = 0;
 
         foreach (var id in wanted)
         {
@@ -413,40 +419,40 @@ public sealed class SynergyService : ISynergyService
             }
 
             var def = await _scryfall.GetByOracleIdAsync(id, ct);
-            if (def is not null)
+            if (def is null)
+                continue;
+            if (_unanswered.Contains(commanderOracleId, id, version))
+                waiting++;
+            else
                 missing.Add(CardFactSheet.From(id, def));
         }
 
-        var (informed, complete) = (true, true);
+        var informed = true;
+        var answered = cached.Count;
         if (missing.Count > 0)
         {
             var requirements = await TryAnalyseAsync(cmdDef, ct);
-            (var scores, complete) = await ScoreAllAsync(
+            var (scores, leftOut) = await ScoreAllAsync(
                 CommanderContext.From(cmdDef, requirements ?? CommanderRequirements.None), missing, mode, profile, focus,
-                haveStored: results.Count > 0, ct);
+                haveStored: results.Any(r => r.Score > 0), ct);
 
-            var fresh = missing
-                .Select(c =>
-                {
-                    scores.TryGetValue(c.Name, out var s);
-                    return new ScoredCardDto
-                    {
-                        OracleId = c.OracleId,
-                        Name = c.Name,
-                        Score = Math.Clamp(s?.Score ?? 0, 0, 100),
-                        Reason = s?.Reason ?? string.Empty,
-                    };
-                })
-                .Where(s => s.Score > 0)
-                .ToArray();
+            var fresh = Answered(missing.Select(c => (c.OracleId, c.Name)), scores);
 
             // Each score stands alone, so the ones that came back are stored even when others
             // did not. A list ranked from them is not: the missing cards would rank at zero.
+            // An answer made without the analysis is asked for again, left-out cards too.
             if (requirements is not null)
+            {
                 await PersistScoresAsync(commanderOracleId, fresh, version, ct);
+                foreach (var card in leftOut)
+                    _unanswered.Add(commanderOracleId, card.OracleId, version);
+            }
             informed = requirements is not null;
+            answered += fresh.Length;
             results.AddRange(fresh);
         }
+
+        var asked = cached.Count + waiting + missing.Count;
 
         _logger.LogInformation(
             "Scored {Total} cards for {Commander} in {Mode} mode (focus: {Focus}): {Cached} cached, {Fresh} from the model",
@@ -454,7 +460,7 @@ public sealed class SynergyService : ISynergyService
             NormaliseFocus(focus) is { Count: > 0 } f ? string.Join("/", f) : "none",
             cached.Count, missing.Count);
 
-        return ([.. results], informed, complete);
+        return (Listed(results), informed, asked == 0 ? 1 : (double)answered / asked);
     }
 
     /// <summary>The commander half of the prompt, gathered once and passed around whole.</summary>
@@ -479,12 +485,12 @@ public sealed class SynergyService : ISynergyService
     // At 4 at a time that is four sequential rounds; at 8 it is two.
     private const int MaxConcurrentScoringCalls = 8;
 
-    /// <returns>The scores that came back, and whether that is every card asked about.</returns>
+    /// <returns>The scores that came back, and the cards an answered batch left out.</returns>
     /// <remarks>
     /// A batch the provider fails leaves its cards out. It throws only when there is nothing at
     /// all to show: no batch gave a score and the caller holds none from the cache.
     /// </remarks>
-    private async Task<(Dictionary<string, SynergyJson> Scores, bool Complete)> ScoreAllAsync(
+    private async Task<(Dictionary<string, SynergyJson> Scores, CardFactSheet.FactCard[] LeftOut)> ScoreAllAsync(
         CommanderContext cmd,
         IReadOnlyList<CardFactSheet.FactCard> cards,
         ScoringMode mode,
@@ -505,7 +511,7 @@ public sealed class SynergyService : ISynergyService
             {
                 var scores = await CallDeckScoringAsync(cmd, req, chunk, mode, profile, focus, ct);
                 AcceptFrontFaces(chunk, scores);
-                return scores;
+                return (Scores: scores, LeftOut: chunk.Where(c => !scores.ContainsKey(c.Name)).ToArray());
             }
             // Provider failures only. A reader who left is a cancellation and stays one.
             catch (Exception ex) when (ex is AiUpstreamException or TimeoutException)
@@ -513,20 +519,20 @@ public sealed class SynergyService : ISynergyService
                 if (ex is not AiUpstreamException { Logged: true })
                     _logger.LogWarning(ex, "A scoring batch failed for {Commander}", cmd.Name);
                 failure = ex;
-                return [];
+                return (Scores: [], LeftOut: []);
             }
             finally { gate.Release(); }
         }));
 
         var merged = new Dictionary<string, SynergyJson>(StringComparer.OrdinalIgnoreCase);
         foreach (var part in parts)
-            foreach (var kv in part)
+            foreach (var kv in part.Scores)
                 merged[kv.Key] = kv.Value;
 
         if (failure is not null && merged.Count == 0 && !haveStored)
             ExceptionDispatchInfo.Throw(failure);
 
-        return (merged, cards.All(c => merged.ContainsKey(c.Name)));
+        return (merged, [.. parts.SelectMany(p => p.LeftOut)]);
     }
 
     // The model may answer for "A // B" as "A". Unmatched, the card would be asked about, and
@@ -668,9 +674,13 @@ public sealed class SynergyService : ISynergyService
         WarnIfDoctrineUncached(respJson);
 
         var map = new Dictionary<string, SynergyJson>(StringComparer.OrdinalIgnoreCase);
-        foreach (var s in parsed.Scores ?? [])
-            if (!string.IsNullOrWhiteSpace(s.Name))
-                map[s.Name] = new SynergyJson { Score = s.Score, Reason = s.Reason };
+        // A name answered twice may stand for two cards, so neither answer is taken.
+        foreach (var named in (parsed.Scores ?? []).Where(s => !string.IsNullOrWhiteSpace(s.Name))
+                     .GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (named.Count() == 1)
+                map[named.Key] = new SynergyJson { Score = named.Single().Score, Reason = named.Single().Reason };
+        }
 
         if (map.Count < cards.Count)
         {
@@ -725,7 +735,10 @@ public sealed class SynergyService : ISynergyService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Persisting is a cache warm-up; never fail the caller over it.
+            // Persisting is a cache warm-up; never fail the caller over it. The rows are let
+            // go, or the request's next save would try them again and fail with them.
+            foreach (var entry in _db.ChangeTracker.Entries<CardSynergyScore>().ToList())
+                entry.State = EntityState.Detached;
             _logger.LogWarning(ex, "Failed to persist batch synergy scores");
         }
     }

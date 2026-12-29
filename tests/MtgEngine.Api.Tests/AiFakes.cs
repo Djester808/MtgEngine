@@ -163,7 +163,7 @@ internal static class AiFakes
 
     internal static SynergyService Synergy(IAnthropicClient model, IOptions<AnthropicModels> models, MtgEngineDbContext db) =>
         new(db, new NoCollections(), CommanderAndCard(), model, models, new Doctrine(), new NoAnalysis(),
-            NullLogger<SynergyService>.Instance);
+            new UnansweredCards(TimeProvider.System), NullLogger<SynergyService>.Instance);
 
     internal static DeckSuggestionsService Suggestions(
         IAnthropicClient model, IAiCacheService cache, IOptions<AnthropicModels> models) =>

@@ -445,6 +445,17 @@ public sealed class AiBuildService : IAiBuildService
             foreach (var (reason, count) in source)
                 byReason[reason] = byReason.GetValueOrDefault(reason) + count;
 
+        // An answer whose main picks are all blank or names of no card, with nothing for another
+        // board either, is a failed build and not a plan of an empty deck.
+        if (mainCandidates.Length > 0
+            && main.Cards.Count + side.Cards.Count + maybe.Cards.Count == 0
+            && main.Reasons.Keys.All(reason => reason == Rejection.UnknownCard))
+        {
+            throw new AiUpstreamException(
+                "Anthropic", System.Net.HttpStatusCode.OK, "Build response named no usable card.")
+            { OwnReason = true };
+        }
+
         int shortfall = Math.Max(0, mainSlotsLeft - main.Cards.Count);
         if (shortfall > 0)
         {

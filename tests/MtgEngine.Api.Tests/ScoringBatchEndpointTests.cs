@@ -163,6 +163,145 @@ public sealed class ScoringBatchEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task A_deck_score_stores_a_zero_and_leaves_it_out_of_the_average()
+    {
+        await StartAsync();
+        var deck = await DeckAsync(cards: 10);
+        _provider.ScoreOf = name => name == Name(0) ? 0 : null;
+
+        var response = await PostAsync($"/api/decks/{deck}/ai-score", new { });
+
+        var score = await response.Content.ReadFromJsonAsync<DeckScoreDto>();
+        Assert.Equal((9, 70), (score!.Cards.Length, score.AverageScore));
+        Assert.Equal(10, await StoredAsync());
+    }
+
+    // ---- What a repeated view pays for ------------------------------
+
+    [Fact]
+    public async Task A_card_scored_zero_is_not_paid_for_again_and_stays_out_of_the_list()
+    {
+        await StartAsync();
+        _provider.ScoreOf = name => name == Name(0) ? 0 : null;
+        var first = await ScoreAsync(Ids(8));
+        var calls = _provider.Calls;
+
+        var second = await ScoreAsync(Ids(8));
+
+        Assert.Equal(calls, _provider.Calls);
+        Assert.Equal(Names(1, 7), first.Select(s => s.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(Names(1, 7), second.Select(s => s.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(8, await StoredAsync());
+    }
+
+    [Fact]
+    public async Task A_card_the_model_leaves_out_is_not_asked_again_for_an_hour()
+    {
+        await StartAsync();
+        _provider.Omit = Name(0);
+        await ScoreAsync(Ids(8));
+
+        _clock.Ahead = TimeSpan.FromMinutes(59);
+        Assert.Equal(7, (await ScoreAsync(Ids(8))).Length);
+        Assert.Single(_provider.Asked);
+
+        _provider.Asked.Clear();
+        _clock.Ahead = TimeSpan.FromMinutes(61);
+        await ScoreAsync(Ids(8));
+        Assert.Equal([Name(0)], Assert.Single(_provider.Asked));
+    }
+
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "wolves")]
+    public async Task A_left_out_card_is_asked_again_when_the_answer_could_differ(bool analysisFails, string? focus)
+    {
+        await StartAsync(analysisFails);
+        _provider.Omit = Name(0);
+        await ScoreAsync(Ids(1));
+        _provider.Asked.Clear();
+
+        var response = await PostAsync("/api/decks/synergy/batch", new
+        {
+            commanderOracleId = CommanderId,
+            cardOracleIds = Ids(1),
+            focus = focus is null ? Array.Empty<string>() : [focus],
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal([Name(0)], Assert.Single(_provider.Asked));
+    }
+
+    [Theory]
+    [InlineData(10, true)]
+    [InlineData(9, false)]
+    public async Task Suggestions_scored_for_under_half_the_cards_are_kept_for_a_minute_only(int scored, bool keptForAnHour)
+    {
+        await StartAsync();
+        await ScoreAsync(Ids(scored));
+        _provider.Fail = _ => Failure.Refused;
+        await SuggestAsync();
+        var calls = _provider.Calls;
+
+        _clock.Ahead = TimeSpan.FromSeconds(59);
+        await SuggestAsync();
+        Assert.Equal(calls, _provider.Calls);
+
+        _clock.Ahead = TimeSpan.FromSeconds(61);
+        await SuggestAsync();
+        Assert.Equal(keptForAnHour, calls == _provider.Calls);
+    }
+
+    [Fact]
+    public async Task Scores_that_cannot_be_saved_do_not_stop_the_suggestions_being_kept()
+    {
+        await StartAsync();
+        await _api.WithDbAsync(db => db.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER clash BEFORE INSERT ON CardSynergyScores BEGIN SELECT RAISE(ABORT, 'clash'); END"));
+
+        await SuggestAsync();
+        var calls = _provider.Calls;
+        await SuggestAsync();
+
+        Assert.Equal(calls, _provider.Calls);
+    }
+
+    // ---- A build that would give nothing ----------------------------
+
+    [Theory]
+    [InlineData("""{"main":["",""]}""", false)]
+    [InlineData("""{"main":["Nobody"]}""", false)]
+    [InlineData("""{"main":[],"substitutes":["Nobody"]}""", false)]
+    [InlineData("""{"main":[""],"side":["Nobody"]}""", true)]
+    public async Task A_deck_build_answer_that_names_no_real_card_is_an_error(string answer, bool sideboard)
+    {
+        await StartAsync();
+        var deck = await DeckAsync(cards: 0);
+        _provider.Build = answer;
+
+        var response = await PlanAsync(deck, sideboard);
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal(
+            "The AI provider could not be reached or returned an error. Please retry.",
+            (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+        Assert.Contains(_log.Entries, e => e.Message.Contains("Build response named no usable card.", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"main":["card00"]}""", false, 1)]
+    [InlineData("""{"main":["Nobody"],"side":["card01"]}""", true, 0)]
+    public async Task A_deck_build_answer_with_a_real_card_somewhere_is_a_plan(string answer, bool sideboard, int inDeck)
+    {
+        await StartAsync();
+        // card00 is in the deck already, so naming it again adds nothing.
+        var deck = await DeckAsync(cards: inDeck);
+        _provider.Build = answer;
+
+        Assert.Equal(HttpStatusCode.OK, (await PlanAsync(deck, sideboard)).StatusCode);
+    }
+
+    [Fact]
     public async Task A_deck_score_with_every_batch_failed_is_an_error()
     {
         await StartAsync();
@@ -237,7 +376,9 @@ public sealed class ScoringBatchEndpointTests : IDisposable
 
         await SuggestAsync();
 
-        Assert.True(_provider.Calls > calls);
+        Assert.Equal(0, await _api.WithDbAsync(db => db.AiResponseCache.CountAsync(c => c.Kind == "suggestions")));
+        // With nothing scored, every card was left out, and those wait before they are asked again.
+        Assert.Equal(flaw != AlsoWrong.NoScoreAtAll, _provider.Calls > calls);
     }
 
     [Fact]
@@ -257,7 +398,9 @@ public sealed class ScoringBatchEndpointTests : IDisposable
 
     [Theory]
     [InlineData("card00 // one", "card00 // two", new string[0])]
-    [InlineData("card00 // one", "card00", new[] { "card00" })]
+    // Answered twice under one name: which answer is whose cannot be told.
+    [InlineData("card00 // one", "card00", new string[0])]
+    [InlineData("card00", "card00 // two", new string[0])]
     public async Task A_front_face_name_two_cards_share_is_not_guessed(string first, string second, string[] scoredNames)
     {
         _renamed[0] = first;
@@ -417,8 +560,10 @@ public sealed class ScoringBatchEndpointTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
-    private Task<HttpResponseMessage> PlanAsync(Guid deck) =>
-        PostAsync($"/api/decks/{deck}/ai-build/plan", new { commanderOracleId = CommanderId, bracket = 3, priceRange = "any" });
+    private Task<HttpResponseMessage> PlanAsync(Guid deck, bool sideboard = false) =>
+        PostAsync(
+            $"/api/decks/{deck}/ai-build/plan",
+            new { commanderOracleId = CommanderId, bracket = 3, priceRange = "any", includeSideboard = sideboard });
 
     private async Task<Guid> DeckAsync(int cards)
     {
@@ -481,6 +626,7 @@ public sealed class ScoringBatchEndpointTests : IDisposable
                 OracleId = Id(i),
                 Name = renamed.GetValueOrDefault(i, ScoringBatchEndpointTests.Name(i)),
                 OracleText = "Draw a card.",
+                Legalities = new Dictionary<string, string> { ["commander"] = "legal" },
             }),
         ];
 
@@ -534,6 +680,9 @@ public sealed class ScoringBatchEndpointTests : IDisposable
         public int Calls => _calls;
         public Func<string[], Failure?> Fail { get; set; } = _ => null;
         public string? Omit { get; set; }
+
+        /// <summary>A score for one card in place of the usual one.</summary>
+        public Func<string, int?> ScoreOf { get; set; } = _ => null;
         public string StopReason { get; set; } = "end_turn";
 
         /// <summary>The build's answer text; null is a turn that holds only thinking.</summary>
@@ -583,7 +732,7 @@ public sealed class ScoringBatchEndpointTests : IDisposable
                     JsonSerializer.Serialize(new
                     {
                         scores = asked.Where(n => n != Omit && !ScoreNothing)
-                            .Select(n => new { name = AnswerAs(n), score = Score(n), reason = "r" }),
+                            .Select(n => new { name = AnswerAs(n), score = ScoreOf(n) ?? Score(n), reason = "r" }),
                     }),
                     StopReason),
             };
