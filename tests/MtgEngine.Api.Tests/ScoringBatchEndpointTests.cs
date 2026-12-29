@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -9,7 +10,9 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -33,6 +36,7 @@ public sealed class ScoringBatchEndpointTests : IDisposable
     private readonly LogCapture _log = new();
     private readonly Provider _provider = new();
     private readonly Clock _clock = new();
+    private readonly ScoreSaves _saves = new();
     private readonly TaskCompletionSource _scoringRequestEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Pool cards that carry another name than <see cref="Name"/>.</summary>
@@ -275,12 +279,67 @@ public sealed class ScoringBatchEndpointTests : IDisposable
             "CREATE TRIGGER clash BEFORE INSERT ON CardSynergyScores WHEN NEW.CardOracleId LIKE '%000000000000' "
             + "BEGIN SELECT RAISE(ABORT, 'clash'); END"));
         await ScoreAsync(Ids(8));
+        Assert.Equal("Failed to persist 1 of 8 synergy scores", Assert.Single(SaveWarnings()).Message);
         _provider.Asked.Clear();
 
         await ScoreAsync(Ids(8));
 
         Assert.Equal(7, await StoredAsync());
         Assert.Equal([Name(0)], Assert.Single(_provider.Asked));
+    }
+
+    private LogCapture.Entry[] SaveWarnings() =>
+        [.. _log.Entries.Where(e => e.Level == LogLevel.Warning && e.Message.Contains("synergy scores", StringComparison.Ordinal))];
+
+    // Each try against a locked database waits out its whole timeout, so there is only the one.
+    [Theory]
+    [InlineData(5, 8)]
+    [InlineData(6, 8)]
+    [InlineData(19, 1)]
+    public async Task A_save_that_a_row_by_row_retry_cannot_help_is_tried_once(int sqliteError, int cards)
+    {
+        _saves.Error = _ => sqliteError;
+        await StartAsync();
+
+        var scored = await ScoreAsync(Ids(cards));
+
+        Assert.Equal(cards, scored.Length);
+        Assert.Equal(1, _saves.Tries);
+        Assert.Equal($"Failed to persist {cards} of {cards} synergy scores", Assert.Single(SaveWarnings()).Message);
+    }
+
+    // The whole save and then one row are refused, one row is saved, and then the lock starts.
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    public async Task A_lock_that_starts_midway_stops_the_row_by_row_save(int sqliteError)
+    {
+        _saves.Error = attempt => attempt switch { 1 or 2 => 19, 3 => null, _ => sqliteError };
+        await StartAsync();
+
+        await ScoreAsync(Ids(8));
+
+        Assert.Equal(4, _saves.Tries);
+        Assert.Equal(1, await StoredAsync());
+        var warning = Assert.Single(SaveWarnings());
+        Assert.Equal("Failed to persist 7 of 8 synergy scores", warning.Message);
+        Assert.Equal(sqliteError, Assert.IsType<SqliteException>(warning.Exception!.GetBaseException()).SqliteErrorCode);
+    }
+
+    /// <summary>Refuses a score insert with the SQLite error its attempt number is given.</summary>
+    private sealed class ScoreSaves : DbCommandInterceptor
+    {
+        public Func<int, int?> Error { get; set; } = _ => null;
+
+        public int Tries { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("INSERT INTO \"CardSynergyScores\"", StringComparison.Ordinal) && Error(++Tries) is { } code)
+                throw new SqliteException("refused", code);
+            return ValueTask.FromResult(result);
+        }
     }
 
     [Theory]
@@ -622,6 +681,7 @@ public sealed class ScoringBatchEndpointTests : IDisposable
             services.RemoveAll<IEdhrecPoolService>();
             services.AddSingleton<IEdhrecPoolService, NoEdhrec>();
             services.AddSingleton<ILoggerProvider>(_log);
+            services.ConfigureDbContext<MtgEngine.Api.Data.MtgEngineDbContext>(o => o.AddInterceptors(_saves));
         }));
         _http = _host.CreateClient(new WebApplicationFactoryClientOptions
         {
