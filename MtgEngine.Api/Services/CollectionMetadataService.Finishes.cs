@@ -100,4 +100,7 @@ public sealed partial class CollectionMetadataService
 
     internal static InvalidRequestException NoteTooLong(string? card) =>
         new($"The joined note of {card ?? "this card"} is longer than 4,000 characters. Shorten one of the two notes.");
+
+    internal static InvalidRequestException TooManyTags(string? card, string finish) =>
+        new($"{card ?? "This card"} would have more than 20 {finish} tags. Remove some first.");
 }

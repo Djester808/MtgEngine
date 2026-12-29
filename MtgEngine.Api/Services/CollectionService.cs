@@ -1029,10 +1029,10 @@ public sealed class CollectionService : ICollectionService
     }
 
     /// <summary>
-    /// What a refused note join calls the card: its name, with the printing when the two collections
-    /// hold more than one printing of it, so the reader knows which note to shorten.
+    /// What a refused note or tag join calls the card: its name, with the printing when the two
+    /// collections hold more than one printing of it, so the reader knows which copies to change.
     /// </summary>
-    private async Task<string?> NoteSubjectAsync(CollectionCard source, Guid targetId, string? printing, CancellationToken ct)
+    private async Task<string?> JoinSubjectAsync(CollectionCard source, Guid targetId, string? printing, CancellationToken ct)
     {
         var name = (await _scryfallService.GetLocalByOracleIdAsync(source.OracleId, ct))?.Name;
         var printings = await _context.CollectionCards
@@ -1084,10 +1084,11 @@ public sealed class CollectionService : ICollectionService
             if (!replaceNotes)
             {
                 if (!CollectionMetadataService.TryMergeNote(existing.Notes, source.Notes, out var notes))
-                    throw CollectionMetadataService.NoteTooLong(await NoteSubjectAsync(source, targetCollection.Id, printing, ct));
+                    throw CollectionMetadataService.NoteTooLong(await JoinSubjectAsync(source, targetCollection.Id, printing, ct));
                 existing.Notes = notes;
             }
-            CollectionFinishData.CopyInto(source, existing, quantity, quantityFoil, quantityEtched);
+            if (CollectionFinishData.CopyInto(source, existing, quantity, quantityFoil, quantityEtched) is { } full)
+                throw CollectionMetadataService.TooManyTags(await JoinSubjectAsync(source, targetCollection.Id, printing, ct), full);
             existing.Quantity += quantity;
             existing.QuantityFoil += quantityFoil;
             existing.QuantityEtched += quantityEtched;
