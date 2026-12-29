@@ -96,6 +96,20 @@ public sealed class ScoringBatchEndpointTests : IDisposable
         Assert.Equal(Names(8, 8), Assert.Single(_provider.Asked));
     }
 
+    // The client logs what the provider answered; only a failure it did not log gets a line here.
+    [Theory]
+    [InlineData(Failure.Refused, 0)]
+    [InlineData(Failure.TimedOut, 1)]
+    public async Task A_failed_batch_is_logged_once(Failure failure, int batchLines)
+    {
+        await StartAsync();
+        _provider.Fail = asked => asked.Contains(Name(8)) ? failure : null;
+
+        await ScoreAsync(Ids(20));
+
+        Assert.Equal(batchLines, _log.Entries.Count(e => e.Message.Contains("A scoring batch failed", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task Scores_already_stored_are_returned_with_the_batches_that_finished()
     {
