@@ -194,7 +194,10 @@ public sealed partial class DeckCardEditTests : IDisposable
         var path = $"{deck}/cards/{id}";
         var seen = Seen(4, 2, 1);
         if (bulk)
-            await JsonAsync(await _http.PostAsJsonAsync($"{deck}/cards/bulk", new { action = "move", board = "side", cardIds = new[] { id } }));
+        {
+            var result = await JsonAsync(await _http.PostAsJsonAsync($"{deck}/cards/bulk", new { action = "move", board = "side", cardIds = new[] { id } }));
+            AssertMarked(Assert.Single(result.GetProperty("rows").EnumerateArray()));
+        }
         else
             await JsonAsync(await _http.PutAsJsonAsync(path, new { board = "side", seen, quantity = 4, quantityFoil = 2, quantityEtched = 1 }));
 
@@ -331,6 +334,9 @@ public sealed partial class DeckCardEditTests : IDisposable
         Assert.NotEqual(Id(card), Id(moved));
         Assert.Equal("leb", Text(moved.GetProperty("cardDetails"), "setCode"));
         var rest = moved.GetProperty("remainder");
+        AssertMarked(card);
+        AssertMarked(moved);
+        AssertMarked(rest);
         AssertRow(rest, "main", First, 3, 1, 0);
         Assert.Equal(Id(card), Id(rest));
         Assert.Equal("lea", Text(rest.GetProperty("cardDetails"), "setCode"));
@@ -363,6 +369,22 @@ public sealed partial class DeckCardEditTests : IDisposable
         AssertEvent(history, "PrintingChanged", "maybe", Second, 0, 0, 0);
         AssertEvent(history, "Removed", "maybe", Second, -1, -2, -2);
         AssertEvent(history, "QuantityChanged", "main", First, 1, 2, 2);
+    }
+
+    // A deck row always says where its card can lead, if only nowhere.
+    private static void AssertMarked(JsonElement row) =>
+        Assert.Equal(JsonValueKind.Array, row.GetProperty("cardDetails").GetProperty("commanderFormats").ValueKind);
+
+    [Fact]
+    public async Task A_move_between_decks_marks_both_rows()
+    {
+        var deck = await DeckAsync();
+        var target = Id(await JsonAsync(await _http.PostAsJsonAsync("/api/decks", new { name = "Target", format = "commander" })));
+        var card = Id(await AddAsync(deck, 2));
+        var moved = await JsonAsync(await _http.PostAsJsonAsync(
+            $"/api/collections/{deck.Split('/')[^1]}/cards/{card}/move", new { targetCollectionId = target, quantity = 1 }));
+        AssertMarked(moved.GetProperty("target"));
+        AssertMarked(moved.GetProperty("sourceRemainder"));
     }
 
     private static void AssertEvent(JsonElement history, string kind, string board, string printing, int normal, int foil, int etched)

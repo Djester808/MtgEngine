@@ -650,6 +650,267 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal("Use at most 1024 characters for card search.", problem.GetProperty("detail").GetString());
     }
 
+    // Oracle rows reduced to the characteristics and ability lines under test. Force even the
+    // token into the Commander pool and omit layout so the token check itself has to reject it.
+    private const string Leaders = """
+        {"oracle_id":"50b14338-9318-4327-a1dd-c0ef38903cc4","name":"Skysovereign, Consul Flagship","type_line":"Legendary Artifact — Vehicle","power":"6","toughness":"5","legalities":{"commander":"legal"}}
+        {"oracle_id":"8d6f82d9-5c5b-4c41-8857-c0936f2d894c","name":"Hearthhull, the Worldseed","type_line":"Legendary Artifact — Spacecraft","power":"6","toughness":"7","legalities":{"commander":"legal"}}
+        {"oracle_id":"11323af4-b8b8-4ca9-932f-377c7fd77dea","name":"The Eternity Elevator","type_line":"Legendary Artifact — Spacecraft","legalities":{"commander":"legal"}}
+        {"oracle_id":"07d0b06b-80cb-4518-92c9-84ea87a7e08a","name":"Teferi, Temporal Archmage","type_line":"Legendary Planeswalker — Teferi","oracle_text":"Teferi, Temporal Archmage can be your commander.","legalities":{"commander":"legal"}}
+        {"oracle_id":"7f77a84e-5a4b-4834-aefa-3cecc175ae8e","name":"Jace, the Mind Sculptor","type_line":"Legendary Planeswalker — Jace","legalities":{"commander":"legal"}}
+        {"oracle_id":"04eeb9ad-5c59-411b-8809-db8349838588","name":"Westvale Abbey // Ormendahl, Profane Prince","type_line":"Land // Legendary Creature — Demon","card_faces":[{"oracle_text":"{T}: Add {C}.\n{5}, {T}, Pay 1 life: Create a 1/1 white and black Human Cleric creature token.\n{5}, {T}, Sacrifice five creatures: Transform this land, then untap it."},{"oracle_text":"Flying, lifelink, indestructible, haste"}],"legalities":{"commander":"legal"}}
+        {"oracle_id":"48e9147e-59f7-4693-83d7-7f514be871bc","name":"Marit Lage","type_line":"Token Legendary Creature — Avatar","power":"20","toughness":"20","legalities":{"commander":"legal"}}
+        {"oracle_id":"3d867016-2601-4a37-a73d-308898d3bd37","name":"Thrasios, Triton Hero","type_line":"Legendary Creature — Merfolk Wizard","power":"1","toughness":"3","oracle_text":"Partner (You can have two commanders if both have partner.)","legalities":{"commander":"legal"}}
+        {"oracle_id":"d15642e4-e61c-4d29-af48-de837991245e","name":"Tymna the Weaver","type_line":"Legendary Creature — Human Cleric","power":"2","toughness":"2","oracle_text":"Partner (You can have two commanders if both have partner.)","legalities":{"commander":"legal"}}
+        {"oracle_id":"d2766fd7-5cf9-4037-9f34-9ae3982c613a","name":"Wilson, Refined Grizzly","type_line":"Legendary Creature — Bear Warrior","power":"2","toughness":"2","oracle_text":"Choose a Background (You can have a Background as a second commander.)","legalities":{"commander":"legal"}}
+        {"oracle_id":"2e342aa3-2590-4b59-852a-9adb31bafe5c","name":"Noble Heritage","type_line":"Legendary Enchantment — Background","legalities":{"commander":"legal"}}
+        {"oracle_id":"542eae01-058d-4959-92a8-49d6b1e33ecd","name":"Clara Oswald","type_line":"Legendary Creature — Human Advisor","power":"2","toughness":"6","oracle_text":"Doctor's companion (You can have two commanders if the other is the Doctor.)","legalities":{"commander":"legal"}}
+        {"oracle_id":"23af0a0a-1d12-47c7-b191-2bd3f84eea93","name":"The Tenth Doctor","type_line":"Legendary Creature — Time Lord Doctor","power":"3","toughness":"5","legalities":{"commander":"legal"}}
+        {"oracle_id":"7683c2b2-a06f-4691-9cc5-1968dc032885","name":"Pir, Imaginative Rascal","type_line":"Legendary Creature — Human","power":"1","toughness":"1","oracle_text":"Partner with Toothy, Imaginary Friend (When this creature enters, target player may put Toothy into their hand from their library, then shuffle.)","legalities":{"commander":"legal"}}
+        {"oracle_id":"41d6cce0-b852-4d0e-aee2-081df13dd9b8","name":"Toothy, Imaginary Friend","type_line":"Legendary Creature — Illusion","power":"1","toughness":"1","oracle_text":"Partner with Pir, Imaginative Rascal (When this creature enters, target player may put Pir into their hand from their library, then shuffle.)","legalities":{"commander":"legal"}}
+        {"oracle_id":"ef220170-c01a-4ca5-b887-f248c50227ee","name":"Faceless One","type_line":"Legendary Enchantment Creature — Background","power":"3","toughness":"3","oracle_text":"Choose a Background (You can have a Background as a second commander.)","legalities":{"commander":"legal"}}
+        {"oracle_id":"5f694f2d-9349-4988-b2b4-788136d4293e","name":"Kraum, Ludevic's Opus","type_line":"Legendary Creature — Zombie Horror","power":"4","toughness":"4","oracle_text":"Partner (You can have two commanders if both have partner.)","legalities":{"commander":"legal"}}
+        {"oracle_id":"10000000-0000-0000-0000-000000000001","name":"Blank // Leader","type_line":"Artifact // Legendary Creature","card_faces":[{"oracle_text":""},{"oracle_text":"Leader can be your commander."}],"legalities":{"commander":"legal"}}
+        {"oracle_id":"10000000-0000-0000-0000-000000000002","name":"Front // Back","type_line":"Legendary Creature // Creature","card_faces":[{"oracle_text":"Flying"},{"oracle_text":"Partner"}],"legalities":{"commander":"legal"}}
+        {"oracle_id":"10000000-0000-0000-0000-000000000003","name":"Walker","type_line":"Legendary Planeswalker","oracle_text":"Partner","legalities":{"commander":"legal"}}
+        {"oracle_id":"10000000-0000-0000-0000-000000000005","name":"Variable","type_line":"Legendary Artifact — Spacecraft","power":"*","toughness":"*","legalities":{"commander":"legal"}}
+        {"oracle_id":"10000000-0000-0000-0000-000000000006","name":"Both","type_line":"Legendary Creature","oracle_text":"Partner—Survivors\nPartner with Zed","legalities":{"commander":"legal"}}
+        {"oracle_id":"10000000-0000-0000-0000-000000000007","name":"Zed","type_line":"Legendary Creature","oracle_text":"Partner with Both","legalities":{"commander":"legal"}}
+        {"oracle_id":"10000000-0000-0000-0000-000000000008","name":"Alpha","type_line":"Legendary Creature","oracle_text":"Partner—Survivors","legalities":{"commander":"legal"}}
+        {"oracle_id":"10000000-0000-0000-0000-000000000009","name":"Pretender","type_line":"Legendary Creature","oracle_text":"Partner with Both","legalities":{"commander":"legal"}}
+        {"oracle_id":"10000000-0000-0000-0000-000000000004","name":"Artifact","type_line":"Legendary Artifact","oracle_text":"Partner","legalities":{"commander":"legal"}}
+        {"oracle_id":"0efb0d7e-dea0-4817-a243-15066e9ef333","name":"Grist, the Hunger Tide","type_line":"Legendary Planeswalker — Grist","oracle_text":"As long as Grist isn't on the battlefield, it's a 1/1 Insect creature in addition to its other types.","legalities":{"commander":"legal"}}
+        """;
+
+    // Every row joins Brawl's pool except Kraum, which stays a Commander-only card.
+    private static readonly string Pooled = string.Join('\n', Leaders.Split('\n').Select(row =>
+        row.Contains("Kraum", StringComparison.Ordinal)
+            ? row
+            : row.Replace("\"commander\":\"legal\"", "\"commander\":\"legal\",\"standardbrawl\":\"legal\"", StringComparison.Ordinal)));
+
+    [Fact]
+    public async Task Search_reports_the_front_faces_formats_and_only_commander_leaders_enter_the_list()
+    {
+        // Exercise the printing overlay too: neither the empty front nor a nonnumeric box can be lost.
+        await File.WriteAllTextAsync(
+            Path.Combine(_dir, "default_cards.json"),
+            """
+            {"id":"1","oracle_id":"10000000-0000-0000-0000-000000000001","set":"abc","image_uris":{"normal":"https://img.invalid/1"}}
+            {"id":"2","oracle_id":"10000000-0000-0000-0000-000000000005","set":"abc","image_uris":{"normal":"https://img.invalid/2"}}
+            """);
+        await LoadSearchCardsAsync(Pooled);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        using var response = await client.SendAsync(ApiFactory.Get("/api/cards/search?q=cmc%3E%3D0", token));
+        response.EnsureSuccessStatusCode();
+        var cards = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var formats = cards.EnumerateArray().ToDictionary(
+            row => row.GetProperty("name").GetString()!,
+            row => row.GetProperty("commanderFormats").EnumerateArray().Select(f => f.GetString()!).ToArray());
+        Assert.Equal(["commander", "brawl"], formats["Skysovereign, Consul Flagship"]);
+        Assert.Equal(["commander", "brawl"], formats["Hearthhull, the Worldseed"]);
+        Assert.Empty(formats["The Eternity Elevator"]);
+        Assert.Equal(["commander", "brawl"], formats["Variable"]);
+        Assert.Equal(["commander", "brawl"], formats["Teferi, Temporal Archmage"]);
+        Assert.Equal(["brawl"], formats["Jace, the Mind Sculptor"]);
+        Assert.Empty(formats["Westvale Abbey // Ormendahl, Profane Prince"]);
+        Assert.Empty(formats["Blank // Leader"]);
+        var blank = cards.EnumerateArray().Single(row => row.GetProperty("name").GetString() == "Blank // Leader");
+        Assert.Equal("Leader can be your commander.", blank.GetProperty("oracleText").GetString());
+        Assert.Equal("https://img.invalid/1", blank.GetProperty("imageUriNormal").GetString());
+        Assert.Empty(formats["Marit Lage"]);
+        Assert.Empty(formats["Noble Heritage"]);
+        Assert.Equal(["commander", "brawl"], formats["Faceless One"]); // a legendary creature too
+        Assert.Equal(["commander", "brawl"], formats["Grist, the Hunger Tide"]);
+        Assert.Equal(["commander"], formats["Kraum, Ludevic's Opus"]); // outside Brawl's pool
+        Assert.Equal(["commander", "brawl"], formats["Thrasios, Triton Hero"]);
+        var list = await _catalog.SearchCommandersAsync(null);
+        Assert.Equal(
+            formats.Where(pair => pair.Value.Contains("commander")).Select(pair => pair.Key).Order(),
+            list.Select(c => c.Name).Order());
+        using var single = await client.SendAsync(ApiFactory.Get("/api/cards/50b14338-9318-4327-a1dd-c0ef38903cc4", token));
+        single.EnsureSuccessStatusCode();
+        Assert.False((await single.Content.ReadFromJsonAsync<JsonElement>()).TryGetProperty("commanderFormats", out _));
+    }
+
+    [Fact] // CR 712.4b, 903.3: a meld result is no card of a deck, so it cannot be a commander.
+    public async Task A_meld_result_is_no_commander_and_its_part_still_is()
+    {
+        // all_parts may carry another printing's id, so only the name says which part this card is.
+        const string parts = """
+            "layout":"meld","all_parts":[{"id":"90000000-0000-0000-0000-000000000001","component":"meld_part","name":"Gisela, the Broken Blade"},{"id":"90000000-0000-0000-0000-000000000002","component":"meld_result","name":"Brisela, Voice of Nightmares"}],"legalities":{"commander":"legal","standardbrawl":"legal"}
+            """;
+        await File.WriteAllTextAsync(
+            Path.Combine(_dir, "default_cards.json"),
+            """
+            {"id":"1","oracle_id":"20000000-0000-0000-0000-000000000001","set":"abc","image_uris":{"normal":"https://img.invalid/brisela"}}
+            """);
+        await LoadSearchCardsAsync(
+            $$"""
+            {"oracle_id":"20000000-0000-0000-0000-000000000001","name":"Brisela, Voice of Nightmares","type_line":"Legendary Creature — Eldrazi Angel","power":"9","toughness":"10",{{parts}}}
+            {"oracle_id":"20000000-0000-0000-0000-000000000002","name":"Gisela, the Broken Blade","type_line":"Legendary Creature — Angel Horror","power":"4","toughness":"3",{{parts}}}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        using var response = await client.SendAsync(ApiFactory.Get("/api/cards/search?q=cmc%3E%3D0", token));
+        response.EnsureSuccessStatusCode();
+        var cards = (await response.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray()
+            .ToDictionary(row => row.GetProperty("name").GetString()!);
+        var result = cards["Brisela, Voice of Nightmares"];
+        Assert.Equal("https://img.invalid/brisela", result.GetProperty("imageUriNormal").GetString());
+        Assert.Empty(result.GetProperty("commanderFormats").EnumerateArray());
+        Assert.Equal(2, cards["Gisela, the Broken Blade"].GetProperty("commanderFormats").GetArrayLength());
+        Assert.Equal("Gisela, the Broken Blade", Assert.Single(await _catalog.SearchCommandersAsync(null)).Name);
+    }
+
+    [Fact]
+    public async Task Partner_search_matches_a_name_without_its_accents()
+    {
+        await LoadSearchCardsAsync(
+            """
+            {"oracle_id":"30000000-0000-0000-0000-000000000001","name":"Leader","type_line":"Legendary Creature","oracle_text":"Partner","legalities":{"commander":"legal"}}
+            {"oracle_id":"30000000-0000-0000-0000-000000000002","name":"Séance Keeper","type_line":"Legendary Creature","oracle_text":"Partner","legalities":{"commander":"legal"}}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        using var response = await client.SendAsync(ApiFactory.Get(
+            "/api/commanders/30000000-0000-0000-0000-000000000001/partners?format=commander&q=seance", token));
+        response.EnsureSuccessStatusCode();
+        var page = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Séance Keeper", Assert.Single(page.GetProperty("cards").EnumerateArray()).GetProperty("name").GetString());
+    }
+
+    private const string Thrasios = "3d867016-2601-4a37-a73d-308898d3bd37";
+
+    [Theory]
+    [InlineData("commander")]
+    [InlineData("brawl")]
+    public async Task Partner_search_uses_the_same_pairs_as_designation_and_flags_no_matches_separately(string format)
+    {
+        await LoadSearchCardsAsync(Pooled);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        var catalog = api.Services.GetRequiredService<BulkDataService>();
+        await catalog.RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        async Task Check(string id, string query, bool canPair, int total, params string[] names)
+        {
+            using var response = await client.SendAsync(ApiFactory.Get($"/api/commanders/{id}/partners?format={format}{query}", token));
+            response.EnsureSuccessStatusCode();
+            var page = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(canPair, page.GetProperty("canPair").GetBoolean());
+            Assert.Equal(total, page.GetProperty("total").GetInt32());
+            Assert.Equal(names, page.GetProperty("cards").EnumerateArray().Select(c => c.GetProperty("name").GetString()!));
+        }
+
+        await Check("d2766fd7-5cf9-4037-9f34-9ae3982c613a", "", true, 2, "Faceless One", "Noble Heritage");
+        await Check("2e342aa3-2590-4b59-852a-9adb31bafe5c", "", true, 2, "Faceless One", "Wilson, Refined Grizzly");
+        // Faceless One chooses a Background and is one.
+        await Check("ef220170-c01a-4ca5-b887-f248c50227ee", "", true, 2, "Wilson, Refined Grizzly", "Noble Heritage");
+        await Check("7683c2b2-a06f-4691-9cc5-1968dc032885", "", true, 1, "Toothy, Imaginary Friend");
+        await Check("10000000-0000-0000-0000-000000000006", "", true, 2, "Zed", "Alpha");
+        await Check("23af0a0a-1d12-47c7-b191-2bd3f84eea93", "", true, 1, "Clara Oswald");
+        await Check("542eae01-058d-4959-92a8-49d6b1e33ecd", "", true, 1, "The Tenth Doctor");
+        await Check("50b14338-9318-4327-a1dd-c0ef38903cc4", "", false, 0);
+        // Kraum is outside Brawl's pool, so it gets no partner there.
+        string[] withKraum = format == "brawl" ? [] : ["Thrasios, Triton Hero", "Tymna the Weaver"];
+        await Check("5f694f2d-9349-4988-b2b4-788136d4293e", "", withKraum.Length > 0, withKraum.Length, withKraum);
+        await Check(Thrasios, "&q=nobody", true, 0);
+        await Check(Thrasios, "&q=TYM", true, 1, "Tymna the Weaver");
+        // Kraum is outside Brawl's pool; a planeswalker with Partner leads only in Brawl.
+        string[] partners = format == "brawl"
+            ? ["Tymna the Weaver", "Walker"]
+            : ["Kraum, Ludevic's Opus", "Tymna the Weaver"];
+        await Check(Thrasios, "&limit=1&offset=1", true, 2, partners[1]);
+        await Check(Thrasios.ToUpperInvariant(), "", true, partners.Length, partners);
+
+        // Change the candidate, leaving the leader alone: an index left behind would still offer Tymna.
+        const string tymna = "d15642e4-e61c-4d29-af48-de837991245e";
+        Assert.Contains(await catalog.SearchCommandersAsync(null), c => c.OracleId == tymna);
+        await LoadSearchCardsAsync(Pooled.Replace("Legendary Creature — Human Cleric", "Artifact", StringComparison.Ordinal));
+        await catalog.RebuildIndexesAsync();
+        await Check(Thrasios, "&q=tym", true, 0);
+        Assert.DoesNotContain(await catalog.SearchCommandersAsync(null), c => c.OracleId == tymna);
+    }
+
+    [Fact]
+    public async Task Partner_search_rejects_bad_filters_and_a_local_miss_never_reaches_Scryfall()
+    {
+        await LoadSearchCardsAsync(Pooled);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        var path = $"/api/commanders/{Thrasios}/partners";
+        using var anonymous = await client.GetAsync($"{path}?format=commander");
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        string[] invalid =
+        [
+            "",
+            "format=modern",
+            "format=brawl&limit=61",
+            "format=brawl&limit=0",
+            "format=brawl&offset=-1",
+            "format=brawl&offset=10001",
+            "format=brawl&q=" + new string('a', 201),
+        ];
+        foreach (var query in invalid)
+        {
+            using var response = await client.SendAsync(ApiFactory.Get($"{path}?{query}", token));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
+        (string Field, string Reason)[] malformed =
+        [
+            ("offset", "Choose an offset from 0 to 10000."),
+            ("limit", "Choose a limit from 1 to 60."),
+        ];
+        foreach (var (field, reason) in malformed)
+        {
+            using var response = await client.SendAsync(ApiFactory.Get($"{path}?format=brawl&{field}=xx", token));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(reason, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+        }
+        // Too long to reach the parser: still the fixed text, never the framework's.
+        using var overlong = await client.SendAsync(ApiFactory.Get($"{path}?format=brawl&limit=100", token));
+        Assert.Contains("Choose a limit from 1 to 60.", await overlong.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        using var max = await client.SendAsync(ApiFactory.Get($"{path}?format=brawl&limit=60&offset=10000&q={new string('a', 200)}", token));
+        max.EnsureSuccessStatusCode();
+        using var missing = await client.SendAsync(ApiFactory.Get($"/api/commanders/{Guid.Empty}/partners?format=brawl", token));
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        var problem = await missing.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Card not found.", problem.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task OpenApi_describes_the_partner_page_and_search_mark()
+    {
+        using var api = new ApiFactory();
+        using var host = api.WithWebHostBuilder(b => b.UseEnvironment("Development"));
+        using var http = host.CreateClient(new() { BaseAddress = new Uri("https://localhost") });
+        var spec = await http.GetFromJsonAsync<JsonElement>("/swagger/v1/swagger.json");
+        var action = spec.GetProperty("paths").GetProperty("/api/commanders/{oracleId}/partners").GetProperty("get");
+        var parameters = action.GetProperty("parameters").EnumerateArray().ToDictionary(p => p.GetProperty("name").GetString()!);
+        Assert.Equal(200, parameters["q"].GetProperty("schema").GetProperty("maxLength").GetInt32());
+        var choices = parameters["format"].GetProperty("schema").GetProperty("enum");
+        Assert.Equal(["commander", "brawl"], choices.EnumerateArray().Select(value => value.GetString()));
+        var limit = parameters["limit"].GetProperty("schema");
+        Assert.Equal(20, limit.GetProperty("default").GetInt32());
+        Assert.Equal(60, limit.GetProperty("maximum").GetInt32());
+        Assert.Equal(10000, parameters["offset"].GetProperty("schema").GetProperty("maximum").GetInt32());
+        var schemas = spec.GetProperty("components").GetProperty("schemas");
+        var page = schemas.GetProperty("CommanderPartnersDto").GetProperty("properties");
+        Assert.Equal("boolean", page.GetProperty("canPair").GetProperty("type").GetString());
+        Assert.Equal("#/components/schemas/CardDto", page.GetProperty("cards").GetProperty("items").GetProperty("$ref").GetString());
+        var formats = schemas.GetProperty("CardDto").GetProperty("properties").GetProperty("commanderFormats");
+        Assert.Equal("string", formats.GetProperty("items").GetProperty("type").GetString());
+    }
+
     [Fact]
     public async Task OpenApiExplainsFormatSearchOnCardAndSetQueries()
     {

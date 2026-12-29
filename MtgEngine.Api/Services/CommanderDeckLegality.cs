@@ -65,28 +65,12 @@ public static class CommanderDeckLegality
         var commanders = entries.Where(entry => entry.Card is not null).Select(entry => entry.Card!).ToList();
         if (commanders.Count != designated.Length)
             return commanders; // metadata missing: nothing to judge the designation by
-        // Brawl eligibility and pairing do not look at legality: a pool violation is reported on the card.
-        Func<CardDefinition, bool> eligible = brawl ? BrawlEligible : CommanderRules.IsCommanderEligible;
-        if (commanders.Count == 1 && !eligible(commanders[0]))
+        if (commanders.Count == 1 && !CommanderRules.IsCommanderEligible(commanders[0], brawl))
             issues.Add(DeckLegalityIssue.IneligibleCommander);
-        if (commanders.Count == 2)
-        {
-            var compatible = brawl
-                ? CommanderPairPolicy.CanPair(commanders[0], commanders[1], eligible)
-                : CommanderPairPolicy.CanPair(commanders[0], commanders[1]);
-            if (!compatible)
-                issues.Add(DeckLegalityIssue.IncompatiblePair);
-        }
+        if (commanders.Count == 2 && !CommanderPairPolicy.CanPair(commanders[0], commanders[1], brawl))
+            issues.Add(DeckLegalityIssue.IncompatiblePair);
         return commanders;
     }
-
-    /// <summary>CR 903.12c and 903.3a. Only Spacecraft require power and toughness boxes.</summary>
-    private static bool BrawlEligible(CardDefinition card) =>
-        !card.CardTypes.HasFlag(CardType.Token)
-        && (card.OracleText.Contains("can be your commander", StringComparison.OrdinalIgnoreCase)
-            || card.Supertypes.Contains("Legendary") && (card.IsCreature || card.IsPlaneswalker
-                || card.Subtypes.Contains("Vehicle")
-                || card.Subtypes.Contains("Spacecraft") && card.Power.HasValue && card.Toughness.HasValue));
 
     /// <summary>
     /// The colours outside the identity: CR 903.5c (colour identity) and 903.5d (a land's basic

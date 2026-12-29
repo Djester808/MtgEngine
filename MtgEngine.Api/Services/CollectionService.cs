@@ -513,7 +513,7 @@ public sealed class CollectionService : ICollectionService
             priceUsd: cardDef?.Prices.Usd, quantityEtchedDelta: request.QuantityEtched ?? 0, quantityEtchedAfter: cardRecord.QuantityEtched);
         await _context.SaveChangesAsync(ct);
 
-        return (DomainMapper.ToDto(cardRecord, cardDef), created);
+        return (DomainMapper.ToDto(cardRecord, cardDef, collection.IsDeck), created);
     }
 
     // A tracking query does not refresh an entity loaded earlier in this context. Forget clean
@@ -700,9 +700,9 @@ public sealed class CollectionService : ICollectionService
         collection.UpdatedAt = DateTime.UtcNow;
         using var edit = new DeckHistory(moving ? DeckChange.Move : DeckChange.Edit, cardId, definition?.Name, shownBoard, board);
         await _context.SaveChangesAsync(ct);
-        return new CardUpdateDto(DomainMapper.ToDto(target, definition))
+        return new CardUpdateDto(DomainMapper.ToDto(target, definition, collection.IsDeck))
         {
-            Remainder = whole ? null : DomainMapper.ToDto(card, remainder),
+            Remainder = whole ? null : DomainMapper.ToDto(card, remainder, collection.IsDeck),
             RemovedIds = whole && target != card ? [card.Id] : [],
             ClearedCommanders = cleared,
         };
@@ -871,7 +871,7 @@ public sealed class CollectionService : ICollectionService
         await _context.SaveChangesAsync(ct);
         var rows = new List<CollectionCardDto>();
         foreach (var row in changed.Values)
-            rows.Add(DomainMapper.ToDto(row, definitions[(row.OracleId, row.ScryfallId)]));
+            rows.Add(DomainMapper.ToDto(row, definitions[(row.OracleId, row.ScryfallId)], isDeck: true));
         return new DeckBulkResultDto([.. rows], [.. removed], cleared);
     }
 
@@ -1229,8 +1229,8 @@ public sealed class CollectionService : ICollectionService
 
         return new MoveCardResultDto
         {
-            Target = DomainMapper.ToDto(targetRow, def),
-            SourceRemainder = emptied ? null : DomainMapper.ToDto(card, def),
+            Target = DomainMapper.ToDto(targetRow, def, target.IsDeck),
+            SourceRemainder = emptied ? null : DomainMapper.ToDto(card, def, source.IsDeck),
         };
     }
 
@@ -1386,7 +1386,7 @@ public sealed class CollectionService : ICollectionService
         foreach (var card in deck.Cards)
         {
             var cardDef = await resolve(card, ct);
-            cards.Add(DomainMapper.ToDto(card, cardDef) with
+            cards.Add(DomainMapper.ToDto(card, cardDef, isDeck: true) with
             {
                 SuggestedCategory = card.CategoryIds.Length == 0 && cardDef is not null ? DeckCategoryRules.Suggest(cardDef) : null,
             });

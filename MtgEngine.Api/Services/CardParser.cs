@@ -21,20 +21,26 @@ internal static class CardParser
             var name = json.GetProperty("name").GetString() ?? "";
             var typeLineFull = json.GetProperty("type_line").GetString() ?? "";
             // For split/prepared cards, type_line is "Creature ... // Sorcery" — only parse the primary face
-            var typeLine = typeLineFull.Contains("//")
-                ? typeLineFull.Split("//")[0].Trim()
-                : typeLineFull;
+            var typeLine = FrontFace(typeLineFull);
             var oracle = json.TryGetProperty("oracle_text", out var ot) ? ot.GetString() ?? "" : "";
-            // DFC cards store oracle_text on each face, not at root
-            if (oracle.Length == 0 && json.TryGetProperty("card_faces", out var otFaces) && otFaces.GetArrayLength() > 0)
+            // DFC cards store oracle_text on each face, not at root. Keep the front separately:
+            // the display text below can consist entirely of the back face.
+            var characteristics = json;
+            string? frontText = null;
+            if (json.TryGetProperty("card_faces", out var facesWithText)
+                && facesWithText.ValueKind == JsonValueKind.Array && facesWithText.GetArrayLength() > 0)
             {
-                if (otFaces[0].TryGetProperty("oracle_text", out var f0ot))
-                    oracle = f0ot.GetString() ?? "";
-                if (otFaces.GetArrayLength() > 1 && otFaces[1].TryGetProperty("oracle_text", out var f1ot))
+                characteristics = facesWithText[0];
+                frontText = characteristics.TryGetProperty("oracle_text", out var f0ot) ? f0ot.GetString() ?? "" : "";
+                if (oracle.Length == 0)
                 {
-                    var back = f1ot.GetString() ?? "";
-                    if (back.Length > 0)
-                        oracle = oracle.Length > 0 ? oracle + "\n//\n" + back : back;
+                    oracle = frontText;
+                    if (facesWithText.GetArrayLength() > 1 && facesWithText[1].TryGetProperty("oracle_text", out var f1ot))
+                    {
+                        var back = f1ot.GetString() ?? "";
+                        if (back.Length > 0)
+                            oracle = oracle.Length > 0 ? oracle + "\n//\n" + back : back;
+                    }
                 }
             }
             // Try root-level mana_cost first; fall back to card_faces[0] for DFCs
@@ -53,10 +59,6 @@ internal static class CardParser
             }
 
             int? power = null, toughness = null, loyalty = null;
-            var characteristics = json;
-            if (json.TryGetProperty("card_faces", out var characteristicFaces)
-                && characteristicFaces.ValueKind == JsonValueKind.Array && characteristicFaces.GetArrayLength() > 0)
-                characteristics = characteristicFaces[0];
             if (characteristics.TryGetProperty("power", out var pw) && int.TryParse(pw.GetString(), out var p))
                 power = p;
             if (characteristics.TryGetProperty("toughness", out var th) && int.TryParse(th.GetString(), out var t))
@@ -138,8 +140,12 @@ internal static class CardParser
                 Subtypes = subtypes,
                 Supertypes = supertypes,
                 OracleText = oracle,
+                FrontFaceOracleText = frontText,
                 Power = power,
                 Toughness = toughness,
+                HasPowerToughnessBox = pw.ValueKind == JsonValueKind.String && th.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(pw.GetString()) && !string.IsNullOrWhiteSpace(th.GetString()),
+                IsMeldResult = IsMeldResult(json, name),
                 StartingLoyalty = loyalty,
                 Keywords = keywords,
                 ColorIdentity = colorId,
@@ -186,8 +192,11 @@ internal static class CardParser
             Subtypes = oracle.Subtypes,
             Supertypes = oracle.Supertypes,
             OracleText = oracle.OracleText,
+            FrontFaceOracleText = oracle.FrontFaceOracleText,
             Power = oracle.Power,
             Toughness = oracle.Toughness,
+            HasPowerToughnessBox = oracle.HasPowerToughnessBox,
+            IsMeldResult = oracle.IsMeldResult,
             StartingLoyalty = oracle.StartingLoyalty,
             Keywords = oracle.Keywords,
             ColorIdentity = oracle.ColorIdentity,
@@ -370,9 +379,23 @@ internal static class CardParser
         return supers.Where(front.Contains).ToArray();
     }
 
-    /// <summary>The half of a printed type line that describes the front face.</summary>
-    private static string FrontFace(string typeLine) =>
-        typeLine.Split("//", StringSplitOptions.None)[0].Trim();
+    // A part and its result both list the result, so match the card's own name. The id there can
+    // be another printing's.
+    private static bool IsMeldResult(JsonElement card, string name) =>
+        card.TryGetProperty("all_parts", out var parts) && parts.ValueKind == JsonValueKind.Array
+        && parts.EnumerateArray().Any(part =>
+            part.TryGetProperty("component", out var component) && component.GetString() == "meld_result"
+            && part.TryGetProperty("name", out var partName) && partName.GetString() == name);
+
+    internal static string FrontText(CardDefinition card) =>
+        card.FrontFaceOracleText ?? FrontFace(card.OracleText);
+
+    /// <summary>The front face of a combined type line, name or rules text.</summary>
+    internal static string FrontFace(string value)
+    {
+        var divider = value.IndexOf("//", StringComparison.Ordinal);
+        return divider < 0 ? value.Trim() : value[..divider].Trim();
+    }
 
     /// <summary>
     /// The keywords Scryfall lists, kept as printed.

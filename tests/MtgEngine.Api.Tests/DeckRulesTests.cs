@@ -410,6 +410,44 @@ public sealed class DeckRulesTests : IAsyncDisposable
         await CheckAsync(60, issues: eligible ? null : ["IneligibleCommander"]);
     }
 
+    [Theory]
+    [InlineData("commander", 100, true)]
+    [InlineData("commander", 100, false)]
+    [InlineData("brawl", 60, true)]
+    [InlineData("brawl", 60, false)]
+    public async Task Partner_cannot_make_a_legendary_artifact_a_commander(string format, int size, bool first)
+    {
+        _deck.Format = format;
+        _deck.CommanderOracleId = first ? "artifact" : "thrasios";
+        _deck.SecondaryCommanderOracleId = first ? "thrasios" : "artifact";
+        Add("artifact", type: CardType.Artifact, supertypes: ["Legendary"], text: "Partner");
+        Add(
+            "thrasios",
+            supertypes: ["Legendary"],
+            name: "Thrasios, Triton Hero",
+            text: "Partner (You can have two commanders if both have partner.)");
+        Lands(size - 2);
+        await CheckAsync(size, issues: ["IncompatiblePair"]);
+    }
+
+    [Theory]
+    [InlineData("commander", 100)]
+    [InlineData("brawl", 60)]
+    public async Task Saved_deck_rows_and_recheck_agree_on_a_vehicle_commander(string format, int size)
+    {
+        _deck.Format = format;
+        _deck.CommanderOracleId = "ship";
+        Add("ship", type: CardType.Artifact, supertypes: ["Legendary"], subtypes: ["Vehicle"]);
+        Lands(size - 1);
+        await CheckAsync(size);
+        var detail = await _service.GetDeckAsync(_deck.Id, "owner");
+        var rows = JsonSerializer.SerializeToElement(detail!.Cards, Json);
+        var ship = rows.EnumerateArray().Single(row => row.GetProperty("oracleId").GetString() == "ship");
+        // The card is in this deck's pool only, so the mark names that format alone.
+        AssertJson(new[] { format }, ship.GetProperty("cardDetails").GetProperty("commanderFormats"));
+        Assert.Null(await _service.GetDeckAsync(_deck.Id, "stranger"));
+    }
+
     [Fact] // CR 903.3 has no planeswalkers; CR 903.12c adds them for Brawl only.
     public async Task Commander_refuses_the_planeswalker_commander_that_brawl_accepts()
     {

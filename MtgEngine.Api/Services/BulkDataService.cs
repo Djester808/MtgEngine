@@ -67,6 +67,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
 
         public CardDefinition[]? Commanders;
+        public CommanderPairPolicy.PartnerIndex Partners = new([]);
         public HashSet<string>? Subtypes;
 
         public int CardCount => _byOracleId.Count + _digitalOnlyByOracleId.Count;
@@ -460,7 +461,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var catalog = Volatile.Read(ref _catalog);
 
         catalog.Commanders ??= catalog._byOracleId.Values
-            .Where(IsCommanderEligible)
+            .Where(card => CommanderRules.IsCommanderEligible(card))
             .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -555,9 +556,32 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return Array.Find(SingularCandidates(query), (catalog.Subtypes ??= new HashSet<string>(catalog._byOracleId.Values.SelectMany(d => d.Subtypes), StringComparer.OrdinalIgnoreCase)).Contains);
     }
 
-    // Commander eligibility lives in CommanderRules, shared with the API gate.
-    private static bool IsCommanderEligible(CardDefinition d) =>
-        CommanderRules.IsCommanderEligible(d);
+    /// <summary>Local only. Resolve the leader and its available partners in the same snapshot.</summary>
+    internal async Task<CommanderPartnersDto> SearchPartnersAsync(
+        Guid oracleId, bool brawl, string? query, int limit, int offset, CancellationToken ct)
+    {
+        if (!await WaitReadyAsync(ct))
+            throw new CardDataNotReadyException();
+        ct.ThrowIfCancellationRequested();
+        var catalog = Volatile.Read(ref _catalog);
+        var first = catalog.Card(oracleId.ToString()) ?? throw new ResourceNotFoundException("Card not found.");
+        var name = query?.Trim();
+        var cards = new List<CardDto>();
+        var canPair = false;
+        var total = 0;
+        foreach (var partner in catalog.Partners.Matches(first, brawl))
+        {
+            ct.ThrowIfCancellationRequested();
+            canPair = true;
+            if (!string.IsNullOrEmpty(name)
+                && !CardQuery.MatchesName(partner.Name, name, matchCase: false, matchWord: false, useRegex: false, compiled: null))
+                continue;
+            if (total >= offset && cards.Count < limit)
+                cards.Add(DomainMapper.ToDto(partner.ImageUriSmall is null ? EnrichWithNewestPrinting(catalog, partner) : partner));
+            total++;
+        }
+        return new(canPair, total, [.. cards]);
+    }
 
     public async Task<IReadOnlyDictionary<CardRole, string[]>> GetLegalCardsByRoleAsync(
         IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd = null, CancellationToken ct = default)
@@ -1269,6 +1293,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             return true;
         }
 
+        catalog.Partners = new(catalog._byOracleId.Values);
         sw.Stop();
         _logger.LogInformation(
             "Bulk indexes ready: {Oracle} oracle cards, {Prints} printing groups, {Scryfall} scryfall IDs ({Ms}ms)",

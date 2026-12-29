@@ -21,8 +21,18 @@ public sealed class CardDefinition
     public IReadOnlyList<string> Subtypes { get; init; } = [];
     public IReadOnlyList<string> Supertypes { get; init; } = [];
     public string OracleText { get; init; } = string.Empty;
+    /// <summary>Separate front-face text when the card has faces. An empty front stays empty.</summary>
+    public string? FrontFaceOracleText { get; init; }
     public int? Power { get; init; }
     public int? Toughness { get; init; }
+    /// <summary>A printed box can contain a nonnumeric value such as *.</summary>
+    public bool HasPowerToughnessBox
+    {
+        get => field || Power.HasValue && Toughness.HasValue;
+        init;
+    }
+    /// <summary>The combined face of a meld pair. It is no card of a deck (CR 712.4b).</summary>
+    public bool IsMeldResult { get; init; }
     public int? StartingLoyalty { get; init; }
 
     /// <summary>

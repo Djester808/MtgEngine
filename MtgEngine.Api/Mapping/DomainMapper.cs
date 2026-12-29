@@ -1,4 +1,5 @@
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Services;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 using MtgEngine.Domain.ValueObjects;
@@ -21,7 +22,11 @@ public static class DomainMapper
     /// served on anonymous pages (forum, explore, commanders), so it carries nothing about
     /// who owns a copy — it used to have an always-empty <c>OwnerId</c>, removed for #24.
     /// </summary>
-    public static CardDto ToDto(CardDefinition def) => new()
+    public static CardDto ToDto(CardDefinition def) => MapCard(def, forDeck: false);
+
+    internal static CardDto ToDeckCard(CardDefinition def) => MapCard(def, forDeck: true);
+
+    private static CardDto MapCard(CardDefinition def, bool forDeck) => new()
     {
         CardId = def.OracleId,
         OracleId = def.OracleId,
@@ -55,6 +60,7 @@ public static class DomainMapper
         Rarity = def.Rarity,
         Legalities = def.Legalities.ToDictionary(kv => kv.Key, kv => kv.Value),
         GameChanger = def.GameChanger,
+        CommanderFormats = forDeck ? CommanderRules.Formats(def) : null,
         Prices = ToDto(def.Prices),
         // A definition not read from a Scryfall printing knows no finishes; the DTO is never empty.
         Finishes = def.Finishes?.ToArray() ?? ["nonfoil"],
@@ -92,7 +98,7 @@ public static class DomainMapper
     /// <see cref="CardLookupExtensions.ResolveForEntryAsync"/> so the pinned printing's
     /// art wins on every endpoint.
     /// </remarks>
-    public static CollectionCardDto ToDto(CollectionCard card, CardDefinition? def) => new()
+    public static CollectionCardDto ToDto(CollectionCard card, CardDefinition? def, bool isDeck = false) => new()
     {
         Language = card.Language,
         Condition = card.Condition,
@@ -112,14 +118,14 @@ public static class DomainMapper
         PriceUsdAtAdd = card.PriceUsdAtAdd,
         PriceUsdFoilAtAdd = card.PriceUsdFoilAtAdd,
         PriceUsdEtchedAtAdd = card.PriceUsdEtchedAtAdd,
-        CardDetails = def is null ? null : ToDto(def),
+        CardDetails = def is null ? null : MapCard(def, isDeck),
     };
 
     /// <summary>
     /// The public projection of a deck row, for anonymous readers of a published deck.
     /// </summary>
     /// <remarks>
-    /// The forum post detail used to return <see cref="ToDto(CollectionCard, CardDefinition?)"/>
+    /// The forum post detail used to return <see cref="ToDto(CollectionCard, CardDefinition?, bool)"/>
     /// to anyone, which published the owner's notes, tags, condition, language, acquisition
     /// date and price at add (per row and per finish) — issue #24. Owner endpoints keep the
     /// full row; anonymous ones go through here, and <see cref="PublicDeckCardDto"/> has no

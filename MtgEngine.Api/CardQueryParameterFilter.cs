@@ -1,3 +1,4 @@
+using Microsoft.OpenApi.Any;
 using Microsoft.OpenApi.Models;
 using MtgEngine.Api.Controllers;
 using Swashbuckle.AspNetCore.SwaggerGen;
@@ -14,6 +15,33 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
 
     public void Apply(OpenApiParameter parameter, ParameterFilterContext context)
     {
+        if (context.ParameterInfo?.Member is { } member && member.DeclaringType == typeof(CommandersController)
+            && member.Name == nameof(CommandersController.GetPartners))
+        {
+            switch (parameter.Name)
+            {
+                case "format":
+                    parameter.Schema.Enum = [new OpenApiString("commander"), new OpenApiString("brawl")];
+                    break;
+                case "q":
+                    parameter.Description = "Optional literal substring of the second commander's name, ignoring case and accents.";
+                    parameter.Schema.MaxLength = 200;
+                    break;
+                case "limit":
+                case "offset":
+                    var limit = parameter.Name == "limit";
+                    parameter.Schema = new OpenApiSchema
+                    {
+                        Type = "integer",
+                        Minimum = limit ? 1 : 0,
+                        Maximum = limit ? CommandersController.MaxPartnerLimit : CommandersController.MaxPartnerOffset,
+                        Default = new OpenApiInteger(limit ? CommandersController.DefaultPartnerLimit : 0),
+                    };
+                    break;
+            }
+            return;
+        }
+
         if (context.ParameterInfo is not { Name: "q" } query)
             return;
 
