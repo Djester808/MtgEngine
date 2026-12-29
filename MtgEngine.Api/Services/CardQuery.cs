@@ -120,12 +120,17 @@ internal static class CardQuery
         var end = q.IndexOf('"', start + 1);
         if (end < 0)
             return start;
-        if (end + 1 == q.Length || char.IsWhiteSpace(q[end + 1]) || q[end + 1] is ')' or ']')
+        // A type word's quote closes at the next one, so t:"vehicle", still names a type.
+        if (end + 1 == q.Length || char.IsWhiteSpace(q[end + 1]) || q[end + 1] is ')' or ']' || OpensTypeWord(q, start))
             return end;
         // A second opening quote (e.g. t:"creature") cannot close a stray one.
         // The cover picker can also send a literal leading quote in name:""light".
         return end == start + 1 ? Math.Max(start, q.IndexOf('"', end + 1)) : start;
     }
+
+    private static bool OpensTypeWord(string q, int quote) =>
+        quote >= 2 && q.AsSpan(quote - 2, 2).Equals("t:", StringComparison.OrdinalIgnoreCase)
+        && (quote == 2 || char.IsWhiteSpace(q[quote - 3]) || q[quote - 3] is '(' or '[');
 
     /// <summary>
     /// Recognize filter-shaped words even when the operator is unsupported. A bare
@@ -351,8 +356,10 @@ internal static class CardQuery
         while ((i = IndexOfToken(q, "t:", i)) >= 0)
         {
             i += 2;
+            // An unclosed quote is kept in the word, so it matches nothing instead of being dropped.
+            var word = i < q.Length && q[i] == '"' && QuoteEnd(q, i) == i ? q[i..] : ReadTextValue(q, i, allowWord: true);
             // No type ends in punctuation, so "t:creature, goblin" still means creature.
-            var token = ReadTextValue(q, i, allowWord: true).TrimEnd(')', ']', ',', ';', '.').ToLowerInvariant();
+            var token = word.TrimEnd(')', ']', ',', ';', '.').ToLowerInvariant();
             var type = token switch
             {
                 "creature" => CardType.Creature,

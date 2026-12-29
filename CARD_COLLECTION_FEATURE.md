@@ -2216,10 +2216,12 @@ and `(t:artifact OR t:creature)` both accept either type. Every supertype
 `OR` or brackets. For example, `t:legendary t:vehicle` finds legendary Vehicles.
 
 Values ignore case and use the front face only: a Vehicle on the back of a two-faced
-card is not found. Any other word must match a whole subtype. Quote a multiword
-subtype as in `t:"Time Lord"`. A comma, semicolon or full stop after a word is dropped.
-A misspelling such as `t:goblni` gives no matches. So does `t:kindred`: the Kindred
-card type is not searchable yet. A set matching by name also needs a printing with
+card is not found, and `t:adventure` and `t:omen` never match. Any other word must
+match a whole subtype. Quote a multiword subtype as in `t:"Time Lord"`. A comma,
+semicolon or full stop after a word is dropped. A quote that is never closed gives no
+matches. So does a misspelling such as `t:goblni`, and the words `plane`, `scheme`,
+`vanguard`, `conspiracy`, `dungeon` and `kindred`. Kindred is tracked in
+MtgEngine#1117. A set matching by name also needs a printing with
 the requested subtype. `type:` stays name text and `-t:` is ignored.
 
 ### Name ranking

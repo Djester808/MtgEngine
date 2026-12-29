@@ -574,6 +574,11 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("(t:goblin OR t:warrior)", "Scout")]
     [InlineData("t:pilot", "Driver // Ship")]
     [InlineData("t:creature, t:goblin;", "Scout")]
+    [InlineData("t:\"vehicle\",", "Cart,Flagship")]
+    [InlineData("t:\"creature\", t:goblin", "Scout")]
+    [InlineData("t:\"Time Lord\",", "Doctor")]
+    [InlineData("t:\"vehicle", "")]
+    [InlineData("t:\"creature", "")]
     public async Task TypeWordsRequireWholeFrontFaceSubtypesAlongsideTypeAndSupertypeFilters(string query, string expected)
     {
         await LoadSearchCardsAsync("""
@@ -620,6 +625,7 @@ public sealed class CatalogSnapshotTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
             {"id":"1","oracle_id":"sword","set":"abc","set_name":"Dawn","image_uris":{"normal":"https://img.invalid/1"}}
             {"id":"2","oracle_id":"charm","set":"def","set_name":"Dawn Again","image_uris":{"normal":"https://img.invalid/2"}}
+            {"id":"3","oracle_id":"sword","set":"ghi","set_name":"Dusk","image_uris":{"normal":"https://img.invalid/3"}}
             """);
         await LoadSearchCardsAsync("""
             {"oracle_id":"sword","name":"Sword","type_line":"Artifact — Equipment"}
