@@ -1284,10 +1284,14 @@ A plan holds only what applying it accepts, so both read the local catalogue.
   crash is not read. A file with too few entries is not fetched again until a newer version.
 - To accept a much smaller file, move the old one out of the bulk-data folder and restart the API.
   The 95% share for printings is an assumption; only the card counts were measured.
+- A file in place that is only partly readable holds a download to what it still gives. One taken
+  under 95% of the recorded count logs an error with both counts (#1049).
 - A file in place that cannot be read refuses nothing: when it gives no entries, the download is
-  taken, even a damaged one (which is then fetched once more).
+  taken, even a damaged one (which is then fetched once more). A refused version is then fetched
+  once more too, and is taken only when it is whole (#1049).
 - When a file is in use and the download cannot take its place, the files in place are read and the
-  waiting `.tmp` is tried again at the next checks without a new download.
+  waiting `.tmp` is tried again at the next checks without a new download. The other file's
+  download is still taken.
 - A download that is cut or damaged never replaces the file already on disk. The same
   `updated_at` is fetched once more for either fault (kept in `<file>.refetched` and, for a
   refused download, `<file>.refused`, so across a restart too), then a newer version is waited
