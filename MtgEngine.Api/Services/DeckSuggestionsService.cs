@@ -199,6 +199,15 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     // commander. So it is served for a while, then asked about again.
     private static readonly TimeSpan MissingScoreLifetime = TimeSpan.FromHours(1);
 
+    // Under half, more cards are unscored than scored, which is a failed run rather than a card
+    // the model skips: an hour of it, for every reader, would be too long.
+    private const double MinimumScoredShare = 0.5;
+
+    // Not "never stored": a provider that stays down would then be asked, and the reasons and the
+    // judge paid for, on every view. This allows one build a minute, and the next one a reader asks
+    // for after that gets past the thin list.
+    private static readonly TimeSpan ThinListLifetime = TimeSpan.FromMinutes(1);
+
     private sealed record BuildResult(
         [property: JsonRequired] DeckSuggestionsDto Suggestions,
         bool Cacheable) : IConditionalCacheEntry
@@ -342,13 +351,14 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             cmdDef.Name, focus.Length > 0 ? string.Join("/", focus) : "none",
             dto.LatestSet.Length, dto.GameChangers.Length, dto.TopSynergy.Length, dropped.Count);
 
-        // A missing analysis or a failed reason or judge pass is never stored. A missing score
-        // alone is stored briefly, unless there was no scored card to propose at all.
+        // A missing analysis or a failed reason or judge pass is never stored. Missing scores
+        // alone are stored briefly, unless there was no scored card to propose at all.
         var informed = grounded && pools.All(p => p.Informed);
-        var complete = pools.All(p => p.Complete);
+        var share = pools.Min(p => p.ScoredShare);
+        var complete = share >= 1;
         return new BuildResult(dto, informed && (complete || proposed > 0))
         {
-            Lifetime = complete ? null : MissingScoreLifetime,
+            Lifetime = complete ? null : share >= MinimumScoredShare ? MissingScoreLifetime : ThinListLifetime,
         };
     }
 

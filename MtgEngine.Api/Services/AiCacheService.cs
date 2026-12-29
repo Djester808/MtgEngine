@@ -42,6 +42,10 @@ public sealed class AiCacheService : IAiCacheService
     private readonly TimeProvider _clock;
 
     /// <summary>Entries older than this are treated as misses and refreshed.</summary>
+    /// <remarks>
+    /// A short-lived entry is stored aged against this, so a change here moves when the stored
+    /// ones end: raise the suggestions cache version with it.
+    /// </remarks>
     private static readonly TimeSpan DefaultTtl = TimeSpan.FromDays(14);
 
     public AiCacheService(MtgEngineDbContext db, ILogger<AiCacheService> logger, TimeProvider? clock = null)

@@ -253,6 +253,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
             options,
             new Doctrine(),
             analysis,
+            new UnansweredCards(TimeProvider.System),
             NullLogger<SynergyService>.Instance);
         var service = new DeckSuggestionsService(
             cards,
@@ -313,6 +314,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
             options,
             new Doctrine(),
             analysis,
+            new UnansweredCards(TimeProvider.System),
             NullLogger<SynergyService>.Instance);
         var deck = Guid.NewGuid();
 
@@ -468,7 +470,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
                 new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(conn).Options);
             db.Database.EnsureCreated();
             await new SynergyService(db, new NoCollections(), CommanderAndCard(), new Recorder(),
-                    Options.Create(models), new Doctrine(), new NoAnalysis(), NullLogger<SynergyService>.Instance)
+                    Options.Create(models), new Doctrine(), new NoAnalysis(), new UnansweredCards(TimeProvider.System), NullLogger<SynergyService>.Instance)
                 .GetSynergyAsync(new SynergyRequest { CommanderOracleId = "cmd", CardOracleId = "card" });
             return (await db.CardSynergyScores.SingleAsync()).ModelVersion;
         }, [nameof(AnthropicModels.Synergy), nameof(AnthropicModels.CommanderAnalysis)]),

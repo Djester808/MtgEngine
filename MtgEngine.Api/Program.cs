@@ -163,6 +163,7 @@ builder.Services.AddScoped<ICommanderAnalysis, CommanderAnalysis>();
 builder.Services.AddScoped<ICandidateRanking, CandidateRanking>();
 builder.Services.AddScoped<IEdhrecPoolService, EdhrecPoolService>();
 builder.Services.AddScoped<CardVisionService>();
+builder.Services.AddSingleton<UnansweredCards>();
 builder.Services.AddScoped<ISynergyService, SynergyService>();
 builder.Services.AddScoped<IDeckSuggestionsService, DeckSuggestionsService>();
 builder.Services.AddScoped<IManaFineTuneService, ManaFineTuneService>();
