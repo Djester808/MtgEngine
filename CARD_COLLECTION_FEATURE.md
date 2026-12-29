@@ -428,9 +428,27 @@ true, un-hides the source. It is refused with 409 if either collection changed s
 
 **Transfer semantics for moves and merges**
 - Copies fold into the destination row for the same **(OracleId, ScryfallId, Board, Language)**.
-  Tags combine, ignoring case. The destination keeps metadata for finishes it already holds.
-  It takes the source's condition and location only where its own are missing.
-  A wishlist never takes a location.
+- **What a fold keeps (#992).** One rule for each detail:
+  - **Tags** of each finish join (next bullet). The row's own tag list joins too, ignoring case.
+  - **Condition:** a finish the destination already holds keeps its own, even when unset.
+    A finish it did not hold brings the source's. The row's condition is taken from the source
+    only where the destination's is missing.
+  - **Price paid:** a finish the destination already holds keeps its own. A finish it did not
+    hold brings the source's. The row's price paid comes from the earlier acquisition.
+  - **Date (and price at add):** a finish the destination already holds keeps its own. A finish
+    it did not hold brings the source's. The row's come from the earlier acquisition.
+  - **Location:** the source's only where the destination's is missing. A wishlist never takes one.
+- **Tags of a finish (#992).** A finish both rows hold gets the tags of both: trimmed, no blanks,
+  one of each ignoring case (the destination's spelling), sorted. It is the rule of the language
+  migration. A join that adds to the destination's tags and passes 20 refuses the whole request
+  with a 400 and writes nothing:
+  `<card name> would have more than 20 <finish> tags. Remove some first.` (the name as in the
+  note refusal below, `This card` when the catalogue lacks it). A list already past 20 that gains
+  nothing stays, and a finish with no tags takes the source's list as it is. This covers single
+  and bulk moves, collection merges, printing changes and deck board moves, and Undo brings the
+  old tags back. An import is not a fold: the file **sets** a finish's tags, and of several
+  lines for one finish the first that states tags decides them (see "All CSV and text sources
+  set totals").
 - **Card notes (#972).** The destination keeps its note and appends, on new lines, only the
   source lines it does not already have. Lines are compared whole, ignoring edge spaces, and
   keep their order, so moving the same note again adds nothing. Blank lines in the source stay
@@ -1822,7 +1840,7 @@ You can now extend this with deck management, advanced filtering, statistics, an
 
 ## Compleat collection metadata and bulk Undo port (2026-10-20)
 
-The current model stores regular Quantity and QuantityFoil separately; the older IsFoil examples above are historical. CollectionCard now also stores Language (default en), Condition (NM/LP/MP/HP/DMG or unset), private PurchasePrice/PurchaseCurrency and TagsJson. The printing uniqueness keys include language for both pinned and unpinned cards. Existing rows migrate to en and an empty tag list. Moves retain language and metadata; folded rows union tags and keep the earlier acquisition purchase-price baseline.
+The current model stores regular Quantity and QuantityFoil separately; the older IsFoil examples above are historical. CollectionCard now also stores Language (default en), Condition (NM/LP/MP/HP/DMG or unset), private PurchasePrice/PurchaseCurrency and TagsJson. The printing uniqueness keys include language for both pinned and unpinned cards. Existing rows migrate to en and an empty tag list. Moves retain language and metadata; folded rows follow "What a fold keeps" above.
 
 Owner-only GET/PUT /api/collections/{id}/cards/{rowId}/metadata serves purchase details. Purchase fields are deliberately absent from `CollectionCardDto`; public deck/forum readers do not receive that DTO at all (see "Public deck rows (anonymous readers)" above). POST /api/collections/{id}/cards/bulk accepts 1–500 row ids and tag/untag/condition/remove. It validates ownership and every selected row before committing the whole edit. The result includes a persisted owner-scoped UndoToken and a five-second expiry; POST /api/collections/undo/{token} restores only the selected rows after comparing the exact post-edit fingerprint. Newer edits cause 409 instead of being overwritten, unrelated rows remain unchanged, and undo is single-use. Removed/restored copies append history entries. A background worker deletes expired undo records.
 
@@ -1832,7 +1850,7 @@ The collection card sheet exposes owned details alongside personal notes. Select
 open Owned details, pick the finish, then use Language of these copies to choose the language
 by name. The separate picker beside the art sets the language for adding or removing copies.
 Each tag has its own remove button. The counter shows how many tags the finish has out of 20.
-At 20, remove one to make room for another. A merge can leave more than 20 visible.
+At 20, remove one to make room for another. The language cleanup can leave more than 20 visible.
 
 **Tags preserved by a language merge (#377).** A metadata PUT naming an owned finish can keep
 its existing tags or remove some even when more than 20 remain. Above 20, each tag must already

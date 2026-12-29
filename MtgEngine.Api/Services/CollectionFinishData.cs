@@ -76,15 +76,46 @@ public static class CollectionFinishData
             values[finish] = Read(row, finish, values);
         row.FinishMetadataJson = JsonSerializer.Serialize(values);
     }
-    public static void CopyInto(CollectionCard source, CollectionCard target, int normal, int foil, int etched)
+    /// <summary>
+    /// The tags of two lists of one finish (#992), by the language migration's rule: trimmed, no
+    /// blanks, one of each ignoring case (the first list's spelling), sorted. Null when the join
+    /// would add to the first list and pass 20; a list already past 20 that gains nothing stays.
+    /// </summary>
+    public static string[]? JoinTags(string[]? held, string[]? added)
+    {
+        var kept = Clean(held ?? []);
+        var joined = Clean(kept.Concat(added ?? []));
+        return joined.Length > 20 && kept.Length > 0 && joined.Length > kept.Length ? null : joined;
+
+        static string[] Clean(IEnumerable<string> tags) =>
+            [.. tags.Select(t => t.Trim()).Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// Gives the target the details of the copies it takes. A finish it already owns keeps its own
+    /// details and gains the source's tags; returns that finish when the joined tags do not fit,
+    /// and the caller then refuses the whole request.
+    /// </summary>
+    public static string? CopyInto(CollectionCard source, CollectionCard target, int normal, int foil, int etched)
     {
         PreserveOwned(target);
         var values = All(target);
         var sourceValues = All(source);
         foreach (var (finish, moved) in new[] { ("nonfoil", normal), ("foil", foil), ("etched", etched) })
-            if (moved > 0 && Quantity(target, finish) == 0)
-                values[finish] = Read(source, finish, sourceValues);
+        {
+            if (moved <= 0)
+                continue;
+            var incoming = Read(source, finish, sourceValues);
+            if (Quantity(target, finish) == 0)
+                values[finish] = incoming;
+            else if (JoinTags(values[finish].Tags, incoming.Tags) is { } tags)
+                values[finish] = values[finish] with { Tags = tags };
+            else
+                return finish;
+        }
+
         target.FinishMetadataJson = JsonSerializer.Serialize(values);
+        return null;
     }
     public static string Subset(CollectionCard source, int normal, int foil, int etched)
     {
