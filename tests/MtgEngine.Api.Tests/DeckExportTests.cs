@@ -296,9 +296,11 @@ public sealed class DeckExportTests
     }
 
     [Fact]
-    public void A_blank_line_ends_the_Commander_section()
+    public void A_blank_line_ends_the_Commander_section_after_its_card()
     {
-        Assert.Null(DeckListParser.Parse("Commander\n\n4 Shock\n").CommanderName);
+        Assert.Equal("Shock", DeckListParser.Parse("Commander\n\n4 Shock\n").CommanderName);
+        Assert.Equal([(1, "Shock")], DeckListParser.Parse("Commander\n1 Shock\n\n1 Opt\n").Lines
+            .Where(l => l.Cells!.Board == "commander").Select(l => (l.Cells!.Quantity, l.Cells!.Name)));
         Assert.Null(DeckListParser.Parse("\n4 Shock\n").CommanderName);
     }
 

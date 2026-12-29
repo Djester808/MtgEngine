@@ -23,7 +23,7 @@ public static class DeckListParser
         "main" or "mainboard" or "deck" => "main",
         "side" or "sideboard" => "side",
         "maybe" or "maybeboard" or "considering" => "maybe",
-        "commander" => "commander",
+        "commander" or "commanders" => "commander",
         "companion" => "companion",
         _ => null,
     };
@@ -45,14 +45,16 @@ public static class DeckListParser
     /// <summary>True for a section header ("Sideboard", "Creatures: (12)"), which names no card.</summary>
     public static bool IsSectionHeader(string line) => Header(line) is not null;
 
-    internal sealed record Line(int Number, string Text, CollectionImportCells? Cells, bool FinishGiven, int? CatId, string? Error);
+    /// <param name="Guessed">The board is the parser's reading of the layout; no line states it.</param>
+    internal sealed record Line(int Number, string Text, CollectionImportCells? Cells, bool FinishGiven, int? CatId, string? Error, bool Guessed = false);
 
     public sealed class ParseResult
     {
         internal List<Line> Lines { get; } = [];
         public string? DeckName { get; internal set; }
         public string? CommanderName => Lines.FirstOrDefault(l => l.Cells?.Board == "commander" && l.Error is null)?.Cells?.Name;
-        public string? DetectedFormat => CommanderName is null ? null : "commander";
+        internal bool HasCommanderHeading { get; set; }
+        public string? DetectedFormat => HasCommanderHeading || CommanderName is not null ? "commander" : null;
         public IReadOnlyList<(int Qty, string Name)> Cards =>
             [.. Lines.Where(l => l.Error is null).Select(l => (l.Cells!.Quantity, l.Cells!.Name))];
 
@@ -70,13 +72,17 @@ public static class DeckListParser
         }
     }
 
-    public static ParseResult Parse(string text, CancellationToken ct = default)
+    public static ParseResult Parse(string text, CancellationToken ct = default) => Parse(text, true, ct);
+
+    /// <param name="guessSideboard">False for a format whose decks have no sideboard.</param>
+    internal static ParseResult Parse(string text, bool guessSideboard, CancellationToken ct)
     {
         var result = new ParseResult();
         var section = "main";
         var number = 0;
         var arena = true;
         var gap = false;
+        var held = false;
         var sideStart = -1;
         foreach (var raw in text.AsSpan().EnumerateLines())
         {
@@ -85,21 +91,30 @@ public static class DeckListParser
             var line = raw.Trim().ToString();
             if (line.Length == 0)
             {
-                if (section is "about" or "commander")
+                // A blank straight after "Commander" or "Companion" is layout, not the end of the section.
+                if (section == "about" || (held && section is "commander" or "companion"))
                     section = "main";
                 gap = result.Lines.Count > 0;
                 continue;
             }
-            if (line.StartsWith("//", StringComparison.Ordinal) || line.StartsWith('#'))
+            // "//Sideboard" is a heading some sites write; any other "//" line is a comment.
+            var comment = line.StartsWith("//", StringComparison.Ordinal);
+            if (line.StartsWith('#'))
                 continue;
 
-            if (Header(line) is { } header)
+            if (Header(comment ? line.TrimStart('/').TrimStart() : line) is { } header)
             {
                 arena = false;
                 if (header != "type")
+                {
                     section = header;
+                    held = false;
+                    result.HasCommanderHeading |= header == "commander";
+                }
                 continue;
             }
+            if (comment)
+                continue;
 
             // MTG Arena's About section holds the deck's name ("Name Mono-Red Aggro"), not cards.
             if (section == "about")
@@ -109,6 +124,7 @@ public static class DeckListParser
                 continue;
             }
 
+            held = true;
             var side = line.StartsWith("SB:", StringComparison.OrdinalIgnoreCase);
             var card = DeckListLine.Parse(side ? line[3..].Trim() : line);
             if (gap)
@@ -137,12 +153,14 @@ public static class DeckListParser
         // Only two headerless blocks of counted Arena printing lines imply a sideboard, and only
         // while the second is small enough to be one (CR 100.4a): a deck pasted in two groups,
         // the commander before the other 99, must not move to the sideboard.
-        if (arena && sideStart >= 0 && result.Lines.Skip(sideStart).Sum(l => l.Cells!.Quantity) <= MaxSideboard)
+        // A line with an unreadable count is not a card: it is left out, and the sum cannot overflow.
+        if (guessSideboard && arena && sideStart >= 0
+            && result.Lines.Skip(sideStart).Where(l => l.Error is null).Sum(l => (long)l.Cells!.Quantity) <= MaxSideboard)
         {
             for (var i = sideStart; i < result.Lines.Count; i++)
             {
                 var row = result.Lines[i];
-                result.Lines[i] = row with { Cells = row.Cells! with { Board = "side" } };
+                result.Lines[i] = row with { Cells = row.Cells! with { Board = "side" }, Guessed = true };
             }
         }
         return result;

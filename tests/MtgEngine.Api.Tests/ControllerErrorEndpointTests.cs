@@ -500,7 +500,7 @@ public sealed class ControllerErrorEndpointTests : IDisposable
     {
         public bool Timeout { get; init; }
 
-        public override Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default)
+        public override Task<Guid> CreateDeckWithCardsAsync(string userId, CreateDeckRequest request, IReadOnlyList<PreparedCardAdd> adds, CancellationToken ct = default)
         {
             if (Timeout)
                 throw new TaskCanceledException(Secret);

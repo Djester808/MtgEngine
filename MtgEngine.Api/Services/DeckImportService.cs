@@ -23,22 +23,30 @@ public sealed class DeckImportService(
             throw new InvalidRequestException(string.IsNullOrWhiteSpace(request.Url)
                 ? "Paste the list or choose a file."
                 : "Paste the list or choose a file. Importing from a web address was removed.");
-        return ImportAsync(userId, request.Name, request.Format, DeckListParser.Parse(request.Text, ct), ct);
+        var format = Normalize(request.Format);
+        return ImportAsync(userId, request.Name, format, DeckListParser.Parse(request.Text, GuessSideboard(format), ct), ct);
     }
 
     public async Task<ImportDeckResult> ImportFileAsync(
         string userId, Stream? file, long length, string? fileName, string? name, string? format, CancellationToken ct)
     {
         var text = await ImportFile.ReadAsync(file, length, ct);
+        format = Normalize(format);
         var list = Path.GetExtension(fileName)?.ToLowerInvariant() switch
         {
             ".dek" => DeckListParser.Mtgo(text, ct),
             ".csv" => DeckListParser.Csv(text, ct),
-            ".txt" or "" or null => DeckListParser.Parse(text, ct),
+            ".txt" or "" or null => DeckListParser.Parse(text, GuessSideboard(format), ct),
             _ => throw new InvalidRequestException("Choose a text, .dek or .csv file."),
         };
         return await ImportAsync(userId, name, format, list, ct);
     }
+
+    // A format key in any case is the same format; a blank one is none.
+    private static string? Normalize(string? format) =>
+        string.IsNullOrWhiteSpace(format) ? null : format.Trim().ToLowerInvariant();
+
+    private static bool GuessSideboard(string? format) => !CollectionService.HasCommanders(format);
 
     // The newest printing that has the line's finish, else the newest. A line that names no finish
     // asks for nonfoil, so a foil-only promo does not turn a plain list into foil copies.
@@ -54,6 +62,7 @@ public sealed class DeckImportService(
         if (list.Lines.Where(l => l.Error is null).Sum(l => l.Cells!.Quantity) > MaxCopies)
             throw new InvalidRequestException("A deck import is limited to 1,000 cards.");
 
+        var deckFormat = format ?? list.DetectedFormat;
         var issues = new List<DeckImportIssue>();
         var unresolved = new List<string>();
         var commanders = new List<string>(2);
@@ -80,6 +89,10 @@ public sealed class DeckImportService(
             }
 
             var cells = line.Cells!;
+            // "Hazmat Suit (Used)": where the whole text is a card's name, the parenthesis is no set code.
+            if (cells is { SetCode: { } code, CollectorNumber: null }
+                && await cards.GetLocalByNameAsync($"{cells.Name} ({code})", ct) is { } whole)
+                cells = cells with { Name = whole.Name, SetCode = null };
             string? pin = CardId.TryParse(cells.ScryfallId, out var id) ? CardId.Canonical(id) : null;
             var pinned = pin is null ? null : await cards.GetLocalByScryfallIdAsync(pin, ct);
             var card = pinned;
@@ -138,7 +151,9 @@ public sealed class DeckImportService(
             }
 
             var commander = cells.Board == "commander";
-            if (commander && !commanders.Contains(card.OracleId))
+            if (commander && !CollectionService.HasCommanders(deckFormat))
+                Report("commanderNotAllowed");
+            else if (commander && !commanders.Contains(card.OracleId))
             {
                 if (commanders.Count < 2)
                     commanders.Add(card.OracleId);
@@ -153,28 +168,25 @@ public sealed class DeckImportService(
                 Board: commander ? "main" : cells.Board,
                 Language: cells.Language,
                 QuantityEtched: finish == "etched" ? cells.Quantity : 0);
+            if (line.Guessed)
+                Report("board");
             adds.Add(new PreparedCardAdd(request, pinned, pinned ?? card));
             display[(card.OracleId, pin)] = pinned ?? card;
         }
 
-        // Include the response read in the transaction, resolving only from the prepared data.
+        // Everything is resolved, so the write lock covers the inserts and the response read.
         var create = new CreateDeckRequest(
             string.IsNullOrWhiteSpace(name) ? list.DeckName ?? "Imported Deck" : name.Trim(),
-            Format: format ?? list.DetectedFormat,
+            Format: deckFormat,
             CommanderOracleId: commanders.ElementAtOrDefault(0),
             SecondaryCommanderOracleId: commanders.ElementAtOrDefault(1));
         ct.ThrowIfCancellationRequested();
         using var action = new DeckHistory(DeckChange.Import);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var deck = await decks.CreateDeckAsync(userId, create, ct);
-        foreach (var add in adds)
-        {
-            ct.ThrowIfCancellationRequested();
-            await decks.AddPreparedCardAsync(deck.Id, userId, add, ct);
-        }
+        var deckId = await decks.CreateDeckWithCardsAsync(userId, create, adds, ct);
         var full = await CollectionService.ReadDeckAsync(
             db,
-            deck.Id,
+            deckId,
             userId,
             (row, _) => Task.FromResult(display[(row.OracleId, row.ScryfallId)]),
             ct) ?? throw new ResourceNotFoundException("Deck not found");

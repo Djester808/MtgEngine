@@ -1041,14 +1041,22 @@ Malformed XML returns 400 with `The file is not a valid MTGO deck.`
 
 A nonblank request name wins, including the literal `Imported Deck`. Otherwise the first
 `Name …` in Arena's About section supplies up to 200 characters, then the default is
-`Imported Deck`. The client should omit a blank name. A commander implies Commander format
-when no game format is given. The usual deck format rules still apply.
+`Imported Deck`. The client should omit a blank name. A commander or a Commander heading implies
+Commander format when no game format is given. A given `format` is read in any case and stored in
+lower case; a blank one counts as none. Only `commander` and `brawl` decks take commanders: under
+any other given format each marked card is added to the main board and reported as
+`commanderNotAllowed`.
 
-Text accepts Commander, Deck/Main/Mainboard, Sideboard, Maybeboard/Considering and Companion
-with optional counts and colons. Type headings keep the current board. A blank ends About
-or Commander. Only two headerless groups of counted `N Name (SET) number` lines separated
+Text accepts Commander/Commanders, Deck/Main/Mainboard, Sideboard, Maybeboard/Considering and
+Companion with optional counts and colons. A heading may follow `//` (`//Sideboard`); any other
+`//` or `#` line is a comment. Type headings (Battles included) keep the current board. A blank
+ends About; it ends Commander and Companion only after the section has a card. Only two headerless groups of counted `N Name (SET) number` lines separated
 by a blank imply the old Arena sideboard, and only when the second holds 15 copies or fewer
-(CR 100.4a); a larger second group stays in the main deck. `SB:` overrides just one line.
+(CR 100.4a); a larger second group stays in the main deck. Three or more groups, or a given
+`commander` or `brawl` format, make no guess. Every line the guess moves is added and reported as
+`board`. `SB:` overrides just one line.
+Where the whole of `Name (Word)` with no collector number is a card's name in the bulk catalogue
+(`Hazmat Suit (Used)`), the parenthesis is not read as a set code.
 A positive MTGO CatID of a foil object matches no printing id here and is reported as
 `printingFallback`.
 `*CMDR*` and `[Commander]` mark individual commanders. The first two distinct resolved
@@ -1077,7 +1085,8 @@ of that source line) and a fixed `reason`. One line can have several issues.
 | `companion` | Skipped until decks have a companion slot. |
 | `quantity` | Skipped an invalid count or more than 99 copies. |
 | `finish` | Skipped an unknown or unavailable finish. |
-| `board` | Skipped an unknown CSV board. |
+| `board` | Skipped an unknown CSV board. In a text list the line was added to the sideboard by the two-group guess; it is not in `unresolvedCards`. |
+| `commanderNotAllowed` | Added to the main board; the given format has no commander. |
 | `unmatched` | No matching card within the lookup budget. |
 | `invalid` | Unreadable row, missing name without a usable pin, name over 200 characters or invalid CSV data. |
 
@@ -1097,9 +1106,10 @@ sixty lookups a minute is at most 120 calls, about 13 seconds of that slot's min
 users import at once. The request's `CancellationToken` reaches the loop, the catalogue and live
 lookups and every database write: a client that disconnects stops the import at the next line,
 before it takes another lookup from the shared allowance.
-Name and printing resolution finishes before the write transaction begins. The deck, row
-adds (same printing, language and board sum by finish), card events and one Import history
-entry commit together. The response reads the saved rows with the prepared catalogue data.
+Name and printing resolution finishes before the write transaction begins. Lines of the same card,
+printing, language and board merge into one row in memory. The deck, its rows, one card event per
+line and one Import history entry are written in a single save with no reads, so the SQLite write
+lock is held for inserts only (two statements a line) and the response read. The response reads the saved rows with the prepared catalogue data.
 A failure or cancellation before commit leaves no deck.
 
 The live-API cache keyed by name holds at most `ScryfallCache:MaxNameEntries` (default 5,000)
