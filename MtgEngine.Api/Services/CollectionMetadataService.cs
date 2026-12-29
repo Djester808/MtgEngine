@@ -124,10 +124,17 @@ public sealed partial class CollectionMetadataService(MtgEngineDbContext db, Tim
         foreach (var row in rows.Where(_ => request.Action != "location"))
         {
             ct.ThrowIfCancellationRequested();
-            if (request.Action != "remove")
-                CollectionFinishData.Bulk(row, request.Action, tag, condition);
+            if (request.Action != "remove" && CollectionFinishData.Bulk(row, request.Action, tag, condition) is { } full)
+                throw TooManyTags((await cards.GetLocalByOracleIdAsync(row.OracleId, ct).ConfigureAwait(false))?.Name, full);
+            // A tag the row's own list already holds adds nothing, however long the list is.
             if (request.Action == "tag")
-                row.TagsJson = JsonSerializer.Serialize(NormalizeTags(Tags(row.TagsJson).Append(tag!)));
+            {
+                var own = Tags(row.TagsJson);
+                if (!own.Contains(tag!, StringComparer.OrdinalIgnoreCase))
+                    row.TagsJson = own.Length < 20
+                        ? JsonSerializer.Serialize(NormalizeTags(own.Append(tag!)))
+                        : throw RowTooManyTags((await cards.GetLocalByOracleIdAsync(row.OracleId, ct).ConfigureAwait(false))?.Name, own.Length);
+            }
             else if (request.Action == "untag")
                 row.TagsJson = JsonSerializer.Serialize(Tags(row.TagsJson).Where(t => !string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)).ToArray());
             else if (request.Action == "condition")

@@ -445,10 +445,11 @@ true, un-hides the source. It is refused with 409 if either collection changed s
   `<card name> would have more than 20 <finish> tags. Remove some first.` (the name as in the
   note refusal below, `This card` when the catalogue lacks it). A list already past 20 that gains
   nothing stays, and a finish with no tags takes the source's list as it is. This covers single
-  and bulk moves, collection merges, printing changes and deck board moves, and Undo brings the
-  old tags back. An import is not a fold: the file **sets** a finish's tags, and of several
-  lines for one finish the first that states tags decides them (see "All CSV and text sources
-  set totals").
+  and bulk moves, collection merges and printing changes, and Undo brings the old tags back.
+  **Inside one deck** (a board move, or a printing change that folds two rows) the limit does not
+  apply (#1057): a deck has no tag editor and the move adds no tag, so the finish keeps the tags
+  of both, however many. An import is not a fold: the file **sets** a finish's tags, the joined
+  tags of all its lines for that finish (see "All CSV and text sources set totals").
 - **Card notes (#972).** The destination keeps its note and appends, on new lines, only the
   source lines it does not already have. Lines are compared whole, ignoring edge spaces, and
   keep their order, so moving the same note again adds nothing. Blank lines in the source stay
@@ -1164,7 +1165,31 @@ rule did not guard a leading `'`, so a real note or first tag that starts with `
 `'@` in such a file loses its `'` on import. Other sources' price and tag columns are not read.
 On commit, lines group by printing, language **and board**, and a row is created on its line's board.
 Price, currency and tags a line states **set** that finish's value, as the condition does; an empty
-cell keeps the row's own. Price and date at add stay the import's own. A commit line's tags are
+cell keeps the row's own. Price and date at add stay the import's own.
+
+**Several lines for one finish (#1055).** Their tags join, by the rule for merged tags (trimmed,
+one of each ignoring case in the first spelling, sorted); the joined list then replaces the
+finish's own. Condition, price and currency stay as first given. Past 20 tags:
+
+- Preview marks the line that would pass 20 `invalid`, with its line number and
+  `With the lines above, this card would have more than 20 <finish> tags. Remove some from this line.`
+  Only `matched` rows are checked, as an ambiguous row has no printing yet. A skipped line also
+  drops its copies from the total, like any other invalid line.
+- Commit checks again, for lines the preview could not (an ambiguous row resolved by hand): a 400
+  `<card name> would have more than 20 <finish> tags in this file. Edit the file to remove some, then import again.`
+  and nothing is written. A commit line carries no file line number.
+
+**A new finish with no tags in the file (#1057).** On a row whose own list is past 20, preview
+marks each line of that finish `invalid` when no line states tags for it, with the commit's
+sentence: `<card name> has 30 tags, and a new <finish> finish takes at most 20. Remove some with the
+Remove tag bulk action first.`
+
+**Exporting a list past 20 (#1057).** The export writes every tag. Its line is `invalid` in preview,
+with the line number and `The line has 22 tags, and a card takes at most 20. Remove 2 and import again.`
+Skipping the line leaves the existing copies and their tags alone. A line with no tags leaves a
+list past 20 as it is. Tests: `DeckCardEditTests.LongTags`.
+
+A commit line's tags are
 stored as the metadata path stores them (trimmed, no blanks, no case-insensitive duplicates,
 sorted; `CollectionMetadataService.NormalizeTags`), and the full CSV's notes cell is read with its
 leading and trailing spaces, as the edit path keeps a note as typed (#359). Notes are one per card
@@ -1855,8 +1880,20 @@ open Owned details, pick the finish, then use Language of these copies to choose
 by name. The separate picker beside the art sets the language for adding or removing copies.
 Each tag has its own remove button. The counter shows how many tags the finish has out of 20.
 At 20, remove one to make room for another. More than 20 can be visible: the language cleanup
-has no cap, and the row's own tag list joins without a limit and a newly added finish copies it
-([#1057](https://github.com/Djester808/MtgEngine/issues/1057)).
+and a move inside a deck have no cap, and the row's own tag list joins without a limit.
+
+**Lists past 20 (#1057).** A step that adds no tag is not refused for one: a bulk condition
+change, a bulk untag, and a bulk tag the finish and the row already hold all work. A bulk tag that
+would take a finish past 20 is a 400 `<card name> would have more than 20 <finish> tags. Remove some
+first.`, and one that would take the row's own list past 20 is a 400
+`<card name> has 20 tags, and a card takes at most 20. Remove some with the Remove tag bulk action first.`
+
+**A new finish** starts from the row's own list. **In a collection** it is never given one past 20:
+an add, a card edit or an import that states no tags for it is a 400 and writes nothing,
+`<card name> has 30 tags, and a new foil finish takes at most 20. Remove some with the Remove tag
+bulk action first.` Refusing was chosen over taking the first 20, which would leave tags out without
+telling the owner. **In a deck** an add or a card edit is not refused: a deck has no tag editor, so
+the new finish takes the whole list, as a move inside the deck keeps every tag.
 
 **Tags preserved by a language merge (#377).** A metadata PUT naming an owned finish can keep
 its existing tags or remove some even when more than 20 remain. Above 20, each tag must already
@@ -2013,7 +2050,7 @@ Each owned finish has independent condition, tags, private purchase price/curren
 
 **One note per card (#121).** A card row has one note, `CollectionCard.Notes`, edited through `PUT …/cards/{rowId}` (`notes`, `updateNotes`) and returned as `CollectionCardDto.Notes`; finishes no longer carry their own. Migration `MergeFinishNotes` appended every per-finish note to the row note as a `Nonfoil: …` / `Foil: …` / `Etched: …` line, then removed `Notes` from every finish entry. A finish note is skipped only when its trimmed text equals the whole original row note or the whole note of an earlier finish; finishes that share one note share one line (`Nonfoil, Foil: x`). Whole notes are compared, never substrings. Nothing is truncated, so a merged note can be longer than the 4,000-character limit: it is stored and returned in full, a quantity-only update keeps it, and saving it again through `PUT …/cards` returns 400 until it is shortened. Rolling back (`Down`) keeps the row note in the database, but the previous code reads it only for a finish with no stored entry, so after a rollback a finish with stored details shows no note in the old metadata panel and the full export. When an older client sends `notes` to `PUT …/metadata`, the server ignores the field without error and leaves the card note unchanged (#376). The full CSV and text export write the row note on each finish line. A finish moved to another language takes the note along: a new row starts with it, an existing row has its new lines appended (see "Card notes" under the transfer semantics). None of it reaches anonymous readers (see "Public deck rows (anonymous readers)" above).
 
-**A fixed language list (#121).** A card's `Language` is one of Scryfall's 20 codes (`en ja de fr it es pt ko ru zhs zht he la grc ar sa ph qya dw tlh`). The list and its aliases (`jp`, `Japanese`, `zh_CN`, `kr` …, case and outer spaces ignored) live once, in `CollectionImportFormat`; `CollectionMetadataService.NormalizeLanguage` maps through it for add (`POST …/cards`), metadata edit (`PUT …/metadata`) and import commit, and anything else is a 400 ("Choose one of the listed card languages."). `GET /api/collections/languages` (signed in) returns `[{ code, name }]` in that order for the client's picker; the names are the export's (`CollectionExportPresets.Word`), so `zhs` is "Chinese" and `zht` "Traditional Chinese". Migration `CanonicalCardLanguages` maps every stored value through a snapshot of the alias table; a value it does not know becomes `en` with `Language before cleanup: <old>` appended to the row note (an empty or blank value becomes `en` with no line). Rows that then share a unique key (collection, printing or unpinned card, board, language) are merged before the language is written: the survivor is the row already on the code, else the earliest added, else the lowest id; quantities are summed, notes joined (blank or already-present lines skipped), tags unioned case-insensitively and sorted, and finish metadata is `json_patch`ed with the survivor winning field by field, except that a finish both rows carry gets the union of both rows' tags for it (trimmed, blanks dropped, case-insensitive, sorted). Every condition or purchase price the survivor replaced is appended to the note, one line each, after the joined notes: `Foil condition before merge: LP`, `Foil purchase price before merge: 2.50 USD`. Unreadable finish JSON is left out of the patch. **Merged tags can exceed 20.** The migration does not cap row or finish tags, so it never drops one. Such a row keeps all of them. Until it is cut to 20 or fewer, a metadata save that sends the whole list is a 400 (`[MaxLength(20)]`), and so is a bulk `tag` on it. A bulk `untag` works only when it leaves 20 or fewer (22 to 21 is a 400), and a bulk condition change is a 400 too ([#1057](https://github.com/Djester808/MtgEngine/issues/1057)). The client (#121 PR 3) shows the count as `n/20` and allows removal while the count is over 20. `Down` keeps the codes. The add and metadata `language` fields take up to 19 characters (`CardRowLimits.Language`, the longest alias, `Portuguese (Brazil)`), so every alias reaches the mapping. Tests: `CollectionLanguageTests` (every code and the aliases, rejects, the snapshot agrees with the live table, the migration's mapping, unknown → en + note, an empty value with no note, both collision merges, per-finish tag union and the condition and purchase-price note lines, and the language cap equal to the longest alias), `CollectionLanguageEndpointTests` (the list, add (including `Portuguese (Brazil)`) and metadata through the pipeline) and the import commit case in `CollectionImportServiceTests`.
+**A fixed language list (#121).** A card's `Language` is one of Scryfall's 20 codes (`en ja de fr it es pt ko ru zhs zht he la grc ar sa ph qya dw tlh`). The list and its aliases (`jp`, `Japanese`, `zh_CN`, `kr` …, case and outer spaces ignored) live once, in `CollectionImportFormat`; `CollectionMetadataService.NormalizeLanguage` maps through it for add (`POST …/cards`), metadata edit (`PUT …/metadata`) and import commit, and anything else is a 400 ("Choose one of the listed card languages."). `GET /api/collections/languages` (signed in) returns `[{ code, name }]` in that order for the client's picker; the names are the export's (`CollectionExportPresets.Word`), so `zhs` is "Chinese" and `zht` "Traditional Chinese". Migration `CanonicalCardLanguages` maps every stored value through a snapshot of the alias table; a value it does not know becomes `en` with `Language before cleanup: <old>` appended to the row note (an empty or blank value becomes `en` with no line). Rows that then share a unique key (collection, printing or unpinned card, board, language) are merged before the language is written: the survivor is the row already on the code, else the earliest added, else the lowest id; quantities are summed, notes joined (blank or already-present lines skipped), tags unioned case-insensitively and sorted, and finish metadata is `json_patch`ed with the survivor winning field by field, except that a finish both rows carry gets the union of both rows' tags for it (trimmed, blanks dropped, case-insensitive, sorted). Every condition or purchase price the survivor replaced is appended to the note, one line each, after the joined notes: `Foil condition before merge: LP`, `Foil purchase price before merge: 2.50 USD`. Unreadable finish JSON is left out of the patch. **Merged tags can exceed 20.** The migration does not cap row or finish tags, so it never drops one. Such a row keeps all of them. Until it is cut to 20 or fewer, a metadata save that sends the whole list is a 400 (`[MaxLength(20)]`), and so is a bulk `tag` on it. A bulk `untag` and a bulk condition change add no tag, so they work at any length (see "Lists past 20", [#1057](https://github.com/Djester808/MtgEngine/issues/1057)). The client (#121 PR 3) shows the count as `n/20` and allows removal while the count is over 20. `Down` keeps the codes. The add and metadata `language` fields take up to 19 characters (`CardRowLimits.Language`, the longest alias, `Portuguese (Brazil)`), so every alias reaches the mapping. Tests: `CollectionLanguageTests` (every code and the aliases, rejects, the snapshot agrees with the live table, the migration's mapping, unknown → en + note, an empty value with no note, both collision merges, per-finish tag union and the condition and purchase-price note lines, and the language cap equal to the longest alias), `CollectionLanguageEndpointTests` (the list, add (including `Portuguese (Brazil)`) and metadata through the pipeline) and the import commit case in `CollectionImportServiceTests`.
 
 Passing finish=nonfoil|foil|etched selects that finish. A language change with a selected finish moves only that finish; an existing owned finish in the destination language is a conflict.
 

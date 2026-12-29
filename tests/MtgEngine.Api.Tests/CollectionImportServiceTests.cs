@@ -545,7 +545,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
-    public async Task The_first_price_currency_and_tags_given_for_a_finish_win()
+    public async Task The_first_price_and_currency_given_for_a_finish_win_and_the_tags_join()
     {
         var sol = ImportCatalog.Id(91);
 
@@ -555,7 +555,7 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
             new CollectionImportLine(sol, "en", "nonfoil", 1, PurchasePrice: 9m, Currency: "GBP", Tags: ["keep"]));
 
         var stored = CollectionFinishData.Read(Assert.Single(await RowsAsync()), "nonfoil");
-        Assert.Equal((1.5m, "EUR", "trade"), (stored.PurchasePrice, stored.Currency, string.Join(";", stored.Tags ?? [])));
+        Assert.Equal((1.5m, "EUR", "keep;trade"), (stored.PurchasePrice, stored.Currency, string.Join(";", stored.Tags ?? [])));
     }
 
     [Fact]
