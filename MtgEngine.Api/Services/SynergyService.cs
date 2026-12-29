@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
@@ -264,12 +265,12 @@ public sealed class SynergyService : ISynergyService
 
         var requirements = await TryAnalyseAsync(cmdDef, ct);
 
-        var scores = await ScoreAllAsync(
+        var (scores, _) = await ScoreAllAsync(
             CommanderContext.From(cmdDef, requirements ?? CommanderRequirements.None),
             [.. cards.Select(c => ToFactCard(c.OracleId, c.CardDetails!))],
             mode,
             mode == ScoringMode.DeckAware ? profile : null,
-            null, ct);
+            null, haveStored: false, ct);
 
         var scored = cards
             .Select(c =>
@@ -417,8 +418,9 @@ public sealed class SynergyService : ISynergyService
         if (missing.Count > 0)
         {
             var requirements = await TryAnalyseAsync(cmdDef, ct);
-            var scores = await ScoreAllAsync(
-                CommanderContext.From(cmdDef, requirements ?? CommanderRequirements.None), missing, mode, profile, focus, ct);
+            var (scores, complete) = await ScoreAllAsync(
+                CommanderContext.From(cmdDef, requirements ?? CommanderRequirements.None), missing, mode, profile, focus,
+                haveStored: results.Count > 0, ct);
 
             var fresh = missing
                 .Select(c =>
@@ -435,9 +437,11 @@ public sealed class SynergyService : ISynergyService
                 .Where(s => s.Score > 0)
                 .ToArray();
 
-            cacheable = requirements is not null;
-            if (cacheable)
+            // Each score stands alone, so the ones that came back are stored even when others
+            // did not. A list ranked from them is not: the missing cards would rank at zero.
+            if (requirements is not null)
                 await PersistScoresAsync(commanderOracleId, fresh, version, ct);
+            cacheable = requirements is not null && complete;
             results.AddRange(fresh);
         }
 
@@ -472,28 +476,38 @@ public sealed class SynergyService : ISynergyService
     // At 4 at a time that is four sequential rounds; at 8 it is two.
     private const int MaxConcurrentScoringCalls = 8;
 
-    private async Task<Dictionary<string, SynergyJson>> ScoreAllAsync(
+    /// <returns>The scores that came back, and whether that is every card asked about.</returns>
+    /// <remarks>
+    /// A batch the provider fails leaves its cards out. It throws only when there is nothing at
+    /// all to show: no batch gave a score and the caller holds none from the cache.
+    /// </remarks>
+    private async Task<(Dictionary<string, SynergyJson> Scores, bool Complete)> ScoreAllAsync(
         CommanderContext cmd,
         IReadOnlyList<CardFactSheet.FactCard> cards,
         ScoringMode mode,
         DeckProfile? profile,
-        IReadOnlyList<string>? focus, CancellationToken ct)
+        IReadOnlyList<string>? focus, bool haveStored, CancellationToken ct)
     {
         // What the commander requires is read from its text once and cached per commander,
         // so the same facts reach every chunk. Deriving it here rather than per chunk also
         // means a card cannot get different facts depending on which chunk it fell into.
         var req = cmd.Requirements;
 
-        var chunks = cards.Chunk(ScoringChunkSize).ToArray();
-        if (chunks.Length == 1)
-            return await CallDeckScoringAsync(cmd, req, chunks[0], mode, profile, focus, ct);
-
+        Exception? failure = null;
         using var gate = new SemaphoreSlim(MaxConcurrentScoringCalls);
-        var parts = await Task.WhenAll(chunks.Select(async chunk =>
+        var parts = await Task.WhenAll(cards.Chunk(ScoringChunkSize).Select(async chunk =>
         {
             await gate.WaitAsync(ct);
             try
             { return await CallDeckScoringAsync(cmd, req, chunk, mode, profile, focus, ct); }
+            // Provider failures only. A reader who left is a cancellation and stays one.
+            catch (Exception ex) when (ex is AiUpstreamException or TimeoutException)
+            {
+                if (ex is not AiUpstreamException { Logged: true })
+                    _logger.LogWarning(ex, "A scoring batch failed for {Commander}", cmd.Name);
+                failure = ex;
+                return [];
+            }
             finally { gate.Release(); }
         }));
 
@@ -502,7 +516,10 @@ public sealed class SynergyService : ISynergyService
             foreach (var kv in part)
                 merged[kv.Key] = kv.Value;
 
-        return merged;
+        if (failure is not null && merged.Count == 0 && !haveStored)
+            ExceptionDispatchInfo.Throw(failure);
+
+        return (merged, cards.All(c => merged.ContainsKey(c.Name)));
     }
 
     private async Task<Dictionary<string, SynergyJson>> CallDeckScoringAsync(
