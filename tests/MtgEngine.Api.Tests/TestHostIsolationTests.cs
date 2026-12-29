@@ -32,7 +32,6 @@ public sealed class TestHostIsolationTests : IDisposable
     [InlineData("ScryfallApi")]
     [InlineData("ScryfallBulk")] // configures a primary handler of its own in Program
     [InlineData("AnthropicApi")] // behind the resilience pipeline
-    [InlineData("DeckImport")]
     [InlineData("")] // the default client
     [InlineData("NamedAfterThisTestWasWritten")]
     public async Task Every_http_client_is_refused_before_it_connects(string name)

@@ -1,100 +1,15 @@
-using System.Text;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Domain.Models;
+using MtgEngine.Domain.ValueObjects;
 
 namespace MtgEngine.Api.Services;
 
-// ---- Plain-text deck list parser ----------------------------------------
-
-public static class DeckListParser
-{
-    /// <summary>No sane list wants more copies than a playset of basics per line.</summary>
-    internal const int MaxQuantityPerLine = 99;
-
-    private static readonly HashSet<string> SectionHeaders = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Deck", "Sideboard", "Commander", "Companion", "Maybeboard", "About",
-        "Land", "Lands", "Creature", "Creatures", "Instant", "Instants",
-        "Sorcery", "Sorceries", "Enchantment", "Enchantments",
-        "Artifact", "Artifacts", "Planeswalker", "Planeswalkers",
-        "Other Spells", "MTGA Format", "Arena Deck",
-    };
-
-    /// <summary>True for a bare section header ("Sideboard", "Creatures:"), which names no card.</summary>
-    public static bool IsSectionHeader(string line) => SectionHeaders.Contains(line.TrimEnd(':'));
-
-    public record ParseResult(
-        string? DetectedFormat,
-        string? CommanderName,
-        IReadOnlyList<(int Qty, string Name)> Cards,
-        string? DeckName = null)
-    {
-        public IReadOnlyList<string> UnreadableLines { get; init; } = [];
-    }
-
-    public static ParseResult Parse(string text)
-    {
-        var lines = text.ReplaceLineEndings("\n").Split('\n');
-        var cards = new List<(int, string)>();
-        var unreadable = new List<string>();
-        string? commanderName = null;
-        string? format = null;
-        string? deckName = null;
-        bool inCommanderSection = false;
-        bool inAboutSection = false;
-
-        foreach (var rawLine in lines)
-        {
-            var line = rawLine.Trim();
-            if (string.IsNullOrEmpty(line))
-            { inCommanderSection = false; inAboutSection = false; continue; }
-            if (line.StartsWith("//", StringComparison.Ordinal) || line.StartsWith('#'))
-                continue;
-
-            // Section headers (bare word, optional trailing colon)
-            var headerKey = line.TrimEnd(':');
-            if (SectionHeaders.Contains(headerKey))
-            {
-                inCommanderSection = headerKey.Equals("Commander", StringComparison.OrdinalIgnoreCase);
-                inAboutSection = headerKey.Equals("About", StringComparison.OrdinalIgnoreCase);
-                if (inCommanderSection)
-                    format ??= "commander";
-                continue;
-            }
-
-            // MTG Arena's About section holds the deck's name ("Name Mono-Red Aggro"), not cards.
-            if (inAboutSection)
-            {
-                // Capped at CreateDeckRequest's 200 characters, which nothing checks on this path.
-                if (deckName is null && line.StartsWith("Name ", StringComparison.OrdinalIgnoreCase))
-                    deckName = line[5..].Trim() is { Length: > 200 } longName ? longName[..200] : line[5..].Trim();
-                continue;
-            }
-
-            // "N[x] <name>" or just "<name>" (qty = 1), with any printing and finish taken off.
-            // The count is clamped: a pasted line like "99999999999 Sol Ring" used to overflow
-            // int.Parse into a 500, and nothing bounded the quantity a single line could insert.
-            if (DeckListLine.Parse(line) is not { } card)
-            {
-                unreadable.Add(line);
-                continue;
-            }
-            var qty = Math.Clamp(card.Quantity ?? 1, 1, MaxQuantityPerLine);
-
-            cards.Add((qty, card.Name));
-            if ((inCommanderSection || card.IsCommander) && commanderName == null)
-                commanderName = card.Name;
-        }
-
-        return new ParseResult(format, commanderName, cards, deckName) { UnreadableLines = unreadable };
-    }
-}
-
-// ---- Import service -------------------------------------------------------
-
-public sealed class DeckImportService
+public sealed class DeckImportService(
+    ICardLookup cards,
+    ICollectionService decks,
+    MtgEngineDbContext db,
+    DeckImportLookupBudget liveLookups)
 {
     /// <summary>
     /// Copies one import may add, summed over its lines. A cube is 720; anything past this
@@ -102,268 +17,180 @@ public sealed class DeckImportService
     /// </summary>
     internal const int MaxCopies = 1_000;
 
-    private readonly ICardLookup _scryfall;
-    private readonly ICollectionService _collection;
-    private readonly IHttpClientFactory _httpFactory;
-    private readonly DeckImportLookupBudget _liveLookups;
-    private readonly ILogger<DeckImportService> _logger;
-
-    public DeckImportService(
-        ICardLookup scryfall,
-        ICollectionService collection,
-        IHttpClientFactory httpFactory,
-        DeckImportLookupBudget liveLookups,
-        ILogger<DeckImportService> logger)
+    public Task<ImportDeckResult> ImportAsync(string userId, ImportDeckRequest request, CancellationToken ct)
     {
-        _scryfall = scryfall;
-        _collection = collection;
-        _httpFactory = httpFactory;
-        _liveLookups = liveLookups;
-        _logger = logger;
+        if (string.IsNullOrWhiteSpace(request.Text))
+            throw new InvalidRequestException(string.IsNullOrWhiteSpace(request.Url)
+                ? "Paste the list or choose a file."
+                : "Paste the list or choose a file. Importing from a web address was removed.");
+        var format = Normalize(request.Format);
+        return ImportAsync(userId, request.Name, format, DeckListParser.Parse(request.Text, GuessSideboard(format), ct), ct);
     }
 
-    public async Task<ImportDeckResult> ImportAsync(string userId, ImportDeckRequest request, CancellationToken ct)
+    public async Task<ImportDeckResult> ImportFileAsync(
+        string userId, Stream? file, long length, string? fileName, string? name, string? format, CancellationToken ct)
     {
-        string text;
-        string? detectedName = null;
-        string? detectedFormat = request.Format;
-        string? detectedCommanderName = null;
-
-        if (!string.IsNullOrWhiteSpace(request.Url))
+        var text = await ImportFile.ReadAsync(file, length, ct);
+        format = Normalize(format);
+        var list = Path.GetExtension(fileName)?.ToLowerInvariant() switch
         {
-            var fetched = await FetchFromUrlAsync(request.Url.Trim(), ct);
-            text = fetched.Text;
-            detectedName = fetched.Name;
-            detectedFormat ??= fetched.Format;
-            detectedCommanderName = fetched.CommanderName;
-        }
-        else
-        {
-            text = request.Text ?? string.Empty;
-        }
+            ".dek" => DeckListParser.Mtgo(text, ct),
+            ".csv" => DeckListParser.Csv(text, ct),
+            ".txt" or "" or null => DeckListParser.Parse(text, GuessSideboard(format), ct),
+            _ => throw new InvalidRequestException("Choose a text, .dek or .csv file."),
+        };
+        return await ImportAsync(userId, name, format, list, ct);
+    }
 
-        var parsed = DeckListParser.Parse(text);
-        // Checked before the deck exists, so an oversized list leaves nothing behind.
-        if (parsed.Cards.Sum(c => c.Qty) > MaxCopies)
+    // A format key in any case is the same format; a blank one is none.
+    private static string? Normalize(string? format) =>
+        string.IsNullOrWhiteSpace(format) ? null : format.Trim().ToLowerInvariant();
+
+    private static bool GuessSideboard(string? format) => !CollectionService.HasCommanders(format);
+
+    // The newest printing that has the line's finish, else the newest. A line that names no finish
+    // asks for nonfoil, so a foil-only promo does not turn a plain list into foil copies.
+    private static PrintingDto? Choose(PrintingDto[] choices, string finish) =>
+        choices.FirstOrDefault(p => CollectionService.PrintingFinishError(p.Finishes, finish) is null) ?? choices.FirstOrDefault();
+
+    private async Task<ImportDeckResult> ImportAsync(
+        string userId, string? name, string? format, DeckListParser.ParseResult list, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (list.Lines.Count == 0)
+            throw new InvalidRequestException("The list has no card lines.");
+        if (list.Lines.Where(l => l.Error is null).Sum(l => l.Cells!.Quantity) > MaxCopies)
             throw new InvalidRequestException("A deck import is limited to 1,000 cards.");
 
-        var format = detectedFormat ?? parsed.DetectedFormat;
-        var deckName = !string.IsNullOrWhiteSpace(request.Name)
-            ? request.Name.Trim()
-            : (detectedName ?? parsed.DeckName ?? "Imported Deck");
-
-        ct.ThrowIfCancellationRequested();
-        using var action = new DeckHistory(Domain.Models.DeckChange.Import);
-        var deck = await _collection.CreateDeckAsync(userId,
-            new CreateDeckRequest(deckName, null, format), ct);
-
-        var unresolved = new List<string>(parsed.UnreadableLines);
-        int resolved = 0;
-        int liveLookupsLeft = _liveLookups.PerImport;
-        string? commanderName = detectedCommanderName ?? parsed.CommanderName;
-        string? commanderOracleId = null;
-
-        foreach (var (qty, name) in parsed.Cards)
+        var deckFormat = format ?? list.DetectedFormat;
+        var issues = new List<DeckImportIssue>();
+        var unresolved = new List<string>();
+        var commanders = new List<string>(2);
+        var adds = new List<PreparedCardAdd>();
+        var display = new Dictionary<(string Oracle, string? Printing), CardDefinition?>();
+        var names = new Dictionary<string, CardDefinition?>(StringComparer.OrdinalIgnoreCase);
+        var editions = new Dictionary<string, PrintingDto[]>();
+        var remaining = liveLookups.PerImport;
+        foreach (var line in list.Lines)
         {
             ct.ThrowIfCancellationRequested();
-
-            // The bulk catalogue first. Only a miss may go to the live API, and only while
-            // this import and the process-wide allowance both have a lookup left.
-            var def = await _scryfall.GetLocalByNameAsync(name, ct);
-            if (def == null && liveLookupsLeft > 0 && _liveLookups.TryTake())
+            void Report(string reason) => issues.Add(new(line.Number, line.Text, reason));
+            void Skip(string reason)
             {
-                liveLookupsLeft--;
-                def = await _scryfall.GetByNameAsync(name, ct);
+                Report(reason);
+                unresolved.Add(reason == "unmatched" && line.Cells is { } c
+                    ? DeckHistory.Label($"{c.Quantity}x {c.Name}")! : line.Text);
             }
-            if (def == null)
+
+            if (line.Error is { } error)
             {
-                unresolved.Add($"{qty}x {name}");
+                Skip(error);
                 continue;
             }
 
-            var printings = await _scryfall.GetPrintingsAsync(def.OracleId, ct);
-            var scryfallId = printings.FirstOrDefault()?.ScryfallId;
-
-            await _collection.AddCardToCollectionAsync(deck.Id, userId,
-                new AddCardToCollectionRequest(def.OracleId, scryfallId, qty), ct);
-            resolved++;
-
-            if (commanderName != null &&
-                string.Equals(name, commanderName, StringComparison.OrdinalIgnoreCase))
+            var cells = line.Cells!;
+            // "Hazmat Suit (Used)": where the whole text is a card's name, the parenthesis is no set code.
+            if (cells is { SetCode: { } code, CollectorNumber: null }
+                && await cards.GetLocalByNameAsync($"{cells.Name} ({code})", ct) is { } whole)
+                cells = cells with { Name = whole.Name, SetCode = null };
+            string? pin = CardId.TryParse(cells.ScryfallId, out var id) ? CardId.Canonical(id) : null;
+            var pinned = pin is null ? null : await cards.GetLocalByScryfallIdAsync(pin, ct);
+            var card = pinned;
+            var finishes = pinned?.Finishes;
+            if (card is null)
             {
-                commanderOracleId = def.OracleId;
-            }
-        }
-
-        if (commanderOracleId != null || format == "commander")
-        {
-            await _collection.UpdateDeckAsync(deck.Id, userId,
-                new UpdateDeckRequest { Format = format ?? "commander", CommanderOracleId = commanderOracleId }, ct);
-        }
-
-        var fullDeck = await _collection.GetDeckAsync(deck.Id, userId, ct) ?? deck;
-        return new ImportDeckResult(fullDeck, resolved, parsed.Cards.Count + parsed.UnreadableLines.Count, unresolved);
-    }
-
-    // ---- URL fetchers -------------------------------------------------------
-
-    private async Task<(string Text, string? Name, string? Format, string? CommanderName)>
-        FetchFromUrlAsync(string url, CancellationToken ct)
-    {
-        var moxfield = Regex.Match(url, @"moxfield\.com/decks/([A-Za-z0-9_-]+)");
-        if (moxfield.Success)
-            return await ReadSiteAsync("Moxfield", () => FetchMoxfieldAsync(moxfield.Groups[1].Value, ct));
-
-        var archidekt = Regex.Match(url, @"archidekt\.com/decks/(\d+)");
-        if (archidekt.Success)
-            return await ReadSiteAsync("Archidekt", () => FetchArchidektAsync(archidekt.Groups[1].Value, ct));
-
-        throw new InvalidRequestException(
-            "Unsupported deck URL. Paste a Moxfield or Archidekt link, " +
-            "or use the Text tab to paste a deck list directly.");
-    }
-
-    /// <summary>
-    /// One failure rule for every deck site: a site that cannot be reached, or whose body is
-    /// not the deck it describes, is a <see cref="DeckSourceException"/> (502).
-    /// </summary>
-    /// <remarks>
-    /// The causes are a socket or DNS error (<see cref="HttpRequestException"/>), a body that is
-    /// not JSON (<see cref="JsonException"/>), or JSON of the wrong shape — <see cref="JsonElement"/>
-    /// throws <see cref="InvalidOperationException"/> for a value of the wrong kind and
-    /// <see cref="FormatException"/> for a number that does not fit. Every one of those messages
-    /// describes the site or its payload, so it is logged here and never returned. Cancellation
-    /// passes through untouched.
-    /// </remarks>
-    private async Task<T> ReadSiteAsync<T>(string site, Func<Task<T>> read)
-    {
-        try
-        {
-            return await read();
-        }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException or FormatException)
-        {
-            _logger.LogWarning(ex, "{Site} could not be read for a deck import", site);
-            throw new DeckSourceException($"{site} could not be read.", ex);
-        }
-    }
-
-    /// <summary>
-    /// A site that answered but has no such deck is the caller's URL at fault: 400, naming the
-    /// site and the status code. The site's reason phrase and body are its own words and go to
-    /// the log only.
-    /// </summary>
-    private async Task EnsureDeckFoundAsync(string site, HttpResponseMessage resp, string deckId, CancellationToken ct)
-    {
-        if (resp.IsSuccessStatusCode)
-            return;
-        var body = await resp.Content.ReadAsStringAsync(ct);
-        _logger.LogWarning(
-            "{Site} returned {Status} {Reason} for deck {DeckId}: {Body}",
-            site, (int)resp.StatusCode, resp.ReasonPhrase, deckId, body.Length > 2000 ? body[..2000] + "..." : body);
-        throw new InvalidRequestException(
-            $"Failed to fetch deck: {site} returned {(int)resp.StatusCode} for that deck URL.");
-    }
-
-    private async Task<(string Text, string? Name, string? Format, string? CommanderName)>
-        FetchMoxfieldAsync(string deckId, CancellationToken ct)
-    {
-        var client = _httpFactory.CreateClient("DeckImport");
-        var request = new HttpRequestMessage(HttpMethod.Get,
-            $"https://api.moxfield.com/v2/decks/all/{deckId}");
-        request.Headers.Add("Accept", "application/json, text/plain, */*");
-        request.Headers.Add("Origin", "https://moxfield.com");
-        request.Headers.Add("Referer", "https://moxfield.com/");
-        var resp = await client.SendAsync(request, ct);
-        await EnsureDeckFoundAsync("Moxfield", resp, deckId, ct);
-
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-        var root = doc.RootElement;
-        string? name = root.TryGetProperty("name", out var np) ? np.GetString() : null;
-        string? format = root.TryGetProperty("format", out var fp) ? fp.GetString() : null;
-
-        var sb = new StringBuilder();
-        string? commanderName = null;
-
-        if (root.TryGetProperty("boards", out var boards))
-        {
-            if (boards.TryGetProperty("commanders", out var cmdrBoard) &&
-                cmdrBoard.TryGetProperty("cards", out var cmdrCards))
-            {
-                sb.AppendLine("Commander");
-                foreach (var entry in cmdrCards.EnumerateObject())
+                // Only a local miss spends either allowance. Never send a file-sized name
+                // to the live API, and look up each distinct name at most once per list.
+                if (cells.Name.Length is 0 or > 200)
                 {
-                    var qty = entry.Value.TryGetProperty("quantity", out var qp) && qp.TryGetInt32(out var q) ? Math.Clamp(q, 1, DeckListParser.MaxQuantityPerLine) : 1;
-                    var cardName = entry.Value.TryGetProperty("card", out var cp) &&
-                                   cp.TryGetProperty("name", out var cnp) ? cnp.GetString() : null;
-                    if (cardName == null)
-                        continue;
-                    commanderName ??= cardName;
-                    sb.AppendLine($"{qty} {cardName}");
-                }
-                sb.AppendLine();
-            }
-
-            if (boards.TryGetProperty("mainboard", out var mainBoard) &&
-                mainBoard.TryGetProperty("cards", out var mainCards))
-            {
-                sb.AppendLine("Deck");
-                foreach (var entry in mainCards.EnumerateObject())
-                {
-                    var qty = entry.Value.TryGetProperty("quantity", out var qp) && qp.TryGetInt32(out var q) ? Math.Clamp(q, 1, DeckListParser.MaxQuantityPerLine) : 1;
-                    var cardName = entry.Value.TryGetProperty("card", out var cp) &&
-                                   cp.TryGetProperty("name", out var cnp) ? cnp.GetString() : null;
-                    if (cardName != null)
-                        sb.AppendLine($"{qty} {cardName}");
-                }
-            }
-        }
-
-        return (sb.ToString(), name, format, commanderName);
-    }
-
-    private async Task<(string Text, string? Name, string? Format, string? CommanderName)>
-        FetchArchidektAsync(string deckId, CancellationToken ct)
-    {
-        var client = _httpFactory.CreateClient("DeckImport");
-        var resp = await client.GetAsync($"https://archidekt.com/api/decks/{deckId}/small/", ct);
-        await EnsureDeckFoundAsync("Archidekt", resp, deckId, ct);
-
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-        var root = doc.RootElement;
-        string? name = root.TryGetProperty("name", out var np) ? np.GetString() : null;
-        string? format = null;
-        if (root.TryGetProperty("deckFormat", out var fp))
-            format = fp.GetInt32() switch { 3 => "commander", _ => null };
-
-        var sb = new StringBuilder();
-        string? commanderName = null;
-
-        if (root.TryGetProperty("cards", out var cards))
-        {
-            foreach (var card in cards.EnumerateArray())
-            {
-                var qty = card.TryGetProperty("quantity", out var qp) && qp.TryGetInt32(out var q) ? Math.Clamp(q, 1, DeckListParser.MaxQuantityPerLine) : 1;
-                string? cardName = null;
-                if (card.TryGetProperty("card", out var cp) &&
-                    cp.TryGetProperty("oracleCard", out var op) &&
-                    op.TryGetProperty("name", out var cnp))
-                    cardName = cnp.GetString();
-                if (cardName == null)
+                    Skip("invalid");
                     continue;
+                }
+                if (!names.TryGetValue(cells.Name, out card))
+                {
+                    card = await cards.GetLocalByNameAsync(cells.Name, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (card is null && remaining > 0 && liveLookups.TryTake())
+                    {
+                        remaining--;
+                        card = await cards.GetByNameAsync(cells.Name, ct);
+                    }
+                    names.Add(cells.Name, card);
+                }
+                if (card is null)
+                {
+                    Skip("unmatched");
+                    continue;
+                }
 
-                bool isCommander = false;
-                if (card.TryGetProperty("categories", out var cats))
-                    foreach (var cat in cats.EnumerateArray())
-                        if (cat.GetString()?.Equals("Commander", StringComparison.OrdinalIgnoreCase) == true)
-                        { isCommander = true; break; }
-
-                if (isCommander)
-                    commanderName ??= cardName;
-                sb.AppendLine($"{qty} {cardName}");
+                if (!editions.TryGetValue(card.OracleId, out var printings))
+                {
+                    printings = await cards.GetPrintingsAsync(card.OracleId, ct);
+                    editions.Add(card.OracleId, printings);
+                }
+                var requested = cells.SetCode is not null || cells.SetName is not null || cells.CollectorNumber is not null;
+                var choices = requested ? ImportFile.Match(cells, printings).Exact : printings;
+                // A partial specification leaves a choice, and so does the default for a printing
+                // that does not exist. Both prefer a printing that has the line's finish.
+                var printing = line.CatId is { } catId
+                    ? printings.FirstOrDefault(p => p.Prices?.MtgoId == catId)
+                    : cells.ScryfallId is not null && !requested ? null : Choose(choices, cells.Finish);
+                if (printing is null && (requested || line.CatId is not null || cells.ScryfallId is not null))
+                    Report("printingFallback");
+                printing ??= Choose(printings, cells.Finish);
+                pin = printing?.ScryfallId;
+                pinned = pin is null ? null : await cards.GetLocalByScryfallIdAsync(pin, ct);
+                finishes = printing?.Finishes ?? pinned?.Finishes ?? card.Finishes;
             }
+
+            var finish = ImportFile.FinishAmong(cells, line.FinishGiven, finishes);
+            if (CollectionService.PrintingFinishError(finishes, finish) is not null)
+            {
+                Skip(RefusedImportReasons.Finish);
+                continue;
+            }
+
+            var commander = cells.Board == "commander";
+            if (commander && !CollectionService.HasCommanders(deckFormat))
+                Report("commanderNotAllowed");
+            else if (commander && !commanders.Contains(card.OracleId))
+            {
+                if (commanders.Count < 2)
+                    commanders.Add(card.OracleId);
+                else
+                    Report("extraCommander");
+            }
+            var request = new AddCardToCollectionRequest(
+                card.OracleId,
+                pin,
+                finish == "nonfoil" ? cells.Quantity : 0,
+                finish == "foil" ? cells.Quantity : 0,
+                Board: commander ? "main" : cells.Board,
+                Language: cells.Language,
+                QuantityEtched: finish == "etched" ? cells.Quantity : 0);
+            if (line.Guessed)
+                Report("sideboardGuess");
+            adds.Add(new PreparedCardAdd(request, pinned, pinned ?? card));
+            display[(card.OracleId, pin)] = pinned ?? card;
         }
 
-        return (sb.ToString(), name, format, commanderName);
+        // Everything is resolved, so the write lock covers the inserts and the response read.
+        var create = new CreateDeckRequest(
+            string.IsNullOrWhiteSpace(name) ? list.DeckName ?? "Imported Deck" : name.Trim(),
+            Format: deckFormat,
+            CommanderOracleId: commanders.ElementAtOrDefault(0),
+            SecondaryCommanderOracleId: commanders.ElementAtOrDefault(1));
+        ct.ThrowIfCancellationRequested();
+        using var action = new DeckHistory(DeckChange.Import);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var deckId = await decks.CreateDeckWithCardsAsync(userId, create, adds, ct);
+        var full = await CollectionService.ReadDeckAsync(
+            db,
+            deckId,
+            userId,
+            (row, _) => Task.FromResult(display[(row.OracleId, row.ScryfallId)]),
+            ct) ?? throw new ResourceNotFoundException("Deck not found");
+        await tx.CommitAsync(ct);
+        return new ImportDeckResult(full, adds.Count, list.Lines.Count, unresolved, issues);
     }
 }

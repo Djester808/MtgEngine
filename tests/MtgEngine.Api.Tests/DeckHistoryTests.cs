@@ -11,7 +11,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Mono.Cecil;
@@ -350,8 +349,11 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
             return new() { OracleId = oracleId, Name = "Default", Prices = new() { Usd = 1.25m } };
         }
 
-        public override Task<CardDefinition?> GetByNameAsync(string name) =>
-            Task.FromResult<CardDefinition?>(new() { OracleId = "ring", Name = name });
+        public override Task<CardDefinition?> GetByNameAsync(string name)
+        {
+            Record(name);
+            return Task.FromResult<CardDefinition?>(new() { OracleId = "ring", Name = name });
+        }
 
         public override Task<PrintingDto[]> GetPrintingsAsync(string oracleId) =>
             Task.FromResult(Array.Empty<PrintingDto>());
@@ -1087,26 +1089,20 @@ public sealed class DeckHistoryTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
-    public async Task Import_reports_a_deleted_deck_as_not_found_without_adding_a_hidden_row()
+    public async Task Import_finishes_lookups_before_creating_the_deck()
     {
         using var http = _api.Client();
         await _api.WithDbAsync(async db =>
         {
-            var lookup = new TransactionLookup(db)
-            {
-                DuringLookup = () => db.Collections.ExecuteUpdateAsync(s => s.SetProperty(d => d.DeletedAt, DateTime.UtcNow)),
-            };
+            var lookup = new TransactionLookup(db);
             var service = new CollectionService(db, lookup, new CardHistoryService(db));
             using var budget = new DeckImportLookupBudget(Options.Create(new DeckImportOptions()));
-            var importer = new DeckImportService(lookup, service, null!, budget, NullLogger<DeckImportService>.Instance);
-            var error = await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
-                importer.ImportAsync("owner", new("Imported", "1 Sol Ring"), default));
-            Assert.Equal("Collection not found", error.Message);
-            Assert.Equal(["ring"], lookup.Calls);
+            var importer = new DeckImportService(lookup, service, db, budget);
+            var result = await importer.ImportAsync("owner", new("Imported", "1 Sol Ring"), default);
+            // Moving resolution inside the transaction or reloading the response live fails this.
+            Assert.Equal(["Sol Ring"], lookup.Calls);
             Assert.Empty(lookup.LockedCalls);
-            Assert.NotNull(await db.Collections.IgnoreQueryFilters().Select(c => c.DeletedAt).SingleAsync());
-            Assert.False(await db.CollectionCards.IgnoreQueryFilters().AnyAsync());
-            Assert.False(await db.CollectionCardEvents.AnyAsync());
+            Assert.Equal("ring", Assert.Single(result.Deck.Cards).OracleId);
             Assert.Equal(DeckChange.Import, await db.DeckHistory.Select(h => h.Kind).SingleAsync());
             return true;
         });

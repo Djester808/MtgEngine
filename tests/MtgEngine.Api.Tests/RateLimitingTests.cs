@@ -261,6 +261,22 @@ public sealed class RateLimitingTests
     }
 
     [Fact]
+    public async Task A_file_import_counts_against_the_same_limit()
+    {
+        using var api = Limited("Import", 1);
+        using var http = api.Client();
+        var token = await SignInAsync(api, http, "Jace");
+
+        using var first = Send(HttpMethod.Post, "/api/decks/import/file", token);
+        first.Content = new MultipartFormDataContent { { new StringContent("x"), "other" } };
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.SendAsync(first)).StatusCode);
+
+        using var second = Send(HttpMethod.Post, "/api/decks/import/file", token);
+        second.Content = new MultipartFormDataContent { { new StringContent("x"), "other" } };
+        await AssertTooManyRequestsAsync(await http.SendAsync(second));
+    }
+
+    [Fact]
     public async Task A_user_who_spent_their_imports_does_not_spend_another_users()
     {
         using var api = Limited("Import", 1);

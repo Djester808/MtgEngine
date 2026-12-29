@@ -18,6 +18,7 @@ internal sealed class ImportCatalog : ICardLookup
 {
     public sealed record Printing(string ScryfallId, string SetCode, string SetName, string CollectorNumber)
     {
+        public int? MtgoId { get; init; }
         public string[] Finishes { get; init; } = CollectionFinishData.Finishes;
     }
 
@@ -38,6 +39,7 @@ internal sealed class ImportCatalog : ICardLookup
             CollectorNumber = p.CollectorNumber,
             ImageUriSmall = "https://img.test/" + p.ScryfallId,
             Finishes = p.Finishes,
+            Prices = p.MtgoId is { } id ? new CardPricesDto { MtgoId = id } : null,
         })];
         foreach (var printing in printings)
             _byPrinting[printing.ScryfallId] = (oracleId, printing);
@@ -83,7 +85,7 @@ internal sealed class ImportCatalog : ICardLookup
 
     public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct) =>
         Answer(_byPrinting.TryGetValue(scryfallId, out var hit)
-            ? CardParser.WithPrinting(_byOracle[hit.Oracle], null, null, null, null, hit.Printing.SetCode, null, _byOracle[hit.Oracle].Prices, hit.Printing.CollectorNumber, hit.Printing.Finishes)
+            ? CardParser.WithPrinting(_byOracle[hit.Oracle], null, null, null, null, hit.Printing.SetCode, null, _byOracle[hit.Oracle].Prices with { MtgoId = hit.Printing.MtgoId }, hit.Printing.CollectorNumber, hit.Printing.Finishes)
             : null, ct);
 
     public Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct) =>

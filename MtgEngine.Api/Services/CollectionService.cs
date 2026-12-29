@@ -69,6 +69,8 @@ public interface ICollectionService : ICollectionReader
     Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct);
     Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct);
     Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct);
+    /// <summary>A new deck and its rows, events and one history entry, written in one save (#128).</summary>
+    Task<Guid> CreateDeckWithCardsAsync(string userId, CreateDeckRequest request, IReadOnlyList<PreparedCardAdd> adds, CancellationToken ct);
     Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request, CancellationToken ct);
     Task<bool> DeleteDeckAsync(Guid deckId, string userId, CancellationToken ct);
 
@@ -1433,6 +1435,8 @@ public sealed class CollectionService : ICollectionService
     private const string CommanderFormat = "commander";
     private const string BrawlFormat = "brawl";
 
+    internal static bool HasCommanders(string? format) => format is CommanderFormat or BrawlFormat;
+
     /// <summary>
     /// One rule for every screen that sets a format: a deck has commanders only in Commander
     /// (CR 903.3) and in its Brawl option (CR 903.12c), which keeps the Commander rules for partners
@@ -1440,7 +1444,7 @@ public sealed class CollectionService : ICollectionService
     /// </summary>
     private static void KeepCommandersOnlyWhereTheFormatHasThem(Collection deck)
     {
-        if (deck.Format is CommanderFormat or BrawlFormat)
+        if (HasCommanders(deck.Format))
             return;
         deck.CommanderOracleId = null;
         deck.SecondaryCommanderOracleId = null;
@@ -1451,14 +1455,7 @@ public sealed class CollectionService : ICollectionService
         await using var tx = request.FolderId.HasValue && _context.Database.CurrentTransaction is null
             ? await _context.Database.BeginTransactionAsync(ct) : null;
         await DeckLibraryService.EnsureFolderAsync(_context, userId, request.FolderId, ct);
-        var deck = new Collection(userId, request.Name, isDeck: true, coverUri: request.CoverUri)
-        {
-            FolderId = request.FolderId,
-            Format = request.Format,
-            CommanderOracleId = CardId.Normalize(request.CommanderOracleId),
-            SecondaryCommanderOracleId = CardId.Normalize(request.SecondaryCommanderOracleId),
-        };
-        KeepCommandersOnlyWhereTheFormatHasThem(deck);
+        var deck = NewDeck(userId, request);
         _context.Collections.Add(deck);
         await _context.SaveChangesAsync(ct);
         if (tx is not null)
@@ -1479,6 +1476,73 @@ public sealed class CollectionService : ICollectionService
             Cards = [],
             Legality = DeckLegality.ForFormat(deck.Format)?.Evaluate(deck, []),
         };
+    }
+
+    private static Collection NewDeck(string userId, CreateDeckRequest request)
+    {
+        var deck = new Collection(userId, request.Name, isDeck: true, coverUri: request.CoverUri)
+        {
+            FolderId = request.FolderId,
+            Format = request.Format,
+            CommanderOracleId = CardId.Normalize(request.CommanderOracleId),
+            SecondaryCommanderOracleId = CardId.Normalize(request.SecondaryCommanderOracleId),
+        };
+        KeepCommandersOnlyWhereTheFormatHasThem(deck);
+        return deck;
+    }
+
+    // Rows are merged in memory and nothing is read, so the write lock is held for the inserts
+    // alone. The history entry is what adding card by card leaves: the empty deck before, and
+    // every copy counted.
+    public async Task<Guid> CreateDeckWithCardsAsync(
+        string userId, CreateDeckRequest request, IReadOnlyList<PreparedCardAdd> adds, CancellationToken ct)
+    {
+        await DeckLibraryService.EnsureFolderAsync(_context, userId, request.FolderId, ct);
+        var deck = NewDeck(userId, request);
+        _context.Collections.Add(deck);
+        var now = DateTime.UtcNow;
+        var rows = new Dictionary<(string, string?, string, string), CollectionCard>();
+        foreach (var (add, pinned, display) in adds)
+        {
+            ct.ThrowIfCancellationRequested();
+            var board = NormalizeBoard(add.Board);
+            var language = CollectionMetadataService.NormalizeLanguage(add.Language);
+            var key = (add.OracleId, add.ScryfallId, board, language);
+            var created = !rows.TryGetValue(key, out var row);
+            if (created)
+            {
+                var priced = add.ScryfallId is null ? display : pinned;
+                row = new CollectionCard(deck.Id, add.OracleId, add.ScryfallId, quantity: 0, board: board)
+                {
+                    Language = language,
+                    PriceUsdAtAdd = priced?.Prices.Usd,
+                    PriceUsdFoilAtAdd = priced?.Prices.UsdFoil,
+                    PriceUsdEtchedAtAdd = priced?.Prices.UsdEtched,
+                };
+                rows.Add(key, row);
+                _context.CollectionCards.Add(row);
+            }
+            row!.Quantity += add.Quantity;
+            row.QuantityFoil += add.QuantityFoil;
+            row.QuantityEtched += add.QuantityEtched ?? 0;
+            CollectionFinishData.Initialize(row, add.Quantity, add.QuantityFoil, add.QuantityEtched ?? 0, display, now, keepAll: true);
+            _history.RecordFinishes(deck, row,
+                created ? CollectionCardEventType.Added : CollectionCardEventType.QuantityChanged,
+                add.Quantity, add.QuantityFoil, row.Quantity, row.QuantityFoil,
+                setCode: display?.SetCode, priceUsd: display?.Prices.Usd,
+                quantityEtchedDelta: add.QuantityEtched ?? 0, quantityEtchedAfter: row.QuantityEtched);
+        }
+        var entry = await DeckHistory.CaptureAsync(_context, new()
+        {
+            DeckId = deck.Id,
+            Kind = DeckChange.Create,
+            To = deck.Name,
+            Count = rows.Values.Sum(r => r.Quantity + r.QuantityFoil + r.QuantityEtched),
+        }, ct);
+        if (rows.Count > 0)
+            entry!.To = null;
+        await _context.SaveChangesAsync(ct);
+        return deck.Id;
     }
 
     /// <summary>

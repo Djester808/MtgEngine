@@ -70,11 +70,6 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
             Community.CommunityDataException =>
                 (StatusCodes.Status502BadGateway, "Community data unavailable", "EDHREC could not be read. Please retry."),
 
-            // The site's own words (status text, body, socket error) are logged at the throw site.
-            DeckSourceException =>
-                (StatusCodes.Status502BadGateway, "Deck site unavailable",
-                 "The deck site could not be read. Please retry, or paste the list as text."),
-
             AccountAuthenticationException e =>
                 (StatusCodes.Status401Unauthorized, "Sign in required", e.Message),
 

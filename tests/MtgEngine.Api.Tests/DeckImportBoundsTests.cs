@@ -91,7 +91,7 @@ public sealed class DeckImportBoundsTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(_dir, "oracle_cards.json"),
             $$"""{"oracle_id":"{{OracleId}}","name":"Sol Ring","type_line":"Artifact","cmc":1,"mana_cost":"{1}"}""");
         await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"),
-            $$$"""{"id":"{{{PrintingId}}}","oracle_id":"{{{OracleId}}}","name":"Sol Ring","type_line":"Artifact","set":"lea","lang":"en","image_uris":{"normal":"https://img.invalid/n.jpg"}}""");
+            $$$"""{"id":"{{{PrintingId}}}","oracle_id":"{{{OracleId}}}","name":"Sol Ring","type_line":"Artifact","set":"lea","collector_number":"270","finishes":["nonfoil","foil"],"lang":"en","image_uris":{"normal":"https://img.invalid/n.jpg"}}""");
         await catalog.RebuildIndexesAsync();
 
         var budget = new DeckImportLookupBudget(Options.Create(new DeckImportOptions
@@ -99,8 +99,7 @@ public sealed class DeckImportBoundsTests : IDisposable
             LiveLookupsPerImport = perImport,
             LiveLookupsPerMinute = perMinute,
         }));
-        return new DeckImportService(catalog, new CollectionService(_db, catalog, new CardHistoryService(_db)),
-            factory, budget, NullLogger<DeckImportService>.Instance);
+        return new DeckImportService(catalog, new CollectionService(_db, catalog, new CardHistoryService(_db)), _db, budget);
     }
 
     [Fact]
@@ -130,7 +129,7 @@ public sealed class DeckImportBoundsTests : IDisposable
         Assert.Equal((1, 2), (result.CardsResolved, result.CardsTotal));
         Assert.Equal(unreadable, Assert.Single(result.UnresolvedCards));
         var card = Assert.Single(result.Deck.Cards);
-        Assert.Equal((OracleId, quantity), (card.OracleId, card.Quantity));
+        Assert.Equal((OracleId, quantity), (card.OracleId, card.Quantity + card.QuantityFoil));
     }
 
     [Fact]
@@ -142,6 +141,9 @@ public sealed class DeckImportBoundsTests : IDisposable
             new ImportDeckRequest("", "About\nName Mono Artifacts\n\nDeck\n1 Sol Ring (LEA) 270 *F*\n"), CancellationToken.None);
 
         Assert.Equal("Mono Artifacts", result.Deck.Name);
+        var card = Assert.Single(result.Deck.Cards);
+        Assert.Equal((PrintingId, 0, 1), (card.ScryfallId, card.Quantity, card.QuantityFoil));
+        Assert.Empty(result.Issues);
         Assert.Equal((1, 1), (result.CardsResolved, result.CardsTotal));
         Assert.Empty(result.UnresolvedCards);
     }
@@ -232,6 +234,7 @@ public sealed class DeckImportBoundsTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => importer.ImportAsync(UserId, Paste(["1 Not A Card", "1 Also Not A Card"]), abort.Token));
         Assert.Equal(1, network.Calls);
+        Assert.False(await _db.Collections.AnyAsync());
 
         // One lookup of the two is still there for the next import.
         var next = await importer.ImportAsync(UserId, Paste(["1 Third Not A Card"]), CancellationToken.None);
