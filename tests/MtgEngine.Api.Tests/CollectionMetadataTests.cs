@@ -241,7 +241,7 @@ public sealed class CollectionMetadataTests : IDisposable
         var rejected = await Assert.ThrowsAsync<InvalidRequestException>(() =>
             _metadata.BulkAsync(_collection.Id, "owner", new([_row.Id], "tag", "New tag"), default));
 
-        Assert.Equal("Use at most 20 tags, each up to 64 characters.", rejected.Message);
+        Assert.EndsWith(" has 20 tags, and a card takes at most 20. Remove some with the Remove tag bulk action first.", rejected.Message);
         Assert.Empty((await _metadata.GetAsync(_collection.Id, _row.Id, "owner", default, "foil")).Tags);
     }
     [Fact]

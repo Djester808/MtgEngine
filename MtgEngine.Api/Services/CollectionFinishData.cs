@@ -50,10 +50,11 @@ public static class CollectionFinishData
     /// <summary>
     /// Dates the finishes a row gains, which start from the row's own tags. Returns a new finish
     /// that would start with more than 20 (#1057), and the caller then refuses the whole request;
-    /// a finish in <paramref name="retagged"/> gets its tags from the caller and is not checked.
+    /// a finish in <paramref name="retagged"/> gets its tags from the caller and is not checked, and
+    /// with <paramref name="keepAll"/> (a deck) none is.
     /// </summary>
     public static string? Initialize(CollectionCard row, int normalAdded, int foilAdded, int etchedAdded, CardDefinition? card, DateTime now,
-        IReadOnlyCollection<string>? retagged = null)
+        IReadOnlyCollection<string>? retagged = null, bool keepAll = false)
     {
         var values = All(row);
         var changed = false;
@@ -62,7 +63,7 @@ public static class CollectionFinishData
             if (added <= 0 || Quantity(row, finish) != added)
                 continue;
             var previous = Read(row, finish, values);
-            if (previous.Tags is { Length: > 20 } && retagged?.Contains(finish) != true)
+            if (!keepAll && retagged?.Contains(finish) != true && InheritsTooMany(row, finish))
                 return finish;
             values[finish] = previous with { AddedAt = now, PriceAtAdd = finish switch { "foil" => card?.Prices.UsdFoil, "etched" => card?.Prices.UsdEtched, _ => card?.Prices.Usd } };
             changed = true;
@@ -71,6 +72,11 @@ public static class CollectionFinishData
             row.FinishMetadataJson = JsonSerializer.Serialize(values);
         return null;
     }
+    /// <summary>
+    /// Whether a finish the row does not hold yet would start with more than 20 tags. The add, the
+    /// edit, the import commit and its preview all ask here.
+    /// </summary>
+    public static bool InheritsTooMany(CollectionCard row, string finish) => Read(row, finish).Tags is { Length: > 20 };
     public static void ClearEmpty(CollectionCard row)
     {
         var values = All(row);

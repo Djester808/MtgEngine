@@ -69,7 +69,9 @@ public sealed partial class DeckCardEditTests
         KnowPrintings();
         var binder = await BinderAsync();
 
-        await ErrorAsync(await ImportAsync(binder, Line(Numbered(20)), Line(["extra"])), HttpStatusCode.BadRequest, TooManyFoilTags);
+        // A commit line carries no line number, and an ambiguous row gets here without a preview mark.
+        await ErrorAsync(await ImportAsync(binder, Line(Numbered(20)), Line(["extra"])), HttpStatusCode.BadRequest,
+            "Lightning Bolt would have more than 20 foil tags in this file. Edit the file to remove some, then import again.");
 
         Assert.Empty(await StoredRowsAsync(binder));
         (await ImportAsync(binder, Line(Numbered(19)), Line(["extra", "T01"]))).EnsureSuccessStatusCode();
@@ -204,21 +206,61 @@ public sealed partial class DeckCardEditTests
         Assert.Equal(["stated"], await TagsAsync(row, "etched"));
     }
 
-    [Fact]
-    public async Task A_deck_refusal_names_a_step_that_works_in_the_deck()
+    [Theory]
+    [InlineData("add")]
+    [InlineData("edit")]
+    public async Task A_deck_gives_a_new_finish_every_tag_of_the_row(string route)
     {
         var deck = await DeckAsync();
         var row = Id(await AddAsync(deck, printing: AllFinishesA));
         await SeedRowTagsAsync(row, Numbered(30));
 
-        await ErrorAsync(await AddFoilAsync(deck), HttpStatusCode.BadRequest,
-            "Lightning Bolt has 30 tags, and a new foil finish takes at most 20. Add that copy to another board, then move it here.");
+        using var response = route == "add"
+            ? await AddFoilAsync(deck)
+            : await _http.PutAsJsonAsync($"{deck}/cards/{row}", new { quantity = 1, quantityFoil = 1 });
 
-        var side = Id(await JsonAsync(await AddFoilAsync(deck, "side")));
-        (await _http.PutAsJsonAsync($"{deck}/cards/{side}",
-            new { board = "main", seen = Seen(0, 1, board: "side"), quantity = 0, quantityFoil = 1 })).EnsureSuccessStatusCode();
-        Assert.Empty(await TagsAsync(row, "foil"));
+        response.EnsureSuccessStatusCode();
+        Assert.Equal(Numbered(30), await TagsAsync(row, "foil"));
         Assert.Equal(Numbered(30), await RowTagsAsync(row));
+    }
+
+    private string Untagged(string finish) =>
+        $"1 Lightning Bolt | scryfallId={AllFinishesA} | finish={finish} | language=en | board=main";
+
+    [Fact]
+    public async Task Preview_marks_a_new_finish_the_commit_would_refuse()
+    {
+        KnowPrintings();
+        var binder = await BinderAsync();
+        var row = Id(await AddAsync(binder, printing: AllFinishesA));
+        await SeedRowTagsAsync(row, Numbered(30));
+
+        var rows = await PreviewAsync(binder, string.Join("\n", Untagged("foil"), Untagged("nonfoil"), Untagged("etched"),
+            Untagged("etched") + " | tags=stated", Untagged("foil").Replace("board=main", "board=side", StringComparison.Ordinal)));
+
+        (int, string, string?)[] expected = [(1, "invalid", NewFoilInBinder), (2, "matched", null), (3, "matched", null),
+            (4, "matched", null), (5, "matched", null)];
+        Assert.Equal(expected, rows.Select(Outcome).ToArray());
+
+        await SeedRowTagsAsync(row, Numbered(20));
+        Assert.Equal((1, "matched", null), Outcome(Assert.Single(await PreviewAsync(binder, Untagged("foil")))));
+    }
+
+    [Fact]
+    public async Task A_bulk_tag_refused_by_the_rows_own_list_names_the_card_and_the_way_out()
+    {
+        var binder = await BinderAsync();
+        var row = Id(await AddAsync(binder, 0, 1, printing: AllFinishesA));
+        await SeedFinishAsync(row, "foil", []);
+        await SeedRowTagsAsync(row, Numbered(20));
+
+        await ErrorAsync(await BulkAsync(binder, row, "tag", "extra"), HttpStatusCode.BadRequest,
+            "Lightning Bolt has 20 tags, and a card takes at most 20. Remove some with the Remove tag bulk action first.");
+        Assert.Empty(await TagsAsync(row, "foil"));
+
+        (await BulkAsync(binder, row, "untag", "t01")).EnsureSuccessStatusCode();
+        (await BulkAsync(binder, row, "tag", "extra")).EnsureSuccessStatusCode();
+        Assert.Equal(["extra"], await TagsAsync(row, "foil"));
     }
 
     [Theory]

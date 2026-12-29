@@ -1175,8 +1175,14 @@ finish's own. Condition, price and currency stay as first given. Past 20 tags:
   `With the lines above, this card would have more than 20 <finish> tags. Remove some from this line.`
   Only `matched` rows are checked, as an ambiguous row has no printing yet. A skipped line also
   drops its copies from the total, like any other invalid line.
-- Commit checks again: a 400 `<card name> would have more than 20 <finish> tags. Remove some first.`
-  and nothing is written.
+- Commit checks again, for lines the preview could not (an ambiguous row resolved by hand): a 400
+  `<card name> would have more than 20 <finish> tags in this file. Edit the file to remove some, then import again.`
+  and nothing is written. A commit line carries no file line number.
+
+**A new finish with no tags in the file (#1057).** On a row whose own list is past 20, preview
+marks each line of that finish `invalid` when no line states tags for it, with the commit's
+sentence: `<card name> has 30 tags, and a new <finish> finish takes at most 20. Remove some with the
+Remove tag bulk action first.`
 
 **Exporting a list past 20 (#1057).** The export writes every tag. Its line is `invalid` in preview,
 with the line number and `The line has 22 tags, and a card takes at most 20. Remove 2 and import again.`
@@ -1879,14 +1885,15 @@ and a move inside a deck have no cap, and the row's own tag list joins without a
 **Lists past 20 (#1057).** A step that adds no tag is not refused for one: a bulk condition
 change, a bulk untag, and a bulk tag the finish and the row already hold all work. A bulk tag that
 would take a finish past 20 is a 400 `<card name> would have more than 20 <finish> tags. Remove some
-first.`, and one that would take the row's own list past 20 keeps its older 400. A new finish starts
-from the row's own list, so it is never given one past 20: an add, a card edit or an import that
-states no tags for it is a 400 and writes nothing,
-`<card name> has 30 tags, and a new foil finish takes at most 20.` followed by
-`Remove some with the Remove tag bulk action first.` in a collection, or
-`Add that copy to another board, then move it here.` in a deck. A row added on another board has
-no tags, and the move keeps every tag the deck row already had. Refusing was chosen over taking
-the first 20, which would leave tags out without telling the owner.
+first.`, and one that would take the row's own list past 20 is a 400
+`<card name> has 20 tags, and a card takes at most 20. Remove some with the Remove tag bulk action first.`
+
+**A new finish** starts from the row's own list. **In a collection** it is never given one past 20:
+an add, a card edit or an import that states no tags for it is a 400 and writes nothing,
+`<card name> has 30 tags, and a new foil finish takes at most 20. Remove some with the Remove tag
+bulk action first.` Refusing was chosen over taking the first 20, which would leave tags out without
+telling the owner. **In a deck** an add or a card edit is not refused: a deck has no tag editor, so
+the new finish takes the whole list, as a move inside the deck keeps every tag.
 
 **Tags preserved by a language merge (#377).** A metadata PUT naming an owned finish can keep
 its existing tags or remove some even when more than 20 remain. Above 20, each tag must already

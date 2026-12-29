@@ -478,8 +478,9 @@ public sealed class CollectionService : ICollectionService
                 throw CollectionMetadataService.NoteTooLong(cardDef?.Name);
             cardRecord.Notes = notes;
         }
-        if (CollectionFinishData.Initialize(cardRecord, request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0, cardDef, DateTime.UtcNow) is { } full)
-            throw CollectionMetadataService.NewFinishTooManyTags(cardDef?.Name, full, CollectionMetadataService.Tags(cardRecord.TagsJson).Length, collection.IsDeck);
+        // A deck has no tag editor to shorten a list with, so a new finish there takes it whole (#1057).
+        if (CollectionFinishData.Initialize(cardRecord, request.Quantity, request.QuantityFoil, request.QuantityEtched ?? 0, cardDef, DateTime.UtcNow, keepAll: collection.IsDeck) is { } full)
+            throw CollectionMetadataService.NewFinishTooManyTags(cardDef?.Name, full, CollectionMetadataService.Tags(cardRecord.TagsJson).Length);
         cardRecord.StorageLocationId = request.StorageLocationId ?? cardRecord.StorageLocationId;
         await _context.CollectionCards.Where(c => c.Id == cardRecord.Id).ExecuteUpdateAsync(setters => setters
             .SetProperty(c => c.Notes, cardRecord.Notes)
@@ -654,8 +655,8 @@ public sealed class CollectionService : ICollectionService
             card.Quantity = request.Quantity;
             card.QuantityFoil = request.QuantityFoil;
             card.QuantityEtched = etched;
-            if (CollectionFinishData.Initialize(card, qtyDelta, foilDelta, etchedDelta, definition, DateTime.UtcNow) is { } full)
-                throw CollectionMetadataService.NewFinishTooManyTags(definition?.Name, full, CollectionMetadataService.Tags(card.TagsJson).Length, collection.IsDeck);
+            if (CollectionFinishData.Initialize(card, qtyDelta, foilDelta, etchedDelta, definition, DateTime.UtcNow, keepAll: collection.IsDeck) is { } full)
+                throw CollectionMetadataService.NewFinishTooManyTags(definition?.Name, full, CollectionMetadataService.Tags(card.TagsJson).Length);
             CollectionFinishData.ClearEmpty(card);
         }
 

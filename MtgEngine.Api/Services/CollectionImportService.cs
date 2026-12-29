@@ -133,8 +133,8 @@ public sealed class CollectionImportService(
         }
 
         var newLocations = await FlagLocationsAsync(collectionId, owner, rows, ct).ConfigureAwait(false);
-        FlagJoinedTags(rows);
-        await IncludeOwnedAsync(collectionId, rows, ct).ConfigureAwait(false);
+        var owned = await IncludeOwnedAsync(collectionId, rows, ct).ConfigureAwait(false);
+        FlagTags(rows, owned);
         int Count(string status) => rows.Count(r => r.Status == status);
         var preview = new CollectionImportPreviewDto(source, Count("matched"), Count("ambiguous"), Count("unmatched"), Count("invalid"), [.. rows], newLocations);
         logger.LogInformation("Import preview ({Source}): {Rows} rows, {Matched} matched, {Ambiguous} ambiguous, {Unmatched} unmatched, {Invalid} invalid",
@@ -142,9 +142,10 @@ public sealed class CollectionImportService(
         return preview;
     }
 
-    // The commit joins the tags of one finish's lines and refuses past 20, so the line that would
-    // pass it is refused here, by its number. An ambiguous row has no printing to group by yet.
-    private static void FlagJoinedTags(List<CollectionImportRowDto> rows)
+    // What the commit would refuse for tags is refused here, on its line: a join past 20, and a new
+    // finish that no line gives tags to on a row whose own list is past 20. An ambiguous row has no
+    // printing to group by yet.
+    private static void FlagTags(List<CollectionImportRowDto> rows, Dictionary<(string, string, string), CollectionCard> owned)
     {
         var held = new Dictionary<(string, string, string, string), string[]>();
         for (var i = 0; i < rows.Count; i++)
@@ -158,26 +159,41 @@ public sealed class CollectionImportService(
             else
                 rows[i] = row with { Status = "invalid", Reason = $"With the lines above, this card would have more than 20 {row.Finish} tags. Remove some from this line." };
         }
+
+        // A later line can be the one that states the tags, so this waits for every line.
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.Status == "matched" && owned.TryGetValue((row.Match!.ScryfallId, row.Language, row.Board), out var card)
+                && CollectionFinishData.Quantity(card, row.Finish) == 0
+                && !held.ContainsKey((row.Match.ScryfallId, row.Language, row.Board, row.Finish))
+                && CollectionFinishData.InheritsTooMany(card, row.Finish))
+                rows[i] = row with
+                {
+                    Status = "invalid",
+                    Reason = CollectionMetadataService.NewFinishTooManyTags(row.Match.Name, row.Finish, CollectionMetadataService.Tags(card.TagsJson).Length).Message,
+                };
+        }
     }
 
     // Use the commit's row identity. The user can still skip lines and change printings, so each
     // occurrence sees the same starting quantities, independent of other lines in the file.
-    private async Task IncludeOwnedAsync(Guid collectionId, List<CollectionImportRowDto> rows, CancellationToken ct)
+    private async Task<Dictionary<(string, string, string), CollectionCard>> IncludeOwnedAsync(
+        Guid collectionId, List<CollectionImportRowDto> rows, CancellationToken ct)
     {
         var offered = rows.Where(r => r.Status is "matched" or "ambiguous")
             .SelectMany(r => r.Match is { } match ? [match] : r.Candidates)
             .Select(p => p.ScryfallId).Distinct();
-        var counts = new Dictionary<(string, string, string), CollectionImportCounts>();
+        var owned = new Dictionary<(string, string, string), CollectionCard>();
         // A preview can offer 12 times as many distinct printings as a commit. Keep each SQLite
         // parameter list within the same bound as the commit query.
         foreach (var ids in offered.Chunk(CollectionImportLimits.MaxRows))
         {
             var cards = await db.CollectionCards.AsNoTracking()
                 .Where(c => c.CollectionId == collectionId && c.ScryfallId != null && ids.Contains(c.ScryfallId))
-                .Select(c => new { c.ScryfallId, c.Language, c.Board, c.Quantity, c.QuantityFoil, c.QuantityEtched })
                 .ToListAsync(ct).ConfigureAwait(false);
             foreach (var card in cards)
-                counts.Add((card.ScryfallId!, card.Language, card.Board), new(card.Quantity, card.QuantityFoil, card.QuantityEtched));
+                owned.Add((card.ScryfallId!, card.Language, card.Board), card);
         }
 
         var none = new CollectionImportCounts(0, 0, 0);
@@ -186,12 +202,18 @@ public sealed class CollectionImportService(
             ct.ThrowIfCancellationRequested();
             var row = rows[i];
             CollectionImportPrintingDto WithCounts(CollectionImportPrintingDto p) =>
-                p with { Owned = counts.GetValueOrDefault((p.ScryfallId, row.Language, row.Board), none) };
+                p with
+                {
+                    Owned = owned.TryGetValue((p.ScryfallId, row.Language, row.Board), out var held)
+                        ? new(held.Quantity, held.QuantityFoil, held.QuantityEtched)
+                        : none,
+                };
             if (row.Status == "matched")
                 rows[i] = row with { Match = WithCounts(row.Match!) };
             else if (row.Status == "ambiguous")
                 rows[i] = row with { Candidates = [.. row.Candidates.Select(WithCounts)] };
         }
+        return owned;
     }
 
     /// <summary>
@@ -397,7 +419,7 @@ public sealed class CollectionImportService(
             // as a row holds one of each per finish.
             var tags = FileTags(line.Tags) is not { } stated ? finish.Tags
                 : CollectionFinishData.JoinTags(finish.Tags, stated)
-                    ?? throw CollectionMetadataService.TooManyTags(group.Card.Name, line.Finish);
+                    ?? throw CollectionMetadataService.TooManyFileTags(group.Card.Name, line.Finish);
             group.Finishes[line.Finish] = new Finish(finish.Quantity + line.Quantity, finish.Condition ?? line.Condition,
                 finish.PurchasePrice ?? line.PurchasePrice, finish.Currency ?? line.Currency, tags);
             // The full CSV writes the card's one note on every finish line; the line rule (#972)
@@ -508,7 +530,7 @@ public sealed class CollectionImportService(
             int Added(string finish) => before[finish] == 0 ? CollectionFinishData.Quantity(row, finish) : 0;
             var retagged = group.Finishes.Where(f => f.Value.Tags is not null).Select(f => f.Key).ToArray();
             if (CollectionFinishData.Initialize(row, Added("nonfoil"), Added("foil"), Added("etched"), group.Card, now, retagged) is { } full)
-                throw CollectionMetadataService.NewFinishTooManyTags(group.Card.Name, full, CollectionMetadataService.Tags(row.TagsJson).Length, deck: false);
+                throw CollectionMetadataService.NewFinishTooManyTags(group.Card.Name, full, CollectionMetadataService.Tags(row.TagsJson).Length);
             // A detail the file states sets that finish's value, as the count does; one it leaves
             // empty keeps the row's own. Price and date at add stay the import's own.
             foreach (var (finish, value) in group.Finishes)
