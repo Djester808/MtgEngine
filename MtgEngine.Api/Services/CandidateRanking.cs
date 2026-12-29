@@ -67,6 +67,9 @@ public sealed record RankedPool(
 
     /// <summary>The part of the cards to be scored that has a score; 1 is all of them.</summary>
     internal double ScoredShare { get; init; } = 1;
+
+    /// <summary>True when the provider failed a scoring batch for this list.</summary>
+    internal bool BatchFailed { get; init; }
 }
 
 public sealed record RankedCard(CardDefinition Card, int Score, string Reason);
@@ -143,7 +146,7 @@ public sealed class CandidateRanking : ICandidateRanking
             .ToArray();
 
         var first = requests[0];
-        var (scores, informed, share) = await _synergy.ScoreForRankingAsync(first.Commander.OracleId, union, first.Focus, ct);
+        var (scores, informed, share, batchFailed) = await _synergy.ScoreForRankingAsync(first.Commander.OracleId, union, first.Focus, ct);
 
         var byId = scores.ToDictionary(s => s.OracleId, StringComparer.OrdinalIgnoreCase);
 
@@ -152,7 +155,7 @@ public sealed class CandidateRanking : ICandidateRanking
             "({Sum} before de-duplication)",
             requests.Count, first.Commander.Name, union.Length, shortlists.Sum(s => s.Cards.Length));
 
-        return [.. shortlists.Select(s => Rank(s.Req, s.Cards, s.Total, byId) with { Informed = informed, ScoredShare = share })];
+        return [.. shortlists.Select(s => Rank(s.Req, s.Cards, s.Total, byId) with { Informed = informed, ScoredShare = share, BatchFailed = batchFailed })];
     }
 
     private static RankedPool Rank(

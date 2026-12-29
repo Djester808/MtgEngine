@@ -199,8 +199,9 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     // commander. So it is served for a while, then asked about again.
     private static readonly TimeSpan MissingScoreLifetime = TimeSpan.FromHours(1);
 
-    // Under half, more cards are unscored than scored, which is a failed run rather than a card
-    // the model skips: an hour of it, for every reader, would be too long.
+    // Under half after a failed batch is a failed run rather than cards the model skips: an hour
+    // of it, for every reader, would be too long. Cards the model left out are not asked about
+    // again for that hour, so an earlier build would cost its reason and judge calls and add none.
     private const double MinimumScoredShare = 0.5;
 
     // Not "never stored": a provider that stays down would then be asked, and the reasons and the
@@ -358,7 +359,9 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         var complete = share >= 1;
         return new BuildResult(dto, informed && (complete || proposed > 0))
         {
-            Lifetime = complete ? null : share >= MinimumScoredShare ? MissingScoreLifetime : ThinListLifetime,
+            Lifetime = complete ? null
+                : share < MinimumScoredShare && pools.Any(p => p.BatchFailed) ? ThinListLifetime
+                : MissingScoreLifetime,
         };
     }
 
