@@ -194,9 +194,18 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         catch { /* best-effort: the build is cacheable and must complete regardless */ }
     }
 
+    // Every build is paid for (scoring, reasons, judge). A card the model leaves out, or a batch
+    // it refuses, can do so every time: never storing such a list would charge every view of this
+    // commander. So it is served for a while, then asked about again.
+    private static readonly TimeSpan MissingScoreLifetime = TimeSpan.FromHours(1);
+
     private sealed record BuildResult(
         [property: JsonRequired] DeckSuggestionsDto Suggestions,
-        bool Cacheable) : IConditionalCacheEntry;
+        bool Cacheable) : IConditionalCacheEntry
+    {
+        [JsonIgnore]
+        public TimeSpan? Lifetime { get; init; }
+    }
 
     private async Task<BuildResult> BuildAsync(
         DeckSuggestionsRequest request, SuggestionEmit? emit, CancellationToken ct)
@@ -333,7 +342,14 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             cmdDef.Name, focus.Length > 0 ? string.Join("/", focus) : "none",
             dto.LatestSet.Length, dto.GameChangers.Length, dto.TopSynergy.Length, dropped.Count);
 
-        return new BuildResult(dto, grounded && pools.All(p => p.Cacheable));
+        // A missing analysis or a failed reason or judge pass is never stored. A missing score
+        // alone is stored briefly, unless there was no scored card to propose at all.
+        var informed = grounded && pools.All(p => p.Informed);
+        var complete = pools.All(p => p.Complete);
+        return new BuildResult(dto, informed && (complete || proposed > 0))
+        {
+            Lifetime = complete ? null : MissingScoreLifetime,
+        };
     }
 
     /// <summary>

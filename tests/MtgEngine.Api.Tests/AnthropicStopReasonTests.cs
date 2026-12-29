@@ -1151,7 +1151,9 @@ public sealed class AnthropicStopReasonTests
             client.StreamTextAsync(Request(), _ => Task.CompletedTask));
 
         var level = type == "rate_limit_error" ? LogLevel.Warning : LogLevel.Error;
-        var expected = $"Anthropic probe {status}: {type}: {message.PadRight(2000, 'x')}...";
+        // A stream error arrives under a 200, so its own type stands where the status would.
+        var label = status == HttpStatusCode.OK ? type : status.ToString();
+        var expected = $"Anthropic probe {label}: {type}: {message.PadRight(2000, 'x')}...";
         Assert.Equal((level, expected), Assert.Single(log.Entries));
         using var handlerLog = new LogCapture();
         var problem = await ProblemAsync(handlerLog, failure, 502);
@@ -1175,7 +1177,9 @@ public sealed class AnthropicStopReasonTests
             """);
 
         await Assert.ThrowsAsync<AiUpstreamException>(() => client.StreamTextAsync(Request(), CancellationToken.None));
-        Assert.Equal((LogLevel.Error, $"Anthropic probe OK: {expected}"), Assert.Single(log.Entries));
+        // The type also labels the line, so the key is redacted there too.
+        var label = type == "test-key" ? "[redacted]" : type;
+        Assert.Equal((LogLevel.Error, $"Anthropic probe {label}: {expected}"), Assert.Single(log.Entries));
     }
 
     [Theory]

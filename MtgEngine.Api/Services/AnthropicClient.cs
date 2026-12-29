@@ -294,7 +294,8 @@ public sealed class AnthropicClient : IAnthropicClient
             limited ? LogLevel.Warning : LogLevel.Error,
             "Anthropic {Operation} {Status}: {Diagnostic}",
             request.Operation,
-            status,
+            // A stream error arrives under a 200, so its own type says what happened.
+            errorType is null ? status : (object)AiExceptionHandler.SafeField(errorType, _apiKey),
             AiExceptionHandler.ProviderDiagnostic(body, response.Content.Headers.ContentType?.MediaType, _apiKey));
         return new AiUpstreamException("Anthropic", status, body) { Logged = true };
     }

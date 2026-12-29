@@ -328,33 +328,6 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     }
 
     [Fact]
-    public async Task One_cut_scoring_batch_fails_the_required_pass_before_persisting_other_batches()
-    {
-        using var db = Db();
-        var cards = CommanderAndCard();
-        for (int i = 0; i < 8; i++)
-            cards.ById[$"extra{i}"] = Card($"extra{i}");
-        var model = AnthropicStopReasonTests.Answer(
-            Reply("""{"scores":[{"name":"card","score":83}]}"""),
-            Reply("""{"scores":[]}""", "max_tokens"));
-        var service = new SynergyService(
-            db,
-            new NoCollections(),
-            cards,
-            model,
-            TestModels.Options,
-            new Doctrine(),
-            new NoAnalysis(),
-            NullLogger<SynergyService>.Instance);
-
-        var failure = await Assert.ThrowsAsync<AiUpstreamException>(() =>
-            service.ScoreCardsAsync("cmd", [.. cards.ById.Keys.Where(id => id != "cmd")]));
-
-        Assert.Equal("max_tokens", failure.UpstreamBody);
-        Assert.Empty(await db.CardSynergyScores.ToListAsync());
-    }
-
-    [Fact]
     public async Task Requirements_keep_only_usable_thresholds_tribes_and_keywords()
     {
         const string text = """

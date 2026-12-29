@@ -30,20 +30,25 @@ public interface IAiCacheService
 internal interface IConditionalCacheEntry
 {
     bool Cacheable { get; }
+
+    /// <summary>How long a stored entry is served; null for the cache's full time.</summary>
+    TimeSpan? Lifetime => null;
 }
 
 public sealed class AiCacheService : IAiCacheService
 {
     private readonly MtgEngineDbContext _db;
     private readonly ILogger<AiCacheService> _logger;
+    private readonly TimeProvider _clock;
 
     /// <summary>Entries older than this are treated as misses and refreshed.</summary>
     private static readonly TimeSpan DefaultTtl = TimeSpan.FromDays(14);
 
-    public AiCacheService(MtgEngineDbContext db, ILogger<AiCacheService> logger)
+    public AiCacheService(MtgEngineDbContext db, ILogger<AiCacheService> logger, TimeProvider? clock = null)
     {
         _db = db;
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task<T> GetOrCreateAsync<T>(
@@ -55,7 +60,8 @@ public sealed class AiCacheService : IAiCacheService
         CancellationToken ct = default)
     {
         var key = ComputeKey(keyParts);
-        var cutoff = DateTime.UtcNow - (ttl ?? DefaultTtl);
+        var fullTtl = ttl ?? DefaultTtl;
+        var cutoff = _clock.GetUtcNow().UtcDateTime - fullTtl;
 
         var hit = await _db.AiResponseCache.FirstOrDefaultAsync(c =>
             c.Kind == kind && c.CacheKey == key && c.ModelVersion == modelVersion, ct);
@@ -86,10 +92,15 @@ public sealed class AiCacheService : IAiCacheService
         try
         {
             var payload = JsonSerializer.Serialize(fresh, AnthropicResponse.JsonOptions);
+            // A short-lived entry is stored already aged, so that the read above and the cleanup
+            // worker, which both go by CreatedAt, need no second expiry column.
+            var createdAt = _clock.GetUtcNow().UtcDateTime;
+            if (fresh is IConditionalCacheEntry { Lifetime: { } lifetime })
+                createdAt -= fullTtl - lifetime;
             if (hit is not null)
             {
                 hit.PayloadJson = payload;
-                hit.CreatedAt = DateTime.UtcNow;
+                hit.CreatedAt = createdAt;
             }
             else
             {
@@ -99,6 +110,7 @@ public sealed class AiCacheService : IAiCacheService
                     CacheKey = key,
                     PayloadJson = payload,
                     ModelVersion = modelVersion,
+                    CreatedAt = createdAt,
                 };
                 _db.AiResponseCache.Add(pending);
             }
