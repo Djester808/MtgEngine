@@ -559,7 +559,10 @@ public sealed partial class DeckCardEditTests : IDisposable
 
     private static string TooLong(string name) => $"The joined note of {name} is longer than 4,000 characters. Shorten one of the two notes.";
 
-    private async Task AssertNoteOverflowAsync(Func<Task<HttpResponseMessage>> send, string name = "Lightning Bolt")
+    private Task AssertNoteOverflowAsync(Func<Task<HttpResponseMessage>> send, string name = "Lightning Bolt") =>
+        AssertRefusedAsync(send, TooLong(name));
+
+    private async Task AssertRefusedAsync(Func<Task<HttpResponseMessage>> send, string detail)
     {
         Task<object> StateAsync() => _api.WithDbAsync<object>(async db => new
         {
@@ -572,7 +575,7 @@ public sealed partial class DeckCardEditTests : IDisposable
 
         var before = await StateAsync();
         using var response = await send();
-        await ErrorAsync(response, HttpStatusCode.BadRequest, TooLong(name));
+        await ErrorAsync(response, HttpStatusCode.BadRequest, detail);
         Assert.Equivalent(before, await StateAsync(), strict: true);
     }
 
