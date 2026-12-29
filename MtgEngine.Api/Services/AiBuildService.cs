@@ -400,6 +400,11 @@ public sealed class AiBuildService : IAiBuildService
 
         int mainSlotsLeft = Math.Max(0, (string.IsNullOrEmpty(existingDeck.SecondaryCommanderOracleId) ? 99 : 98) - existingMainCount);
 
+        // Nothing could be added, so nothing is paid for: not the pool's analysis, the build or
+        // the assessment.
+        if (mainSlotsLeft == 0 && !request.IncludeSideboard && !request.IncludeMaybeboard)
+            throw new InvalidResourceStateException("The deck has no free slots.");
+
         // Fetch cards from recent sets to feed the LLM as candidates
         var recentSetCodes = await _scryfall.GetRecentSetCodesAsync(maxSets: RecentSetCount, ct: ct);
         var recentCardNames = await _scryfall.GetRecentCardNamesAsync(recentSetCodes, cmdColors, ct: ct);
@@ -446,8 +451,9 @@ public sealed class AiBuildService : IAiBuildService
                 byReason[reason] = byReason.GetValueOrDefault(reason) + count;
 
         // An answer whose main picks are all blank or names of no card, with nothing for another
-        // board either, is a failed build and not a plan of an empty deck.
-        if (mainCandidates.Length > 0
+        // board either, is a failed build and not a plan of an empty deck. With no slot free, no
+        // main pick is looked at and the answer has not failed.
+        if (mainSlotsLeft > 0 && mainCandidates.Length > 0
             && main.Cards.Count + side.Cards.Count + maybe.Cards.Count == 0
             && main.Reasons.Keys.All(reason => reason == Rejection.UnknownCard))
         {

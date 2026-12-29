@@ -159,6 +159,7 @@ public sealed class ScoringBatchEndpointTests : IDisposable
         var score = await response.Content.ReadFromJsonAsync<DeckScoreDto>();
         Assert.Equal(Names(0, 8), score!.Cards.Select(c => c.Name));
         Assert.Equal(70, score.AverageScore);
+        Assert.Equal((8, 10), (score.ScoredCount, score.CardCount));
         Assert.Equal(8, await StoredAsync());
     }
 
@@ -266,7 +267,98 @@ public sealed class ScoringBatchEndpointTests : IDisposable
         Assert.Equal(calls, _provider.Calls);
     }
 
+    [Fact]
+    public async Task One_score_that_cannot_be_saved_does_not_lose_the_others()
+    {
+        await StartAsync();
+        await _api.WithDbAsync(db => db.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER clash BEFORE INSERT ON CardSynergyScores WHEN NEW.CardOracleId LIKE '%000000000000' "
+            + "BEGIN SELECT RAISE(ABORT, 'clash'); END"));
+        await ScoreAsync(Ids(8));
+        _provider.Asked.Clear();
+
+        await ScoreAsync(Ids(8));
+
+        Assert.Equal(7, await StoredAsync());
+        Assert.Equal([Name(0)], Assert.Single(_provider.Asked));
+    }
+
+    [Theory]
+    [InlineData("card00", "card00")]
+    [InlineData("card00 // back", "card00")]
+    public async Task A_card_listed_twice_takes_the_last_answer_and_is_not_paid_for_again(string name, string answeredAs)
+    {
+        _renamed[0] = name;
+        await StartAsync();
+        _provider.AnswerAs = asked => asked.Split(" // ")[0];
+        _provider.ListedBefore = (answeredAs, 20);
+        var first = await ScoreAsync(Ids(8));
+        var calls = _provider.Calls;
+
+        var second = await ScoreAsync(Ids(8));
+
+        Assert.Equal(calls, _provider.Calls);
+        var usual = name.Contains(" // ", StringComparison.Ordinal) ? 10 : 70;
+        Assert.Equal(usual, first.Single(s => s.OracleId == Id(0)).Score);
+        Assert.Equal(usual, second.Single(s => s.OracleId == Id(0)).Score);
+    }
+
+    // A list the model cut short is as thin an hour later; one a failed batch cut short may not be.
+    [Fact]
+    public async Task Suggestions_thin_from_left_out_cards_are_kept_for_an_hour()
+    {
+        await StartAsync();
+        _provider.LeavesOut = name => string.CompareOrdinal(name, Name(4)) >= 0;
+        await SuggestAsync();
+        var calls = _provider.Calls;
+
+        for (int minute = 1; minute <= 5; minute++)
+        {
+            _clock.Ahead = TimeSpan.FromMinutes(minute) + TimeSpan.FromSeconds(minute);
+            await SuggestAsync();
+        }
+
+        _clock.Ahead = TimeSpan.FromMinutes(59);
+        await SuggestAsync();
+        Assert.Equal(calls, _provider.Calls);
+
+        _clock.Ahead = TimeSpan.FromMinutes(61);
+        await SuggestAsync();
+        Assert.True(_provider.Calls > calls);
+    }
+
     // ---- A build that would give nothing ----------------------------
+
+    [Fact]
+    public async Task A_full_deck_is_refused_and_pays_for_nothing()
+    {
+        await StartAsync(realAnalysis: true);
+        var deck = await DeckAsync(cards: 0);
+        await AddAsync(deck, 0, 99);
+
+        var response = await PlanAsync(deck);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(
+            "The deck has no free slots.",
+            (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+        Assert.Equal(0, _provider.Calls);
+    }
+
+    [Theory]
+    [InlineData(98, false, """{"main":["card01"]}""")]
+    [InlineData(99, true, """{"main":["card01"],"side":["card02"]}""")]
+    // No slot is free, so an answer that fills none has not failed.
+    [InlineData(99, true, """{"main":["Nobody"],"side":[]}""")]
+    public async Task A_deck_with_a_board_to_fill_is_built(int copies, bool sideboard, string answer)
+    {
+        await StartAsync();
+        var deck = await DeckAsync(cards: 0);
+        await AddAsync(deck, 0, copies);
+        _provider.Build = answer;
+
+        Assert.Equal(HttpStatusCode.OK, (await PlanAsync(deck, sideboard)).StatusCode);
+    }
 
     [Theory]
     [InlineData("""{"main":["",""]}""", false)]
@@ -357,19 +449,19 @@ public sealed class ScoringBatchEndpointTests : IDisposable
     public enum AlsoWrong
     {
         NoAnalysis,
-        JudgeFailed,
+        ReasonPassFailed,
         NoScoreAtAll,
     }
 
     [Theory]
     [InlineData(AlsoWrong.NoAnalysis)]
-    [InlineData(AlsoWrong.JudgeFailed)]
+    [InlineData(AlsoWrong.ReasonPassFailed)]
     [InlineData(AlsoWrong.NoScoreAtAll)]
     public async Task Suggestions_with_more_than_a_missing_score_are_not_stored(AlsoWrong flaw)
     {
         await StartAsync(analysisFails: flaw == AlsoWrong.NoAnalysis);
         _provider.Omit = Name(8);
-        _provider.OtherPassesFail = flaw == AlsoWrong.JudgeFailed;
+        _provider.OtherPassesFail = flaw == AlsoWrong.ReasonPassFailed;
         _provider.ScoreNothing = flaw == AlsoWrong.NoScoreAtAll;
         await SuggestAsync();
         var calls = _provider.Calls;
@@ -502,7 +594,7 @@ public sealed class ScoringBatchEndpointTests : IDisposable
 
     // ---- Driving the API --------------------------------------------
 
-    private async Task StartAsync(bool analysisFails = false)
+    private async Task StartAsync(bool analysisFails = false, bool realAnalysis = false)
     {
         _host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
         {
@@ -517,11 +609,14 @@ public sealed class ScoringBatchEndpointTests : IDisposable
             services.RemoveAll<IAnthropicClient>();
             services.AddSingleton<IAnthropicClient, AnthropicClient>();
             services.AddHttpClient("AnthropicApi").ConfigurePrimaryHttpMessageHandler(() => _provider);
-            services.RemoveAll<ICommanderAnalysis>();
-            if (analysisFails)
-                services.AddScoped<ICommanderAnalysis, FailingAnalysis>();
-            else
-                services.AddScoped<ICommanderAnalysis, NoAnalysis>();
+            if (!realAnalysis)
+            {
+                services.RemoveAll<ICommanderAnalysis>();
+                if (analysisFails)
+                    services.AddScoped<ICommanderAnalysis, FailingAnalysis>();
+                else
+                    services.AddScoped<ICommanderAnalysis, NoAnalysis>();
+            }
             services.RemoveAll<ICommanderDoctrine>();
             services.AddSingleton<ICommanderDoctrine, Doctrine>();
             services.RemoveAll<IEdhrecPoolService>();
@@ -565,16 +660,19 @@ public sealed class ScoringBatchEndpointTests : IDisposable
             $"/api/decks/{deck}/ai-build/plan",
             new { commanderOracleId = CommanderId, bracket = 3, priceRange = "any", includeSideboard = sideboard });
 
+    private async Task AddAsync(Guid deck, int card, int quantity)
+    {
+        var added = await PostAsync($"/api/decks/{deck}/cards", new { oracleId = Id(card), quantity });
+        Assert.True(added.IsSuccessStatusCode, await added.Content.ReadAsStringAsync());
+    }
+
     private async Task<Guid> DeckAsync(int cards)
     {
         var created = await PostAsync("/api/decks", new { name = "Deck", format = "commander", commanderOracleId = CommanderId });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         for (int i = 0; i < cards; i++)
-        {
-            var added = await PostAsync($"/api/decks/{id}/cards", new { oracleId = Id(i), quantity = 1 });
-            Assert.True(added.IsSuccessStatusCode, await added.Content.ReadAsStringAsync());
-        }
+            await AddAsync(id, i, 1);
         return id;
     }
 
@@ -680,6 +778,10 @@ public sealed class ScoringBatchEndpointTests : IDisposable
         public int Calls => _calls;
         public Func<string[], Failure?> Fail { get; set; } = _ => null;
         public string? Omit { get; set; }
+        public Func<string, bool> LeavesOut { get; set; } = _ => false;
+
+        /// <summary>An extra entry under one name, listed ahead of the real ones.</summary>
+        public (string Name, int Score)? ListedBefore { get; set; }
 
         /// <summary>A score for one card in place of the usual one.</summary>
         public Func<string, int?> ScoreOf { get; set; } = _ => null;
@@ -731,8 +833,14 @@ public sealed class ScoringBatchEndpointTests : IDisposable
                 _ => Message(
                     JsonSerializer.Serialize(new
                     {
-                        scores = asked.Where(n => n != Omit && !ScoreNothing)
-                            .Select(n => new { name = AnswerAs(n), score = ScoreOf(n) ?? Score(n), reason = "r" }),
+                        scores = asked.Where(n => n != Omit && !LeavesOut(n) && !ScoreNothing)
+                            .Select(n => new { name = AnswerAs(n), score = ScoreOf(n) ?? Score(n), reason = "r" })
+                            .Prepend(new
+                            {
+                                name = ListedBefore?.Name ?? string.Empty,
+                                score = ListedBefore?.Score ?? 0,
+                                reason = "r",
+                            }),
                     }),
                     StopReason),
             };

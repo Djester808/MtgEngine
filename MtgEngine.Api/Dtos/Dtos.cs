@@ -718,8 +718,13 @@ public sealed record DeckScoreDto
 {
     public ScoredCardDto[] Cards { get; init; } = [];
 
-    /// <summary>Mean score across scored cards, as a rough deck-cohesion signal.</summary>
+    /// <summary>Mean score across <see cref="Cards"/>, as a rough deck-cohesion signal.</summary>
     public int AverageScore { get; init; }
+
+    /// <summary>How many cards the average covers, of <see cref="CardCount"/> asked about.</summary>
+    public int ScoredCount { get; init; }
+
+    public int CardCount { get; init; }
 
     /// <summary>Cards scoring below <see cref="WeakThreshold"/> — the obvious swap candidates.</summary>
     public ScoredCardDto[] WeakestCards { get; init; } = [];
