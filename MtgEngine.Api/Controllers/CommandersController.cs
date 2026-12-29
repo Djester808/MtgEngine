@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -64,6 +66,38 @@ public sealed class CommandersController : ControllerBase
         CancellationToken ct = default)
     {
         return Ok(await browse.SearchAsync(q, limit, set, ct));
+    }
+
+    internal const int MaxPartnerLimit = 60;
+    internal const int MaxPartnerOffset = 10000;
+    internal const int DefaultPartnerLimit = 20;
+
+    /// <summary>Second commanders for the deck editor. The local catalogue supplies both sides.</summary>
+    [Authorize]
+    [HttpGet("{oracleId:guid}/partners")]
+    [ProducesResponseType<CommanderPartnersDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<CommanderPartnersDto>> GetPartners(
+        Guid oracleId,
+        [FromServices] BulkDataService catalog,
+        [FromQuery, Required, AllowedValues("commander", "brawl", ErrorMessage = "Choose commander or brawl.")] string format,
+        [FromQuery, StringLength(200, ErrorMessage = "Use at most 200 characters for the name.")] string? q = null,
+        [FromQuery, StringLength(2, ErrorMessage = "Choose a limit from 1 to 60.")] string? limit = null,
+        [FromQuery, StringLength(5, ErrorMessage = "Choose an offset from 0 to 10000.")] string? offset = null,
+        CancellationToken ct = default)
+    {
+        // Bind as text so MVC never echoes a failed numeric conversion in the error.
+        var take = DefaultPartnerLimit;
+        var skip = 0;
+        if (limit != null && (!int.TryParse(limit, NumberStyles.None, CultureInfo.InvariantCulture, out take)
+            || take is < 1 or > MaxPartnerLimit))
+            throw new InvalidRequestException($"Choose a limit from 1 to {MaxPartnerLimit}.");
+        if (offset != null && (!int.TryParse(offset, NumberStyles.None, CultureInfo.InvariantCulture, out skip)
+            || skip > MaxPartnerOffset))
+            throw new InvalidRequestException($"Choose an offset from 0 to {MaxPartnerOffset}.");
+        return Ok(await catalog.SearchPartnersAsync(oracleId, format == "brawl", q, take, skip, ct));
     }
 
     /// <summary>Profile + community deck count + top strategy tags for one commander.</summary>

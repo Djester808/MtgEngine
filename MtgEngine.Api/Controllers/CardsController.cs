@@ -77,7 +77,7 @@ public sealed class CardsController : ControllerBase
         offset = Math.Max(0, offset);
 
         var results = await _scryfall.SearchAsync(q, limit, offset, sortBy, sortDir, matchCase, matchWord, useRegex, colorMode, ct: ct);
-        return Ok(results.Select(MapToDto).ToArray());
+        return Ok(results.Select(DomainMapper.ToDeckCard).ToArray());
     }
 
     /// <summary>

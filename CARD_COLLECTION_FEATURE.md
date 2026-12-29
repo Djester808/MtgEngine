@@ -941,8 +941,8 @@ skips loading Maybe and skips card resolution entirely for an unsupported format
 |---|---|
 | `DeckSize`, `SideboardSize` | Main falls outside `minCards` or `maxCards`, or Side exceeds `sideboardLimit`. A null bound means no check for that bound. |
 | `NoCommander`, `CommanderNotInDeck` | No designation, or a designated commander is absent from Main (CR 903.3, 903.5a, 903.12d, 702.124b). |
-| `IneligibleCommander` | Commander uses `CommanderRules.IsCommanderEligible`. Brawl accepts a legendary creature, planeswalker, Vehicle or Spacecraft with power and toughness boxes, or a card that says it can be your commander (CR 903.12c, 903.3a). |
-| `IncompatiblePair` | Designated commanders lack compatible partner abilities (CR 702.124). A Commander pair must also be legal in Commander. In Brawl a banned or not-legal commander is reported on its card, not as a designation fault. |
+| `IneligibleCommander` | The single commander fails the front-face rule under “Commander pairs and legality” (CR 903.3, 903.3a, 903.12c). |
+| `IncompatiblePair` | A designated card is ineligible for its role or the partner abilities do not match (CR 702.124). Both cards must be legal in Commander. Brawl reports pool violations separately on each card. |
 | `NotLegal`, `Banned` | Scryfall's `banned` gives `Banned`. Missing and other nonlegal values give `NotLegal`, except constructed restrictions. Format lists take precedence over card text (CR 100.6, 113.6n). |
 | `TooManyCopies` | Singleton in Commander and Brawl (CR 903.5b), four in constructed. Basic lands are exempt. “A deck can have any number of” and “up to N cards named X” modify the limit for that name (CR 101.1, 113.6n). |
 | `ColorIdentity` | Compare identity and land types with the combined commander identity (CR 903.5c–d, 702.124c). With no commander, identity is undefined (CR 903.4f). Colourless Brawl commanders allow basic lands of one basic land type (CR 903.12e). The most copies win, with ties broken in WUBRG order. `outsideColors` lists offending colours once each in WUBRG order and is otherwise empty. |
@@ -2435,3 +2435,44 @@ carry the field; null in an update clears it and an update that omits it keeps i
 `PUT /api/decks/{deckId}`). The pair is judged by `CommanderPairPolicy` (Partner variants,
 reciprocal named partners, Backgrounds, Doctor's companion) and an invalid pair is reported as
 `IncompatiblePair`, not refused, so a deck can be saved while it is being built.
+
+### Choosing commanders (#239, #250, #858)
+
+`GET /api/cards/search` returns `commanderFormats` on each card. The owner's deck detail
+and deck row changes also include it in resolved `cardDetails`. It is a computed array of
+the formats in which the card can lead a deck on its own, card pool included, for example
+`["commander","brawl"]`, `["commander"]`, `["brawl"]` or `[]`.
+Other card answers omit it. A missing field on an older response means unknown.
+The field is never saved or required on a write.
+
+`CommanderRules.IsCommanderEligible` checks the front face. A legendary creature,
+Vehicle or Spacecraft with a power/toughness box qualifies (only Spacecraft need
+the box, CR 903.3). Explicit permission in rules text also qualifies (CR 903.3a), as does
+Grist, a creature card off the battlefield. A Background that is not a creature needs a
+chooser (CR 702.124k). Faceless One is a creature, so it leads alone too.
+Brawl adds legendary planeswalkers (CR 903.12a, 903.12c). Tokens never qualify.
+The mark and the partner search require `legal` in the format's pool (`commander` or
+`standardbrawl`). The deck verdict differs for Brawl only: it reports a pool violation on
+the card and judges the designation apart from it.
+
+**GET `/api/commanders/{oracleId}/partners?format=commander&q=tym&limit=20&offset=0`**
+requires authentication. Supply the first card's Oracle ID (GUID) and `format`
+(`commander` or `brawl`). Optional `q` is a literal, case-insensitive name substring
+(up to 200 characters, blank means all). `limit` is 1–60, default 20. `offset` is
+0–10000, default 0. Invalid filters return 400, a malformed or unknown ID returns
+404 and a catalogue still loading returns 503. No deck or remote card lookup is involved.
+
+The response is `{ canPair: boolean, total: number, cards: CardDto[] }`.
+`canPair` means at least one compatible card in the format's pool exists before filtering or
+paging. Both commanders must be in that pool.
+A commander with no partner returns `{"canPair":false,"total":0,"cards":[]}`.
+`total` counts name matches before paging. A reciprocal named partner comes first,
+then matching ability groups in rules-text order, alphabetical within each group.
+Use the results directly, including Backgrounds whose solo designation is empty.
+
+The local catalogue indexes partner roles on each rebuild. Search and deck checks
+share `CommanderPairPolicy`. Both cards must qualify independently except for the
+legendary Background enchantment paired with a chooser (either storage order,
+CR 702.124k). Partner variants must match, named partners must be reciprocal, and
+a Doctor's companion requires a creature with exactly the Time Lord and Doctor
+creature types (CR 702.124f–j, 702.124m).

@@ -43,6 +43,9 @@ public sealed record CardDto
     public string? SetCode { get; init; }
     public string? Rarity { get; init; }
     public Dictionary<string, string> Legalities { get; init; } = [];
+    /// <summary>Solo designation in card search and the owner's deck rows. Pool violations in Brawl are separate.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? CommanderFormats { get; init; }
     public bool GameChanger { get; init; }
     // Null when Scryfall has no price data for this printing, so the client can
     // distinguish "unknown" from "listed at zero".
@@ -984,6 +987,9 @@ public sealed record CreateCommentRequest([Required, StringLength(4000)] string 
 public sealed record UpdateCommentRequest([Required, StringLength(4000)] string Content);
 
 // ---- Commanders --------------------------------------------------
+
+/// <summary>CanPair is independent of the name filter and page. Total counts all filtered matches.</summary>
+public sealed record CommanderPartnersDto(bool CanPair, int Total, CardDto[] Cards);
 
 public sealed record CommanderSummaryDto
 {
