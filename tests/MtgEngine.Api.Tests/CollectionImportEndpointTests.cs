@@ -654,6 +654,65 @@ public sealed class CollectionImportEndpointTests : IDisposable
         Assert.Equal(2, (await _api.WithDbAsync(db => db.CollectionCards.SingleAsync())).QuantityFoil);
     }
 
+    // The tag check reads only the collection the import writes to.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Another_collections_over_tagged_row_does_not_refuse_the_import(bool otherOwner, bool heldHereToo)
+    {
+        var token = await SignInAsync("importer");
+        var collection = await CreateCollectionAsync(token);
+        var other = await CreateCollectionAsync(otherOwner ? await SignInAsync("neighbour") : token);
+        CollectionCard Row(Guid id, int tags) => new(id, ImportCatalog.Oracle(5), ImportCatalog.Bolt, quantity: 1)
+        {
+            TagsJson = JsonSerializer.Serialize(Enumerable.Range(0, tags).Select(i => $"tag{i:D2}")),
+        };
+        await _api.WithDbAsync(db =>
+        {
+            db.CollectionCards.Add(Row(other, 21));
+            if (heldHereToo)
+                db.CollectionCards.Add(Row(collection, 0));
+            return db.SaveChangesAsync();
+        });
+
+        using var response = await CommitAsync(token, collection, new CollectionImportLine(ImportCatalog.Bolt, "en", "foil", 1));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var rows = await _api.WithDbAsync(db => db.CollectionCards.AsNoTracking().ToListAsync());
+        Assert.Equal(1, rows.Single(r => r.CollectionId == collection).QuantityFoil);
+        Assert.Equal(0, rows.Single(r => r.CollectionId == other).QuantityFoil);
+    }
+
+    // A tags line says what its printing comes in; a printing whose finishes are unknown says none.
+    [Theory]
+    [InlineData("nonfoil,foil", """["nonfoil","foil"]""")]
+    [InlineData(null, "[]")]
+    public async Task A_tags_line_lists_the_printings_finishes(string? finishes, string listed)
+    {
+        _catalog.Add("Opt", ImportCatalog.Oracle(90),
+            new ImportCatalog.Printing(ImportCatalog.Id(901), "xln", "Ixalan", "65") { Finishes = finishes?.Split(',')! });
+        var token = await SignInAsync("finishes");
+        var collection = await CreateCollectionAsync(token);
+        await _api.WithDbAsync(db =>
+        {
+            db.CollectionCards.Add(new CollectionCard(collection, ImportCatalog.Oracle(90), ImportCatalog.Id(901), quantity: 1)
+            {
+                TagsJson = JsonSerializer.Serialize(Enumerable.Range(0, 21).Select(i => $"tag{i:D2}")),
+            });
+            return db.SaveChangesAsync();
+        });
+
+        using var response = await CommitAsync(token, collection, new CollectionImportLine(ImportCatalog.Id(901), "en", "foil", 1));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var line = body.RootElement.GetProperty("refusedLines")[0];
+        Assert.Equal("tags", line.GetProperty("reason").GetString());
+        Assert.Equal(listed, line.GetProperty("finishes").GetRawText());
+    }
+
     [Fact]
     public async Task The_same_printing_refused_twice_is_listed_once_per_line()
     {
