@@ -195,7 +195,7 @@ the token's NameIdentifier carries it (the same string as `ForumPost.AuthorId`).
 | Endpoint | Behaviour |
 |---|---|
 | `POST /api/safety/reports` | `ReportContentRequest { kind, targetId, reason, note? }` → 204. `targetId` is the post or comment id, or the **username** for a profile (stored as that user's id). 404 when the target does not exist or the reporter cannot see it; 400 "You can't report your own content."; 409 "You've reached today's report limit." past `Moderation:MaxReportsPerDay` (default 20) in the last 24 hours. A repeat report of the same target is a 204 that changes nothing (the first reason stands, a unique-index race counts as already reported). Reporting a post or comment also hides it for the reporter in the same save. Note trimmed, blank stored as null. An enum value outside the enum is a 400. |
-| `GET /api/safety/blocks` | `BlockedUserDto[] { username, blockedAt }`, newest first, at most 200, live accounts only. |
+| `GET /api/safety/blocks` | `BlockedUserDto[] { username, blockedAt }`, newest first, at most 200, live accounts only; deleted ones are dropped before the 200, so they take no place in it. |
 | `PUT /api/safety/blocks/{username}` | 204, idempotent. 404 unknown member, 400 "You can't block yourself." |
 | `DELETE /api/safety/blocks/{username}` | 204 always, also for no block or an unknown member. |
 | `GET /api/safety/hidden` | `HiddenContentDto[] { kind, id, postId, authorUsername, excerpt, hiddenAt }`, newest first, at most 200, only targets that still exist, are visible and are someone else's; the others are dropped before the 200, so they take no place in it. Excerpt: the deck name for a post, the comment text for a comment, cut to 140 characters. |

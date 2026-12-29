@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Tests;
@@ -234,6 +235,8 @@ public sealed partial class DeckCardEditTests
         var binder = await BinderAsync();
         var row = Id(await AddAsync(binder, printing: AllFinishesA));
         await SeedRowTagsAsync(row, Numbered(30));
+        // A finish the row already holds keeps its own list, however long.
+        await SeedFinishAsync(row, "nonfoil", Numbered(22));
 
         var rows = await PreviewAsync(binder, string.Join("\n", Untagged("foil"), Untagged("nonfoil"), Untagged("etched"),
             Untagged("etched") + " | tags=stated", Untagged("foil").Replace("board=main", "board=side", StringComparison.Ordinal)));
@@ -244,6 +247,38 @@ public sealed partial class DeckCardEditTests
 
         await SeedRowTagsAsync(row, Numbered(20));
         Assert.Equal((1, "matched", null), Outcome(Assert.Single(await PreviewAsync(binder, Untagged("foil")))));
+    }
+
+    // A second line for the card names no printing; once chosen, its tags go to the finish of both.
+    [Theory]
+    [InlineData(" | finish=foil | tags=stated", true, true)]
+    [InlineData(" | finish=foil", true, false)]
+    [InlineData(" | finish=etched | tags=stated", true, false)]
+    [InlineData(" | finish=foil | board=side | tags=stated", true, false)]
+    [InlineData(" | finish=foil | language=de | tags=stated", true, false)]
+    [InlineData(" | finish=foil | tags=stated", false, false)]
+    public async Task Preview_accepts_a_new_finish_a_line_awaiting_its_printing_may_tag(string fields, bool offersThePrinting, bool accepted)
+    {
+        KnowPrintings();
+        _catalogue.Named = new CardDefinition { OracleId = Bolt, Name = "Lightning Bolt" };
+        string[] finishes = ["nonfoil", "foil", "etched"];
+        _catalogue.Printings =
+        [
+            new PrintingDto { ScryfallId = offersThePrinting ? AllFinishesA : AllFinishesB, Finishes = finishes },
+            new PrintingDto { ScryfallId = Unknown, Finishes = finishes },
+        ];
+        var binder = await BinderAsync();
+        var row = Id(await AddAsync(binder, printing: AllFinishesA));
+        await SeedRowTagsAsync(row, Numbered(30));
+
+        var rows = await PreviewAsync(binder, string.Join("\n", Untagged("foil"), "1 Lightning Bolt" + fields));
+
+        Assert.Equal([accepted ? "matched" : "invalid", "ambiguous"], rows.Select(r => Text(r, "status")!).ToArray());
+        if (!accepted)
+            return;
+        // The import takes both lines once the printing is chosen.
+        (await ImportAsync(binder, Line(null), Line(["stated"]))).EnsureSuccessStatusCode();
+        Assert.Equal(["stated"], await TagsAsync(row, "foil"));
     }
 
     [Fact]

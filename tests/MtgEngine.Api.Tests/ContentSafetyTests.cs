@@ -251,6 +251,29 @@ public sealed class ContentSafetyTests : IDisposable
     }
 
     [Fact]
+    public async Task The_block_list_limit_counts_only_the_accounts_it_can_show()
+    {
+        // One more live account than the list serves, and every deleted one blocked after them.
+        User[] Blocked(string prefix, int count, DateTime? deletedAt) => [.. Enumerable.Range(0, count).Select(i => new User
+        {
+            Username = $"{prefix}{i:D3}",
+            Email = $"{prefix}{i:D3}@example.test",
+            PasswordHash = _alice.PasswordHash,
+            DeletedAt = deletedAt,
+        })];
+        var live = Blocked("live", ContentSafetyService.MaxListLength + 1, null);
+        var gone = Blocked("gone", 2, DateTime.UnixEpoch);
+        _db.Users.AddRange([.. live, .. gone]);
+        _db.UserBlocks.AddRange(live.Concat(gone).Select((user, second) =>
+            new UserBlock { BlockerId = Id(_bob), BlockedId = Id(user), CreatedAt = DateTime.UnixEpoch.AddSeconds(second) }));
+        await _db.SaveChangesAsync();
+
+        var blocks = await _safety.GetBlocksAsync(Id(_bob), default);
+
+        Assert.Equal(Enumerable.Reverse(live).Take(ContentSafetyService.MaxListLength).Select(u => u.Username), blocks.Select(b => b.Username));
+    }
+
+    [Fact]
     public async Task Unblocking_shows_the_authors_posts_again_and_repeating_it_is_harmless()
     {
         var post = await PublishAsync(_alice);

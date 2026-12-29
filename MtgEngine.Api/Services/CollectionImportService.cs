@@ -144,7 +144,7 @@ public sealed class CollectionImportService(
 
     // What the commit would refuse for tags is refused here, on its line: a join past 20, and a new
     // finish that no line gives tags to on a row whose own list is past 20. An ambiguous row has no
-    // printing to group by yet.
+    // printing to join by yet.
     private static void FlagTags(List<CollectionImportRowDto> rows, Dictionary<(string, string, string), CollectionCard> owned)
     {
         var held = new Dictionary<(string, string, string, string), string[]>();
@@ -160,14 +160,18 @@ public sealed class CollectionImportService(
                 rows[i] = row with { Status = "invalid", Reason = $"With the lines above, this card would have more than 20 {row.Finish} tags. Remove some from this line." };
         }
 
+        // A line awaiting its printing may be given any candidate, and its tags go with it.
+        var retagged = held.Keys.ToHashSet();
+        foreach (var row in rows.Where(r => r.Status == "ambiguous" && r.Tags is not null))
+            retagged.UnionWith(row.Candidates.Select(c => (c.ScryfallId, row.Language, row.Board, row.Finish)));
+
         // A later line can be the one that states the tags, so this waits for every line.
         for (var i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
             if (row.Status == "matched" && owned.TryGetValue((row.Match!.ScryfallId, row.Language, row.Board), out var card)
                 && CollectionFinishData.Quantity(card, row.Finish) == 0
-                && !held.ContainsKey((row.Match.ScryfallId, row.Language, row.Board, row.Finish))
-                && CollectionFinishData.InheritsTooMany(card, row.Finish))
+                && CollectionFinishData.InheritsTooMany(card, row.Finish, retagged.Contains((row.Match.ScryfallId, row.Language, row.Board, row.Finish))))
                 rows[i] = row with
                 {
                     Status = "invalid",

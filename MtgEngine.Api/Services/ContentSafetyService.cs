@@ -106,19 +106,15 @@ public sealed class ContentSafetyService(MtgEngineDbContext db, TimeProvider clo
 
     public async Task<BlockedUserDto[]> GetBlocksAsync(string userId, CancellationToken ct)
     {
+        // The users filter leaves deleted accounts out, and the join drops their blocks before
+        // the limit, so they take no place in it.
         var blocks = await db.UserBlocks.AsNoTracking()
             .Where(b => b.BlockerId == userId)
+            .Join(db.Users, b => b.BlockedId, u => u.Id.ToString().ToLower(), (b, u) => new { u.Username, b.CreatedAt })
             .OrderByDescending(b => b.CreatedAt)
             .Take(MaxListLength)
             .ToListAsync(ct);
-        var ids = blocks.Select(b => Guid.TryParse(b.BlockedId, out var id) ? id : Guid.Empty).ToList();
-        // The users filter leaves deleted accounts out, so a block on one does not list.
-        var names = await db.Users.AsNoTracking()
-            .Where(u => ids.Contains(u.Id))
-            .ToDictionaryAsync(u => u.Id.ToString(), u => u.Username, StringComparer.OrdinalIgnoreCase, ct);
-        return [.. blocks
-            .Where(b => names.ContainsKey(b.BlockedId))
-            .Select(b => new BlockedUserDto { Username = names[b.BlockedId], BlockedAt = b.CreatedAt })];
+        return [.. blocks.Select(b => new BlockedUserDto { Username = b.Username, BlockedAt = b.CreatedAt })];
     }
 
     public async Task BlockAsync(string userId, string username, CancellationToken ct)

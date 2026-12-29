@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.Models;
 using MtgEngine.Domain.ValueObjects;
@@ -36,6 +37,14 @@ public sealed partial class DeckCardEditTests : IDisposable
 
         /// <summary>The local catalogue's printing for a Scryfall id; null when it does not have it.</summary>
         public Func<string, CardDefinition?> Printing { get; set; } = _ => null;
+
+        /// <summary>What a name finds, and the printings offered for it.</summary>
+        public CardDefinition? Named { get; set; }
+        public PrintingDto[] Printings { get; set; } = [];
+
+        public Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct = default) => Task.FromResult(Named);
+
+        public override Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => Task.FromResult(Printings);
 
         public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct = default) =>
             Task.FromResult(Printing(scryfallId));
