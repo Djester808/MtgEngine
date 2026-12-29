@@ -431,6 +431,7 @@ public sealed class MtgEngineDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
 
             entity.HasIndex(e => e.ForumPostId);
+            entity.HasIndex(e => new { e.AuthorId, e.CreatedAt });
         });
 
         // LifeMatch

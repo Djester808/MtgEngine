@@ -39,7 +39,7 @@ public sealed class ContentSafetyService(MtgEngineDbContext db, TimeProvider clo
 
     public async Task ReportAsync(string reporterId, ReportContentRequest request, CancellationToken ct)
     {
-        var (targetId, authorId) = await FindReportTargetAsync(request.Kind, request.TargetId, ct);
+        var (targetId, authorId) = await FindTargetAsync(request.Kind, request.TargetId, ct);
         if (string.Equals(authorId, reporterId, StringComparison.OrdinalIgnoreCase))
             throw new InvalidRequestException("You can't report your own content.");
 
@@ -75,10 +75,10 @@ public sealed class ContentSafetyService(MtgEngineDbContext db, TimeProvider clo
         db.ContentReports.AnyAsync(r => r.ReporterId == reporterId && r.Kind == kind && r.TargetId == targetId, ct);
 
     /// <summary>
-    /// The stored target id and its author for something the reporter can see, or 404. A post
-    /// or comment is named by its id, a profile by its username.
+    /// The stored target id and its author for something that can be reported or hidden, or 404.
+    /// A post or comment is named by its id, a profile by its username.
     /// </summary>
-    private async Task<(string TargetId, string AuthorId)> FindReportTargetAsync(ContentKind kind, string target, CancellationToken ct)
+    private async Task<(string TargetId, string AuthorId)> FindTargetAsync(ContentKind kind, string target, CancellationToken ct)
     {
         string? author = null;
         string? stored = null;
@@ -161,13 +161,14 @@ public sealed class ContentSafetyService(MtgEngineDbContext db, TimeProvider clo
         var commentIds = hidden.Where(h => h.Kind == ContentKind.Comment).Select(h => h.TargetId).ToList();
         // A personal hide can be undone here, but must not reveal content withheld by the
         // deck author, hidden by a moderator or deleted.
+        // Own content is left out: a hide of it has no effect (#990).
         var posts = await db.ForumPosts.AsNoTracking()
-            .Where(p => postIds.Contains(p.Id))
+            .Where(p => postIds.Contains(p.Id) && p.AuthorId != userId)
             .Select(p => new { p.Id, p.AuthorUsername, DeckName = db.Collections.Where(c => c.Id == p.DeckId).Select(c => c.Name).FirstOrDefault() })
             .ToDictionaryAsync(p => p.Id, ct);
         var comments = await db.ForumComments.AsNoTracking()
             .AllowedByDeckAuthor(db)
-            .Where(c => commentIds.Contains(c.Id))
+            .Where(c => commentIds.Contains(c.Id) && c.AuthorId != userId)
             .Select(c => new { c.Id, c.ForumPostId, c.AuthorUsername, c.Content })
             .ToDictionaryAsync(c => c.Id, ct);
 
@@ -200,14 +201,11 @@ public sealed class ContentSafetyService(MtgEngineDbContext db, TimeProvider clo
 
     public async Task HideAsync(string userId, ContentKind kind, Guid targetId, CancellationToken ct)
     {
-        var exists = kind switch
-        {
-            ContentKind.Post => await db.ForumPosts.AnyAsync(p => p.Id == targetId, ct),
-            ContentKind.Comment => await db.ForumComments.AllowedByDeckAuthor(db).AnyAsync(c => c.Id == targetId, ct),
-            _ => throw new InvalidRequestException("Only posts and comments can be hidden."),
-        };
-        if (!exists)
-            throw new ResourceNotFoundException("That content was not found.");
+        if (kind is not (ContentKind.Post or ContentKind.Comment))
+            throw new InvalidRequestException("Only posts and comments can be hidden.");
+        var (_, authorId) = await FindTargetAsync(kind, targetId.ToString(), ct);
+        if (string.Equals(authorId, userId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidRequestException(kind == ContentKind.Post ? "You can't hide your own post." : "You can't hide your own comment.");
         if (await IsHiddenAsync(userId, kind, targetId, ct))
             return;
 
