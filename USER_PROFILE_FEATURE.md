@@ -198,8 +198,8 @@ the token's NameIdentifier carries it (the same string as `ForumPost.AuthorId`).
 | `GET /api/safety/blocks` | `BlockedUserDto[] { username, blockedAt }`, newest first, at most 200, live accounts only. |
 | `PUT /api/safety/blocks/{username}` | 204, idempotent. 404 unknown member, 400 "You can't block yourself." |
 | `DELETE /api/safety/blocks/{username}` | 204 always, also for no block or an unknown member. |
-| `GET /api/safety/hidden` | `HiddenContentDto[] { kind, id, postId, authorUsername, excerpt, hiddenAt }`, newest first, at most 200, only targets that still exist, are visible and are someone else's. Excerpt: the deck name for a post, the comment text for a comment, cut to 140 characters. |
-| `PUT /api/safety/hidden/{kind}/{id}` | 204, idempotent. `kind` is `Post` or `Comment` (a profile is a 400); 404 when the target does not exist; 400 "You can't hide your own post." or "You can't hide your own comment." for the caller's own content (MtgEngine#990). |
+| `GET /api/safety/hidden` | `HiddenContentDto[] { kind, id, postId, authorUsername, excerpt, hiddenAt }`, newest first, at most 200, only targets that still exist, are visible and are someone else's; the others are dropped before the 200, so they take no place in it. Excerpt: the deck name for a post, the comment text for a comment, cut to 140 characters. |
+| `PUT /api/safety/hidden/{kind}/{id}` | 204, idempotent. `kind` is `Post` or `Comment` (a profile is a 400); 404 when the target does not exist, or exists but is deleted, hidden by a moderator or (a comment) withheld by the deck author, the caller's own content included; 400 "You can't hide your own post." or "You can't hide your own comment." for the caller's own content that is still in view (MtgEngine#990). |
 | `DELETE /api/safety/hidden/{kind}/{id}` | 204, idempotent. |
 
 ### What hides and blocks do to the reads

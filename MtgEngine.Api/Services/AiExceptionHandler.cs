@@ -108,7 +108,7 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
             // it does not derive from TimeoutException, so it would surface as a bare framework
             // 500. The name check avoids taking a Polly reference into this file.
             { } ex when ex is TaskCanceledException or TimeoutException || ex.GetType().Name == "TimeoutRejectedException" =>
-                (StatusCodes.Status504GatewayTimeout, "Request timed out", "The server took too long. Try again."),
+                (StatusCodes.Status504GatewayTimeout, "Request timed out", "The server took too long. Try again in a moment."),
 
             // Kestrel refusing a body past the endpoint's [RequestSizeLimit]. Fixed detail: the
             // framework message names the configured byte limit.

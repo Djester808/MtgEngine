@@ -151,24 +151,30 @@ public sealed class ContentSafetyService(MtgEngineDbContext db, TimeProvider clo
 
     public async Task<HiddenContentDto[]> GetHiddenAsync(string userId, CancellationToken ct)
     {
+        // A personal hide can be undone here, but must not reveal content withheld by the
+        // deck author, hidden by a moderator or deleted.
+        // Own content is left out: a hide of it has no effect (#990).
+        var listablePosts = db.ForumPosts.AsNoTracking().Where(p => p.AuthorId != userId);
+        var listableComments = db.ForumComments.AsNoTracking()
+            .AllowedByDeckAuthor(db)
+            .Where(c => c.AuthorId != userId);
+        // Rows that cannot be listed are dropped before the limit, so they take no place in it.
         var hidden = await db.HiddenContents.AsNoTracking()
-            .Where(h => h.UserId == userId)
+            .Where(h => h.UserId == userId
+                && ((h.Kind == ContentKind.Post && listablePosts.Any(p => p.Id == h.TargetId))
+                    || (h.Kind == ContentKind.Comment && listableComments.Any(c => c.Id == h.TargetId))))
             .OrderByDescending(h => h.HiddenAt)
             .Take(MaxListLength)
             .ToListAsync(ct);
 
         var postIds = hidden.Where(h => h.Kind == ContentKind.Post).Select(h => h.TargetId).ToList();
         var commentIds = hidden.Where(h => h.Kind == ContentKind.Comment).Select(h => h.TargetId).ToList();
-        // A personal hide can be undone here, but must not reveal content withheld by the
-        // deck author, hidden by a moderator or deleted.
-        // Own content is left out: a hide of it has no effect (#990).
-        var posts = await db.ForumPosts.AsNoTracking()
-            .Where(p => postIds.Contains(p.Id) && p.AuthorId != userId)
+        var posts = await listablePosts
+            .Where(p => postIds.Contains(p.Id))
             .Select(p => new { p.Id, p.AuthorUsername, DeckName = db.Collections.Where(c => c.Id == p.DeckId).Select(c => c.Name).FirstOrDefault() })
             .ToDictionaryAsync(p => p.Id, ct);
-        var comments = await db.ForumComments.AsNoTracking()
-            .AllowedByDeckAuthor(db)
-            .Where(c => commentIds.Contains(c.Id) && c.AuthorId != userId)
+        var comments = await listableComments
+            .Where(c => commentIds.Contains(c.Id))
             .Select(c => new { c.Id, c.ForumPostId, c.AuthorUsername, c.Content })
             .ToDictionaryAsync(c => c.Id, ct);
 

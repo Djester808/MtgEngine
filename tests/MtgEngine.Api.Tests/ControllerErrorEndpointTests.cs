@@ -455,6 +455,40 @@ public sealed class ControllerErrorEndpointTests : IDisposable
         }));
     }
 
+    // ---- Timeouts: only a call to the model is named as the AI's (#989) ----
+
+    [Fact]
+    public async Task A_deck_site_that_times_out_is_a_504_that_does_not_name_the_AI()
+    {
+        _site.Answer = () => throw new TaskCanceledException($"The request to {Secret} timed out.");
+
+        var problem = await ProblemAsync(await ImportAsync(url: "https://moxfield.com/decks/abc"), HttpStatusCode.GatewayTimeout);
+
+        Assert.Equal("Request timed out", problem.GetProperty("title").GetString());
+        Assert.Equal("The server took too long. Try again in a moment.", Detail(problem));
+        Assert.DoesNotContain(Secret, problem.GetRawText());
+    }
+
+    [Fact]
+    public async Task A_model_call_that_times_out_is_a_504_naming_the_AI_provider()
+    {
+        _site.Answer = () => throw new TaskCanceledException($"The request to {Secret} timed out.");
+        // The real Anthropic client, with its provider answering the way the deck site does above.
+        Restart(services =>
+        {
+            services.RemoveAll<IAnthropicClient>();
+            services.AddSingleton<IAnthropicClient, AnthropicClient>();
+            services.AddHttpClient("AnthropicApi").ConfigurePrimaryHttpMessageHandler(() => _site);
+        });
+
+        var response = await SendAsync("POST", "/api/vision/identify-card", new { imageBase64 = TestImages.ScanFrame });
+        var problem = await ProblemAsync(response, HttpStatusCode.GatewayTimeout);
+
+        Assert.Equal("AI provider timed out", problem.GetProperty("title").GetString());
+        Assert.Equal("The AI provider did not respond in time. Please retry.", Detail(problem));
+        Assert.DoesNotContain(Secret, problem.GetRawText());
+    }
+
     // ---- Fakes for the boundaries this class does not own ----
 
     /// <summary>The deck sites, answering whatever the test set.</summary>
