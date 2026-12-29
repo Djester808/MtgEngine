@@ -44,9 +44,9 @@ public sealed class CollectionCardChanges(UndoableCollectionChanges changes, Col
     {
         var result = await metadata.BulkAsync(collectionId, owner, request, ct);
         var ids = request.CardIds.Distinct().ToArray();
-        var changed = request.Action == "remove"
-            ? await reads.ChangedAsync(collectionId, owner, [], ids, ct)
-            : await reads.ChangedAsync(collectionId, owner, ids, [], ct);
+        // A remove of one finish (#1077) leaves some rows standing; without one every named row goes.
+        var gone = result.CopiesRemoved is not null ? result.EmptiedIds : request.Action == "remove" ? ids : [];
+        var changed = await reads.ChangedAsync(collectionId, owner, [.. ids.Except(gone)], gone, ct);
         return result with { Changes = changed };
     }
 
