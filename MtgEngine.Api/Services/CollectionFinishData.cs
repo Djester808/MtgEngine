@@ -18,6 +18,17 @@ public static class CollectionFinishData
         var finish = value.Trim().ToLowerInvariant();
         return Finishes.Contains(finish) ? finish : throw new InvalidRequestException("Choose nonfoil, foil or etched.");
     }
+    /// <summary>
+    /// For an action that works on whole rows: a <c>finish</c> sent to it is refused, since ignoring
+    /// it would change copies the caller meant to leave (#1077). An unknown value is told so first.
+    /// </summary>
+    public static void RefuseFinish(string? finish)
+    {
+        if (finish is null)
+            return;
+        Normalize(finish);
+        throw new InvalidRequestException("A finish can be chosen only for a collection bulk remove.");
+    }
     public static Dictionary<string, CollectionFinishMetadata> All(CollectionCard row)
     {
         try

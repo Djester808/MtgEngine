@@ -94,6 +94,7 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
 
     public async Task<UndoOffer<DeckBulkResultDto>> DeckBulkAsync(Guid deckId, string owner, DeckBulkRequest request, CancellationToken ct)
     {
+        CollectionFinishData.RefuseFinish(request.Finish);
         if (request.Action == "move" && request.Board is null)
             throw new InvalidRequestException("Choose a board to move the cards to.");
         Guid[] ids = [deckId];
@@ -117,6 +118,7 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
     public async Task<UndoOffer<MoveCardsResultDto>> MoveManyAsync(
         Guid collectionId, string owner, MoveCardsRequest request, CancellationToken ct)
     {
+        CollectionFinishData.RefuseFinish(request.Finish);
         Guid[] ids = [collectionId, request.TargetCollectionId];
         var oracles = await undo.OraclesAsync(collectionId, owner, request.CardIds, ct);
         var change = await undo.RunAsync(owner, ids, oracles,
