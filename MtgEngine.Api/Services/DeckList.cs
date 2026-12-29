@@ -8,7 +8,7 @@ using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
 
-/// <summary>One snapshot for counts, publication, prices and legality. Catalog versions are local
+/// <summary>One snapshot for counts, publication, prices, covers and legality. Catalog versions are local
 /// to the provider instance, so verdicts live only in this process and share its lifetime.</summary>
 internal static class DeckList
 {
@@ -17,7 +17,50 @@ internal static class DeckList
     private static readonly ConditionalWeakTable<ICardLookup, MemoryCache> Caches = new();
     private static readonly Func<CollectionCard, bool> Played = DeckTallies.Played.Compile();
 
-    internal static async Task<DeckDto[]> ReadAsync(MtgEngineDbContext db, ICardLookup cards, string owner, CancellationToken ct)
+    private readonly record struct CoverRow(CardDefinition Card, string? Pin, decimal? Price);
+
+    private static string? AutoCover(
+        List<CoverRow> rows,
+        Collection deck,
+        CardDefinition? commander,
+        CardDefinition? partner,
+        string imageHost)
+    {
+        // The cover picker uses the front art crop, then the normal front image.
+        string? Image(CardDefinition? card)
+        {
+            if (card?.ImageUriArtCrop is { } art && HttpUrlAttribute.IsCover(art, imageHost))
+                return art;
+            return HttpUrlAttribute.IsCover(card?.ImageUriNormal, imageHost) ? card?.ImageUriNormal : null;
+        }
+
+        string? CommanderImage(string? id, CardDefinition? fallback)
+        {
+            if (id is null)
+                return null;
+            return rows.Where(r => r.Pin is not null && string.Equals(r.Card.OracleId, id, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(r => r.Pin, StringComparer.Ordinal)
+                .Select(r => Image(r.Card))
+                .FirstOrDefault(uri => uri is not null) ?? Image(fallback);
+        }
+
+        return CommanderImage(deck.CommanderOracleId, commander)
+            ?? CommanderImage(deck.SecondaryCommanderOracleId, partner)
+            ?? rows.OrderBy(r => r.Card.IsLand)
+                .ThenByDescending(r => r.Price)
+                .ThenBy(r => r.Card.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.Card.OracleId, StringComparer.Ordinal)
+                .ThenBy(r => r.Pin, StringComparer.Ordinal)
+                .Select(r => Image(r.Card))
+                .FirstOrDefault(uri => uri is not null);
+    }
+
+    internal static async Task<DeckDto[]> ReadAsync(
+        MtgEngineDbContext db,
+        ICardLookup cards,
+        string owner,
+        string imageHost,
+        CancellationToken ct)
     {
         // Avoid repeating deck notes for every joined card or fetching large finish metadata blobs.
         var decks = await DeckLibraryService.Ordered(db.Collections.AsNoTracking().AsSingleQuery()
@@ -58,6 +101,7 @@ internal static class DeckList
             cache.TryGetValue(key, out LegalitySummary? summary);
             var judge = rules is not null && summary is null;
             List<(CollectionCard Row, CardDefinition? Card)>? resolved = judge ? new(deck.Cards.Count) : null;
+            List<CoverRow>? covers = deck.CoverUri is null ? new(deck.Cards.Count) : null;
             decimal? subtotal = null;
             var priced = 0;
             var allDefinitionsRead = true;
@@ -71,6 +115,7 @@ internal static class DeckList
                 allDefinitionsRead &= !needed || card is not null;
                 if (!played || card is null)
                     continue;
+                decimal? unitPrice = null;
                 var prices = DomainMapper.ToDto(card.Prices);
                 foreach (var finish in CollectionFinishData.Finishes)
                 {
@@ -79,8 +124,11 @@ internal static class DeckList
                     {
                         subtotal = (subtotal ?? 0) + copies * price;
                         priced += copies;
+                        if (unitPrice is null || price > unitPrice)
+                            unitPrice = price;
                     }
                 }
+                covers?.Add(new CoverRow(card, row.ScryfallId, unitPrice));
             }
             if (resolved is not null)
             {
@@ -92,17 +140,20 @@ internal static class DeckList
                 if (allDefinitionsRead)
                     cache.Set(key, summary, new MemoryCacheEntryOptions { Size = 1 });
             }
+            var commander = await batch.GetAsync(deck.CommanderOracleId, ct);
+            var partner = await batch.GetAsync(deck.SecondaryCommanderOracleId, ct);
             result.Add(new DeckDto
             {
                 Id = deck.Id,
                 Name = deck.Name,
                 CoverUri = deck.CoverUri,
+                AutoCoverUri = covers is null ? null : AutoCover(covers, deck, commander, partner, imageHost),
                 Format = deck.Format,
                 FolderId = deck.FolderId,
                 CommanderOracleId = deck.CommanderOracleId,
                 SecondaryCommanderOracleId = deck.SecondaryCommanderOracleId,
-                CommanderName = (await batch.GetAsync(deck.CommanderOracleId, ct))?.Name,
-                SecondaryCommanderName = (await batch.GetAsync(deck.SecondaryCommanderOracleId, ct))?.Name,
+                CommanderName = commander?.Name,
+                SecondaryCommanderName = partner?.Name,
                 IsPublished = item.Published,
                 CreatedAt = deck.CreatedAt,
                 UpdatedAt = deck.UpdatedAt,

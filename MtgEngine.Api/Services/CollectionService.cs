@@ -1363,7 +1363,7 @@ public sealed class CollectionService : ICollectionService
     // ---- Deck methods ----
 
     public Task<DeckDto[]> GetUserDecksAsync(string userId, CancellationToken ct = default) =>
-        DeckList.ReadAsync(_context, _scryfallService, userId, ct);
+        DeckList.ReadAsync(_context, _scryfallService, userId, _imageHost, ct);
 
     public Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
         ReadDeckAsync(_context, deckId, userId, _scryfallService.ResolveForEntryAsync, ct);
