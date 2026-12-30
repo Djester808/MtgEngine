@@ -526,10 +526,12 @@ internal static class CardQuery
     // "SP//dr, Piloted by Peni" is one face, whatever its key looks like.
     internal static string[] FaceKeys(string cardName) => [.. cardName.Split(" // ").Select(NameKey)];
 
-    internal static string LetterKey(string name) => string.Concat(name.EnumerateRunes().Where(Rune.IsLetterOrDigit));
+    // The blank of "_____ Goblin" is part of its name, not punctuation.
+    internal static string LetterKey(string name) =>
+        string.Concat(name.EnumerateRunes().Where(r => Rune.IsLetterOrDigit(r) || r.Value == '_'));
 
-    // A live answer is the card asked for when the letters and digits of its whole name, or of
-    // one face, are those of the text: punctuation and spacing do not count (#1120).
+    // A live answer is the card asked for when the letters, digits and blanks of its whole name,
+    // or of one face, are those of the text: punctuation and spacing do not count (#1120).
     internal static bool MatchesWholeNameOrFace(string name, string input)
     {
         var key = LetterKey(input);

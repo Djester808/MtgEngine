@@ -115,10 +115,14 @@ public sealed class DeckImportService(
                     {
                         remaining--;
                         card = await cards.GetByNameAsync(cells.Name, ct);
+                        // A token or an art card is never added, nor offered.
+                        if (card is { IsNonCard: true })
+                            card = null;
                         if (card is not null && (cards.NamesSeveralCards(cells.Name)
                             || !CardQuery.MatchesWholeNameOrFace(card.Name, cells.Name)))
                         {
-                            suggestion = card.Name;
+                            // Nor is a card with a blank, to a name typed without one.
+                            suggestion = card.Name.Contains('_') && !cells.Name.Contains('_') ? null : card.Name;
                             card = null;
                         }
                     }

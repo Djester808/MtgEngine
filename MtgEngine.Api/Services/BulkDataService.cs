@@ -178,9 +178,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     /// <summary>
     /// Whole names take priority, then every leading run of faces ("Who", "Who // What"),
-    /// then each later face that only one card prints: "Soul Tether" is on three cards, so it
-    /// names none of them. Where two cards share a front face, the first in
-    /// <paramref name="byName"/>'s order keeps it.
+    /// then each later face. A run or face that two cards print names none of them:
+    /// "Start" leads two cards, and "Soul Tether" is on the back of three.
     /// </summary>
     private static Dictionary<string, string> BuildAliasIndex(Dictionary<string, string> byName)
     {
@@ -192,11 +191,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             if (name.Contains(" // ", StringComparison.Ordinal))
                 split.Add((FaceKeys(name), oracleId));
         }
-        foreach (var (faces, oracleId) in split)
-            for (var count = 1; count < faces.Length; count++)
-                index.TryAdd(string.Join(" // ", faces[..count]), oracleId);
-        var later = split.SelectMany(card => card.Faces.Skip(1), (card, face) => (Face: face, card.OracleId));
-        foreach (var owners in later.GroupBy(pair => pair.Face, pair => pair.OracleId, NameComparer))
+        var leading = split.SelectMany(card => Enumerable.Range(1, card.Faces.Length - 1),
+                (card, count) => (Key: string.Join(" // ", card.Faces[..count]), card.OracleId))
+            .ToLookup(run => run.Key, run => run.OracleId, NameComparer);
+        var later = split.SelectMany(card => card.Faces.Skip(1), (card, face) => (Key: face, card.OracleId))
+            .ToLookup(face => face.Key, face => face.OracleId, NameComparer);
+        foreach (var owners in leading.Concat(later.Where(face => !leading.Contains(face.Key))))
             if (owners.Distinct().Count() == 1)
                 index.TryAdd(owners.Key, owners.First());
         return index;

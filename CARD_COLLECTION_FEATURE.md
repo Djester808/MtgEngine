@@ -1105,8 +1105,12 @@ Names resolve against the bulk catalogue first (`GetLocalByNameAsync`). A whole 
 takes precedence over a face. Local and live matches accept a whole name or any one face,
 ignoring case, accents and straight versus curly quotes. One or two slashes separate
 faces, with or without spaces. The catalogue also accepts a leading sequence of faces.
-A later face that two or more cards print ("Soul Tether") names none of them in the
-catalogue. A slash inside a face ("SP//dr") does not split it.
+A face that two or more cards print, front ("Start") or back ("Soul Tether"), names none
+of them; an exact whole name still wins. A slash inside a face ("SP//dr") does not split it.
+A live answer that is no card for a deck (token, emblem, art card: the layouts the catalogue
+leaves out) is never added or suggested. The blank in "_____ Goblin" is part of the name, and
+a name typed without it gets neither the card nor a suggestion. Other printed names (Godzilla
+for Zilortha) are not accepted; the real name is suggested.
 The live answer is judged on letters and digits alone, so punctuation and spacing do not
 count there: "Krenko Mob Boss", "Urzas Saga" and "Fire Ice" are added. This needs a live
 lookup, so it spends the allowance and the binder does not do it. Where those letters and

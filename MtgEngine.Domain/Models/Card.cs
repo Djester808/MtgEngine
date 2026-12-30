@@ -12,6 +12,8 @@ public sealed class CardDefinition
 {
     public string OracleId { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
+    /// <summary>A token, emblem, art card or other entry that is no card for a deck.</summary>
+    public bool IsNonCard { get; init; }
     public ManaCost ManaCost { get; init; } = ManaCost.Zero;
     /// <summary>Raw Scryfall mana cost string e.g. "{2}{W}{B}". Used for display only.</summary>
     public string ManaCostRaw { get; init; } = string.Empty;

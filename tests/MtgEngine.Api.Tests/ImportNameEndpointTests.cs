@@ -33,8 +33,9 @@ public sealed class ImportNameEndpointTests : IDisposable
         _http = _host.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
     }
 
-    private static object Card(int n, string name) => new
+    private static object Card(int n, string name, string layout = "normal") => new
     {
+        layout,
         id = Id(n),
         oracle_id = Oracle(n),
         name,
@@ -68,6 +69,12 @@ public sealed class ImportNameEndpointTests : IDisposable
                 "/cards/named?fuzzy=Urzas Saga" => Card(15, "Urza's Saga"),
                 "/cards/named?fuzzy=Lim Duls Vault" => Card(2, "Lim-Dûl's Vault"),
                 "/cards/named?fuzzy=Fire Ice" => Card(1, "Fire // Ice"),
+                "/cards/named?fuzzy=Zombie" => Card(23, "Snake // Zombie", "double_faced_token"),
+                "/cards/named?fuzzy=Goblin" => Card(24, "_____ Goblin"),
+                "/cards/named?fuzzy=Borrowing 10,000 Arrows" => Card(25, "Borrowing 100,000 Arrows"),
+                "/cards/named?fuzzy=Soul-Tether" => Card(16, "Improviser // Soul Tether"),
+                "/cards/named?fuzzy=Swords-to-Plowshares" => Card(18, "Swords to Plowshares"),
+                "/cards/named?fuzzy=Start" => Card(22, "Start // Fire"),
                 _ when path == Prints(7) => new { data = new[] { Card(7, "Sol Ring") } },
                 _ when path == Prints(8) => new { data = new[] { Card(8, "Wear // Tear") } },
                 _ when path == Prints(10) => new { data = new[] { Card(10, "Lim-Dûl's Paladin") } },
@@ -95,6 +102,13 @@ public sealed class ImportNameEndpointTests : IDisposable
             Card(13, "Waste Land"),
             Card(14, "Krenko, Mob Boss"),
             Card(15, "Urza's Saga"),
+            Card(16, "Improviser // Soul Tether"),
+            Card(17, "Crafter // Soul Tether"),
+            Card(18, "Swords to Plowshares"),
+            Card(19, "Truce // Swords to Plowshares"),
+            Card(20, "Envoy // Swords to Plowshares"),
+            Card(21, "Start // Finish"),
+            Card(22, "Start // Fire"),
         };
         var lines = cards.Select(c => JsonSerializer.Serialize(c)).ToArray();
         await File.WriteAllLinesAsync(Path.Combine(_dir, "oracle_cards.json"), lines);
@@ -185,6 +199,31 @@ public sealed class ImportNameEndpointTests : IDisposable
         Assert.Equal(
             [(Oracle(12), 1), (Oracle(13), 2)],
             result.Deck.Cards.OrderBy(c => c.OracleId).Select(c => (c.OracleId, c.Quantity)));
+    }
+
+    // A token, a name with a blank, another number and a face two cards print: none is the card asked for.
+    [Theory]
+    [InlineData("4 Zombie", null)]
+    [InlineData("4 Goblin", null)]
+    [InlineData("1 Borrowing 10,000 Arrows", "Borrowing 100,000 Arrows")]
+    [InlineData("1 Soul-Tether", "Improviser // Soul Tether")]
+    [InlineData("1 Start", "Start // Fire")]
+    public async Task A_live_answer_that_is_not_the_card_asked_for_adds_nothing(string line, string? suggestion)
+    {
+        var result = await ImportAsync(line);
+
+        Assert.Equal(new Issue(1, line, "unmatched", suggestion), Assert.Single(result.Issues));
+        Assert.Empty(result.Deck.Cards);
+    }
+
+    // Two cards print "Swords to Plowshares" as a face; the card of that whole name is still the one.
+    [Fact]
+    public async Task A_whole_name_wins_over_the_faces_that_spell_it()
+    {
+        var result = await ImportAsync("1 Swords-to-Plowshares");
+
+        Assert.Empty(result.Issues);
+        Assert.Equal(Oracle(18), Assert.Single(result.Deck.Cards).OracleId);
     }
 
     [Fact]

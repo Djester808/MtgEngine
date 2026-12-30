@@ -117,13 +117,14 @@ public sealed class CatalogNameLookupTests : IDisposable
         Assert.Null(await _catalog.GetLocalByNameAsync("Soul Tether", CancellationToken.None));
     }
 
-    // The first-loaded card keeps a front face that two cards share, as the old scan did.
+    // A front face that two cards print names neither, as a later one; a whole name still does.
     [Fact]
-    public async Task A_shared_front_face_stays_with_the_first_card_loaded()
+    public async Task A_front_face_on_two_cards_finds_nothing()
     {
         await LoadAsync([("first", "Bind // Determine"), ("second", "Bind // Unbind")]);
 
-        Assert.Equal("first", (await _catalog.GetLocalByNameAsync("Bind", CancellationToken.None))?.OracleId);
+        Assert.Null(await _catalog.GetLocalByNameAsync("Bind", CancellationToken.None));
+        Assert.Equal("second", (await _catalog.GetLocalByNameAsync("Bind // Unbind", CancellationToken.None))?.OracleId);
     }
 
     // The defect: each miss scanned all ~33k names, so 5,000 unknown names took 22 s of CPU in
