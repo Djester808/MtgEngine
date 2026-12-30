@@ -13,8 +13,9 @@ namespace MtgEngine.Api.Services;
 /// </summary>
 /// <remarks>
 /// Understands a subset of Scryfall's syntax -- <c>name:"..."</c>, <c>o:</c>, <c>t:</c>,
-/// <c>s:</c>, <c>r:</c>, <c>c:</c>, <c>f:</c> or <c>format:</c> (negate with <c>-</c>)
-/// and <c>cmc</c> comparisons. Unsupported comparisons on known fields are ignored. Remaining free text
+/// <c>s:</c>, <c>r:</c>, <c>c:</c>, <c>f:</c> or <c>format:</c>
+/// and <c>cmc</c> comparisons. A leading minus excludes matches. Unsupported comparisons
+/// on known fields are ignored unless negated. Remaining free text
 /// is a name filter.
 /// <para>
 /// Lives apart from <see cref="BulkDataService"/> because none of it needs the card index:
@@ -53,7 +54,7 @@ internal static class CardQuery
         return [.. forms.Distinct(StringComparer.OrdinalIgnoreCase)];
     }
 
-    private static readonly string[] FormatTokens = ["f:", "format:", "-f:", "-format:"];
+    private static readonly string[] FormatTokens = ["f:", "format:"];
 
     /// <summary>The token prefixes the query language actually understands.</summary>
     private static readonly string[] QueryTokens = ["name:", "o:", "t:", "s:", "r:", "c:", .. FormatTokens];
@@ -129,9 +130,15 @@ internal static class CardQuery
         return end == start + 1 ? Math.Max(start, q.IndexOf('"', end + 1)) : start;
     }
 
-    private static bool OpensTypeWord(string q, int quote) =>
-        quote >= 2 && q.AsSpan(quote - 2, 2).Equals("t:", StringComparison.OrdinalIgnoreCase)
-        && (quote == 2 || char.IsWhiteSpace(q[quote - 3]) || q[quote - 3] is '(' or '[');
+    private static bool OpensTypeWord(string q, int quote)
+    {
+        var start = quote - 2;
+        if (start < 0 || !q.AsSpan(start, 2).Equals("t:", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (start > 0 && q[start - 1] == '-')
+            start--;
+        return start == 0 || char.IsWhiteSpace(q[start - 1]) || q[start - 1] is '(' or '[';
+    }
 
     /// <summary>
     /// Recognize filter-shaped words even when the operator is unsupported. A bare
@@ -140,15 +147,21 @@ internal static class CardQuery
     private static bool IsFilter(string word)
     {
         var token = word.TrimStart('(', '[');
-        if (token.StartsWith('-'))
+        if (token is ['-', '(' or '[', ..])
+            return true;
+        var negative = token.StartsWith('-');
+        if (negative)
             token = token[1..];
         if (QueryTokens.Any(t => token.StartsWith(t, StringComparison.OrdinalIgnoreCase)))
             return true;
 
-        var op = token.AsSpan().IndexOfAny('<', '>', '=');
-        return op > 0 && token[..op].ToLowerInvariant() is
-            "cmc" or "mv" or "pow" or "tou" or "loy" or "usd" or "eur" or "year"
-            or "t" or "r" or "c" or "o" or "s" or "f" or "format" or "name";
+        var op = negative ? token.AsSpan().IndexOfAny("<>=:") : token.AsSpan().IndexOfAny('<', '>', '=');
+        if (op <= 0)
+            return false;
+        var field = token[..op].ToLowerInvariant();
+        return field is "cmc" or "mv" or "pow" or "tou" or "loy" or "usd" or "eur" or "year"
+            or "t" or "r" or "c" or "o" or "s" or "f" or "format" or "name"
+            || (negative && field is "id" or "identity");
     }
 
     private static string Unquote(string text) =>
@@ -174,13 +187,21 @@ internal static class CardQuery
         return name;
     }
 
+    /// <summary>
+    /// A regex search with no filter in it. "-(" alone is not one: it can stand in a set
+    /// of characters, as in <c>[-(]</c>.
+    /// </summary>
+    internal static bool IsRawPattern(string q) =>
+        !QueryTokens.Any(t => IndexOfToken(q, t) >= 0) && ParseCmc(q).Op is null
+        && !(q.Contains('-') && TypeTokens(q).Any(static word => word != "-(" && IsExclusion(word)));
+
     internal static string? ParseName(string q, bool useRegex = false)
     {
         var explicitName = ReadText(q, "name:", allowWord: false);
         if (explicitName is not null)
             return explicitName;
         // In a raw regex, brackets, quotes and comparisons belong to the pattern.
-        if (useRegex && !QueryTokens.Any(t => IndexOfToken(q, t) >= 0) && ParseCmc(q).Op is null)
+        if (useRegex && IsRawPattern(q))
             return q.Trim();
 
         // Keep the free text alongside filters, whichever comes first. A quoted
@@ -238,9 +259,9 @@ internal static class CardQuery
         }
     }
 
-    internal static (DeckLegality Pool, bool Exclude)[] ParseFormats(string q)
+    internal static DeckLegality[] ParseFormats(string q)
     {
-        var formats = new List<(DeckLegality, bool)>();
+        var formats = new List<DeckLegality>();
         foreach (var word in QueryWords(q))
         {
             var token = word.TrimStart('(', '[').TrimEnd(')', ']');
@@ -249,29 +270,17 @@ internal static class CardQuery
                 continue;
             var pool = DeckLegality.ForSearchFormat(Unquote(token[prefix.Length..]).ToLowerInvariant());
             if (pool is not null)
-                formats.Add((pool, prefix[0] == '-'));
+                formats.Add(pool);
         }
         return [.. formats];
     }
 
-    internal static bool MatchesFormats(CardDefinition card, (DeckLegality Pool, bool Exclude)[] formats)
+    internal static bool MatchesFormats(CardDefinition card, DeckLegality[] formats)
     {
-        var hasPositive = false;
-        var included = false;
-        foreach (var (pool, exclude) in formats)
-        {
-            if (exclude)
-            {
-                if (pool.InCardPool(card))
-                    return false;
-            }
-            else
-            {
-                hasPositive = true;
-                included = included || pool.InCardPool(card);
-            }
-        }
-        return !hasPositive || included;
+        foreach (var pool in formats)
+            if (pool.InCardPool(card))
+                return true;
+        return formats.Length == 0;
     }
 
     /// <summary>
@@ -342,34 +351,30 @@ internal static class CardQuery
         internal HashSet<string> Supertypes { get; } = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _subtypes = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<AnyOf> _groups = [];
-        private bool _noCard;
-        internal bool OnlyFlags => !_noCard && Supertypes.Count == 0 && _subtypes.Count == 0 && _groups.Count == 0;
+        internal bool OnlyFlags => Supertypes.Count == 0 && _subtypes.Count == 0 && _groups.Count == 0;
         internal bool Empty => Flags == CardType.None && OnlyFlags;
         internal bool NamesSubtype => _subtypes.Count > 0 || _groups.Exists(group => group.NamesSubtype);
-
-        // A minus before a group of type words is not supported, so the group finds nothing.
-        internal static TypeFilter NoCard() => new() { _noCard = true };
+        internal bool HasExclusion => _groups.Exists(group => group.HasExclusion);
 
         // One card type, supertype or subtype and nothing else.
-        private bool OneWord => !_noCard && _groups.Count == 0
+        private bool OneWord => _groups.Count == 0
             && (Flags == CardType.None
                 ? Supertypes.Count + _subtypes.Count == 1
                 : BitOperations.IsPow2((int)Flags) && Supertypes.Count + _subtypes.Count == 0);
 
-        internal void AddGroup(TypeFilter[] group)
+        internal void AddGroup(TypeFilter[] group, bool negate = false)
         {
-            // Parentheses without alternatives need no extra work during the scan.
-            if (group.Length == 1)
+            // Only positive single branches can be flattened into the enclosing AND.
+            if (group.Length == 1 && !negate)
             {
                 var child = group[0];
                 Flags |= child.Flags;
                 Supertypes.UnionWith(child.Supertypes);
                 _subtypes.UnionWith(child._subtypes);
                 _groups.AddRange(child._groups);
-                _noCard |= child._noCard;
             }
-            else if (group.Length > 1)
-                _groups.Add(new AnyOf(group));
+            else if (group.Length > 0)
+                _groups.Add(new AnyOf(group, negate));
         }
 
         internal void Add(string token)
@@ -401,7 +406,7 @@ internal static class CardQuery
 
         internal bool Matches(CardDefinition card)
         {
-            if (_noCard || (Flags != CardType.None && !MatchesFlags(card)))
+            if (Flags != CardType.None && !MatchesFlags(card))
                 return false;
             var search = card.SearchTypes;
             foreach (var word in Supertypes)
@@ -411,7 +416,7 @@ internal static class CardQuery
                 if (!Contains(search?.Subtypes ?? card.Subtypes, word))
                     return false;
             foreach (var group in _groups)
-                if (!group.Matches(card))
+                if (group.Matches(card) == group.Negated)
                     return false;
             return true;
         }
@@ -433,8 +438,11 @@ internal static class CardQuery
             private readonly HashSet<string> _subtypes = new(StringComparer.OrdinalIgnoreCase);
             private readonly List<TypeFilter> _others = [];
 
-            internal AnyOf(TypeFilter[] branches)
+            internal bool Negated { get; }
+
+            internal AnyOf(TypeFilter[] branches, bool negate)
             {
+                Negated = negate;
                 foreach (var branch in branches)
                 {
                     if (!branch.OneWord)
@@ -449,6 +457,7 @@ internal static class CardQuery
             }
 
             internal bool NamesSubtype => _subtypes.Count > 0 || _others.Exists(branch => branch.NamesSubtype);
+            internal bool HasExclusion => Negated || _others.Exists(branch => branch.HasExclusion);
 
             internal bool Matches(CardDefinition card)
             {
@@ -481,6 +490,13 @@ internal static class CardQuery
         return types.OnlyFlags ? cards.Where(types.MatchesFlags) : cards.Where(types.Matches);
     }
 
+    internal static IEnumerable<CardDefinition> Without(this IEnumerable<CardDefinition> cards, Func<CardDefinition, bool>[] exclusions)
+    {
+        foreach (var matches in exclusions)
+            cards = cards.Where(card => !matches(card));
+        return cards;
+    }
+
     // The words and brackets of a query. A space or a bracket ends a word anywhere
     // outside quotes, including the client's name/oracle pair. "-(" is a bracket
     // with a minus straight before it.
@@ -504,8 +520,9 @@ internal static class CardQuery
             var minus = opens && word == "-";
             // In "t:(goblin" the bracket is part of an unknown value. Without this the
             // word would be empty and the whole filter would be gone.
-            if ((opens || closes) && word.Equals("t:", StringComparison.OrdinalIgnoreCase) && HasValue(q, i))
-                yield return "t:?";
+            if ((opens || closes) && (word.Equals("t:", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("-t:", StringComparison.OrdinalIgnoreCase)) && HasValue(q, i))
+                yield return word + "?";
             else if (word.Length > 0 && !minus)
                 yield return word;
             if (opens)
@@ -523,9 +540,18 @@ internal static class CardQuery
         }
     }
 
-    internal static TypeFilter ParseTypes(string q)
+    private static bool IsTypeWord(string word) =>
+        word.StartsWith("t:", StringComparison.OrdinalIgnoreCase) || word.StartsWith("-t:", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsExclusion(string word) => word.StartsWith('-') && IsFilter(word);
+
+    internal const string UnsupportedMinus = "A minus is not supported here.";
+
+    // Type exclusions bind inside the expression. All other exclusions narrow the
+    // whole result. Collect them in the same walk so quotes and brackets agree.
+    internal static TypeFilter ParseTypes(string q, List<string>? exclusions = null)
     {
-        if (!TypeTokens(q).Any(token => token.StartsWith("t:", StringComparison.OrdinalIgnoreCase)))
+        if (!TypeTokens(q).Any(static word => IsTypeWord(word) || IsExclusion(word)))
             return new TypeFilter();
 
         using var tokens = TypeTokens(q).GetEnumerator();
@@ -537,7 +563,7 @@ internal static class CardQuery
         root.AddGroup(branches);
         return root;
 
-        TypeFilter[] ReadGroup(int depth)
+        TypeFilter[] ReadGroup(int depth, bool insideMinus = false)
         {
             if (depth > 32)
                 throw new InvalidRequestException("Use at most 32 levels of brackets in a type search.");
@@ -555,14 +581,21 @@ internal static class CardQuery
                     continue; // Nothing to close.
                 }
 
-                var group = token is "(" or "-(" ? ReadGroup(depth + 1) : null;
-                if (token == "-(" && group is { Length: > 0 })
-                    group = [TypeFilter.NoCard()];
-                if (group is not { Length: > 0 } && !token.StartsWith("t:", StringComparison.OrdinalIgnoreCase))
+                var group = token is "(" or "-(" ? ReadGroup(depth + 1, insideMinus || token == "-(") : null;
+                if (group is not { Length: > 0 } && !IsTypeWord(token))
                 {
                     // Other filters apply to the whole search, so they never cancel an "or"
                     // between two type words.
-                    pendingOr |= token.TrimEnd(',', ';', '.').Equals("or", StringComparison.OrdinalIgnoreCase);
+                    var word = token.TrimEnd(',', ';', '.');
+                    var join = word.Equals("or", StringComparison.OrdinalIgnoreCase);
+                    pendingOr |= join;
+                    if (exclusions is null)
+                        continue;
+                    if (token == "-(" || (insideMinus && group is null && !join && word.Length > 0
+                        && !word.Equals("and", StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidRequestException(UnsupportedMinus);
+                    if (IsExclusion(token))
+                        exclusions.Add(token[1..]);
                     continue;
                 }
                 if (pendingOr && !branch.Empty)
@@ -572,15 +605,24 @@ internal static class CardQuery
                 }
                 pendingOr = false;
                 if (group is not null)
-                    branch.AddGroup(group);
+                    branch.AddGroup(group, token == "-(");
                 else
                 {
                     if (++terms > 256)
                         throw new InvalidRequestException("Use at most 256 type words.");
+                    var negate = token[0] == '-';
+                    if (negate)
+                        token = token[1..];
                     // Keep an unclosed quote in the word so it cannot match.
                     var word = token.Length > 2 && token[2] == '"' && QuoteEnd(token, 2) == 2
                         ? token[2..] : ReadTextValue(token, 2, allowWord: true);
-                    branch.Add(word.TrimEnd(',', ';', '.').ToLowerInvariant());
+                    var target = negate ? new TypeFilter() : branch;
+                    word = word.TrimEnd(',', ';', '.').ToLowerInvariant();
+                    if (negate && word.Length == 0 && exclusions is not null)
+                        throw new InvalidRequestException(UnsupportedMinus);
+                    target.Add(word);
+                    if (negate)
+                        branch.AddGroup([target], negate: true);
                 }
             }
             if (!branch.Empty)

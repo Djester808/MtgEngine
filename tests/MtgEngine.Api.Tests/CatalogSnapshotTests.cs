@@ -243,7 +243,6 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("t:creature cmc>3 mv<=3 -t:land", "elf,goblin,blue")]
     [InlineData("cmc>3", "elf,land,spell,goblin,blue")]
     [InlineData("mv<=3", "elf,land,spell,goblin,blue")]
-    [InlineData("-t:land", "elf,land,spell,goblin,blue")]
     public async Task GroupingAndIgnoredOperatorsDoNotBecomeNameRequirements(string query, string expected)
     {
         await LoadSearchCardsAsync("""
@@ -338,7 +337,6 @@ public sealed class CatalogSnapshotTests : IDisposable
     [Theory]
     [InlineData("f:madeup")]
     [InlineData("format:historic")]
-    [InlineData("-f:timeless")]
     [InlineData("f:oathbreaker")]
     [InlineData("f:standardbrawl")]
     public async Task UnknownFormatIsIgnoredEvenWhenTheCatalogHasThatKey(string query)
@@ -550,12 +548,144 @@ public sealed class CatalogSnapshotTests : IDisposable
         }
     }
 
-    private static async Task<string[]> SearchNamesAsync(HttpClient client, string? token, string query)
+    private static async Task<string[]> SearchNamesAsync(HttpClient client, string? token, string query, string options = "")
     {
-        using var response = await client.SendAsync(ApiFactory.Get($"/api/cards/search?q={Uri.EscapeDataString(query)}", token));
+        using var response = await client.SendAsync(ApiFactory.Get($"/api/cards/search?q={Uri.EscapeDataString(query)}{options}", token));
         response.EnsureSuccessStatusCode();
         var rows = await response.Content.ReadFromJsonAsync<JsonElement>();
         return [.. rows.EnumerateArray().Select(row => row.GetProperty("name").GetString()!)];
+    }
+
+    [Fact]
+    public async Task AFilterAndItsNegativePartitionTheCatalogueBeforePaging()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
+            {"id":"1","oracle_id":"quest","set":"abc","image_uris":{"normal":"https://img.invalid/1"}}
+            {"id":"2","oracle_id":"quest","set":"def","image_uris":{"normal":"https://img.invalid/2"}}
+            {"id":"3","oracle_id":"door","set":"def","image_uris":{"normal":"https://img.invalid/3"}}
+            """);
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"quest","name":"Quest","layout":"adventure","type_line":"Legendary Creature — Goblin // Instant — Adventure","rarity":"rare","cmc":3,"color_identity":["R"],"oracle_text":"Draw a card.","legalities":{"modern":"legal"}}
+            {"oracle_id":"door","name":"Door","layout":"modal_dfc","type_line":"Land // Instant — Adventure","cmc":0}
+            {"oracle_id":"guide","name":"Guide","type_line":"Creature — Elf","rarity":"common","cmc":4,"color_identity":["R","G"]}
+            {"oracle_id":"sage","name":"Sage","type_line":"Creature — Time Lord","cmc":2,"color_identity":["U"]}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        Task<string[]> Search(string q, string options = "") => SearchNamesAsync(client, token, q, options);
+
+        string[] all = ["Door", "Guide", "Quest", "Sage"];
+        string[] filters =
+        [
+            "t:land",
+            "t:legendary",
+            "t:goblin",
+            "t:instant",
+            "t:adventure",
+            "T:\"Time Lord\",",
+            "(t:goblin or t:elf)",
+            "(t:goblin t:legendary)",
+            "[(t:elf or t:adventure) -t:legendary]",
+            "c:r",
+            "c:m",
+            "c:c",
+            "r:rare",
+            "cmc=3",
+            "cmc<=3",
+            "cmc>=3",
+            "s:ABC",
+            "f:modern",
+            "format:modern",
+            "o:\"draw a card\"",
+            "name:\"Quest\"",
+            "name:\"goblins\""
+        ];
+        foreach (var filter in filters)
+        {
+            var included = await Search(filter);
+            var excluded = await Search("-" + filter);
+            Assert.NotEmpty(included);
+            Assert.NotEmpty(excluded);
+            Assert.Equal(all, included.Concat(excluded).Order());
+        }
+        Assert.Equal(["Door", "Guide", "Sage"], await Search("-t:adventure"));
+        Assert.Equal(["Door", "Guide", "Sage"], await Search("-(t:goblin t:legendary)"));
+        Assert.Equal(["Guide", "Sage"], await Search("t:creature -t:instant"));
+        Assert.Equal(["Guide", "Quest"], await Search("t:creature (t:elf or t:goblin)"));
+        Assert.Equal(["Sage"], await Search("t:creature -(t:elf or t:goblin)"));
+        Assert.Equal(["Door"], await Search("s:def -s:abc"));
+        Assert.Equal(all, await Search("-s:missing"));
+        Assert.Equal(["Door", "Sage"], await Search("-c:r", "&colorMode=includes"));
+        Assert.Equal(["Guide"], await Search("t:creature -r:rare -cmc<=3"));
+        Assert.Equal(["Guide"], await Search("t:creature -name:\"^Q\" -o:missing", "&useRegex=true&limit=1"));
+        Assert.Equal(all, await Search("-name:\"Que\"", "&matchWord=true"));
+        Assert.Equal(["Guide"], await Search("(name:\"Guide\" or o:draw) -r:rare"));
+        Assert.Equal(["Sage"], await Search("-name:\"^Q\"", "&useRegex=true&offset=2"));
+        Assert.Equal(all, await Search("-o:draw", "&matchCase=true"));
+    }
+
+    [Fact]
+    public async Task HyphensInNamesAndSeparatedMinusStayLiteral()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"like","name":"Jace-like","type_line":"Land"}
+            {"oracle_id":"jace","name":"Jace","type_line":"Land"}
+            {"oracle_id":"wisp","name":"Will-o'-the-Wisp","type_line":"Creature"}
+            {"oracle_id":"note","name":"Note -t:land -pow>3","type_line":"Instant"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        Task<string[]> Search(string q) => SearchNamesAsync(client, token, q);
+
+        Assert.Empty(await Search("-"));
+        Assert.Equal(["Jace-like"], await Search("- t:land"));
+        Assert.Equal(["Jace-like"], await Search("-like"));
+        Assert.Empty(await Search("-like -t:land"));
+        Assert.Equal(["Jace-like"], await Search("Jace-like"));
+        Assert.Equal(["Will-o'-the-Wisp"], await Search("will-o'-the-wisp"));
+        Assert.Equal(["Note -t:land -pow>3"], await Search("\"-t:land -pow>3\""));
+        Assert.Equal(["Note -t:land -pow>3"], await Search("(name:\"-t:land -pow>3\" or o:\"-t:land -pow>3\") -t:land"));
+        // In regex mode "-(" opens no filter group: here it is inside a set of characters.
+        Assert.Equal(["Jace-like", "Note -t:land -pow>3", "Will-o'-the-Wisp"],
+            await SearchNamesAsync(client, token, "[-(]", "&useRegex=true"));
+    }
+
+    [Fact]
+    public async Task UnsupportedMinusReturnsOneFixedDetail()
+    {
+        await LoadAsync("Lightning");
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        string[] queries =
+        [
+            "-pow>3",
+            "-pow:3",
+            "-mv<=3",
+            "-cmc>3",
+            "-id:r",
+            "-identity:r",
+            "t:land -tou=2",
+            "-f:timeless",
+            "-r:private",
+            "-t:",
+            "-(t:goblin or pow>3)",
+            "-(t:goblin or cmc>3)",
+            "-(t:elf (c:r))",
+            "-(r:rare or r:common)"
+        ];
+        foreach (var query in queries)
+        {
+            using var response = await client.SendAsync(ApiFactory.Get($"/api/cards/search?q={Uri.EscapeDataString(query)}", token));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("A minus is not supported here.", problem.GetProperty("detail").GetString());
+        }
     }
 
     [Theory]
@@ -569,7 +699,7 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("t:\"Time Lord\"", "Doctor")]
     [InlineData("t:lord", "")]
     [InlineData("t:assembly-worker", "Builder")]
-    [InlineData("t:vehicle -t:artifact", "Cart,Flagship")]
+    [InlineData("t:vehicle -t:artifact", "")]
     [InlineData("type:creature OR t:vehicle", "Cart,Flagship")]
     [InlineData("[t:creature OR t:instant] t:goblin", "Scout,Trick")]
     [InlineData("(t:goblin OR t:warrior)", "Builder,Rite,Scout,Trick")]
@@ -626,12 +756,17 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("(t:goblin t:elf). or t:aura", "Both,Charm")]
     [InlineData("(t:instant), or t:aura", "Charm,Flash")]
     [InlineData("t:(goblin or elf)", "")]
-    // A minus before a group matches nothing, not every card and not the excluded ones.
-    [InlineData("-(t:goblin or pow>3)", "")]
-    [InlineData("-(t:goblin or cmc>3)", "")]
-    [InlineData("-(t:goblin or t:elf)", "")]
-    [InlineData("-[(t:goblin)]", "")]
-    [InlineData("-(t:goblin) or t:aura", "Charm")]
+    [InlineData("-t:land", "Both,Charm,Flash,Guide,Scout,Walker")]
+    [InlineData("-t:legendary", "Both,Charm,Flash,Hill,Ice,Scout")]
+    [InlineData("-t:goblin", "Castle,Charm,Flash,Guide,Hill,Ice,Walker")]
+    [InlineData("-(t:goblin or t:elf)", "Castle,Charm,Flash,Hill,Ice,Walker")]
+    [InlineData("-[(t:goblin)]", "Castle,Charm,Flash,Guide,Hill,Ice,Walker")]
+    [InlineData("-( t:goblin ) or t:warrior", "Castle,Charm,Flash,Guide,Hill,Ice,Scout,Walker")]
+    [InlineData("t:creature -t:goblin", "Guide")]
+    [InlineData("t:elf or -t:creature", "Both,Castle,Charm,Flash,Guide,Hill,Ice,Walker")]
+    [InlineData("-(t:goblin t:legendary)", "Both,Castle,Charm,Flash,Guide,Hill,Ice,Scout,Walker")]
+    [InlineData("-(-t:goblin)", "Both,Scout")]
+    [InlineData("c:r -(t:goblin or -t:creature)", "Guide")]
     // "or" joins the type words around it, wherever the other filters stand.
     [InlineData("t:goblin c:r or t:elf", "Guide,Scout")]
     [InlineData("t:goblin or t:elf c:r", "Guide,Scout")]
@@ -641,7 +776,7 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("t:goblni or t:aura or t:legendary or t:land or t:aura", "Castle,Charm,Guide,Hill,Ice,Walker")]
     [InlineData("(t:aura or t:goblin t:elf)", "Both,Charm")]
     [InlineData("(name:\"Scout\" or o:\"Guide\") (t:goblin or t:elf)", "Scout,Guide")]
-    [InlineData("(t:goblin or t:elf) -t:legendary", "Both,Guide,Scout")]
+    [InlineData("(t:goblin or t:elf) -t:legendary", "Both,Scout")]
     [InlineData("(t:goblin or t:elf) c:r", "Guide,Scout")]
     [InlineData("Scout (t:goblin or t:elf)", "Scout")]
     [InlineData("((t:goblin or t:elf) t:legendary or t:aura)", "Charm,Guide")]
@@ -671,12 +806,12 @@ public sealed class CatalogSnapshotTests : IDisposable
     }
 
     // A query that loses its type filter lists the whole catalogue. The oracle is the
-    // reader before grouping: "t:" at the start, after a space or after an opening bracket,
+    // reader before grouping: "t:" or "-t:" at the start, after a space or after an opening bracket,
     // outside quotes, with something left of the word once closers and punctuation go.
     [Fact]
     public void EveryQueryWithATypeWordKeepsATypeFilter()
     {
-        string[] pieces = ["t:goblin", "t:elf", "t:", "-", "(", ")", "[", "]", ",", ".", ";", " ", " ", "or", "r:rare", "c:r", "x", "-t:land", " o:\"(t:elf) x\" ", " t:\"Time Lord\" "];
+        string[] pieces = ["t:goblin", "t:elf", "t:", "-", "(", ")", "[", "]", ",", ".", ";", " ", " ", "or", "r:rare", "c:r", "x", "-t:land", " o:\"(t:elf) x\" ", " t:\"Time Lord\" ", "-t:goblin", "-(", "-["];
         var random = new Random(1117);
         var queries = new List<string> { "-(t:goblin or pow>3)", "r:mythic(t:goblin)", "-(t:goblin or t:elf)", "t:(goblin", "t:)x", "(t:creature).", "x t:[elf]" };
         for (var i = 0; i < 600; i++)
@@ -684,7 +819,7 @@ public sealed class CatalogSnapshotTests : IDisposable
 
         var expected = queries.Where(q => Regex.IsMatch(
             Regex.Replace(q.Replace("t:\"Time Lord\"", "t:Q"), "\"[^\"]*\"", "Q"),
-            @"(?<![^\s(\[])t:(?=\S*[^\s)\],;.])", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))).ToArray();
+            @"(?<![^\s(\[])-?t:(?=\S*[^\s)\],;.])", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))).ToArray();
 
         Assert.True(expected.Length > 200, $"Only {expected.Length} queries carry a type word.");
         Assert.Equal("", string.Join(" | ", expected.Where(q => CardQuery.ParseTypes(q).Empty)));
@@ -715,6 +850,9 @@ public sealed class CatalogSnapshotTests : IDisposable
         var many = string.Concat(Enumerable.Repeat("t: ", 255)) + "t:land";
         Assert.Equal(["Hill"], await SearchNamesAsync(client, token, many));
         await Reject(many + " t:", "Use at most 256 type words.");
+        Assert.Equal(["Hill"], await SearchNamesAsync(client, token, "-" + deep.Replace("t:land", "-t:land")));
+        await Reject($"-({deep})", "Use at most 32 levels of brackets in a type search.");
+        await Reject(many + " -t:land", "Use at most 256 type words.");
     }
 
     [Fact]
@@ -777,6 +915,8 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Empty(misses.EnumerateArray());
         var either = await client.GetFromJsonAsync<JsonElement>("/api/explore/search?kind=card&q=t%3Agoblin%20or%20t%3Aelf");
         Assert.Equal(["Guide", "Scout"], either.EnumerateArray().Select(row => row.GetProperty("name").GetString()));
+        var excluded = await client.GetFromJsonAsync<JsonElement>("/api/explore/search?kind=card&q=-t%3Agoblin");
+        Assert.Equal("Guide", Assert.Single(excluded.EnumerateArray()).GetProperty("name").GetString());
     }
 
     [Fact]
@@ -815,6 +955,11 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal(["DEF"], await Sets("t:aura"));
         Assert.Empty(await Sets("Dawn t:goblni"));
         Assert.Equal(["DEF"], await Sets("Dawn (t:goblni or t:aura)"));
+        Assert.Equal(["DEF", "JKL"], await Sets("Dawn -t:equipment"));
+        Assert.Equal(["ABC", "DEF"], await Sets("Dawn -t:land"));
+        Assert.Equal(["DEF", "JKL"], await Sets("Dawn -s:abc"));
+        Assert.Equal(["ABC", "DEF", "GHI"], await Sets("-t:land"));
+        Assert.Equal(["DEF", "JKL"], await Sets("-s:abc"));
     }
 
     [Fact]
@@ -1190,6 +1335,7 @@ public sealed class CatalogSnapshotTests : IDisposable
             Assert.Contains("-f:commander", description);
             Assert.Contains("any listed format, with or without the word 'or'", description);
             Assert.Contains("Exclusions always win", description);
+            Assert.Contains("Unsupported exclusions return 400", description);
             if (path.StartsWith("/api/cards/", StringComparison.Ordinal))
                 Assert.Equal(1024, query.GetProperty("schema").GetProperty("maxLength").GetInt32());
         }
