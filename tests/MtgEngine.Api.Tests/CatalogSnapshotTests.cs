@@ -946,7 +946,7 @@ public sealed class CatalogSnapshotTests : IDisposable
             Assert.Equal(["Scout"], await Search(filter));
         Assert.Equal(["Hill"], await Search("-t:(goblin) l"));
         Assert.Equal(["Doctor"], await Search("-(t:(land)) -t:(goblin)"));
-        foreach (var filter in new[] { "s:zzzz", "t:goblni", "(t:”goblin)", "t:!", "t:'", "t:()", "t:(goblin)x", "t:(goblin or t:land)", "t:(goblin land)" })
+        foreach (var filter in new[] { "s:zzzz", "t:goblni", "(t:”goblin)", "t:!", "t:'", "t:()", "t:\"“goblin\"", "t:(goblin)x", "t:(goblin or t:land)", "t:(goblin land)" })
             Assert.Empty(await Search(filter));
         foreach (var filter in new[] { "-s:zzzz", "-t:goblni" })
             Assert.Equal(["Doctor", "Hill", "Scout"], await Search(filter));
@@ -1040,6 +1040,8 @@ public sealed class CatalogSnapshotTests : IDisposable
         // A straight quote in a pattern is not a curly one, in the text or in an exclusion.
         Assert.Equal(["Mage \"Ace\""], await Search("^Mage \"Ace\"$"));
         Assert.Equal(["Mage “Ace”", "Other"], await Search("-name:\"^Mage.\"Ace\"$\""));
+        // A pattern that opens with "-(" inside a set of characters holds no filter.
+        Assert.Equal(["Mage “Ace”"], await Search("[-(]*“Ace”$"));
         Assert.Equal(["Other"], await Search("name:“^O”"));
         Assert.Equal(["Other"], await Search("name:«^O» -t:“land”"));
     }
@@ -1075,6 +1077,8 @@ public sealed class CatalogSnapshotTests : IDisposable
             "-t:(goblin or t:elf)",
             "-t:(goblin elf)",
             "-t:(goblin)x",
+            "-t:\"“goblin\"",
+            "-(t:\"“goblin\")",
             "-(t:”goblin)",
             "-t:„goblin",
             "-[t:goblin»]",

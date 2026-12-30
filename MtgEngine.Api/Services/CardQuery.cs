@@ -72,7 +72,8 @@ internal static class CardQuery
     internal static string PrepareQuery(string query, bool useRegex = false)
     {
         var folded = FoldQuotes(query);
-        if (folded == query)
+        // A pattern may open with "-(" in a set of characters, which reads like a filter below.
+        if (folded == query || (useRegex && IsRawPattern(query)))
             return query;
 
         var result = query.ToCharArray();
@@ -751,7 +752,7 @@ internal static class CardQuery
                     var word = token.Length > 2 && token[2] == '"' && QuoteEnd(token, 2) == 2
                         ? token[2..] : ReadTextValue(token, 2, allowWord: true);
                     var target = negate ? new TypeFilter() : branch;
-                    word = FoldApostrophes(word.TrimEnd(',', ';', '.').ToLowerInvariant());
+                    word = FoldApostrophes(FoldQuotes(word.TrimEnd(',', ';', '.').ToLowerInvariant()));
                     // Ignore stray signs only at the edges of a type word. Never
                     // turn a punctuation-only miss into an absent filter.
                     var bare = word.Trim(':', '!', '\'');
