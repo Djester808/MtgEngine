@@ -104,6 +104,29 @@ public sealed class CollectionCardChangesEndpointTests : IDisposable
         await AssertPageAgreesAsync(collection, body.GetProperty("summary"));
     }
 
+    [Fact]
+    public async Task Owned_names_accept_phone_quotes_but_regex_keeps_the_exact_signs()
+    {
+        var collection = await CreateAsync();
+        _cards.ById[Bolt] = new CardDefinition { OracleId = Bolt, Name = "Mage \"Ace\"" };
+        _cards.ById[Ring] = new CardDefinition { OracleId = Ring, Name = "Mage “King”" };
+        await AddAsync(collection, Bolt, 1);
+        await AddAsync(collection, Ring, 1);
+
+        async Task<string[]> Query(string query, bool regex = false)
+        {
+            using var page = await SendAsync("POST", $"/api/collections/{collection}/query", new { query, regex });
+            page.EnsureSuccessStatusCode();
+            var body = await page.Content.ReadFromJsonAsync<JsonElement>();
+            return [.. body.GetProperty("cards").EnumerateArray().Select(row => row.GetProperty("oracleId").GetString()!).Order()];
+        }
+
+        Assert.Equal([Bolt], await Query("Mage «Ace»"));
+        Assert.Equal([Ring], await Query("Mage \"King\""));
+        Assert.Equal([Ring], await Query("Mage “King”", regex: true));
+        Assert.Empty(await Query("Mage “Ace”", regex: true));
+    }
+
     [Theory]
     [InlineData("(a+)+$", "This expression took too long to run. Refine your expression.")]
     [InlineData("(abc", "This regular expression is invalid.")]

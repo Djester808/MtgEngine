@@ -13,7 +13,11 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
         "Multiple f: filters match any listed format, with or without the word 'or'. " +
         "Exclusions always win. Format names ignore case. Unknown positive formats are ignored. " +
         "Use - before a filter or type group, for example -t:land or -(t:goblin or t:elf). " +
-        "Unsupported exclusions return 400, including an unclosed quote in an excluded type group. " +
+        "The signs “ ” „ ‟ « » work like double quotes. " +
+        "t:(goblin), t::goblin, t:goblin! and t:'goblin' mean t:goblin, also after a minus. " +
+        "o:draw\" means o:draw. Quote rules text to search for punctuation. " +
+        "Unsupported exclusions return 400 with detail \"A minus is not supported here.\", " +
+        "including an unclosed quote in an excluded type group and an excluded type with no letter or digit. " +
         "An apostrophe between letters belongs to a word that ends at its colon.";
 
     public void Apply(OpenApiParameter parameter, ParameterFilterContext context)
@@ -56,7 +60,8 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
             parameter.Description = "Filter sets by card or set name, o:, t:, r:, c: and cmc comparisons. " + FormatHelp;
         else if (action.DeclaringType == typeof(CardsController) && action.Name == nameof(CardsController.Search))
             parameter.Description = "Search by name, name:\"...\", o:, t:, s:, r:, c: and cmc comparisons. " + FormatHelp +
-                " With useRegex=true, invalid or slow name patterns (including exclusions) return 400 with ProblemDetails detail " +
+                " With useRegex=true, quotes inside name patterns stay literal. " +
+                "Invalid or slow name patterns (including exclusions) return 400 with ProblemDetails detail " +
                 "\"This pattern is not valid. Check its brackets and symbols.\" or \"This pattern is too slow. Try a simpler one.\"";
         else if (action.DeclaringType == typeof(ExploreController) && action.Name == nameof(ExploreController.Search))
             parameter.Description = "For kind=card, use catalogue search syntax. " + FormatHelp;

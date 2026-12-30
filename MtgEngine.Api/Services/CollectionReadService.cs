@@ -160,6 +160,8 @@ public sealed class OwnedNameMatcher
         CancellationToken ct = default)
     {
         text = query?.Trim() ?? "";
+        if (!useRegex)
+            text = CardQuery.FoldQuotes(text);
         this.matchCase = matchCase;
         this.matchWord = matchWord;
         this.useRegex = useRegex;
@@ -182,6 +184,7 @@ public sealed class OwnedNameMatcher
             catch (InvalidRequestException) { Error = "This expression took too long to run. Refine your expression."; return false; }
         }
         var comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        name = CardQuery.LiteralText(name, text);
         if (matchWord)
             return name.Split([' ', ',', '-', '\'', '"', '(', ')', '/', ':', '.'], StringSplitOptions.RemoveEmptyEntries).Any(word => string.Equals(word, text, comparison));
         return name.Contains(text, comparison) || oracleId.Contains(text, StringComparison.OrdinalIgnoreCase);
