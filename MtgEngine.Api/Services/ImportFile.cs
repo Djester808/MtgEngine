@@ -6,6 +6,24 @@ namespace MtgEngine.Api.Services;
 /// <summary>File bounds and printing rules common to collection and deck lists.</summary>
 internal static class ImportFile
 {
+    internal const string PrintingUnavailable = "printingUnavailable";
+
+    /// <summary>One search per card per import. Null remembers a failure only until this request ends.</summary>
+    internal sealed class PrintingSearch(ICardLookup cards)
+    {
+        private readonly Dictionary<string, PrintingDto[]?> _editions = [];
+
+        internal async Task<PrintingDto[]?> GetAsync(string oracleId, CancellationToken ct)
+        {
+            if (!_editions.TryGetValue(oracleId, out var printings))
+            {
+                printings = await cards.TryGetPrintingsAsync(oracleId, ct).ConfigureAwait(false);
+                _editions.Add(oracleId, printings);
+            }
+            return printings;
+        }
+    }
+
     internal static async Task<string> ReadAsync(Stream? file, long length, CancellationToken ct)
     {
         if (file is null || length == 0)

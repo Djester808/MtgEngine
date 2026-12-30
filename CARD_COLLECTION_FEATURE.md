@@ -1155,7 +1155,7 @@ The server reads the uploaded file only. It never calls those services. There ar
    otherwise a first card line that starts with a count makes it a text list (below) and, failing
    that, the header row tells the source) reads the file and writes nothing. An empty file is a 400
    `Choose a file to import.`. The response,
-   `CollectionImportPreviewDto`, carries every row with its file line and a status:
+   `CollectionImportPreviewDto`, carries every row by default, each with its file line and a status:
    `matched` (one printing), `ambiguous` (the card is known, the row does not name one printing;
    up to 12 `candidates`), `unmatched` (no single card by that name or its printings failed to load) or `invalid` (`reason` says why:
    a quantity outside 1–9,999, an unknown finish or language, a column count that is not the
@@ -1169,6 +1169,33 @@ The server reads the uploaded file only. It never calls those services. There ar
 2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes?, location?, seen? }] }` is the
    rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
    and unmatched rows). Lines for one printing and language are summed per finish.
+
+**Checking selected lines again (#1140).** Send the same file and source to
+`POST .../import/preview` with one extra multipart text field, for example
+`lineNumbers=2,5`. Omit the field for a full preview. Use the original `rows[].line` values
+as comma-separated decimal integers without spaces, signs or leading zeroes. Send one field:
+500 separate parts would not fit the multipart allowance.
+
+The server parses the entire file under the usual bounds. Only selected rows are matched and
+returned, in file order with their original 1-based line numbers. A line must start a row,
+and an `invalid` row can be selected like any other. The CSV header, a continuation of a quoted
+cell, blank lines, text comments and skipped headings have no rows.
+
+A wrong list is a 400 that refuses the whole preview, always with the sentence
+`Choose 1 to 500 different card lines from this file.`, in one of two shapes. A blank or
+malformed field, more than 500 numbers or a second field is request validation: a
+ValidationProblemDetails with the sentence in `errors.lineNumbers`. A repeated number or a
+number that starts no row is a ProblemDetails with the sentence in `detail`.
+
+Each request counts against the `import` rate limit below, a retry like any other: in one
+minute a user gets the first preview and four retries, and the commit that follows is then
+429 until the window ends.
+
+`matched`, `ambiguous`, `unmatched` and `invalid` count only the returned rows. A partial
+preview checks tags and locations among those rows only. It keeps each row's `location` but
+returns `newLocations: null` because another line can assign a different location first or
+use the last slot. Merge rows by `line`. Treat the file-wide location list as unknown until a
+full preview, which returns an array (`[]` means none). Commit checks all submitted lines together.
 
 **Finishes per printing (#651).** Once a Scryfall id or a name lookup resolves one printing,
 preview checks any finish the file names against that printing. An unsupported finish makes
@@ -1254,6 +1281,7 @@ it is refused with 409 if any of them changed after the import.
 |---|---|---|
 | File size | 2 MB (`CollectionImportLimits.MaxFileBytes`, 2,097,152 bytes) of file. The preview's own `[RequestSizeLimit]` is 2 MB plus 16 KB for the multipart envelope (`MaxPreviewBodyBytes`), so a file of exactly 2 MB is read; the global 2 MB body cap (#67) alone refused one a few hundred bytes under it | 413 `Request too large` either way: `The file is larger than 2 MB. Split it and import each part.` from the service, or `The request body is too large.` from Kestrel past the body limit (`[ReadFormFirst]` stops the form reader from turning that into a 400). A body that stalls is a 408 and a malformed multipart body a 400, each with a fixed detail |
 | Card rows in a file | 5,000 | 400 `A file can have at most 5,000 card rows. Split it and import each part.` |
+| Selected preview lines (`lineNumbers`, optional) | 1–500 distinct card lines, up to 7 digits each | 400 `Choose 1 to 500 different card lines from this file.` (see "Checking selected lines again") |
 | Lines in a commit | 1–5,000 (`[MaxLength]`), each `quantity` 1–9,999, `finish` nonfoil/foil/etched, `condition` NM/LP/MP/HP/DMG or null, `board` main/side/maybe, `purchasePrice` 0–21,474,836.47, `currency` 3 characters, `tags` at most 20 of 64 characters, `notes` at most 4,000 characters | 400 ValidationProblemDetails |
 | Copies of one finish of one printing | 9,999 | 400 |
 | Preview and commit per user | the `import` policy (5 a minute, shared with deck import) | 429 with `Retry-After` |
@@ -1316,8 +1344,12 @@ card and writes nothing. Tests: `CollectionExportPresetTests`
 import round trip of notes and tags that start with `'`).
 
 **Matching** uses local names and ids (#28). If a known card lacks a printing index entry,
-preview can request its printings live. Failure leaves the row unmatched with its oracle id
-and the reason "Printings didn't load. Try again." Other rows still match.
+preview can request its printings live. Each import searches once per oracle id, including
+failed searches. A new request can retry. Failure leaves the row `unmatched` with its
+`oracleId`, `reasonCode: "printingUnavailable"` (the deck import issue code) and the reason
+"Printings didn't load. Try again." The usual assumed-finish note can follow. Every other
+row has `reasonCode: null`, including an unknown or shared name, a wrong set, a confirmed
+empty printing list and any invalid row. Other cards still match.
 First the `Scryfall ID` column (ManaBox, Archidekt, and this app's full CSV and
 text exports), then the name with the set code (or set name) and collector number. The catalogue holds
 English printings, so a row in another language falls through to the name, set and number and keeps
@@ -2076,7 +2108,7 @@ Creation checks for an existing name and enforces the 200-location limit inside 
 
 **Export and import (#122).** The full CSV ends with a `location` column (the location name, empty for none; the formula guard of every text cell applies). The plain-text export adds `| location=<name>` to a row that has one. The four app presets have no location column; the export dialog warns `Storage locations on N cards will not be included.` (singular for one card). Import reads the `location` column of the app's own full CSV, the `| location=` field of its plain-text export (the last field of a line, after notes and tags; a location name that itself contains " | location=" is read short), and the `location` field of a commit line (`CollectionImportLine.location`, at most 64 characters; a longer cell is an invalid row, and an earlier bad cell is the reason shown). Rules, in `CollectionImportService`:
 - The location is matched by name among the importer's own locations (letters A to Z folded); another user's location is never used.
-- **An unknown name creates the location** for the importer, in the same transaction and save as the rows, so a failed import leaves none. The preview lists the names the commit would create in `CollectionImportPreviewDto.newLocations`, in the order the file first names them, so the client can show "Creates 3 new locations".
+- **An unknown name creates the location** for the importer, in the same transaction and save as the rows, so a failed import leaves none. The full preview lists the names the commit would create in `CollectionImportPreviewDto.newLocations`, in the order the file first names them, so the client can show "Creates 3 new locations". A partial preview returns null here (#1140).
 - Preview and commit use the first nonblank location for each printing, language and board. Later finishes of that row consume no extra slots. If every location cell is blank, the row keeps its current location.
 - The 200-location cap applies here too: the preview marks every row whose new name would pass it as `invalid` (`You can keep up to 200 storage locations.`), and a commit that would pass it is 409 with the same text and writes nothing.
 - Two imports that create the same name at once: the one that loses the unique index rereads and uses the winner's location (no 500).

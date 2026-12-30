@@ -58,8 +58,15 @@ public sealed class CollectionImportService(
 
     /// <summary>Reads <paramref name="file"/> and reports, row by row, what it would import.</summary>
     /// <param name="source">One of <see cref="CollectionImportFormat.Sources"/>, or null to tell it from the header.</param>
+    /// <param name="lineNumbers">Original file lines to match again, or null for the entire file.</param>
     public async Task<CollectionImportPreviewDto> PreviewAsync(
-        Guid collectionId, string owner, Stream? file, long length, string? source, CancellationToken ct)
+        Guid collectionId,
+        string owner,
+        Stream? file,
+        long length,
+        string? source,
+        CancellationToken ct,
+        IReadOnlyCollection<int>? lineNumbers = null)
     {
         await OwnCollectionAsync(collectionId, owner, ct).ConfigureAwait(false);
         var text = await ImportFile.ReadAsync(file, length, ct).ConfigureAwait(false);
@@ -82,10 +89,21 @@ public sealed class CollectionImportService(
         }
         ImportFile.CheckRows(lines.Count);
 
+        if (lineNumbers is not null)
+        {
+            // Each row has its own line, so a repeated number, the header or a skipped line makes
+            // the selected count come up short.
+            var requested = lineNumbers.ToHashSet();
+            lines.RemoveAll(row => !requested.Contains(row.Line));
+            if (lines.Count != lineNumbers.Count)
+                throw new InvalidRequestException(CollectionImportSelection.InvalidDetail);
+        }
+
         var rows = new List<CollectionImportRowDto>(lines.Count);
         // A name the catalogue lacks costs a scan of every name (the front-face match), so each
         // distinct name is looked up once per file.
         var names = new Dictionary<string, CardDefinition?>(StringComparer.OrdinalIgnoreCase);
+        var editions = new ImportFile.PrintingSearch(cards);
         foreach (var (line, cells, error, name, finishGiven) in lines)
         {
             ct.ThrowIfCancellationRequested();
@@ -94,7 +112,7 @@ public sealed class CollectionImportService(
                 rows.Add(Invalid(line, error!, name));
                 continue;
             }
-            var row = await MatchAsync(line, cells, finishGiven, names, ct).ConfigureAwait(false);
+            var row = await MatchAsync(line, cells, finishGiven, names, editions, ct).ConfigureAwait(false);
             if (!finishGiven)
             {
                 var note = row.Finish == "nonfoil" ? CollectionTextList.NoFinish : $"Finish not given; counted as {row.Finish}.";
@@ -109,6 +127,9 @@ public sealed class CollectionImportService(
         }
 
         var newLocations = await FlagLocationsAsync(collectionId, owner, rows, ct).ConfigureAwait(false);
+        // A skipped line can claim the first location for a printing or take the last free slot.
+        if (lineNumbers is not null)
+            newLocations = null;
         var owned = await IncludeOwnedAsync(collectionId, rows, ct).ConfigureAwait(false);
         FlagTags(rows, owned);
         int Count(string status) => rows.Count(r => r.Status == status);
@@ -207,7 +228,7 @@ public sealed class CollectionImportService(
         {
             for (var i = 0; i < rows.Count; i++)
                 if (!string.IsNullOrWhiteSpace(rows[i].Location))
-                    rows[i] = rows[i] with { Status = "invalid", Reason = StorageLocationService.WishlistDetail };
+                    rows[i] = rows[i] with { Status = "invalid", Reason = StorageLocationService.WishlistDetail, ReasonCode = null };
             return [];
         }
         // Like PlanAsync, take the first nonblank location per printing, language and board.
@@ -250,7 +271,12 @@ public sealed class CollectionImportService(
         new(line, "invalid", reason, Cap(name), null, null, "nonfoil", 0, "en", null, null, null, []);
 
     private async Task<CollectionImportRowDto> MatchAsync(
-        int line, CollectionImportCells cells, bool finishGiven, Dictionary<string, CardDefinition?> names, CancellationToken ct)
+        int line,
+        CollectionImportCells cells,
+        bool finishGiven,
+        Dictionary<string, CardDefinition?> names,
+        ImportFile.PrintingSearch editions,
+        CancellationToken ct)
     {
         CollectionImportRowDto Row(
             string status,
@@ -309,9 +335,12 @@ public sealed class CollectionImportService(
             return Row("unmatched", message, cells.Finish, null, null, []);
         }
 
-        var printings = await cards.TryGetPrintingsAsync(card.OracleId, ct).ConfigureAwait(false);
+        var printings = await editions.GetAsync(card.OracleId, ct).ConfigureAwait(false);
         if (printings is null)
-            return Row("unmatched", PrintingLookupException.Detail, cells.Finish, card.OracleId, null, []);
+        {
+            var failed = Row("unmatched", PrintingLookupException.Detail, cells.Finish, card.OracleId, null, []);
+            return failed with { ReasonCode = ImportFile.PrintingUnavailable };
+        }
         var (inSet, exact) = ImportFile.Match(cells, printings);
         if (exact.Length == 1)
             return Matched(card, exact[0], exact[0].ScryfallId, exact[0].Finishes);

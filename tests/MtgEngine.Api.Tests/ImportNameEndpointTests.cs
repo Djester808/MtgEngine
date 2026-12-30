@@ -277,6 +277,7 @@ public sealed class ImportNameEndpointTests : IDisposable
         const string shared = "Several cards have this name. Enter the full card name. Finish not given; counted as regular.";
         Assert.Equal(shared, preview.Rows[2].Reason);
         Assert.Equal(shared, preview.Rows[3].Reason);
+        Assert.All(preview.Rows, row => Assert.Null(row.ReasonCode));
         Assert.Equal("No card has this name. Finish not given; counted as regular.", preview.Rows[4].Reason);
         var typo = preview.Rows[0];
         Assert.Equal((1, "Lightning Blot"), (typo.Line, typo.Name));

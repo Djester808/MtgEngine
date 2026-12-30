@@ -34,11 +34,12 @@ public sealed class CollectionImportController(CollectionImportService importer,
     [ReadFormFirst]
     public async Task<ActionResult<CollectionImportPreviewDto>> Preview(Guid collectionId, IFormFile? file,
         [FromQuery, AllowedValues(null, CollectionImportFormat.FullCsv, CollectionImportFormat.ManaBox, CollectionImportFormat.Moxfield, CollectionImportFormat.Archidekt, CollectionImportFormat.Tcgplayer, CollectionTextList.Source)] string? source,
+        [FromForm] CollectionImportSelection selection,
         CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
         await using var stream = file?.OpenReadStream();
-        return Ok(await importer.PreviewAsync(collectionId, UserId, stream, file?.Length ?? 0, source, ct));
+        return Ok(await importer.PreviewAsync(collectionId, UserId, stream, file?.Length ?? 0, source, ct, selection.Lines()));
     }
 
     [HttpPost]
