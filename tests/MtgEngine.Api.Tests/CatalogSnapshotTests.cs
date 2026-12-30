@@ -561,7 +561,7 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("t:vehicle", "Cart,Flagship")]
     [InlineData("t:Background", "Heritage")]
     [InlineData("t:legendary t:vehicle", "Flagship")]
-    [InlineData("(t:legendary OR t:snow) t:vehicle", "")]
+    [InlineData("(t:legendary OR t:snow) t:vehicle", "Cart,Flagship")]
     [InlineData("t:creature t:goblin", "Scout")]
     [InlineData("t:goblni", "")]
     [InlineData("t:elf", "")]
@@ -571,7 +571,13 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("t:vehicle -t:artifact", "Cart,Flagship")]
     [InlineData("type:creature OR t:vehicle", "Cart,Flagship")]
     [InlineData("[t:creature OR t:instant] t:goblin", "Scout,Trick")]
-    [InlineData("(t:goblin OR t:warrior)", "Scout")]
+    [InlineData("(t:goblin OR t:warrior)", "Builder,Rite,Scout,Trick")]
+    [InlineData("t:kindred", "Rite,Trick")]
+    [InlineData("t:tribal", "Rite,Trick")]
+    [InlineData("t:instant", "Trick")]
+    [InlineData("t:goblin", "Rite,Scout,Trick")]
+    [InlineData("t:kindred t:instant t:goblin", "Trick")]
+    [InlineData("t:artifact t:creature", "Builder")]
     [InlineData("t:pilot", "Driver // Ship")]
     [InlineData("t:creature, t:goblin;", "Scout")]
     [InlineData("t:\"vehicle\",", "Cart,Flagship")]
@@ -579,7 +585,7 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("t:\"Time Lord\",", "Doctor")]
     [InlineData("t:\"vehicle", "")]
     [InlineData("t:\"creature", "")]
-    public async Task TypeWordsRequireWholeFrontFaceSubtypesAlongsideTypeAndSupertypeFilters(string query, string expected)
+    public async Task TypeWordsMatchWholeValuesAndKeepGroupedAlternatives(string query, string expected)
     {
         await LoadSearchCardsAsync("""
             {"oracle_id":"cart","name":"Cart","type_line":"Snow Artifact — Vehicle"}
@@ -601,6 +607,113 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal(expected.Split(',', StringSplitOptions.RemoveEmptyEntries), await SearchNamesAsync(client, token, query));
     }
 
+    [Theory]
+    [InlineData("(t:goblin or t:elf)", "Both,Guide,Scout")]
+    [InlineData("t:goblin or t:elf", "Both,Guide,Scout")]
+    [InlineData("t:goblin t:elf", "Both")]
+    [InlineData("(t:instant or t:aura)", "Charm,Flash")]
+    [InlineData("(t:legendary or t:snow) t:land", "Castle,Ice")]
+    [InlineData("(t:goblni or t:elf)", "Both,Guide")]
+    [InlineData("t:elf or t:goblni", "Both,Guide")]
+    [InlineData("t:goblin or t:elf t:legendary", "Both,Guide,Scout")]
+    [InlineData("t:goblin (r:rare or r:common) t:elf", "Both")]
+    [InlineData("t:goblin or (c:r) t:elf", "")]
+    [InlineData("(name:\"Scout\" or o:\"Guide\") (t:goblin or t:elf)", "Scout,Guide")]
+    [InlineData("(t:goblin or t:elf) -t:legendary", "Both,Guide,Scout")]
+    [InlineData("(t:goblin or t:elf) c:r", "Guide,Scout")]
+    [InlineData("Scout (t:goblin or t:elf)", "Scout")]
+    [InlineData("((t:goblin or t:elf) t:legendary or t:aura)", "Charm,Guide")]
+    [InlineData("((t:legendary t:land) or (t:creature t:warrior))", "Castle,Scout")]
+    [InlineData("((t:goblin or t:elf))", "Both,Guide,Scout")]
+    [InlineData("(t:goblin or t:elf) (t:legendary or t:warrior)", "Guide,Scout")]
+    [InlineData("t:legendary (t:creature OR t:planeswalker)", "Guide,Walker")]
+    public async Task TypeAlternativesStayInsideTheirGroupAndOtherFiltersStillApply(string query, string expected)
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"both","name":"Both","type_line":"Creature — Goblin Elf","rarity":"rare"}
+            {"oracle_id":"guide","name":"Guide","type_line":"Legendary Creature — Elf","color_identity":["R"],"oracle_text":"Guide","rarity":"common"}
+            {"oracle_id":"scout","name":"Scout","type_line":"Creature — Goblin Warrior","color_identity":["R"]}
+            {"oracle_id":"flash","name":"Flash","type_line":"Instant","color_identity":["R"]}
+            {"oracle_id":"charm","name":"Charm","type_line":"Enchantment — Aura"}
+            {"oracle_id":"castle","name":"Castle","type_line":"Legendary Land"}
+            {"oracle_id":"ice","name":"Ice","type_line":"Snow Land"}
+            {"oracle_id":"hill","name":"Hill","type_line":"Land"}
+            {"oracle_id":"walker","name":"Walker","type_line":"Legendary Planeswalker"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+
+        Assert.Equal(expected.Split(',', StringSplitOptions.RemoveEmptyEntries), await SearchNamesAsync(client, token, query));
+    }
+
+    [Fact]
+    public async Task TypeSearchRejectsExcessDepthAndTermsWithinTheQueryLengthLimit()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"hill","name":"Hill","type_line":"Land"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+
+        async Task Reject(string query, string detail)
+        {
+            using var response = await client.SendAsync(ApiFactory.Get($"/api/cards/search?q={Uri.EscapeDataString(query)}", token));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(detail, problem.GetProperty("detail").GetString());
+        }
+
+        var deep = new string('(', 32) + "t:land" + new string(')', 32);
+        Assert.Equal(["Hill"], await SearchNamesAsync(client, token, deep));
+        await Reject($"({deep})", "Use at most 32 levels of brackets in a type search.");
+        var many = string.Concat(Enumerable.Repeat("t: ", 255)) + "t:land";
+        Assert.Equal(["Hill"], await SearchNamesAsync(client, token, many));
+        await Reject(many + " t:", "Use at most 256 type words.");
+    }
+
+    [Fact]
+    public async Task SearchReadsAllPartsOnOneSideButReturnsOnlyFrontCharacteristics()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"quest","name":"Quest","layout":"adventure","type_line":"Creature — Giant // Instant — Adventure"}
+            {"oracle_id":"sign","name":"Sign","layout":"adventure","type_line":"Creature — Dragon","card_faces":[{"type_line":"Creature — Dragon"},{"type_line":"Sorcery — Omen"}]}
+            {"oracle_id":"cook","name":"Cook","layout":"prepare","type_line":"Creature — Warlock // Sorcery — Lesson"}
+            {"oracle_id":"pair","name":"Pair","layout":"split","type_line":"Sorcery // Instant — Arcane"}
+            {"oracle_id":"sage","name":"Sage","layout":"flip","type_line":"Creature — Human // Legendary Enchantment — Aura"}
+            {"oracle_id":"day","name":"Day","layout":"transform","type_line":"Creature — Human // Legendary Enchantment — Aura"}
+            {"oracle_id":"door","name":"Door","layout":"modal_dfc","type_line":"Land // Instant — Arcane"}
+            {"oracle_id":"trick","name":"Trick","type_line":"Kindred Instant — Goblin"}
+            {"oracle_id":"rite","name":"Rite","type_line":"Tribal Sorcery — Elf"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+
+        Assert.Equal(["Quest"], await SearchNamesAsync(client, token, "t:adventure"));
+        Assert.Equal(["Sign"], await SearchNamesAsync(client, token, "t:omen"));
+        Assert.Equal(["Sign"], await SearchNamesAsync(client, token, "t:omen t:dragon"));
+        Assert.Equal(["Pair", "Quest", "Trick"], await SearchNamesAsync(client, token, "t:instant"));
+        Assert.Equal(["Pair"], await SearchNamesAsync(client, token, "t:arcane"));
+        Assert.Equal(["Cook"], await SearchNamesAsync(client, token, "t:lesson t:warlock"));
+        Assert.Equal(["Sage"], await SearchNamesAsync(client, token, "t:legendary t:aura t:enchantment"));
+        Assert.Equal(["Rite", "Trick"], await SearchNamesAsync(client, token, "t:Kindred"));
+
+        using var response = await client.SendAsync(ApiFactory.Get("/api/cards/search?q=t%3Ainstant", token));
+        response.EnsureSuccessStatusCode();
+        var rows = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var types = rows.EnumerateArray().ToDictionary(
+            row => row.GetProperty("name").GetString()!,
+            row => Assert.Single(row.GetProperty("cardTypes").EnumerateArray()).GetString());
+        Assert.Equal("Instant", types["Trick"]);
+        Assert.Equal("Creature", types["Quest"]);
+        Assert.Equal("Sorcery", types["Pair"]);
+    }
+
     [Fact]
     public async Task ExploreCardSearchRejectsAnUnknownSubtypeEvenBesideAKnownType()
     {
@@ -617,10 +730,12 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal("Scout", Assert.Single(hits.EnumerateArray()).GetProperty("name").GetString());
         var misses = await client.GetFromJsonAsync<JsonElement>(url + "goblni");
         Assert.Empty(misses.EnumerateArray());
+        var either = await client.GetFromJsonAsync<JsonElement>("/api/explore/search?kind=card&q=t%3Agoblin%20or%20t%3Aelf");
+        Assert.Equal(["Guide", "Scout"], either.EnumerateArray().Select(row => row.GetProperty("name").GetString()));
     }
 
     [Fact]
-    public async Task SetNameMatchesStillRequireAPrintingWithTheRequestedSubtype()
+    public async Task SetNameMatchesStillRequireAPrintingWithTheRequestedTypes()
     {
         await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
             {"id":"1","oracle_id":"sword","set":"abc","set_name":"Dawn","image_uris":{"normal":"https://img.invalid/1"}}
@@ -644,8 +759,12 @@ public sealed class CatalogSnapshotTests : IDisposable
         }
 
         Assert.Equal(["ABC"], await Sets("Dawn t:equipment"));
+        // A card type alone does not ask a set matching by name for a printing.
+        Assert.Equal(["ABC", "DEF"], await Sets("Dawn t:artifact"));
+        Assert.Equal(["DEF"], await Sets("Dawn (t:equipment t:aura or t:aura)"));
         Assert.Equal(["DEF"], await Sets("t:aura"));
         Assert.Empty(await Sets("Dawn t:goblni"));
+        Assert.Equal(["DEF"], await Sets("Dawn (t:goblni or t:aura)"));
     }
 
     [Fact]
