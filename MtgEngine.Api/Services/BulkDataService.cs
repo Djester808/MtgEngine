@@ -298,7 +298,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var oracleFilter = ParseOracleText(q);
             var either = EitherText(q);
             var formats = ParseFormats(q);
-            var types = ParseTypes(q);
+            var (types, exclusions) = ReadTypesAndExclusions(catalog, q, colorMode, sets: true);
             var raritySet = ParseRarities(q);
             var (cmcOp, cmcVal) = ParseCmc(q);
             var (colorFilter, multicolor, colorless, colorSet) = ParseColors(q);
@@ -306,6 +306,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var matchingCards = catalog._byOracleId.Values
                 .Where(d => MatchesFormats(d, formats))
                 .WhereTypes(types)
+                .Without(exclusions)
                 .Where(d => raritySet.Count == 0 || (catalog._rarityByOracleId.TryGetValue(d.OracleId, out var r) && raritySet.Contains(r)))
                 .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
                 .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
@@ -313,8 +314,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             // A bare word is far more likely to name the set than a card inside it.
             // Matching only card text meant "hobbit" listed the Lord of the Rings sets
             // (they contain cards with Hobbit in the name) and not The Hobbit itself.
-            // With a format or subtype filter even a named set needs an eligible printing.
-            var requirePrinting = formats.Length != 0 || types.NamesSubtype;
+            // With a format, subtype or exclusion even a named set needs an eligible printing.
+            var requirePrinting = formats.Length != 0 || types.NamesSubtype || types.HasExclusion || exclusions.Length != 0;
             var namedSets = nameFilter == "" ? [] : MatchSetCodes(catalog, nameFilter ?? q).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var relevantSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (!requirePrinting)
@@ -1054,6 +1055,58 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return [.. names];
     }
 
+    private (TypeFilter Types, Func<CardDefinition, bool>[] Exclusions) ReadTypesAndExclusions(
+        CatalogSnapshot catalog,
+        string q,
+        string? colorMode,
+        bool sets = false,
+        bool matchCase = false,
+        bool matchWord = false,
+        bool useRegex = false)
+    {
+        if (useRegex && IsRawPattern(q))
+            return (ParseTypes(q), []);
+        RefuseGluedFilters(q);
+        if (!q.Contains('-'))
+            return (ParseTypes(q), []);
+
+        var terms = new List<string>();
+        var types = ParseTypes(q, terms);
+        var exclusions = new Func<CardDefinition, bool>[terms.Count];
+        for (var i = 0; i < terms.Count; i++)
+            exclusions[i] = Positive(terms[i]);
+        return (types, exclusions);
+
+        // Compile each positive predicate once, against the same snapshot as the
+        // rest of the query. A card in several sets is excluded by any one of them.
+        Func<CardDefinition, bool> Positive(string term)
+        {
+            if (ParseSet(term) is { } code)
+            {
+                var ids = catalog._bySetCode.GetValueOrDefault(code)?.ToHashSet();
+                return card => ids?.Contains(card.OracleId) == true;
+            }
+            if (ParseRarities(term) is { Count: > 0 } rarities)
+                return card => catalog._rarityByOracleId.TryGetValue(card.OracleId, out var rarity) && rarities.Contains(rarity);
+            if (ParseCmc(term) is ({ } op, var value))
+                return card => MatchesCmc(card, op, value);
+            if (ParseColors(term) is (true, var multi, var colorless, var colors))
+                return card => MatchesColor(card, multi, colorless, colors, colorMode);
+            if (ParseFormats(term) is [var pool])
+                return card => pool.InCardPool(card);
+            if (ParseOracleText(term) is { Length: > 0 } text)
+                return card => MatchesOracleText(card, text, matchCase);
+            if (EitherText(term) && ParseName(term) is { Length: > 0 } name)
+            {
+                var regex = useRegex ? CompileNameRegex(name, matchCase) : null;
+                var subtype = sets || useRegex || matchWord ? null : ResolveSubtype(catalog, name);
+                return card => MatchesName(card.Name, name, matchCase, matchWord, useRegex, regex)
+                    || (subtype is not null && card.Subtypes.Contains(subtype, StringComparer.OrdinalIgnoreCase));
+            }
+            throw new InvalidRequestException(UnsupportedMinus);
+        }
+    }
+
     public async Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, string? colorMode = null, bool literalName = false, CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
@@ -1067,7 +1120,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var oracleFilter = ParseOracleText(q);
         var either = EitherText(q);
         var formats = ParseFormats(q);
-        var types = ParseTypes(q);
+        var (types, exclusions) = ReadTypesAndExclusions(catalog, q, colorMode, matchCase: matchCase, matchWord: matchWord, useRegex: useRegex);
         var setFilter = ParseSet(q);
         var raritySet = ParseRarities(q);
         var (cmcOp, cmcVal) = ParseCmc(q);
@@ -1106,6 +1159,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                     either);
             })
             .WhereTypes(types)
+            .Without(exclusions)
             .Where(d => raritySet.Count == 0 ||
                         (catalog._rarityByOracleId.TryGetValue(d.OracleId, out var r) && raritySet.Contains(r)))
             .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))

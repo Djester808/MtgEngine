@@ -11,7 +11,8 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
     private const string FormatHelp =
         "Use f:commander or format:commander for legal or restricted cards, or -f:commander to exclude them. " +
         "Multiple f: filters match any listed format, with or without the word 'or'. " +
-        "Exclusions always win. Format names ignore case. Unknown formats are ignored.";
+        "Exclusions always win. Format names ignore case. Unknown positive formats are ignored. " +
+        "Use - before a filter or type group, for example -t:land or -(t:goblin or t:elf). Unsupported exclusions return 400.";
 
     public void Apply(OpenApiParameter parameter, ParameterFilterContext context)
     {

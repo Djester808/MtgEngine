@@ -2223,10 +2223,39 @@ An `and` beside a filter is a joiner on either side, so `t:creature and goblin` 
 are optional. Quotes within a name such as `Henzie "Toolbox" Torre` stay in place.
 
 Filter values can be quoted. The supported mana value comparisons are `cmc=`,
-`cmc<=` and `cmc>=`. Words with unsupported operators such as `cmc>3`, `mv<=3`
-and `-t:land` are ignored, even alongside other filters. On its own `cmc>3` leaves
+`cmc<=` and `cmc>=`. Positive words with unsupported operators such as `cmc>3`
+and `mv<=3` are ignored, even alongside other filters. On its own `cmc>3` leaves
 the search unrestricted. Unknown fields such as `foo:bar` and `x>y` remain name
 text, as do bare brackets such as `(((`.
+
+Put a minus directly before a filter to exclude its matches. Card search, Explore
+card search and the set list share this rule. Each exclusion outside the type
+expression narrows the whole search, just like `-f:modern`.
+
+| Query | Cards left out |
+|---|---|
+| `-c:r` | Cards whose colour identity matches red under the selected colour mode |
+| `-r:rare` | Rares |
+| `-cmc>=3` | Cards with mana value three or more |
+| `-s:abc` | Cards with any printing in ABC, even if printed elsewhere |
+| `-o:"draw a card"` | Cards with that phrase in their rules text |
+| `-name:"Forest"` | Matches for the same positive name search |
+
+Only type expressions support a minus before brackets. Unsupported exclusions
+such as `-pow>3`, `-mv<=3`, `-id:r` or `-(t:elf c:g)` return 400 with
+`A minus is not supported here.` Use `c:` for colour identity.
+Hyphens in `Jace-like`, `"-t:land"` and `-Jace` stay literal. Card search
+returns no cards for `-` alone. With a space, `- t:land` finds lands with
+a hyphen in their name.
+
+`t:elf or -c:r` finds Elves that are not red: an exclusion of anything but a
+type word narrows the whole search. A query takes at most 32 such exclusions;
+one more is a 400. Type words with a minus count towards the type word limit
+instead.
+
+A filter needs a space or an opening bracket before it. `c:r,t:goblin`,
+`c:r-t:goblin` or `(t:elf)r:rare` is a 400 with
+`Put a space before each filter.`, so no filter is dropped without a word.
 
 ### Type words
 
@@ -2250,11 +2279,22 @@ keep their own rules above and apply to the whole type expression, wherever they
 `t:goblin or r:rare or t:elf` the two type words are alternatives and the rarity
 applies to both.
 
-A minus before a group is not supported. A group of type words with a minus straight
-before it, as in `-(t:goblin or t:elf)`, matches no card, so it never lists the cards
-it was meant to exclude. `-t:land` on its own is ignored, as before. A set matching by name also needs a printing
-that matches the type expression when it names a subtype; with card types and
-supertypes alone it is listed anyway. Type searches allow 32 levels of brackets and
+The minus applies to the next type word or the entire bracketed type expression.
+It reverses the result after checking the same faces as the positive search.
+
+| Query | Matches |
+|---|---|
+| `-t:land` | Nonlands |
+| `-t:legendary` | Nonlegendary cards |
+| `t:creature -t:goblin` | Creatures without the Goblin subtype |
+| `t:elf or -t:creature` | Elves and all noncreatures |
+| `-(t:goblin or t:elf)` | Neither Goblins nor Elves |
+| `-(t:goblin t:legendary)` | Everything except legendary Goblins |
+| `-(-t:goblin)` | Goblins |
+
+A set matching by name still needs a matching printing when the query includes
+a subtype, format or exclusion. With positive card types and supertypes alone
+it is listed anyway. Type searches allow 32 levels of brackets and
 256 type words within the existing query length limit; a query past either is a 400
 that says which limit it passed.
 
@@ -2267,7 +2307,7 @@ and deck counts still use the primary face. A Kindred Instant still reports `Ins
 Values ignore case. Use a whole subtype, quoting a multiword one as in `t:"Time Lord"`.
 A comma, semicolon or full stop after a word is dropped. An unclosed quote or an
 unknown word such as `t:goblni` cannot match, but another branch of an `or` can.
-`type:` stays name text and `-t:` is ignored.
+`type:` stays name text. An empty exclusion such as `-t:` returns 400.
 
 ### Name ranking
 
@@ -2288,11 +2328,12 @@ Explore card searches share the catalogue search. Binder queries have their own 
 
 `f:commander` and `format:commander` keep cards marked `legal` or `restricted`.
 `-f:commander` and `-format:commander` keep the rest, including cards with no
-Commander legality data. Unknown format values are ignored, like unknown rarities.
+Commander legality data. Unknown formats and rarities are ignored in positive
+filters. Excluding an unknown format or rarity returns 400.
 Search accepts `commander`, `brawl`, `standard`, `modern`, `pioneer`, `legacy`,
 `vintage` and `pauper` in any case. Brawl uses the deck rules' `standardbrawl` pool.
 
-Like repeated types or rarities, positive formats are alternatives.
+Like repeated rarities, positive formats are alternatives.
 `(f:standard or f:modern)` and `f:standard f:modern` both accept cards in
 either pool. Every exclusion applies, regardless of order or joiner.
 `f:standard -f:modern` keeps Standard cards outside Modern.
