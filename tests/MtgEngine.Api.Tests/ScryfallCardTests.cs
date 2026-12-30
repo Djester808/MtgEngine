@@ -303,6 +303,7 @@ public sealed class ScryfallCardTests : IDisposable
          "type_line":"Artifact // Creature","set":"new","set_name":"New Set","set_type":"expansion",
          "collector_number":"31","released_at":"2025-01-01",
          "finishes":["nonfoil"],"prices":{"usd":"1.25"},"tcgplayer_id":202,
+         "artist":"New Artist","flavor_text":"New flavor",
          "card_faces":[
            {"image_uris":{"normal":"new-front","small":"new-small","large":"new-large","art_crop":"new-art"}},
            {"image_uris":{"normal":"new-back"}}]}
@@ -339,11 +340,42 @@ public sealed class ScryfallCardTests : IDisposable
         Assert.Equal(("new", "31"), (card.SetCode, card.CollectorNumber));
         Assert.Equal(("new-small", "new-front", "new-large"), (card.ImageUriSmall, card.ImageUriNormal, card.ImageUriLarge));
         Assert.Equal(("new-back", "new-art"), (card.ImageUriNormalBack, card.ImageUriArtCrop));
+        Assert.Equal(("New Artist", "New flavor"), (card.Artist, card.FlavorText));
         Assert.Equal(1.25m, card.Prices?.Usd);
         Assert.Equal(202, card.Prices?.TcgplayerId);
         Assert.Null(card.Prices?.UsdFoil);
         Assert.Equal(["nonfoil"], card.Finishes);
         Assert.Empty(_network.Requests);
+    }
+
+    [Fact]
+    public async Task Unscoped_browse_takes_no_price_or_back_from_the_default_when_the_newest_printing_has_none()
+    {
+        const string commander = """
+            {"oracle_id":"00000000-0000-0000-0000-000000000001","id":"10000000-0000-0000-0000-000000000001",
+             "name":"Other","type_line":"Creature","legalities":{"commander":"legal"},"image_uris":{"normal":"other"}}
+            """;
+        const string original = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","name":"Dawn // Dusk","layout":"transform",
+             "type_line":"Artifact // Creature","set":"old","released_at":"2020-01-01",
+             "legalities":{"commander":"legal"},"prices":{"usd":"8.50"},
+             "card_faces":[
+               {"image_uris":{"normal":"old-front","small":"old-small"}},
+               {"image_uris":{"normal":"old-back"}}]}
+            """;
+        const string newest = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"alt","released_at":"2026-01-01",
+             "image_uris":{"normal":"alt-front","small":"alt-small"}}
+            """;
+        using var catalog = await CatalogAsync($"{original},{commander}", $"{original},{newest},{commander}");
+        var browse = new CandidateBrowseService(catalog, null!);
+
+        var page = await browse.BrowseAsync("00000000-0000-0000-0000-000000000001", "Dawn", null, null, null, null, null, null, 30, 0, default);
+
+        var row = Assert.Single(page.Cards);
+        Assert.Equal((Print, "alt-front"), (row.ScryfallId, row.Card.ImageUriNormal));
+        Assert.Null(row.Card.Prices);
+        Assert.Null(row.Card.ImageUriNormalBack);
     }
 
     [Fact]

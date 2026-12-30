@@ -96,6 +96,8 @@ public sealed class CandidateBrowseService(IScryfallService cards, ICandidateRan
                     ImageUriSmall = printing.ImageUriSmall,
                     ImageUriNormalBack = printing.ImageUriNormalBack,
                     ImageUriArtCrop = printing.ImageUriArtCrop,
+                    Artist = printing.Artist,
+                    FlavorText = printing.FlavorText,
                     Prices = printing.Prices,
                     Finishes = printing.Finishes,
                 };
