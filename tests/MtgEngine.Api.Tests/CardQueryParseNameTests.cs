@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Tests;
@@ -207,9 +208,11 @@ public class CardQueryParseNameTests
 
     // ---- regex name matching (ReDoS-guarded) ----
 
+    private readonly RegexSearch _search = new(TimeProvider.System, default);
+
     [Fact]
     public void CompileNameRegex_ReturnsNullForInvalidPattern() =>
-        Assert.Null(CardQuery.CompileNameRegex("(unclosed", matchCase: false));
+        Assert.Null(_search.Compile("(unclosed", matchCase: false));
 
     [Fact]
     public void MatchesName_InvalidRegex_IsNoMatch() =>
@@ -220,21 +223,80 @@ public class CardQueryParseNameTests
     [Fact]
     public void MatchesName_CompiledRegex_MatchesAndRespectsCase()
     {
-        var ci = CardQuery.CompileNameRegex("go+blin", matchCase: false);
+        var ci = _search.Compile("go+blin", matchCase: false);
         Assert.True(CardQuery.MatchesName("GOOBLIN", "go+blin", false, false, true, ci));
 
-        var cs = CardQuery.CompileNameRegex("go+blin", matchCase: true);
+        var cs = _search.Compile("go+blin", matchCase: true);
         Assert.False(CardQuery.MatchesName("GOOBLIN", "go+blin", true, false, true, cs));
     }
 
     [Fact]
-    public void MatchesName_CatastrophicPattern_TimesOutToNoMatch()
+    public void MatchesName_CatastrophicPattern_IsRefused()
     {
-        // (a+)+$ against a long non-matching run backtracks catastrophically; the compiled
-        // regex's match timeout turns that into a bounded no-match instead of a hang.
-        var rx = CardQuery.CompileNameRegex("(a+)+$", matchCase: false);
-        Assert.NotNull(rx);
+        // (a+)+$ against a long non-matching run backtracks catastrophically, on both tries.
+        var rx = _search.Compile("(a+)+$", matchCase: false);
         var evil = new string('a', 40) + "!";
-        Assert.False(CardQuery.MatchesName(evil, "(a+)+$", false, false, true, rx));
+        var error = Assert.Throws<InvalidRequestException>(
+            () => CardQuery.MatchesName(evil, "(a+)+$", false, false, true, rx));
+        Assert.Equal("This pattern is too slow. Try a simpler one.", error.Message);
+    }
+
+    // ---- a name that reaches the engine's limit is tried once more ----
+
+    /// <summary>An engine whose first try of every name is interrupted, as by a pause of the computer.</summary>
+    private static Func<Regex, string, bool> PausedOnce(List<string> tries) => (regex, name) =>
+    {
+        tries.Add(name);
+        if (tries.Count(t => t == name) == 1)
+            throw new RegexMatchTimeoutException();
+        return regex.IsMatch(name);
+    };
+
+    [Fact]
+    public void APauseIsNotASlowPattern_TheSecondTryAnswers()
+    {
+        List<string> tries = [];
+        var rx = new RegexSearch(TimeProvider.System, default, PausedOnce(tries)).Compile("^a", matchCase: false)!;
+        string[] names = ["ab", "cd", "ae", "af"];
+        Assert.Equal(["ab", "ae", "af"], names.Where(rx));
+        Assert.Equal(["ab", "ab", "cd", "cd", "ae", "ae", "af", "af"], tries);
+    }
+
+    private sealed class SteppingClock : TimeProvider
+    {
+        private long _now;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => _now += 50;
+    }
+
+    [Fact]
+    public void BothTriesOfANameCountAgainstTheBudget()
+    {
+        List<string> tries = [];
+        var rx = new RegexSearch(new SteppingClock(), default, PausedOnce(tries)).Compile("x", matchCase: false)!;
+        var answered = 0;
+        Assert.Throws<InvalidRequestException>(() =>
+        {
+            for (var i = 0; i < 100; i++, answered++)
+                rx($"name {i}");
+        });
+        // 2 s is 40 tries of 50 ms: the 20th name spends the last of it.
+        Assert.Equal(19, answered);
+        Assert.Equal(40, tries.Count);
+    }
+
+    [Fact]
+    public void ACancelledSearchIsNotTriedAgain()
+    {
+        using var leave = new CancellationTokenSource();
+        var tries = 0;
+        var rx = new RegexSearch(TimeProvider.System, leave.Token, (_, _) =>
+        {
+            tries++;
+            leave.Cancel();
+            throw new RegexMatchTimeoutException();
+        }).Compile("a", matchCase: false)!;
+        Assert.Throws<OperationCanceledException>(() => rx("aa"));
+        Assert.Equal(1, tries);
     }
 }

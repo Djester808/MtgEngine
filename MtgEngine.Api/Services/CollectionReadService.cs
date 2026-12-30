@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
@@ -9,7 +8,7 @@ namespace MtgEngine.Api.Services;
 /// <summary>Owner-only read model. Filtering and ordering precede paging; only the requested
 /// page and compact whole-collection aggregates cross the wire.</summary>
 public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionReader collections, ICardLookup lookup,
-    CollectionReadCache? cache = null)
+    CollectionReadCache? cache = null, TimeProvider? clock = null)
 {
     /// <summary>Oracle ids one row lookup may name; the client asks in pages of this size.</summary>
     public const int MaxLookupIds = 100;
@@ -35,7 +34,7 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
         var locations = query.Group == "location"
             ? await LocationNamesAsync(owner, ct)
             : null;
-        return Project(collection, query, locations, ct);
+        return Project(collection, query, locations, clock, ct);
     }
 
     /// <summary>The whole-collection half of a page (#115), so a card change can answer with
@@ -88,12 +87,11 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
 
     /// <summary>A page; <paramref name="locationNames"/> orders the "location" grouping (#122).</summary>
     public static CollectionDetailDto Project(CollectionDetailDto collection, CollectionPageQuery query,
-        IReadOnlyDictionary<Guid, string>? locationNames = null, CancellationToken ct = default)
+        IReadOnlyDictionary<Guid, string>? locationNames = null, TimeProvider? clock = null, CancellationToken ct = default)
     {
         var matchesColor = ColorFilter.ForPage(query);
-        var matcher = new OwnedNameMatcher(query.Query, query.MatchCase, query.MatchWord, query.Regex);
-        // A failed expression (invalid, or one row timed out) stops the scan: one hostile pattern
-        // costs a single 50 ms timeout, not 50 ms per row, and the result is the error alone.
+        var matcher = new OwnedNameMatcher(query.Query, query.MatchCase, query.MatchWord, query.Regex, clock, ct);
+        // A refused or invalid expression stops the scan: the result is the notice alone.
         var matching = collection.Cards.TakeWhile(_ => matcher.Error is null)
             .Where(row => { ct.ThrowIfCancellationRequested(); return CollectionFilterIndex.Matches(row, query, matcher, matchesColor); }).ToArray();
         if (matcher.Error is not null)
@@ -150,15 +148,16 @@ public sealed class CollectionReadService(MtgEngineDbContext db, ICollectionRead
 }
 
 /// <summary>Original Compleat search semantics: regex takes precedence over whole-token mode.
-/// Invalid patterns and timed-out rows do not match; <see cref="CollectionReadService.Project"/>
-/// stops at the first <see cref="Error"/> and returns no rows. No browser regex executes.</summary>
+/// An invalid or too slow pattern gives a query notice, and <see cref="CollectionReadService.Project"/>
+/// then returns no rows. No browser regex executes.</summary>
 public sealed class OwnedNameMatcher
 {
     private readonly string text;
     private readonly bool matchCase, matchWord, useRegex;
-    private readonly Regex? pattern;
+    private readonly Func<string, bool>? _pattern;
     public string? Error { get; private set; }
-    public OwnedNameMatcher(string? query, bool matchCase, bool matchWord, bool useRegex)
+    public OwnedNameMatcher(string? query, bool matchCase, bool matchWord, bool useRegex, TimeProvider? clock = null,
+        CancellationToken ct = default)
     {
         text = query?.Trim() ?? "";
         this.matchCase = matchCase;
@@ -166,9 +165,9 @@ public sealed class OwnedNameMatcher
         this.useRegex = useRegex;
         if (!useRegex || text.Length == 0)
             return;
-        try
-        { pattern = new Regex(text, RegexOptions.CultureInvariant | (matchCase ? RegexOptions.None : RegexOptions.IgnoreCase), TimeSpan.FromMilliseconds(50)); }
-        catch (ArgumentException) { Error = "This regular expression is invalid."; }
+        _pattern = new RegexSearch(clock ?? TimeProvider.System, ct).Compile(text, matchCase);
+        if (_pattern is null)
+            Error = "This regular expression is invalid.";
     }
     public bool Matches(string name, string oracleId)
     {
@@ -176,11 +175,11 @@ public sealed class OwnedNameMatcher
             return true;
         if (useRegex)
         {
-            if (pattern is null)
-                return false;
+            // The owner's page carries its own notice instead of card search's 400; the
+            // client shows PageData.QueryError. The matcher throws this for a slow pattern only.
             try
-            { return pattern.IsMatch(name); }
-            catch (RegexMatchTimeoutException) { Error = "This expression took too long to run. Refine your expression."; return false; }
+            { return _pattern?.Invoke(name) == true; }
+            catch (InvalidRequestException) { Error = "This expression took too long to run. Refine your expression."; return false; }
         }
         var comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         if (matchWord)

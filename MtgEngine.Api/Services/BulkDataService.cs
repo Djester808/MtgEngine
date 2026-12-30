@@ -28,6 +28,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     private readonly HttpClient _metaClient;      // ScryfallApi — small JSON, proven working
     private readonly HttpClient _downloadClient;  // ScryfallBulk — large files, long timeout
     private readonly ILogger<BulkDataService> _logger;
+    private readonly TimeProvider _clock;
     private readonly string _bulkDir;
 
     private CatalogSnapshot _catalog = new();
@@ -125,12 +126,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         ScryfallService api,
         IHttpClientFactory httpClientFactory,
         ILogger<BulkDataService> logger,
-        IConfiguration config)
+        IConfiguration config,
+        TimeProvider? clock = null)
     {
         _api = api;
         _metaClient = httpClientFactory.CreateClient("ScryfallApi");
         _downloadClient = httpClientFactory.CreateClient("ScryfallBulk");
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
         _bulkDir = config["BulkData:Directory"]
                           ?? Path.Combine(AppContext.BaseDirectory, "bulk-data");
         Directory.CreateDirectory(_bulkDir);
@@ -1062,8 +1065,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         bool sets = false,
         bool matchCase = false,
         bool matchWord = false,
-        bool useRegex = false)
+        RegexSearch? search = null)
     {
+        var useRegex = search is not null;
         if (useRegex && IsRawPattern(q))
             return (ParseTypes(q), []);
         RefuseGluedFilters(q);
@@ -1098,7 +1102,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 return card => MatchesOracleText(card, text, matchCase);
             if (EitherText(term) && ParseName(term) is { Length: > 0 } name)
             {
-                var regex = useRegex ? CompileNameRegex(name, matchCase) : null;
+                var regex = search?.Compile(name, matchCase);
                 var subtype = sets || useRegex || matchWord ? null : ResolveSubtype(catalog, name);
                 return card => MatchesName(card.Name, name, matchCase, matchWord, useRegex, regex)
                     || (subtype is not null && card.Subtypes.Contains(subtype, StringComparer.OrdinalIgnoreCase));
@@ -1120,7 +1124,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var oracleFilter = ParseOracleText(q);
         var either = EitherText(q);
         var formats = ParseFormats(q);
-        var (types, exclusions) = ReadTypesAndExclusions(catalog, q, colorMode, matchCase: matchCase, matchWord: matchWord, useRegex: useRegex);
+        var search = useRegex ? new RegexSearch(_clock, ct) : null;
+        var (types, exclusions) = ReadTypesAndExclusions(catalog, q, colorMode, matchCase: matchCase, matchWord: matchWord, search: search);
         var setFilter = ParseSet(q);
         var raritySet = ParseRarities(q);
         var (cmcOp, cmcVal) = ParseCmc(q);
@@ -1128,9 +1133,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var descending = sortDir.Equals("desc", StringComparison.OrdinalIgnoreCase);
 
         // Compile the regex once, with a match timeout, before scanning ~35k names.
-        var nameRegex = useRegex && nameFilter is not null
-            ? CardQuery.CompileNameRegex(nameFilter, matchCase)
-            : null;
+        var nameRegex = nameFilter is null ? null : search?.Compile(nameFilter, matchCase);
 
         // "wolves" can match the Wolf subtype in search. By-name only matches titles.
         var subtype = literalName || useRegex || matchWord ? null : ResolveSubtype(catalog, nameFilter);
