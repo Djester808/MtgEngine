@@ -2243,8 +2243,16 @@ Use `t:` once per value. Adjacent words must all match, including card types.
 | `t:kindred` or `t:tribal` | Both spellings of the card type. A Kindred Instant — Goblin also matches `t:instant` and `t:goblin` |
 
 Within type expressions, adjacent terms bind before `or`. Round and square brackets
-can nest. Other filters such as colour and name keep their own rules above and
-apply to the whole type expression. A set matching by name also needs a printing
+can nest, and a bracket ends a word wherever it stands outside quotes, so
+`r:mythic(t:goblin)` keeps both filters. Other filters such as colour, rarity and name
+keep their own rules above and apply to the whole type expression, wherever they stand:
+`t:goblin c:r or t:elf` is `t:goblin or t:elf c:r`, and in
+`t:goblin or r:rare or t:elf` the two type words are alternatives and the rarity
+applies to both.
+
+A minus before a group is not supported. A group of type words with a minus straight
+before it, as in `-(t:goblin or t:elf)`, matches no card, so it never lists the cards
+it was meant to exclude. `-t:land` on its own is ignored, as before. A set matching by name also needs a printing
 that matches the type expression when it names a subtype; with card types and
 supertypes alone it is listed anyway. Type searches allow 32 levels of brackets and
 256 type words within the existing query length limit; a query past either is a 400

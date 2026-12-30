@@ -332,18 +332,9 @@ internal static class CardParser
         IReadOnlyList<string> supertypes,
         IReadOnlyList<string> subtypes)
     {
-        static bool IsKindred(string line)
-        {
-            foreach (var word in line.AsSpan().Split(' '))
-            {
-                var value = line.AsSpan()[word];
-                if (value is "—")
-                    break;
-                if (value is "Kindred" or "Tribal")
-                    return true;
-            }
-            return false;
-        }
+        // Neither word is a subtype, so the whole type line can be asked.
+        static bool IsKindred(string line) =>
+            line.Contains("Kindred", StringComparison.Ordinal) || line.Contains("Tribal", StringComparison.Ordinal);
 
         var kindred = IsKindred(front);
         if (kindred)
@@ -360,8 +351,6 @@ internal static class CardParser
             {
                 foreach (var line in lines.Skip(1))
                 {
-                    if (line.Length == 0)
-                        continue;
                     flags |= ParseCardTypes(line);
                     if (IsKindred(line))
                         flags |= CardType.Tribal;

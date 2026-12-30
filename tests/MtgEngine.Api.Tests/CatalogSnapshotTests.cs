@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
@@ -617,7 +618,28 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("t:elf or t:goblni", "Both,Guide")]
     [InlineData("t:goblin or t:elf t:legendary", "Both,Guide,Scout")]
     [InlineData("t:goblin (r:rare or r:common) t:elf", "Both")]
-    [InlineData("t:goblin or (c:r) t:elf", "")]
+    [InlineData("t:goblin or (c:r) t:elf", "Guide,Scout")]
+    // A bracket splits a word anywhere, and punctuation after it changes nothing.
+    [InlineData("r:rare(t:goblin)", "Both")]
+    [InlineData("r:common(t:elf)", "Guide")]
+    [InlineData("(t:legendary t:elf), c:r", "Guide")]
+    [InlineData("(t:goblin t:elf). or t:aura", "Both,Charm")]
+    [InlineData("(t:instant), or t:aura", "Charm,Flash")]
+    [InlineData("t:(goblin or elf)", "")]
+    // A minus before a group matches nothing, not every card and not the excluded ones.
+    [InlineData("-(t:goblin or pow>3)", "")]
+    [InlineData("-(t:goblin or cmc>3)", "")]
+    [InlineData("-(t:goblin or t:elf)", "")]
+    [InlineData("-[(t:goblin)]", "")]
+    [InlineData("-(t:goblin) or t:aura", "Charm")]
+    // "or" joins the type words around it, wherever the other filters stand.
+    [InlineData("t:goblin c:r or t:elf", "Guide,Scout")]
+    [InlineData("t:goblin or t:elf c:r", "Guide,Scout")]
+    [InlineData("t:goblin or r:rare or t:elf", "Both")]
+    [InlineData("or t:aura", "Charm")]
+    [InlineData("t:goblin) t:elf", "Both")]
+    [InlineData("t:goblni or t:aura or t:legendary or t:land or t:aura", "Castle,Charm,Guide,Hill,Ice,Walker")]
+    [InlineData("(t:aura or t:goblin t:elf)", "Both,Charm")]
     [InlineData("(name:\"Scout\" or o:\"Guide\") (t:goblin or t:elf)", "Scout,Guide")]
     [InlineData("(t:goblin or t:elf) -t:legendary", "Both,Guide,Scout")]
     [InlineData("(t:goblin or t:elf) c:r", "Guide,Scout")]
@@ -646,6 +668,26 @@ public sealed class CatalogSnapshotTests : IDisposable
         var token = await SignInAsync(api, client);
 
         Assert.Equal(expected.Split(',', StringSplitOptions.RemoveEmptyEntries), await SearchNamesAsync(client, token, query));
+    }
+
+    // A query that loses its type filter lists the whole catalogue. The oracle is the
+    // reader before grouping: "t:" at the start, after a space or after an opening bracket,
+    // outside quotes, with something left of the word once closers and punctuation go.
+    [Fact]
+    public void EveryQueryWithATypeWordKeepsATypeFilter()
+    {
+        string[] pieces = ["t:goblin", "t:elf", "t:", "-", "(", ")", "[", "]", ",", ".", ";", " ", " ", "or", "r:rare", "c:r", "x", "-t:land", " o:\"(t:elf) x\" ", " t:\"Time Lord\" "];
+        var random = new Random(1117);
+        var queries = new List<string> { "-(t:goblin or pow>3)", "r:mythic(t:goblin)", "-(t:goblin or t:elf)", "t:(goblin", "t:)x", "(t:creature).", "x t:[elf]" };
+        for (var i = 0; i < 600; i++)
+            queries.Add(string.Concat(Enumerable.Range(0, random.Next(1, 9)).Select(_ => pieces[random.Next(pieces.Length)])));
+
+        var expected = queries.Where(q => Regex.IsMatch(
+            Regex.Replace(q.Replace("t:\"Time Lord\"", "t:Q"), "\"[^\"]*\"", "Q"),
+            @"(?<![^\s(\[])t:(?=\S*[^\s)\],;.])", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))).ToArray();
+
+        Assert.True(expected.Length > 200, $"Only {expected.Length} queries carry a type word.");
+        Assert.Equal("", string.Join(" | ", expected.Where(q => CardQuery.ParseTypes(q).Empty)));
     }
 
     [Fact]
@@ -680,6 +722,7 @@ public sealed class CatalogSnapshotTests : IDisposable
     {
         await LoadSearchCardsAsync("""
             {"oracle_id":"quest","name":"Quest","layout":"adventure","type_line":"Creature — Giant // Instant — Adventure"}
+            {"oracle_id":"lord","name":"Lord","layout":"adventure","type_line":"Legendary Creature — Giant // Instant — Adventure"}
             {"oracle_id":"sign","name":"Sign","layout":"adventure","type_line":"Creature — Dragon","card_faces":[{"type_line":"Creature — Dragon"},{"type_line":"Sorcery — Omen"}]}
             {"oracle_id":"cook","name":"Cook","layout":"prepare","type_line":"Creature — Warlock // Sorcery — Lesson"}
             {"oracle_id":"pair","name":"Pair","layout":"split","type_line":"Sorcery // Instant — Arcane"}
@@ -694,10 +737,12 @@ public sealed class CatalogSnapshotTests : IDisposable
         await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
         var token = await SignInAsync(api, client);
 
-        Assert.Equal(["Quest"], await SearchNamesAsync(client, token, "t:adventure"));
+        Assert.Equal(["Lord", "Quest"], await SearchNamesAsync(client, token, "t:adventure"));
+        // The front part keeps its own supertype beside the words of the other part.
+        Assert.Equal(["Lord"], await SearchNamesAsync(client, token, "t:legendary t:instant"));
         Assert.Equal(["Sign"], await SearchNamesAsync(client, token, "t:omen"));
         Assert.Equal(["Sign"], await SearchNamesAsync(client, token, "t:omen t:dragon"));
-        Assert.Equal(["Pair", "Quest", "Trick"], await SearchNamesAsync(client, token, "t:instant"));
+        Assert.Equal(["Lord", "Pair", "Quest", "Trick"], await SearchNamesAsync(client, token, "t:instant"));
         Assert.Equal(["Pair"], await SearchNamesAsync(client, token, "t:arcane"));
         Assert.Equal(["Cook"], await SearchNamesAsync(client, token, "t:lesson t:warlock"));
         Assert.Equal(["Sage"], await SearchNamesAsync(client, token, "t:legendary t:aura t:enchantment"));
@@ -741,10 +786,12 @@ public sealed class CatalogSnapshotTests : IDisposable
             {"id":"1","oracle_id":"sword","set":"abc","set_name":"Dawn","image_uris":{"normal":"https://img.invalid/1"}}
             {"id":"2","oracle_id":"charm","set":"def","set_name":"Dawn Again","image_uris":{"normal":"https://img.invalid/2"}}
             {"id":"3","oracle_id":"sword","set":"ghi","set_name":"Dusk","image_uris":{"normal":"https://img.invalid/3"}}
+            {"id":"4","oracle_id":"hill","set":"jkl","set_name":"Dawn Land","image_uris":{"normal":"https://img.invalid/4"}}
             """);
         await LoadSearchCardsAsync("""
             {"oracle_id":"sword","name":"Sword","type_line":"Artifact — Equipment"}
             {"oracle_id":"charm","name":"Charm","type_line":"Enchantment — Aura"}
+            {"oracle_id":"hill","name":"Hill","type_line":"Land"}
             """);
         using var api = new ApiFactory(("BulkData:Directory", _dir));
         using var client = api.Client();
@@ -760,7 +807,9 @@ public sealed class CatalogSnapshotTests : IDisposable
 
         Assert.Equal(["ABC"], await Sets("Dawn t:equipment"));
         // A card type alone does not ask a set matching by name for a printing.
-        Assert.Equal(["ABC", "DEF"], await Sets("Dawn t:artifact"));
+        Assert.Equal(["ABC", "DEF", "JKL"], await Sets("Dawn t:artifact"));
+        // One side of a group that names a subtype is enough to ask for a printing.
+        Assert.Equal(["ABC", "DEF"], await Sets("Dawn (t:artifact or t:aura)"));
         Assert.Equal(["DEF"], await Sets("Dawn (t:equipment t:aura or t:aura)"));
         Assert.Equal(["DEF"], await Sets("t:aura"));
         Assert.Empty(await Sets("Dawn t:goblni"));
