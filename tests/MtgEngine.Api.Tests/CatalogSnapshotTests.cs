@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Tests;
@@ -17,6 +18,16 @@ public sealed class CatalogSnapshotTests : IDisposable
     private readonly Handler _handler = new();
     private readonly ScryfallService _api;
     private readonly BulkDataService _catalog;
+    private readonly MatchClock _clock = new();
+
+    private sealed class MatchClock : TimeProvider
+    {
+        public override long TimestampFrequency => 1000;
+        public int Reads { get; private set; }
+        public Func<int, long> Timestamp { get; set; } = _ => 0;
+        public override long GetTimestamp() => Timestamp(Reads++);
+    }
+
     private sealed class Handler : HttpMessageHandler
     {
         public int Calls;
@@ -39,7 +50,7 @@ public sealed class CatalogSnapshotTests : IDisposable
         }).Build();
         var factory = new Factory(_handler);
         _api = new(factory, NullLogger<ScryfallService>.Instance, config);
-        _catalog = new(_api, factory, NullLogger<BulkDataService>.Instance, config);
+        _catalog = new(_api, factory, NullLogger<BulkDataService>.Instance, config, _clock);
     }
     private async Task LoadAsync(string prefix)
     {
@@ -554,6 +565,111 @@ public sealed class CatalogSnapshotTests : IDisposable
         response.EnsureSuccessStatusCode();
         var rows = await response.Content.ReadFromJsonAsync<JsonElement>();
         return [.. rows.EnumerateArray().Select(row => row.GetProperty("name").GetString()!)];
+    }
+
+    private async Task LoadRegexCardsAsync(params string[] names)
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
+            {"id":"1","oracle_id":"card0","set":"abc","set_name":"Dawn","image_uris":{"normal":"https://img.invalid/1"}}
+            {"id":"2","oracle_id":"card1","set":"def","set_name":"Dusk","image_uris":{"normal":"https://img.invalid/2"}}
+            {"id":"3","oracle_id":"card2","set":"def","set_name":"Dusk","image_uris":{"normal":"https://img.invalid/3"}}
+            """);
+        await LoadSearchCardsAsync(string.Join('\n', names.Select((name, i) =>
+            JsonSerializer.Serialize(new { oracle_id = $"card{i}", name, type_line = "Instant" }))));
+    }
+
+    private HttpClient RegexClient(ApiFactory api) =>
+        api.WithWebHostBuilder(b => b.ConfigureTestServices(services => services.AddSingleton<IScryfallService>(_catalog)))
+            .CreateClient(new() { BaseAddress = new Uri("https://localhost") });
+
+    private static async Task AssertSlowAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("This pattern is too slow. Try a simpler one.", problem.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task ANameThatIsSlowTwiceRefusesTheWholeSearch()
+    {
+        await LoadRegexCardsAsync("aa", new string('a', 48) + "!", "aaaa");
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        using var response = await client.SendAsync(ApiFactory.Get("/api/cards/search?q=(a%2B)%2B$&useRegex=true", token));
+        await AssertSlowAsync(response);
+        // One match, then two tries of the slow name. The name after it never runs.
+        Assert.Equal(6, _clock.Reads);
+    }
+
+    [Fact]
+    public async Task NameAndExclusionShareTwoSecondsAndAnIdenticalRetryStartsFresh()
+    {
+        await LoadRegexCardsAsync([.. Enumerable.Range(0, 20).Select(i => $"Alpha {i}")]);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        var query = Uri.EscapeDataString("^Al -name:\"^Z\"");
+        var url = $"/api/cards/search?q={query}&useRegex=true";
+        _clock.Timestamp = read => read * 50L;
+        using var refusal = await client.SendAsync(ApiFactory.Get(url, token));
+        await AssertSlowAsync(refusal);
+        Assert.Equal(80, _clock.Reads);
+
+        // Ten seconds between matches, which no budget counts. 40 matches of 47 ms fit.
+        _clock.Timestamp = read => read / 2 * 10_000L + read % 2 * 47;
+        using var retry = await client.SendAsync(ApiFactory.Get(url, token));
+        retry.EnsureSuccessStatusCode();
+        var rows = await retry.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(20, rows.GetArrayLength());
+    }
+
+    [Fact]
+    public async Task ALongPauseAroundOneMatchIsChargedAsOneMatchOnly()
+    {
+        await LoadRegexCardsAsync("aa", "aaaa");
+        _clock.Timestamp = read => read == 0 ? 0 : 3000;
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        Assert.Equal(["aa", "aaaa"], await SearchNamesAsync(client, token, "^a", "&useRegex=true"));
+    }
+
+    [Fact]
+    public async Task PlainSearchAndSetListReadNoClock()
+    {
+        await LoadRegexCardsAsync("Angel", "Elf", "Wolf");
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        Assert.Equal(["Angel"], await SearchNamesAsync(client, token, "Ang"));
+        using var sets = await client.SendAsync(ApiFactory.Get("/api/cards/sets?q=Ang", token));
+        sets.EnsureSuccessStatusCode();
+        Assert.Equal(0, _clock.Reads);
+
+        Assert.Equal(["Angel"], await SearchNamesAsync(client, token, "^ang", "&useRegex=true"));
+        Assert.Equal(6, _clock.Reads);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(40)]
+    public async Task CancellationStopsTheScanEvenOnTheMatchThatExhaustsTheBudget(int cancelAt)
+    {
+        await LoadRegexCardsAsync([.. Enumerable.Range(0, 40).Select(i => $"Alpha {i}")]);
+        using var leave = new CancellationTokenSource();
+        _clock.Timestamp = read =>
+        {
+            if (read == cancelAt * 2 - 1)
+                leave.Cancel();
+            return read * 50L;
+        };
+        // Observe the action itself. Cancelling HttpClient could hide a server still scanning.
+        var controller = new CardsController(_catalog, priceHistory: null!, cardHistory: null!);
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => controller.Search("^Al", useRegex: true, ct: leave.Token));
+        Assert.Equal(leave.Token, error.CancellationToken);
+        Assert.Equal(cancelAt * 2, _clock.Reads);
     }
 
     [Fact]

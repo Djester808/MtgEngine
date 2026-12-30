@@ -2425,7 +2425,29 @@ Query and export share the per-user `collection-query` rate limit (a burst of 60
 
 POST /api/collections/{id}/rows accepts at most 100 oracle IDs and resolves only those owner rows for card sheets and the currently browsed Add Cards results, including printings/languages outside the active page. Both read endpoints reject foreign collections and deck IDs. Metadata/merge HTTP responses avoid full card arrays; their views refetch the current page. The legacy full-detail service remains available internally to exports and other existing consumers. Broad metadata queries still scan and resolve collection rows on the server; this change bounds browser loading rather than claiming an indexed database plan for every metadata expression.
 
-Collection regex now executes in .NET with the original Compleat semantics: full lookarounds, backreferences and repeated groups, culture-invariant matching and a 50 ms per-match timeout. The query is capped at 200 characters by request validation (issue #29), the same limit the client applies to its own local regex. Regex overrides the whole-word flag. Whole-word plain searches match punctuation-delimited name tokens. Invalid regex matches nothing. The first match that times out ends the scan: the page is empty (total 0) and the query notice says the expression took too long, so one hostile pattern costs one 50 ms timeout rather than 50 ms per row. `RegexOptions.NonBacktracking` is deliberately not used: it would drop lookarounds and backreferences. A readable query notice replaces browser exceptions, and subsequent valid searches recover normally. The browser does not execute the collection regex.
+### Regex mode (#1131)
+
+Two paths run a person's pattern, both through `RegexSearch`: `GET /api/cards/search` with
+`useRegex=true` (card names and excluded name terms; rules text stays literal) and
+`POST /api/collections/{id}/query` with `regex: true` (owned card names, query capped at 200
+characters, #29). The set list takes no patterns. Regex takes precedence over whole-word matching.
+An invalid pattern matches nothing.
+
+Each search has two seconds of matching across all its patterns. Only time inside the engine
+counts, at most 50 ms (the match timeout) for one try. A name that reaches the timeout is tried
+once more: a second timeout means the pattern is slow, an answer means the computer paused and the
+scan goes on. No name is ever skipped. A slow name or a spent budget refuses the whole search:
+
+- card search: HTTP 400, ProblemDetails detail “This pattern is too slow. Try a simpler one.”
+- collection query: HTTP 200, no rows, and `pageData.queryError` “This expression took too long to
+  run. Refine your expression.” An invalid expression answers there too.
+
+A cancelled request stops the scan and is not reported as a slow pattern.
+
+Matching keeps the culture-invariant .NET engine. `RegexOptions.NonBacktracking` cannot run
+lookarounds or backreferences. It also changes repeated-group capture history, though these searches
+only ask for a Boolean match. Switching even supported patterns would change timeout behaviour,
+including which nested repetitions finish successfully.
 
 ### Insights payload (#753)
 

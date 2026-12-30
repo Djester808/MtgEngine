@@ -159,9 +159,9 @@ public sealed class CollectionReadTests
         Cards = names.Select((name, i) => new CollectionCardDto { Id = Guid.NewGuid(), OracleId = "oracle-" + i, Quantity = 1, CardDetails = new CardDto { Name = name } }).ToArray()
     };
     [Fact]
-    public void Catastrophic_regex_over_ten_thousand_rows_stops_at_the_first_timeout()
+    public void Catastrophic_regex_over_ten_thousand_rows_stops_at_the_first_slow_row()
     {
-        // Each row costs one full 50 ms timeout; scanning them all would take over eight minutes.
+        // Each row costs two full 50 ms timeouts; scanning them all would take over sixteen minutes.
         var col = Named(Enumerable.Repeat(new string('a', 30) + "!", 10_000));
         var timer = Stopwatch.StartNew();
         var result = CollectionReadService.Project(col, new() { Query = "^(a+)+$", Regex = true });
@@ -180,6 +180,24 @@ public sealed class CollectionReadTests
         Assert.Empty(result.Cards);
         Assert.Contains("took too long", result.PageData!.QueryError);
         Assert.Equal(2, CollectionReadService.Project(Named(["aaaa", "aa"]), new() { Query = "^(a+)+$", Regex = true }).PageData!.Total);
+    }
+    private sealed class SteppingClock : TimeProvider
+    {
+        public int Reads { get; private set; }
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Reads++ * 50L;
+    }
+    [Fact]
+    public void Regex_past_the_budget_of_the_whole_collection_gives_the_notice_and_no_rows()
+    {
+        // Every row is quick, but the fortieth spends the last of the two seconds.
+        var clock = new SteppingClock();
+        var result = CollectionReadService.Project(Named(Enumerable.Repeat("aaaa", 100)), new() { Query = "a", Regex = true }, clock: clock);
+        Assert.Empty(result.Cards);
+        Assert.Equal(0, result.PageData!.Total);
+        Assert.Equal(100, result.PageData.TotalRows);
+        Assert.Equal("This expression took too long to run. Refine your expression.", result.PageData.QueryError);
+        Assert.Equal(80, clock.Reads);
     }
     [Fact]
     public void Original_token_case_regex_precedence_and_failure_behavior()

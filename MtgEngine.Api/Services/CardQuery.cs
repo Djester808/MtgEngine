@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Numerics;
 using System.Text;
-using System.Text.RegularExpressions;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
@@ -757,40 +756,13 @@ internal static class CardQuery
 
     private static readonly char[] _wordSeparators = [' ', ',', '-', '\'', '"', '(', ')', '/', ':', '.'];
 
-    /// <summary>
-    /// Compiles a user-supplied name pattern with a hard match timeout, or null if the
-    /// pattern is invalid. Compile once per search and reuse across the scan — never per
-    /// card: the timeout is the only guard against a catastrophic-backtracking pattern
-    /// (e.g. <c>(a+)+b</c>) pegging a core over ~35k names.
-    /// </summary>
-    internal static Regex? CompileNameRegex(string pattern, bool matchCase)
-    {
-        try
-        {
-            var opts = (matchCase ? RegexOptions.None : RegexOptions.IgnoreCase)
-                       | RegexOptions.CultureInvariant;
-            return new Regex(pattern, opts, TimeSpan.FromMilliseconds(50));
-        }
-        // A half-typed regex is a normal thing for a user to send; caller treats null as
-        // "matches nothing" rather than failing the whole search.
-        catch (RegexParseException) { return null; }
-        catch (ArgumentException) { return null; }
-    }
-
     internal static bool MatchesName(
-        string name, string filter, bool matchCase, bool matchWord, bool useRegex, Regex? compiled)
+        string name, string filter, bool matchCase, bool matchWord, bool useRegex, Func<string, bool>? compiled)
     {
         if (filter.Length == 0)
             return false;
         if (useRegex)
-        {
-            if (compiled is null)
-                return false; // invalid pattern → no matches
-            try
-            { return compiled.IsMatch(name); }
-            // One pathological name hitting the timeout is a non-match, not a dead search.
-            catch (RegexMatchTimeoutException) { return false; }
-        }
+            return compiled?.Invoke(name) == true; // invalid pattern → no matches
         if (!matchWord)
             return FindName(name, filter, matchCase, out _) >= 0;
 
