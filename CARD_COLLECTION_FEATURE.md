@@ -2225,7 +2225,8 @@ are optional. Quotes within a name such as `Henzie "Toolbox" Torre` stay in plac
 Phone keyboards can supply `“ ” „ ‟ « »` in place of straight double quotes.
 Card search (including Add Cards in a collection or deck), Explore card search
 and the set list read `t:“Time Lord”` as `t:"Time Lord"`. Names and rules text
-can themselves contain these marks. The apostrophe in `don’t` stays an apostrophe.
+can themselves contain these marks. In `o:` and `t:` values `’` and `‘` match
+`'`, so `t:urza’s` finds what `t:urza's` finds. Elsewhere they stay as typed.
 Regex patterns keep the exact characters between the delimiters.
 
 With or without a minus, stray signs around a single type word are ignored.

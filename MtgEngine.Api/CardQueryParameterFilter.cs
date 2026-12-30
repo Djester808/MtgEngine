@@ -13,7 +13,7 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
         "Multiple f: filters match any listed format, with or without the word 'or'. " +
         "Exclusions always win. Format names ignore case. Unknown positive formats are ignored. " +
         "Use - before a filter or type group, for example -t:land or -(t:goblin or t:elf). " +
-        "The signs “ ” „ ‟ « » work like double quotes. " +
+        "The signs “ ” „ ‟ « » work like double quotes. In o: and t: values ’ and ‘ work like an apostrophe. " +
         "t:(goblin), t::goblin, t:goblin! and t:'goblin' mean t:goblin, also after a minus. " +
         "o:draw\" means o:draw. Quote rules text to search for punctuation. " +
         "Unsupported exclusions return 400 with detail \"A minus is not supported here.\", " +

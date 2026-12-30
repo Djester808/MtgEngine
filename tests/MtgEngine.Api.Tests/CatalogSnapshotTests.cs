@@ -946,7 +946,7 @@ public sealed class CatalogSnapshotTests : IDisposable
             Assert.Equal(["Scout"], await Search(filter));
         Assert.Equal(["Hill"], await Search("-t:(goblin) l"));
         Assert.Equal(["Doctor"], await Search("-(t:(land)) -t:(goblin)"));
-        foreach (var filter in new[] { "s:zzzz", "t:goblni", "(t:”goblin)", "t:!", "t:'", "t:(goblin or t:land)", "t:(goblin land)" })
+        foreach (var filter in new[] { "s:zzzz", "t:goblni", "(t:”goblin)", "t:!", "t:'", "t:()", "t:(goblin)x", "t:(goblin or t:land)", "t:(goblin land)" })
             Assert.Empty(await Search(filter));
         foreach (var filter in new[] { "-s:zzzz", "-t:goblni" })
             Assert.Equal(["Doctor", "Hill", "Scout"], await Search(filter));
@@ -991,6 +991,35 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal(["Book"], await SearchNamesAsync(client, token, "o:\"Find Mage „Ace‟.\""));
         Assert.Equal(["Book"], await SearchNamesAsync(client, token, "o:«Find Mage»"));
         Assert.Equal(["Book", "Mage Ace"], await SearchNamesAsync(client, token, "-name:\"Mage “Ace”\""));
+        // Match case compares ordinally, so only folding the stored name finds the curly card.
+        Assert.Equal(["Book", "Mage Ace"], await SearchNamesAsync(client, token, "-name:\"\"Ace\"\"", "&matchCase=true"));
+    }
+
+    [Fact]
+    public async Task CurlyMarksInsideStraightQuotesAndTypedApostrophesStillFindTheCard()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"elf","name":"Elf","type_line":"Creature — Elf","oracle_text":"It has \"{T}: Add {G}.\""}
+            {"oracle_id":"goblin","name":"Goblin","type_line":"Creature — Goblin","oracle_text":"It can't block."}
+            {"oracle_id":"mine","name":"Mine","type_line":"Land — Urza’s Power-Plant","oracle_text":"x\"y\""}
+            {"oracle_id":"tower","name":"Tower","type_line":"Land — Urza's Tower","oracle_text":"x\"y"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        Task<string[]> Search(string q) => SearchNamesAsync(client, token, q);
+
+        Assert.Equal(["Elf"], await Search("o:\"has “{T}: Add\""));
+        Assert.Equal(["Goblin", "Mine", "Tower"], await Search("-o:\"has “{T}: Add\""));
+        foreach (var filter in new[] { "t:urza’s", "t:‘urza's", "(t:urza’s or t:pilot)" })
+            Assert.Equal(["Mine", "Tower"], await Search(filter));
+        Assert.Equal(["Elf", "Goblin"], await Search("-t:urza’s"));
+        Assert.Equal(["Mine"], await Search("t:(power-plant)"));
+        foreach (var filter in new[] { "o:can’t", "o:can‘t", "o:can’t t:goblin" })
+            Assert.Equal(["Goblin"], await Search(filter));
+        Assert.Equal(["Elf", "Mine", "Tower"], await Search("-o:can’t"));
+        // Two quotes belong to the word; only a lone closing one is a stray.
+        Assert.Equal(["Mine"], await Search("o:x\"y\""));
     }
 
     [Fact]
@@ -1008,6 +1037,9 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal(["Mage \"Ace\"", "Other"], await Search("-name:\"^Mage “Ace”$\""));
         // The closing mark stands after a space and more marks: the pattern still ends there.
         Assert.Equal(["Mage “Ace”"], await Search("name:“^Mage “Ace”$”"));
+        // A straight quote in a pattern is not a curly one, in the text or in an exclusion.
+        Assert.Equal(["Mage \"Ace\""], await Search("^Mage \"Ace\"$"));
+        Assert.Equal(["Mage “Ace”", "Other"], await Search("-name:\"^Mage.\"Ace\"$\""));
         Assert.Equal(["Other"], await Search("name:“^O”"));
         Assert.Equal(["Other"], await Search("name:«^O» -t:“land”"));
     }
@@ -1042,6 +1074,7 @@ public sealed class CatalogSnapshotTests : IDisposable
             "-t:(goblin",
             "-t:(goblin or t:elf)",
             "-t:(goblin elf)",
+            "-t:(goblin)x",
             "-(t:”goblin)",
             "-t:„goblin",
             "-[t:goblin»]",

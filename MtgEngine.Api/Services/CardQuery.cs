@@ -61,6 +61,9 @@ internal static class CardQuery
     internal static string FoldQuotes(string text) =>
         text.Replace('“', '"').Replace('”', '"').Replace('„', '"').Replace('‟', '"').Replace('«', '"').Replace('»', '"');
 
+    // Phones type ’ for an apostrophe. Only o: and t: values read the two alike.
+    private static string FoldApostrophes(string text) => text.Replace('’', '\'').Replace('‘', '\'');
+
     // Only a literal containing a quote needs a second spelling of the stored text.
     internal static string LiteralText(string text, string filter) => filter.Contains('"') ? FoldQuotes(text) : text;
 
@@ -69,32 +72,34 @@ internal static class CardQuery
     internal static string PrepareQuery(string query, bool useRegex = false)
     {
         var folded = FoldQuotes(query);
-        if (folded == query || (useRegex && IsRawPattern(query)))
+        if (folded == query)
             return query;
 
-        var result = (useRegex ? query : folded).ToCharArray();
+        var result = query.ToCharArray();
         for (var i = 0; i < query.Length; i++)
         {
             if (query[i] == '"')
             {
                 // A literal curly mark inside o:"..." must not end the phrase.
-                var end = QuoteEnd(query, i);
-                if (!useRegex && QuoteEnd(folded, i) != end)
-                    query.CopyTo(i, result, i, end - i);
-                i = end;
+                i = QuoteEnd(query, i);
                 continue;
             }
-            if (!useRegex || folded[i] == query[i])
+            if (folded[i] == query[i])
                 continue;
+            if (!useRegex)
+            {
+                result[i] = '"';
+                continue;
+            }
             // In a mixed search the free words are a pattern too. Only fold a
             // mark in a filter word, skipping over the pattern in name:«...».
             var start = i;
-            while (start > 0 && !char.IsWhiteSpace(query[start - 1]) && query[start - 1] is not ('(' or '[' or ')' or ']'))
+            while (start > 0 && !char.IsWhiteSpace(query[start - 1]))
                 start--;
             if (!IsFilter(query[start..i]))
                 continue;
             result[i] = '"';
-            if (query[i - 1] is ':' or '=')
+            if (query[i - 1] is ':')
             {
                 i = QuoteEnd(folded, i);
                 result[i] = '"';
@@ -239,7 +244,11 @@ internal static class CardQuery
         !QueryTokens.Any(t => IndexOfToken(q, t) >= 0) && ParseCmc(q).Op is null
         && !(q.Contains('-') && TypeTokens(q).Any(static word => word != "-(" && IsExclusion(word)));
 
-    internal static string? ParseName(string q, bool useRegex = false)
+    // A curly mark left inside "..." is part of the literal. Compare it as a straight one.
+    internal static string? ParseName(string q, bool useRegex = false) =>
+        ReadName(q, useRegex) is { } name ? useRegex ? name : FoldQuotes(name) : null;
+
+    private static string? ReadName(string q, bool useRegex)
     {
         var explicitName = ReadText(q, "name:", allowWord: false);
         if (explicitName is not null)
@@ -394,7 +403,8 @@ internal static class CardQuery
         : either ? named.Value || ruled.Value
         : named.Value && ruled.Value;
 
-    internal static string? ParseOracleText(string q) => ReadText(q, "o:", allowWord: true);
+    internal static string? ParseOracleText(string q) =>
+        ReadText(q, "o:", allowWord: true) is { } text ? FoldApostrophes(FoldQuotes(text)) : null;
 
     // Null means absent. An empty value is a requested filter that cannot match.
     private static string? ReadText(string q, string token, bool allowWord)
@@ -428,7 +438,10 @@ internal static class CardQuery
     internal static bool MatchesOracleText(CardDefinition d, string filter, bool matchCase)
     {
         var comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-        return filter.Length > 0 && LiteralText(d.OracleText, filter).Contains(filter, comparison);
+        var text = LiteralText(d.OracleText, filter);
+        if (filter.Contains('\''))
+            text = FoldApostrophes(text);
+        return filter.Length > 0 && text.Contains(filter, comparison);
     }
 
     // Quoted values end at the closing quote. Unquoted values keep the
@@ -527,7 +540,7 @@ internal static class CardQuery
         private static bool Contains(IReadOnlyList<string> words, string word)
         {
             for (var i = 0; i < words.Count; i++)
-                if (word.Equals(words[i], StringComparison.OrdinalIgnoreCase))
+                if (word.Equals(FoldApostrophes(words[i]), StringComparison.OrdinalIgnoreCase))
                     return true;
             return false;
         }
@@ -578,7 +591,7 @@ internal static class CardQuery
             private static bool Overlaps(HashSet<string> wanted, IReadOnlyList<string> words)
             {
                 for (var i = 0; i < words.Count; i++)
-                    if (wanted.Contains(words[i]))
+                    if (wanted.Contains(FoldApostrophes(words[i])))
                         return true;
                 return false;
             }
@@ -629,7 +642,8 @@ internal static class CardQuery
                 var end = i + 1;
                 while (end < q.Length && (char.IsLetterOrDigit(q[end]) || q[end] == '-'))
                     end++;
-                if (q[i] == '(' && end > i + 1 && end < q.Length && q[end] == ')')
+                if (q[i] == '(' && end > i + 1 && end < q.Length && q[end] == ')'
+                    && (end + 1 == q.Length || !char.IsLetterOrDigit(q[end + 1])))
                 {
                     yield return word + q[(i + 1)..end];
                     i = end;
@@ -737,10 +751,10 @@ internal static class CardQuery
                     var word = token.Length > 2 && token[2] == '"' && QuoteEnd(token, 2) == 2
                         ? token[2..] : ReadTextValue(token, 2, allowWord: true);
                     var target = negate ? new TypeFilter() : branch;
-                    word = word.TrimEnd(',', ';', '.').ToLowerInvariant();
+                    word = FoldApostrophes(word.TrimEnd(',', ';', '.').ToLowerInvariant());
                     // Ignore stray signs only at the edges of a type word. Never
                     // turn a punctuation-only miss into an absent filter.
-                    var bare = word.Trim(':', '!', '\'', '‘', '’');
+                    var bare = word.Trim(':', '!', '\'');
                     if (bare.Length > 0)
                         word = bare;
                     // A stray quote or a word of signs only matches nothing. Negating it

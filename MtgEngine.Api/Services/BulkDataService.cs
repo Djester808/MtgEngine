@@ -327,7 +327,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 var matchesText = MatchesText(
-                    nameFilter is null ? null : MatchesName(LiteralText(card.Name, nameFilter), nameFilter, matchCase: false, matchWord: false, useRegex: false, compiled: null),
+                    nameFilter is null ? null : MatchesName(card.Name, nameFilter, matchCase: false, matchWord: false, useRegex: false, compiled: null),
                     oracleFilter is null ? null : MatchesOracleText(card, oracleFilter, matchCase: false),
                     either);
                 if (!matchesText && (!requirePrinting || namedSets.Count == 0))
@@ -1100,7 +1100,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 return card => pool.InCardPool(card);
             if (ParseOracleText(term) is { Length: > 0 } text)
                 return card => MatchesOracleText(card, text, matchCase);
-            if (EitherText(term) && ParseName(term) is { Length: > 0 } name)
+            if (EitherText(term) && ParseName(term, useRegex) is { Length: > 0 } name)
             {
                 var regex = search?.CompileForCardSearch(name, matchCase);
                 var subtype = sets || useRegex || matchWord ? null : ResolveSubtype(catalog, name);
@@ -1119,8 +1119,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         var q = literalName ? "" : PrepareQuery(query, useRegex);
         var nameFilter = literalName ? query : ParseName(q, useRegex);
-        // Rank the same spelling we matched. By-name and regex use the original name.
-        var foldName = !literalName && !useRegex && nameFilter?.Contains('"') == true;
+        // A quote in the text matches either spelling in a stored name. A pattern sees the original.
+        var foldName = !useRegex && nameFilter?.Contains('"') == true;
         string SearchName(CardDefinition card) => foldName ? FoldQuotes(card.Name) : card.Name;
         var oracleFilter = ParseOracleText(q);
         var either = EitherText(q);
@@ -1192,7 +1192,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         {
             var text = !useRegex && sortBy.Equals("name", StringComparison.OrdinalIgnoreCase) ? nameFilter : null;
             var groups = filtered
-                .OrderBy(d => text is null ? NameMatch.Other : RankName(SearchName(d), text))
+                .OrderBy(d => text is null ? NameMatch.Other : RankName(d.Name, text))
                 .ThenBy(d => d.Name.Length == 0 || !char.IsLetterOrDigit(d.Name[0]));
             sorted = descending
                 ? groups.ThenByDescending(d => d.Name, StringComparer.InvariantCultureIgnoreCase)
