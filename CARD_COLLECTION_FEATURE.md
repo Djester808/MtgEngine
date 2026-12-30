@@ -2235,6 +2235,21 @@ and `Erase (Not the Urza's Legacy One)` keep their words and parentheses.
 An `and` beside a filter is a joiner on either side, so `t:creature and goblin` finds goblins. Quotes around a single phrase
 are optional. Quotes within a name such as `Henzie "Toolbox" Torre` stay in place.
 
+Phone keyboards can supply `“ ” „ ‟ « »` in place of straight double quotes.
+Card search (including Add Cards in a collection or deck), Explore card search
+and the set list read `t:“Time Lord”` as `t:"Time Lord"`. Names and rules text
+can themselves contain these marks. In `o:` and `t:` values `’` and `‘` match
+`'`, so `t:urza’s` finds what `t:urza's` finds. Elsewhere they stay as typed.
+Regex patterns keep the exact characters between the delimiters.
+
+With or without a minus, stray signs around a single type word are ignored.
+`t:(goblin)`, `t::goblin`, `t:goblin!` and `t:'goblin'` mean `t:goblin`.
+Write `(t:goblin or t:elf)` to group alternatives. A lone closing double quote
+straight after a letter or digit of a bare rules word is ignored too, so
+`-o:draw"` excludes cards containing `draw`, while `o:card."` still finds the
+end of a quoted ability. Other signs are searchable rules text. Use quotes to keep spaces and
+brackets together, as in `o:"(tap): +1/+1"` or `-o:"Can't!"`.
+
 Filter values can be quoted. The supported mana value comparisons are `cmc=`,
 `cmc<=` and `cmc>=`. Positive words with unsupported operators such as `cmc>3`
 and `mv<=3` are ignored, even alongside other filters. On its own `cmc>3` leaves
@@ -2327,8 +2342,11 @@ A comma, semicolon or full stop after a word is dropped. An unclosed quote or an
 unknown word such as `t:goblni` cannot match, but another branch of an `or` can.
 Inside an exclusion, a type value with a stray quote could reverse a miss into a
 match for every card. `-t:"goblin`, `-t:goblin"` and `-(t:"goblin)` return 400 with
-`A minus is not supported here.`, as does `-t:`. This also applies inside nested
-groups and square brackets. `type:` stays name text.
+`A minus is not supported here.`, as do `-(t:”goblin)` and `-t:`. So does an
+excluded type with no letter or digit, such as `-t:!`, `-t:'`, an unclosed
+`-t:(goblin` or `-t:(goblin or t:elf)`. This also applies
+inside nested groups and square brackets. A well-formed unknown type or set
+matches nothing, so `-t:goblni` and `-s:zzzz` exclude nothing. `type:` stays name text.
 
 ### Name ranking
 
@@ -2447,6 +2465,11 @@ Query and export share the per-user `collection-query` rate limit (a burst of 60
 POST /api/collections/{id}/rows accepts at most 100 oracle IDs and resolves only those owner rows for card sheets and the currently browsed Add Cards results, including printings/languages outside the active page. Both read endpoints reject foreign collections and deck IDs. Metadata/merge HTTP responses avoid full card arrays; their views refetch the current page. The legacy full-detail service remains available internally to exports and other existing consumers. Broad metadata queries still scan and resolve collection rows on the server; this change bounds browser loading rather than claiming an indexed database plan for every metadata expression.
 
 ### Regex mode (#1131)
+
+The collection page's `query` field searches literal owned names and Oracle IDs.
+In plain text, phone double quotes match straight quotes in a name and vice versa.
+The field does not interpret catalogue filters. In regex mode all quotes in the
+pattern keep their original spelling.
 
 Two paths run a person's pattern, both through `RegexSearch`: `GET /api/cards/search` with
 `useRegex=true` (card names and excluded name terms; rules text stays literal) and

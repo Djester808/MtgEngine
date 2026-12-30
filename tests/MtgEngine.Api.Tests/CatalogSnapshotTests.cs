@@ -920,6 +920,133 @@ public sealed class CatalogSnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task PhoneQuotesAndStraySignsSelectTheSameWordWithEitherSign()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"doctor","name":"Doctor","type_line":"Creature — Time Lord"}
+            {"oracle_id":"hill","name":"Hill","type_line":"Land"}
+            {"oracle_id":"scout","name":"Scout","type_line":"Creature — Goblin","oracle_text":"Draw a card."}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        Task<string[]> Search(string q) => SearchNamesAsync(client, token, q);
+
+        foreach (var filter in new[] { "t:“time lord”", "T:„Time Lord‟", "t:«time lord»" })
+        {
+            Assert.Equal(["Doctor"], await Search(filter));
+            Assert.Equal(["Hill", "Scout"], await Search("-" + filter));
+        }
+        foreach (var filter in new[] { "t:“goblin”", "t:(goblin)", "t::goblin", "t:goblin!", "t:'goblin'", "o:draw\"", "(t:goblin!)" })
+        {
+            Assert.Equal(["Scout"], await Search(filter));
+            Assert.Equal(["Doctor", "Hill"], await Search("-" + filter));
+        }
+        foreach (var filter in new[] { "t:‘goblin’", "t:(goblin) Scout", "t:(goblin)!" })
+            Assert.Equal(["Scout"], await Search(filter));
+        Assert.Equal(["Hill"], await Search("-t:(goblin) l"));
+        Assert.Equal(["Doctor"], await Search("-(t:(land)) -t:(goblin)"));
+        foreach (var filter in new[] { "s:zzzz", "t:goblni", "(t:”goblin)", "t:!", "t:'", "t:()", "t:\"“goblin\"", "t:(goblin)x", "t:(goblin or t:land)", "t:(goblin land)" })
+            Assert.Empty(await Search(filter));
+        foreach (var filter in new[] { "-s:zzzz", "-t:goblni" })
+            Assert.Equal(["Doctor", "Hill", "Scout"], await Search(filter));
+    }
+
+    [Fact]
+    public async Task RulesTextKeepsLiteralPunctuationInBothDirections()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"plain","name":"Plain","type_line":"Creature","oracle_text":"Go cant tap 11"}
+            {"oracle_id":"signs","name":"Signs","type_line":"Artifact","oracle_text":"Go! Can't (tap): +1/+1"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        foreach (var value in new[] { "!", "'", "(", ")", ":", "+", "/", "Go! Can't (tap): +1/+1" })
+        {
+            Assert.Equal(["Signs"], await SearchNamesAsync(client, token, $"o:«{value}»"));
+            Assert.Equal(["Plain"], await SearchNamesAsync(client, token, $"-o:\"{value}\""));
+        }
+        Assert.Equal(["Signs"], await SearchNamesAsync(client, token, "o:Go!"));
+        Assert.Equal(["Plain"], await SearchNamesAsync(client, token, "-o:can't"));
+        // A quote after a sign ends a quoted ability, so it stays part of the word.
+        Assert.Empty(await SearchNamesAsync(client, token, "o:!\""));
+        Assert.Equal(["Plain", "Signs"], await SearchNamesAsync(client, token, "-o:!\""));
+        Assert.Equal(["Plain"], await SearchNamesAsync(client, token, "o:11\""));
+    }
+
+    [Fact]
+    public async Task LiteralQuotesMatchStoredCardTextAndRankAnExactNameBeforeRulesText()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"mage","name":"Mage “Ace”","type_line":"Creature"}
+            {"oracle_id":"book","name":"Book","type_line":"Artifact","oracle_text":"Find Mage „Ace‟."}
+            {"oracle_id":"other","name":"Mage Ace","type_line":"Creature"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        const string query = "(name:\"Mage “Ace”\" or o:\"Mage “Ace”\")";
+        Assert.Equal(["Mage “Ace”", "Book"], await SearchNamesAsync(client, token, query, "&matchCase=true"));
+        Assert.Equal(["Book"], await SearchNamesAsync(client, token, "o:\"Find Mage „Ace‟.\""));
+        Assert.Equal(["Book"], await SearchNamesAsync(client, token, "o:«Find Mage»"));
+        Assert.Equal(["Book", "Mage Ace"], await SearchNamesAsync(client, token, "-name:\"Mage “Ace”\""));
+        // Match case compares ordinally, so only folding the stored name finds the curly card.
+        Assert.Equal(["Book", "Mage Ace"], await SearchNamesAsync(client, token, "-name:\"\"Ace\"\"", "&matchCase=true"));
+    }
+
+    [Fact]
+    public async Task CurlyMarksInsideStraightQuotesAndTypedApostrophesStillFindTheCard()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"elf","name":"Elf","type_line":"Creature — Elf","oracle_text":"It has \"{T}: Add {G}.\""}
+            {"oracle_id":"goblin","name":"Goblin","type_line":"Creature — Goblin","oracle_text":"It can't block."}
+            {"oracle_id":"mine","name":"Mine","type_line":"Land — Urza’s Power-Plant","oracle_text":"x\"y\""}
+            {"oracle_id":"tower","name":"Tower","type_line":"Land — Urza's Tower","oracle_text":"x\"y"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        Task<string[]> Search(string q) => SearchNamesAsync(client, token, q);
+
+        Assert.Equal(["Elf"], await Search("o:\"has “{T}: Add\""));
+        Assert.Equal(["Goblin", "Mine", "Tower"], await Search("-o:\"has “{T}: Add\""));
+        foreach (var filter in new[] { "t:urza’s", "t:‘urza's", "(t:urza’s or t:pilot)" })
+            Assert.Equal(["Mine", "Tower"], await Search(filter));
+        Assert.Equal(["Elf", "Goblin"], await Search("-t:urza’s"));
+        Assert.Equal(["Mine"], await Search("t:(power-plant)"));
+        foreach (var filter in new[] { "o:can’t", "o:can‘t", "o:can’t t:goblin" })
+            Assert.Equal(["Goblin"], await Search(filter));
+        Assert.Equal(["Elf", "Mine", "Tower"], await Search("-o:can’t"));
+        // Two quotes belong to the word; only a lone closing one is a stray.
+        Assert.Equal(["Mine"], await Search("o:x\"y\""));
+    }
+
+    [Fact]
+    public async Task RegexKeepsLiteralCurlyQuotesWhileFiltersAcceptPhoneQuotes()
+    {
+        await LoadRegexCardsAsync("Mage “Ace”", "Mage \"Ace\"", "Other");
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        Task<string[]> Search(string q) => SearchNamesAsync(client, token, q, "&useRegex=true");
+
+        Assert.Equal(["Mage “Ace”"], await Search("^Mage “Ace”$"));
+        Assert.Equal(["Mage “Ace”"], await Search("^Mage “Ace”$ t:«instant»"));
+        Assert.Equal(["Mage “Ace”"], await Search("name:\"^Mage “Ace”$\""));
+        Assert.Equal(["Mage \"Ace\"", "Other"], await Search("-name:\"^Mage “Ace”$\""));
+        // The closing mark stands after a space and more marks: the pattern still ends there.
+        Assert.Equal(["Mage “Ace”"], await Search("name:“^Mage “Ace”$”"));
+        // A straight quote in a pattern is not a curly one, in the text or in an exclusion.
+        Assert.Equal(["Mage \"Ace\""], await Search("^Mage \"Ace\"$"));
+        Assert.Equal(["Mage “Ace”", "Other"], await Search("-name:\"^Mage.\"Ace\"$\""));
+        // A pattern that opens with "-(" inside a set of characters holds no filter.
+        Assert.Equal(["Mage “Ace”"], await Search("[-(]*“Ace”$"));
+        Assert.Equal(["Other"], await Search("name:“^O”"));
+        Assert.Equal(["Other"], await Search("name:«^O» -t:“land”"));
+    }
+
+    [Fact]
     public async Task UnsupportedMinusReturnsOneFixedDetail()
     {
         await LoadAsync("Lightning");
@@ -942,6 +1069,19 @@ public sealed class CatalogSnapshotTests : IDisposable
             "-t:\"goblin",
             "-t:\"time lord",
             "-(t:\"goblin)",
+            "-t:!",
+            "-t:'",
+            "-(t:!)",
+            "-(t:goblin or t:')",
+            "-t:(goblin",
+            "-t:(goblin or t:elf)",
+            "-t:(goblin elf)",
+            "-t:(goblin)x",
+            "-t:\"“goblin\"",
+            "-(t:\"“goblin\")",
+            "-(t:”goblin)",
+            "-t:„goblin",
+            "-[t:goblin»]",
             "-[t:\"goblin]",
             "-(t:goblin or [t:\"elf])",
             "-t:goblin\"",
@@ -1225,6 +1365,8 @@ public sealed class CatalogSnapshotTests : IDisposable
         }
 
         Assert.Equal(["ABC"], await Sets("Dawn t:equipment"));
+        Assert.Equal(["ABC"], await Sets("Dawn t:«equipment»"));
+        Assert.Equal(["DEF", "JKL"], await Sets("Dawn -t:“equipment”"));
         // A card type alone does not ask a set matching by name for a printing.
         Assert.Equal(["ABC", "DEF", "JKL"], await Sets("Dawn t:artifact"));
         // One side of a group that names a subtype is enough to ask for a printing.
@@ -1618,6 +1760,9 @@ public sealed class CatalogSnapshotTests : IDisposable
             Assert.Contains("any listed format, with or without the word 'or'", description);
             Assert.Contains("Exclusions always win", description);
             Assert.Contains("Unsupported exclusions return 400", description);
+            Assert.Contains("“ ” „ ‟ « »", description);
+            Assert.Contains("t:(goblin)", description);
+            Assert.Contains("A minus is not supported here.", description);
             if (path == "/api/cards/search")
             {
                 Assert.Contains("This pattern is not valid. Check its brackets and symbols.", description);
