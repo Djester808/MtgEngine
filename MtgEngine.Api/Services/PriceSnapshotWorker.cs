@@ -87,8 +87,8 @@ public sealed class PriceSnapshotWorker : BackgroundService
             .Distinct()
             .ToListAsync(ct);
 
-        // Rows without a pinned printing display the default (newest) printing, so that
-        // is the printing whose price matters for them.
+        // A row with no pin is shown and valued on one printing, and a card window may chart the
+        // first (usual) one, so both keep a line.
         var ids = new HashSet<string>(pinned, StringComparer.OrdinalIgnoreCase);
         foreach (var oracleId in unpinnedOracles)
         {
@@ -96,6 +96,8 @@ public sealed class PriceSnapshotWorker : BackgroundService
             var printings = await _cards.TryGetPrintingsAsync(oracleId, ct);
             if (printings is { Length: > 0 })
                 ids.Add(printings[0].ScryfallId);
+            if (await _cards.ShownPrintingAsync(oracleId, printings ?? [], ct) is { } shown)
+                ids.Add(shown);
         }
 
         var alreadyCaptured = (await db.CardPriceSnapshots

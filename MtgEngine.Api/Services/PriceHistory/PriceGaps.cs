@@ -31,7 +31,7 @@ public sealed class PriceGaps(MtgEngineDbContext db, ICardLookup cards)
 
     /// <summary>
     /// Every printing owned now or on any day since <paramref name="since"/>. One that was sold is still
-    /// in the value of the days before. An unpinned row counts as the newest printing, which the daily
+    /// in the value of the days before. An unpinned row counts as the usual printing, which the daily
     /// recorder prices, and as the printing the app shows for it, which its value is made of.
     /// </summary>
     internal async Task<HashSet<string>> OwnedPrintingsAsync(DateTime since, CancellationToken ct)

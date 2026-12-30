@@ -29,8 +29,9 @@ public sealed class ManaFineTuneService : IManaFineTuneService
     // and the request, and no commander analysis or synergy output.
     // v6: older empty advice may be an unreadable answer.
     // v7: older advice can offer a different land from the one proposed.
+    // v8: older answers can mix one printing's id with another's pictures and price (#1173).
     private static string CacheVersionFor(AnthropicModels models) =>
-        ModelCacheVersion.For("manatune-v7", models.ManaTune);
+        ModelCacheVersion.For("manatune-v8", models.ManaTune);
 
     public ManaFineTuneService(
         IAnthropicClient anthropic,
@@ -179,7 +180,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
 
     /// <summary>
     /// Resolves each model-proposed land against the card database, so a suggestion is a
-    /// real card the client can add directly (newest printing preselected). Hallucinated
+    /// real card the client can add directly (usual printing preselected). Hallucinated
     /// names and cards already in the deck are dropped rather than shown as dead text.
     /// </summary>
     /// <remarks>Internal for tests: the model call above it is faked away there.</remarks>
@@ -218,13 +219,13 @@ public sealed class ManaFineTuneService : IManaFineTuneService
             if (!seenOracleIds.Add(def.OracleId))
                 continue;
 
-            var printings = await editions.GetAsync(def.OracleId, ct);
+            var printing = (await editions.GetAsync(def.OracleId, ct)).FirstOrDefault();
             grounded.Add(new ManaLandSuggestion
             {
                 Name = def.Name,
                 Reason = l.Reason ?? string.Empty,
-                ScryfallId = printings.FirstOrDefault()?.ScryfallId,
-                Card = DomainMapper.ToDto(def),
+                ScryfallId = printing?.ScryfallId,
+                Card = DomainMapper.ToDto(def, printing),
             });
         }
 

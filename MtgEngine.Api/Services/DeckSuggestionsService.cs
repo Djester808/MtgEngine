@@ -118,9 +118,10 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     //      the ranking puts on each card -- which in turn read the commander analysis.
     // v26: each cached card carries its printing's finishes (#633); older rows have none.
     // v27: discard suggestions from before invalid model replies failed the cache fill.
+    // v28: older cards can mix one printing's id with another's pictures and price (#1173).
     private static string CacheVersionFor(AnthropicModels models) =>
         ModelCacheVersion.For(
-            "judge-suggestions-v27",
+            "judge-suggestions-v28",
             models.DeckSuggestions, models.SuggestionsJudge, models.Synergy, models.CommanderAnalysis);
 
     public DeckSuggestionsService(
@@ -449,9 +450,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
                 continue;
 
             var printings = await editions.GetAsync(r.Card.OracleId, ct);
-            var printing = printings.FirstOrDefault(pr =>
-                    pr.SetCode is not null && preferSets?.Contains(pr.SetCode) == true)
-                ?? printings.FirstOrDefault();
+            var printing = UsualPrinting.ForBrowse(printings, preferSets);
 
             picked.Add(new SuggestedCardDto
             {
@@ -459,7 +458,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
                 Reason = r.Reason,
                 Score = r.Score,
                 ScryfallId = printing?.ScryfallId,
-                Card = MapToCardDto(r.Card),
+                Card = DomainMapper.ToDto(r.Card, printing),
             });
         }
 
@@ -1005,10 +1004,4 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         [JsonPropertyName("commanderQuote")] public string CommanderQuote { get; set; } = string.Empty;
         [JsonPropertyName("reason")] public string Reason { get; set; } = string.Empty;
     }
-
-    // ---- Mapping ------------------------------------------------------
-
-    /// <summary>Oracle card to DTO. See <see cref="DomainMapper"/>.</summary>
-    private static CardDto MapToCardDto(CardDefinition def) => DomainMapper.ToDto(def);
-
 }

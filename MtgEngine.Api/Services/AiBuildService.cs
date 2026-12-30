@@ -523,7 +523,7 @@ public sealed class AiBuildService : IAiBuildService
                 ScryfallId = c.ScryfallId,
                 ManaCost = c.Def.ManaCostRaw,
                 TypeLine = TypeLineOf(c.Def),
-                ImageUriArtCrop = c.Def.ImageUriArtCrop,
+                ImageUriArtCrop = c.ImageUriArtCrop,
                 Board = c.Board,
                 Quantity = 1,
             })],
@@ -987,7 +987,10 @@ public sealed class AiBuildService : IAiBuildService
     }
 
     /// <summary>A card that passed validation, with the printing the deck should pin.</summary>
-    private sealed record PlannedCard(CardDefinition Def, string? ScryfallId, string Board);
+    private sealed record PlannedCard(CardDefinition Def, string? ScryfallId, string Board)
+    {
+        public string? ImageUriArtCrop { get; init; } = Def.ImageUriArtCrop;
+    }
 
     private sealed record Selection(List<PlannedCard> Cards, int Skipped, Dictionary<string, int> Reasons)
     {
@@ -1195,9 +1198,7 @@ public sealed class AiBuildService : IAiBuildService
                 continue;
             }
             printings ??= [];
-            var printing = maxUsd is null ? printings.FirstOrDefault() : printings
-                .Where(p => p.Prices?.Usd is > 0 && p.Prices.Usd <= maxUsd)
-                .OrderBy(p => p.Prices!.Usd).FirstOrDefault();
+            var printing = ChoosePrinting(printings, maxUsd);
             if (maxUsd is not null && printing is null)
             { Reject("above-price-ceiling"); continue; }
 
@@ -1593,9 +1594,11 @@ public sealed class AiBuildService : IAiBuildService
                 if (!isBasic && addedOracleIds.Contains(def.OracleId))
                 { Reject(Rejection.Duplicate); continue; }
 
-                // A pinned printing stays while it fits the price limit.
+                // With a ceiling, retain only playable pins that still fit.
                 var scryfallId = resolved?.ScryfallId;
-                if (scryfallId is null || (maxUsd is not null && !FitsPrice(def.Prices.Usd, maxUsd.Value)))
+                var crop = def.ImageUriArtCrop;
+                if (scryfallId is null || (maxUsd is not null
+                    && (def.UnplayablePrinting || !FitsPrice(def.Prices.Usd, maxUsd.Value))))
                 {
                     var printings = await _scryfall.TryGetPrintingsAsync(def.OracleId, ct);
                     if (printings is null && maxUsd is not null && !isBasic)
@@ -1607,15 +1610,15 @@ public sealed class AiBuildService : IAiBuildService
                     var local = await LocalPrintingsAsync(printings, ct);
                     if (printings.Length > 0 && local.Count == 0)
                     { Reject(Rejection.UnknownCard); continue; }
-                    var printing = maxUsd is null ? local.FirstOrDefault() : local
-                        .Where(p => FitsPrice(p.Prices?.Usd, maxUsd.Value))
-                        .OrderBy(p => p.Prices!.Usd).FirstOrDefault();
+                    var printing = ChoosePrinting(local, maxUsd);
                     scryfallId = printing?.ScryfallId;
+                    if (printing is not null)
+                        crop = printing.ImageUriArtCrop;
                 }
                 if (maxUsd is not null && scryfallId is null && !isBasic)
                 { Reject("above-price-ceiling"); continue; }
 
-                picked.Add(new PlannedCard(def, scryfallId, board));
+                picked.Add(new PlannedCard(def, scryfallId, board) { ImageUriArtCrop = crop });
                 addedOracleIds.Add(def.OracleId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1627,6 +1630,11 @@ public sealed class AiBuildService : IAiBuildService
 
         return new Selection(picked, skipped, reasons);
     }
+
+    private static PrintingDto? ChoosePrinting(IEnumerable<PrintingDto> printings, decimal? maxUsd) =>
+        maxUsd is null ? printings.FirstOrDefault() : printings
+            .Where(p => !p.Unplayable && FitsPrice(p.Prices?.Usd, maxUsd.Value))
+            .MinBy(p => p.Prices!.Usd);
 
     private static bool FitsPrice(decimal? usd, decimal maxUsd) => usd is > 0 && usd <= maxUsd;
 

@@ -43,7 +43,7 @@ public interface ICardLookup
     Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default);
     Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default);
     Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default);
-    /// <summary>Regular editions before reversible ones, newest first within each group. A confirmed miss returns an empty array.</summary>
+    /// <summary>Usual printing first, as in the bulk catalogue. A confirmed miss returns an empty array.</summary>
     /// <exception cref="PrintingLookupException">The live fallback could not answer.</exception>
     Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default);
     Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default);
@@ -393,7 +393,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         if (!CardId.TryParse(oracleId, out var id))
             return [];
         var encoded = Uri.EscapeDataString($"oracleid:{CardId.Canonical(id)}");
-        // dir=desc: newest printing first, matching the bulk-data index ordering.
+        // Ask for recent printings first, then rank the returned page as in the catalogue.
         var (outcome, json) = await FetchResultAsync($"cards/search?q={encoded}&unique=prints&order=released&dir=desc", ct);
         if (outcome == FetchOutcome.NotFound)
             return [];
@@ -404,13 +404,12 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         // Shared mapping with the bulk-data index — the same oracle id must come back
         // identical (back-face image, combined DFC text) whichever source answered.
         var printings = new List<PrintingDto>();
-        var reversible = new List<PrintingDto>();
         foreach (var card in data.EnumerateArray())
         {
             if (ScryfallPrintingMapper.Parse(card, _finishes) is { } parsed)
-                (parsed.IsReversible ? reversible : printings).Add(parsed.Dto);
+                printings.Add(parsed.Dto);
         }
-        return [.. printings, .. reversible];
+        return UsualPrinting.Order([.. printings]);
     }
 
     private readonly ConcurrentDictionary<string, (RulingDto[] Rulings, DateTime CachedAt)> _rulingsByOracleId = new();

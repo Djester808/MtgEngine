@@ -24,6 +24,10 @@ public static class DomainMapper
     /// </summary>
     public static CardDto ToDto(CardDefinition def) => MapCard(def, forDeck: false);
 
+    /// <summary>Oracle card to DTO. Use the same printing for all display fields and the id offered for Add.</summary>
+    internal static CardDto ToDto(CardDefinition def, PrintingDto? printing) =>
+        ToDto(printing is null ? def : CardParser.WithPrinting(def, printing));
+
     internal static CardDto ToDeckCard(CardDefinition def) => MapCard(def, forDeck: true);
 
     private static CardDto MapCard(CardDefinition def, bool forDeck) => new()

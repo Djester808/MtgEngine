@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
+using MtgEngine.Api.Dtos;
 
 namespace MtgEngine.Api.Services;
 
@@ -172,17 +173,15 @@ public sealed class CardVisionService
         var printings = await _scryfall.TryGetPrintingsAsync(def.OracleId, ct) ?? [];
 
         // Prefer the model's set, but only as a hint that must match a real printing.
-        var chosen = rawSet is null
-            ? null
-            : printings.FirstOrDefault(p =>
-                string.Equals(p.SetName, rawSet, StringComparison.OrdinalIgnoreCase));
-
-        if (chosen is null && rawCollector is not null)
+        PrintingDto[] inSet = rawSet is null ? [] : printings.Where(p =>
+            string.Equals(p.SetName, rawSet, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var chosen = UsualPrinting.Order(inSet).FirstOrDefault();
+        if (rawCollector is not null)
         {
-            // Collector numbers are read as printed text (more reliable than the set
-            // symbol) but repeat across sets, so only accept an unambiguous match.
+            // A number can identify a variant within the verified set. Without a set
+            // it must be unique across all printings.
             var wanted = NormalizeCollectorNumber(rawCollector);
-            var byNumber = printings
+            var byNumber = (inSet.Length > 0 ? inSet : printings)
                 .Where(p => NormalizeCollectorNumber(p.CollectorNumber) == wanted)
                 .ToArray();
             if (byNumber.Length == 1)
@@ -198,11 +197,11 @@ public sealed class CardVisionService
         return new CardVisionResult
         {
             CardName = def.Name,                    // canonical spelling, not the model's
-            CollectorNumber = chosen?.CollectorNumber ?? rawCollector,
+            CollectorNumber = printings.Length == 0 ? rawCollector : chosen?.CollectorNumber,
             SetName = chosen?.SetName,              // null when the printing is unknown
             SetCode = chosen?.SetCode,
             OracleId = def.OracleId,
-            // Fall back to any printing so the client still has an image to show.
+            // The usual printing supplies an image only, never evidence for a set or number.
             ScryfallId = chosen?.ScryfallId ?? printings.FirstOrDefault()?.ScryfallId,
             Verified = true,
         };

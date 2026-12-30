@@ -3,11 +3,13 @@ using System.Text;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
 using MtgEngine.Api.Services;
+using MtgEngine.Api.Services.PriceHistory;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
@@ -289,6 +291,246 @@ public sealed class ScryfallCardTests : IDisposable
         return catalog;
     }
 
+    [Theory]
+    [InlineData("\"border_color\":\"gold\"")]
+    [InlineData("\"oversized\":true")]
+    [InlineData("\"set_type\":\"memorabilia\"")]
+    [InlineData("\"set_type\":\"promo\"")]
+    [InlineData("\"promo\":true")]
+    public async Task A_newer_priced_special_printing_loses_to_a_regular_one_in_bulk_and_live_pickers(string special)
+    {
+        var recent = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","name":"X","type_line":"Artifact","set":"alt",
+             "released_at":"2026-01-01","image_uris":{"normal":"special","small":"thumb"},
+             "prices":{"usd":"2.00"},{{{special}}} }
+            """;
+        using var catalog = await CatalogAsync(Normal, $"{recent},{Normal}");
+        Assert.Equal([Regular, Print], (await catalog.GetPrintingsAsync(Oracle)).Select(p => p.ScryfallId));
+        Assert.Equal("special", Assert.Single(await catalog.SearchAsync("s:alt")).ImageUriNormal);
+        Assert.Equal("special", (await catalog.GetByScryfallIdAsync(Print))?.ImageUriNormal);
+        Assert.Empty(_network.Requests);
+
+        _network.Replies[Prints] = $$"""{"data":[{{recent}},{{Normal}}]}""";
+        using var live = Live();
+        Assert.Equal([Regular, Print], (await live.GetPrintingsAsync(Oracle)).Select(p => p.ScryfallId));
+        Assert.Equal([Prints], _network.Requests);
+    }
+
+    [Theory]
+    [InlineData("\"border_color\":\"borderless\"", Regular)]
+    [InlineData("\"frame_effects\":[\"legendary\",\"showcase\"]", Regular)]
+    [InlineData("\"frame_effects\":[\"extendedart\"]", Regular)]
+    [InlineData("\"set_type\":\"masterpiece\"", Regular)]
+    [InlineData("\"set_type\":\"box\"", Regular)]
+    // A frame effect every legend or double-faced card has is not a special frame.
+    [InlineData("\"frame_effects\":[\"legendary\"],\"full_art\":true", Print)]
+    public async Task A_newer_special_frame_or_bonus_sheet_printing_loses_to_a_plain_one(string mark, string expected)
+    {
+        var recent = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"alt","released_at":"2026-01-01",
+             "image_uris":{"normal":"recent"},"prices":{"usd":"2.00"},{{{mark}}} }
+            """;
+        using var catalog = await CatalogAsync(Normal, $"{recent},{Normal}");
+        Assert.Equal(expected, (await catalog.GetPrintingsAsync(Oracle))[0].ScryfallId);
+    }
+
+    [Fact]
+    public async Task A_plain_promo_does_not_beat_a_special_frame_from_a_normal_release()
+    {
+        const string borderless = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","set":"bdl","border_color":"borderless",
+             "released_at":"2020-01-01","image_uris":{"normal":"borderless"}}
+            """;
+        const string promo = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"pro","promo":true,
+             "released_at":"2026-01-01","image_uris":{"normal":"promo"}}
+            """;
+        using var catalog = await CatalogAsync(Normal, $"{promo},{borderless}");
+        Assert.Equal(Regular, (await catalog.GetPrintingsAsync(Oracle))[0].ScryfallId);
+    }
+
+    [Theory]
+    [InlineData("2025-01-01", "usd", "2.00", Regular)]
+    [InlineData("2024-01-01", "usd_foil", "2.00", Regular)]
+    [InlineData("2025-12-31", "usd_etched", "2.00", Regular)]
+    [InlineData("2023-12-31", "usd", "2.00", Print)]
+    [InlineData("2016-01-01", "usd", "2.00", Print)]
+    [InlineData("2025-01-01", "usd", "0.00", Print)]
+    [InlineData("2025-01-01", "eur", "2.00", Print)]
+    public async Task Only_a_dollar_price_within_two_years_can_displace_an_unpriced_release(
+        string date, string finish, string amount, string expected)
+    {
+        var older = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","set":"old","released_at":"{{{date}}}",
+             "image_uris":{"normal":"older"},"prices":{"{{{finish}}}":"{{{amount}}}"}}
+            """;
+        const string recent = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"new","released_at":"2026-01-01",
+             "image_uris":{"normal":"latest"},"tcgplayer_id":101}
+            """;
+        using var catalog = await CatalogAsync(Normal, $"{recent},{older}");
+        Assert.Equal(expected, (await catalog.GetPrintingsAsync(Oracle))[0].ScryfallId);
+    }
+
+    [Fact]
+    public async Task A_card_with_no_chosen_printing_stays_on_the_oracle_records_price_and_history()
+    {
+        const string record = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","name":"X","type_line":"Artifact","set":"old",
+             "collector_number":"1","released_at":"2025-01-01","image_uris":{"normal":"record","small":"record-small"},
+             "prices":{"usd":"8.00"}}
+            """;
+        const string reprint = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"new","collector_number":"2",
+             "released_at":"2026-01-01","image_uris":{"normal":"reprint"},"prices":{"usd":"2.00"}}
+            """;
+        using var catalog = await CatalogAsync(record, $"{record},{reprint}");
+
+        var printings = await catalog.GetPrintingsAsync(Oracle);
+        Assert.Equal(Print, printings[0].ScryfallId);
+        Assert.Equal(8m, (await catalog.GetByOracleIdAsync(Oracle))?.Prices.Usd);
+        // The collection value history is read from this printing's price line.
+        Assert.Equal(Regular, await catalog.ShownPrintingAsync(Oracle, printings, default));
+    }
+
+    [Fact]
+    public async Task A_card_named_by_a_digital_printing_keeps_old_rows_while_search_shows_the_usual_one()
+    {
+        const string digital = $$$"""
+            {"oracle_id":"{{{Oracle}}}","name":"X","type_line":"Artifact","set":"ha1","digital":true,
+             "image_uris":{"normal":"digital","small":"digital-small"}}
+            """;
+        const string gold = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"gld","border_color":"gold",
+             "released_at":"2026-01-01","image_uris":{"normal":"gold","small":"gold-small"},"prices":{"usd":"900"}}
+            """;
+        const string regular = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","set":"old","released_at":"2020-01-01",
+             "image_uris":{"normal":"regular","small":"regular-small"},"prices":{"usd":"3"}}
+            """;
+        using var catalog = await CatalogAsync(digital, $"{gold},{regular}");
+
+        var printings = await catalog.GetPrintingsAsync(Oracle);
+        Assert.Equal(Regular, printings[0].ScryfallId);
+        Assert.Equal(900m, (await catalog.GetByOracleIdAsync(Oracle))?.Prices.Usd);
+        Assert.Equal(Print, await catalog.ShownPrintingAsync(Oracle, printings, default));
+        Assert.Equal("regular", Assert.Single(await catalog.SearchAsync("t:artifact")).ImageUriNormal);
+    }
+
+    [Theory]
+    [InlineData("foil")]
+    [InlineData("etched")]
+    public async Task A_copy_that_comes_in_nonfoil_beats_a_newer_priced_one_that_does_not(string finish)
+    {
+        const string nonfoil = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","set":"old","released_at":"2025-01-01",
+             "finishes":["nonfoil","foil"],"image_uris":{"normal":"nonfoil"}}
+            """;
+        var shiny = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"new","released_at":"2026-01-01",
+             "finishes":["{{{finish}}}"],"image_uris":{"normal":"shiny"},"prices":{"usd_foil":"9","usd_etched":"9"}}
+            """;
+        using var catalog = await CatalogAsync(Normal, $"{shiny},{nonfoil}");
+        Assert.Equal(Regular, (await catalog.GetPrintingsAsync(Oracle))[0].ScryfallId);
+    }
+
+    [Fact]
+    public async Task The_daily_recorder_prices_both_the_printing_a_row_with_no_pin_shows_and_the_usual_one()
+    {
+        const string record = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","name":"X","type_line":"Artifact","set":"old",
+             "collector_number":"1","released_at":"2025-01-01","image_uris":{"normal":"record"},"prices":{"usd":"8.00"}}
+            """;
+        const string reprint = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"new","collector_number":"2",
+             "released_at":"2026-01-01","image_uris":{"normal":"reprint"},"prices":{"usd":"2.00"}}
+            """;
+        using var catalog = await CatalogAsync(record, $"{record},{reprint}");
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var services = new ServiceCollection();
+        services.AddDbContext<MtgEngineDbContext>(o => o.UseSqlite(connection));
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
+        await db.Database.EnsureCreatedAsync();
+        var binder = new Collection("owner", "Binder");
+        db.Collections.Add(binder);
+        db.CollectionCards.Add(new CollectionCard(binder.Id, Oracle, null) { Quantity = 1 });
+        await db.SaveChangesAsync();
+        using var worker = new PriceSnapshotWorker(
+            provider.GetRequiredService<IServiceScopeFactory>(), catalog, NullLogger<PriceSnapshotWorker>.Instance);
+
+        await worker.SnapshotAsync(default);
+
+        var recorded = await db.CardPriceSnapshots.AsNoTracking().ToDictionaryAsync(s => s.ScryfallId, s => s.Usd);
+        Assert.Equal([(Regular, 8m), (Print, 2m)], recorded.OrderBy(r => r.Key).Select(r => (r.Key, r.Value!.Value)));
+    }
+
+    [Fact]
+    public async Task A_card_named_by_a_digital_printing_looks_up_as_a_regular_copy_before_a_newer_reversible_one()
+    {
+        const string digital = $$$"""
+            {"oracle_id":"{{{Oracle}}}","name":"X","type_line":"Artifact","set":"ha1","digital":true,
+             "image_uris":{"normal":"digital"}}
+            """;
+        using var catalog = await CatalogAsync(digital, $"{Reversible},{Normal}");
+        Assert.Equal("regular", (await catalog.GetByOracleIdAsync(Oracle))?.ImageUriNormal);
+    }
+
+    [Fact]
+    public void Browsing_two_sets_of_one_day_takes_the_first_set_code()
+    {
+        var day = new DateOnly(2026, 1, 1);
+        PrintingDto[] printings =
+        [
+            new() { ScryfallId = "b", SetCode = "bbb", SetRelease = day },
+            new() { ScryfallId = "a", SetCode = "aaa", SetRelease = day },
+        ];
+        var sets = new HashSet<string> { "aaa", "bbb" };
+        Assert.Equal("a", UsualPrinting.ForBrowse(printings, sets)?.ScryfallId);
+    }
+
+    [Fact]
+    public async Task A_partner_with_no_picture_of_its_own_is_listed_on_its_usual_printing()
+    {
+        const string leader = """
+            {"oracle_id":"00000000-0000-0000-0000-000000000001","id":"10000000-0000-0000-0000-000000000001",
+             "name":"Leader","type_line":"Legendary Creature","keywords":["Partner"],"oracle_text":"Partner",
+             "legalities":{"commander":"legal"},"image_uris":{"normal":"leader","small":"leader-small"}}
+            """;
+        const string partner = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","name":"Partner","type_line":"Legendary Creature",
+             "keywords":["Partner"],"oracle_text":"Partner","legalities":{"commander":"legal"},"set":"old"}
+            """;
+        const string printed = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"new","released_at":"2026-01-01",
+             "image_uris":{"normal":"printed","small":"printed-small"}}
+            """;
+        using var catalog = await CatalogAsync($"{leader},{partner}", $"{printed},{leader}");
+
+        var found = await catalog.SearchPartnersAsync(
+            Guid.Parse("00000000-0000-0000-0000-000000000001"), false, null, 10, 0, default);
+
+        var card = Assert.Single(found.Cards);
+        Assert.Equal(("new", "printed-small"), (card.SetCode, card.ImageUriSmall));
+    }
+
+    [Fact]
+    public async Task With_only_special_editions_a_playable_promo_beats_a_newer_gold_card()
+    {
+        const string promo = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","set":"pro","promo":true,
+             "released_at":"2020-01-01","image_uris":{"normal":"promo"}}
+            """;
+        const string gold = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"gld","border_color":"gold",
+             "released_at":"2026-01-01","image_uris":{"normal":"gold"}}
+            """;
+        using var catalog = await CatalogAsync(Normal, $"{gold},{promo}");
+        Assert.Equal([Regular, Print], (await catalog.GetPrintingsAsync(Oracle)).Select(p => p.ScryfallId));
+    }
+
     // The oracle printing has no thumbnail, so a search without a set will use the reprint.
     private const string Original = $$$"""
         {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","name":"Dawn // Dusk","layout":"transform",
@@ -329,7 +571,12 @@ public sealed class ScryfallCardTests : IDisposable
             {"oracle_id":"{{{Oracle}}}","id":"20000000-0000-0000-0000-000000000001","set":"prm","set_type":"promo",
              "released_at":"2026-01-01","image_uris":{"normal":"promo","small":"promo-small"},"prices":{"usd":"99"}}
             """;
-        using var catalog = await CatalogAsync($"{original},{others}", $"{original},{Reprint},{promo},{others}");
+        // Lower collector number than 31, so the old date/code/number sort put this promo first.
+        const string variant = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"20000000-0000-0000-0000-000000000002","set":"new","set_type":"expansion",
+             "collector_number":"1","promo":true,"border_color":"borderless","image_uris":{"normal":"variant"}}
+            """;
+        using var catalog = await CatalogAsync($"{original},{others}", $"{original},{Reprint},{variant},{promo},{others}");
         var browse = new CandidateBrowseService(catalog, null!);
 
         var page = await browse.BrowseAsync("00000000-0000-0000-0000-000000000001", "Dawn", "latest", null, null, null, null, null, 30, 0, default);

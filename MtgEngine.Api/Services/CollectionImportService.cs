@@ -336,13 +336,19 @@ public sealed class CollectionImportService(
         var fitting = options.Where(p => CollectionService.PrintingFinishError(p.Finishes, offeredFinish) is null).ToArray();
         if (fitting.Length == 0 && options.Length > 0)
             return Invalid(line, CollectionService.PrintingFinishError(options[0].Finishes, offeredFinish)!, cells.Name);
-        var candidates = fitting.Take(CollectionImportLimits.MaxCandidates).Select(p => Printing(card, p, p.ScryfallId));
+        var candidates = UsualPrinting.Order(fitting).Take(CollectionImportLimits.MaxCandidates).Select(p => Printing(card, p, p.ScryfallId));
         return Row("ambiguous", reason, offeredFinish, card.OracleId, null, [.. candidates]);
     }
 
     private static CollectionImportPrintingDto Printing(CardDefinition card, PrintingDto? printing, string scryfallId) =>
-        new(scryfallId, card.OracleId, card.Name, printing?.SetCode ?? card.SetCode ?? "", printing?.SetName ?? "",
-            printing?.CollectorNumber ?? card.CollectorNumber, printing?.ImageUriSmall ?? card.ImageUriSmall);
+        new(
+            scryfallId,
+            card.OracleId,
+            card.Name,
+            printing?.SetCode ?? card.SetCode ?? "",
+            printing?.SetName ?? "",
+            printing is null ? card.CollectorNumber : printing.CollectorNumber,
+            printing is null ? card.ImageUriSmall : printing.ImageUriSmall);
 
     // A commit line's tags are stored the way the metadata path stores them: trimmed, no blanks, no
     // case-insensitive duplicates, sorted. No tags left means the file stated none.

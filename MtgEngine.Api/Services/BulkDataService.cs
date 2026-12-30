@@ -47,16 +47,19 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public HashSet<string> _sharedLetterKeys = new(NameComparer);
         // oracle_id → ordered array of all printings
         public Dictionary<string, PrintingDto[]> _printingsByOracleId = new(32_000);
-        // scryfall_id → printed name, for reversible printings: they sort behind the regular ones
+        // scryfall_id → printed name, for reversible printings: preserve their aliases
         public Dictionary<string, string> _reversibleNames = [];
-        // oracle_id → cheapest USD price across every printing, where any printing has one
+        // oracle_id → cheapest positive USD price across playable printings
         public Dictionary<string, decimal> _minUsdByOracleId = new(32_000);
-        // scryfall_id → (oracleId, printing, art crop, prices) for every English printing, digital ones
+        // scryfall_id → (oracleId, printing) for every English printing, digital ones
         // included: a collection can hold a digital printing, so it has to resolve by id (#529)
         public Dictionary<string, PrintingEntry> _byScryfallId = new(250_000);
         // oracle_id → a card with no English paper printing (Alchemy and other digital-only cards).
         // Found by id only: names, printing lists and sets stay paper (#529)
         public Dictionary<string, CardDefinition> _digitalOnlyByOracleId = [];
+        // Paper cards the oracle file names by a digital printing. Lookups keep them on their newest
+        // paper printing, which rows without a pin are shown and valued on (#1174).
+        public HashSet<string> _namedByDigital = [];
         // set code → oracle IDs that have a printing in that set
         public Dictionary<string, List<string>> _bySetCode = new(StringComparer.OrdinalIgnoreCase);
         // set code → human-readable set name
@@ -122,7 +125,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     private readonly TaskCompletionSource _firstLoad =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private record PrintingEntry(string OracleId, PrintingDto Printing, string? ImgArtCrop, CardPrices Prices);
+    private record PrintingEntry(string OracleId, PrintingDto Printing);
 
     public BulkDataService(
         ScryfallService api,
@@ -246,13 +249,19 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         scryfallId = CardId.Normalize(scryfallId);
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byScryfallId.TryGetValue(scryfallId, out var entry) && catalog.Card(entry.OracleId) is { } oracle)
-            return Task.FromResult<CardDefinition?>(OnPrinting(oracle, entry));
+            return Task.FromResult<CardDefinition?>(CardParser.WithPrinting(oracle, entry.Printing));
         return Task.FromResult<CardDefinition?>(null);
     }
 
-    private static CardDefinition OnPrinting(CardDefinition oracle, PrintingEntry entry) =>
-        CardParser.WithPrinting(oracle, entry.Printing.ImageUriNormal, entry.Printing.ImageUriLarge, entry.Printing.ImageUriSmall, entry.ImgArtCrop,
-            entry.Printing.SetCode, entry.Printing.ImageUriNormalBack, entry.Prices, entry.Printing.CollectorNumber, entry.Printing.Finishes);
+    /// <summary>
+    /// A card as a search or pool page shows it: one with no picture, or one the oracle file names by a
+    /// digital printing, is shown on its usual printing.
+    /// </summary>
+    private static CardDefinition Shown(CatalogSnapshot catalog, CardDefinition card) =>
+        (card.ImageUriSmall is null || catalog._namedByDigital.Contains(card.OracleId))
+        && catalog._printingsByOracleId.TryGetValue(card.OracleId, out var printings)
+            ? CardParser.WithPrinting(card, printings[0])
+            : card;
 
     public Task<PrintingDto?> GetLocalPrintingAsync(string scryfallId, CancellationToken ct = default) =>
         ct.IsCancellationRequested
@@ -609,7 +618,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 && !CardQuery.MatchesName(partner.Name, name, matchCase: false, matchWord: false, useRegex: false, compiled: null))
                 continue;
             if (total >= offset && cards.Count < limit)
-                cards.Add(DomainMapper.ToDto(partner.ImageUriSmall is null ? EnrichWithNewestPrinting(catalog, partner) : partner));
+                cards.Add(DomainMapper.ToDto(Shown(catalog, partner)));
             total++;
         }
         return new(canPair, total, [.. cards]);
@@ -631,7 +640,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 && (commanderColors.Count == 0
                     || d.ColorIdentity.All(c => c == ManaColor.Colorless || commanderColors.Contains(c)))
                 && !(d.GameChanger && bracket < 4)
-                && WithinBudget(catalog, d.OracleId, maxUsd))
+                && WithinBudget(catalog, d, maxUsd))
             .ToArray();
 
         // Enum order for sections, alphabetical within them: the prompt prefix must be
@@ -658,7 +667,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     }
 
     /// <summary>
-    /// Whether a card's cheapest printing is inside the ceiling, if there is one.
+    /// Whether a card's cheapest playable printing is inside the ceiling, if there is one.
     /// </summary>
     /// <remarks>
     /// A price cap has to be a filter, not a request. Asking the model to keep cards under
@@ -668,15 +677,16 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// build before this existed: 13 of 99 cards over the ceiling, five of them between
     /// thirteen and sixteen dollars.
     /// <para>
-    /// A card with no price anywhere is kept. Missing market data is not evidence of
+    /// A card with no price on a playable printing is kept. Missing market data is not evidence of
     /// expense, and dropping those would quietly remove everything too new or too obscure
     /// to be priced.
     /// </para>
     /// </remarks>
-    private bool WithinBudget(CatalogSnapshot catalog, string oracleId, decimal? maxUsd) =>
+    private bool WithinBudget(CatalogSnapshot catalog, CardDefinition card, decimal? maxUsd) =>
         maxUsd is not { } ceiling
-        || !catalog._minUsdByOracleId.TryGetValue(oracleId, out var usd)
-        || usd <= ceiling;
+        // Playable copies sort first, so an unplayable first one means there is no playable copy.
+        || (!(catalog._printingsByOracleId.TryGetValue(card.OracleId, out var printings) && printings[0].Unplayable)
+            && (!catalog._minUsdByOracleId.TryGetValue(card.OracleId, out var usd) || usd <= ceiling));
 
     /// <summary>
     /// Every card that could legally go in this commander's deck, narrowed by a free-text
@@ -962,9 +972,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         }
 
         var all = pool.ToArray();
-        var page = all.Skip(offset).Take(limit)
-            .Select(d => d.ImageUriSmall is null ? EnrichWithNewestPrinting(catalog, d) : d)
-            .ToArray();
+        var page = all.Skip(offset).Take(limit).Select(d => Shown(catalog, d)).ToArray();
 
         return (page, all.Length);
     }
@@ -1205,17 +1213,11 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             .ThenBy(d => d.OracleId, StringComparer.Ordinal)
             .Skip(offset)
             .Take(limit)
-            .Select(d =>
-            {
-                if (setFilter is not null && catalog._printingsByOracleId.TryGetValue(d.OracleId, out var prints))
-                {
-                    var p = prints.FirstOrDefault(pr =>
-                        pr.SetCode?.Equals(setFilter, StringComparison.OrdinalIgnoreCase) == true);
-                    if (p is not null)
-                        return OnPrinting(d, catalog._byScryfallId[p.ScryfallId]);
-                }
-                return d.ImageUriSmall is null ? EnrichWithNewestPrinting(catalog, d) : d;
-            })
+            .Select(d => setFilter is not null
+                && catalog._printingsByOracleId.TryGetValue(d.OracleId, out var prints)
+                && UsualPrinting.InSet(prints, setFilter) is { } inSet
+                    ? CardParser.WithPrinting(d, inSet)
+                    : Shown(catalog, d))
             .ToArray();
 
         if (results.Length > 0 || offset > 0)
@@ -1944,7 +1946,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         {
             if (catalog._printingsByOracleId.TryGetValue(oracleId, out var printings))
             {
-                catalog._byOracleId[oracleId] = OnPrinting(card, catalog._byScryfallId[printings[0].ScryfallId]);
+                // Not the usual printing: an owned row without a pin must not move to another price (#1174).
+                catalog._byOracleId[oracleId] = CardParser.WithPrinting(card, UsualPrinting.Newest(printings));
+                catalog._namedByDigital.Add(oracleId);
                 catalog._byName[card.Name] = oracleId;
             }
             else
@@ -1983,7 +1987,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 return;
 
             var oid = CardParser.OracleId(card);
-            var releasedAt = card.TryGetProperty("released_at", out var raEl) ? raEl.GetString() : null;
             var setType = card.TryGetProperty("set_type", out var stEl) ? stEl.GetString() ?? "" : "";
 
             if (oid is null)
@@ -1998,14 +2001,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var setName = dto.SetName;
             var isDigital = card.TryGetProperty("digital", out var dig) && dig.GetBoolean();
 
-            scryfallIdx[dto.ScryfallId] = new PrintingEntry(oid, dto, parsed.Value.ImageUriArtCrop, parsed.Value.Prices);
+            scryfallIdx[dto.ScryfallId] = new PrintingEntry(oid, dto);
             // A digital printing resolves by its id and nothing else (#529): printing lists, sets and
             // prices stay paper, so a picker never offers a printing no one can own on paper.
             if (isDigital)
             {
                 var (name, date) = catalog._digitalSets.GetValueOrDefault(setCode);
-                if (DateOnly.TryParse(releasedAt, out var release) && (date is null || release < date))
-                    date = release;
+                if (dto.SetRelease != default && (date is null || dto.SetRelease < date))
+                    date = dto.SetRelease;
                 catalog._digitalSets[setCode] = (name ?? setName, date);
                 return;
             }
@@ -2035,7 +2038,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 // released_at is per printing, and promos folded into a set can carry
                 // later dates. The set released when its first card did, so keep the
                 // earliest -- TryAdd would have frozen whichever card the file listed first.
-                if (releasedAt is not null && DateOnly.TryParse(releasedAt, out var releaseDate))
+                var releaseDate = dto.SetRelease;
+                if (releaseDate != default)
                 {
                     if (!setReleaseDates.TryGetValue(setCode, out var known) || releaseDate < known)
                         setReleaseDates[setCode] = releaseDate;
@@ -2045,27 +2049,21 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             }
         });
 
-        // Printing pickers default to the first entry. Prefer regular editions to reversible
-        // variants, newest set first within each group. Printings of
-        // one date order by set code, then collector number (99 before 100), never by the file's
-        // order, so the default printing does not move when Scryfall reorders its file (#529).
+        // Use each set's earliest release for all its variants, independent of file order (#529).
         catalog._printingsByOracleId = printings.ToDictionary(
             kv => kv.Key,
-            kv => kv.Value
-                .OrderBy(p => reversibleNames.ContainsKey(p.ScryfallId))
-                .ThenByDescending(p =>
-                    p.SetCode is not null && setReleaseDates.TryGetValue(p.SetCode, out var d)
-                        ? d
-                        : DateOnly.MinValue)
-                .ThenBy(p => p.SetCode, StringComparer.Ordinal)
-                .ThenBy(p => p.CollectorNumber?.Length)
-                .ThenBy(p => p.CollectorNumber, StringComparer.Ordinal)
-                .ToArray());
-        // What the card actually costs to acquire: the cheapest printing, not the newest.
+            kv =>
+            {
+                foreach (var printing in kv.Value)
+                    printing.SetRelease = setReleaseDates.GetValueOrDefault(printing.SetCode);
+                return UsualPrinting.Order([.. kv.Value]);
+            });
+        // What the card actually costs to acquire: the cheapest playable printing.
         // A staple reprinted at bulk rates is a budget card however much its first printing
         // goes for, and a price filter that read the newest printing would say otherwise.
         catalog._minUsdByOracleId = catalog._printingsByOracleId
             .Select(kv => (kv.Key, Min: kv.Value
+                .Where(p => !p.Unplayable)
                 .Select(p => p.Prices?.Usd)
                 .Where(v => v is > 0)
                 .DefaultIfEmpty(null)
@@ -2079,14 +2077,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         catalog._setNames = setNames;
         catalog._setReleaseDates = setReleaseDates;
         catalog._setTypes = setTypes;
-    }
-
-    /// <summary>Fills missing images and takes prices from the same printing, regular editions first, then newest.</summary>
-    private CardDefinition EnrichWithNewestPrinting(CatalogSnapshot catalog, CardDefinition oracle)
-    {
-        if (!catalog._printingsByOracleId.TryGetValue(oracle.OracleId, out var printings) || printings.Length == 0)
-            return oracle;
-        return OnPrinting(oracle, catalog._byScryfallId[printings[0].ScryfallId]);
     }
 
     // ---- Bulk-data metadata & download -----------------------------------

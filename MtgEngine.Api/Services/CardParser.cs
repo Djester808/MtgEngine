@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 using MtgEngine.Domain.ValueObjects;
@@ -238,13 +239,44 @@ internal static class CardParser
         }
     }
 
+    internal static CardDefinition WithPrinting(CardDefinition oracle, PrintingDto printing) =>
+        WithPrinting(
+            oracle,
+            printing.ImageUriNormal,
+            printing.ImageUriLarge,
+            printing.ImageUriSmall,
+            printing.ImageUriArtCrop,
+            printing.SetCode,
+            printing.ImageUriNormalBack,
+            printing.DomainPrices,
+            printing.CollectorNumber,
+            printing.Finishes,
+            printing.Artist,
+            printing.FlavorText,
+            printing.Unplayable,
+            printing.Rarity);
+
     /// <summary>
     /// Copies a CardDefinition but overrides the image URIs and set code for a specific
     /// printing. Prices replace wholesale when given — falling back per-field would show
     /// another printing's price for a finish this printing does not have. Finishes replace
-    /// wholesale the same way.
+    /// wholesale the same way. Missing art and artist credits stay absent.
     /// </summary>
-    public static CardDefinition WithPrinting(CardDefinition oracle, string? imgNormal, string? imgLarge, string? imgSmall, string? imgArtCrop, string? setCode, string? imgNormalBack = null, CardPrices? prices = null, string? collectorNumber = null, IReadOnlyList<string>? finishes = null) =>
+    public static CardDefinition WithPrinting(
+        CardDefinition oracle,
+        string? imgNormal,
+        string? imgLarge,
+        string? imgSmall,
+        string? imgArtCrop,
+        string? setCode,
+        string? imgNormalBack = null,
+        CardPrices? prices = null,
+        string? collectorNumber = null,
+        IReadOnlyList<string>? finishes = null,
+        string? artist = null,
+        string? flavorText = null,
+        bool unplayable = false,
+        string? rarity = null) =>
         new()
         {
             OracleId = oracle.OracleId,
@@ -267,14 +299,15 @@ internal static class CardParser
             Keywords = oracle.Keywords,
             ColorIdentity = oracle.ColorIdentity,
             Colors = oracle.Colors,
-            FlavorText = oracle.FlavorText,
-            Artist = oracle.Artist,
-            Rarity = oracle.Rarity,
-            ImageUriNormal = imgNormal ?? oracle.ImageUriNormal,
-            ImageUriLarge = imgLarge ?? oracle.ImageUriLarge,
-            ImageUriNormalBack = imgNormalBack ?? oracle.ImageUriNormalBack,
-            ImageUriSmall = imgSmall ?? oracle.ImageUriSmall,
-            ImageUriArtCrop = imgArtCrop ?? oracle.ImageUriArtCrop,
+            FlavorText = flavorText,
+            Artist = artist,
+            UnplayablePrinting = unplayable,
+            Rarity = rarity ?? oracle.Rarity,
+            ImageUriNormal = imgNormal,
+            ImageUriLarge = imgLarge,
+            ImageUriNormalBack = imgNormalBack,
+            ImageUriSmall = imgSmall,
+            ImageUriArtCrop = imgArtCrop,
             CollectorNumber = collectorNumber,
             ProducedMana = oracle.ProducedMana,
             EdhrecRank = oracle.EdhrecRank,
