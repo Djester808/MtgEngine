@@ -108,6 +108,7 @@ public static class ScryfallPrintingMapper
             ImageUriNormal = imgNormal,
             ImageUriLarge = imgLarge,
             ImageUriNormalBack = imgNormalBack,
+            ImageUriArtCrop = imgArtCrop,
             Artist = artist,
             OracleText = oracleText,
             FlavorText = flavorText,
