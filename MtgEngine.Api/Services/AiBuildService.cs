@@ -646,11 +646,11 @@ public sealed class AiBuildService : IAiBuildService
 
         try
         {
-            var printings = await _scryfall.GetPrintingsAsync(commander.OracleId, ct);
+            var printings = await _scryfall.TryGetPrintingsAsync(commander.OracleId, ct);
 
             await _collection.AddCardToCollectionAsync(deckId, userId, new AddCardToCollectionRequest(
                 OracleId: commander.OracleId,
-                ScryfallId: printings.FirstOrDefault()?.ScryfallId,
+                ScryfallId: printings?.FirstOrDefault()?.ScryfallId,
                 Quantity: 1,
                 QuantityFoil: 0,
                 Board: "main"), ct);
@@ -1188,7 +1188,13 @@ public sealed class AiBuildService : IAiBuildService
             if (CardGrounding.ValidateForCommanderDeck(inDef, cmdColors, bracket) is string rejection)
             { Reject(rejection); continue; }
 
-            var printings = await _scryfall.GetPrintingsAsync(inDef.OracleId, ct);
+            var printings = await _scryfall.TryGetPrintingsAsync(inDef.OracleId, ct);
+            if (printings is null && maxUsd is not null)
+            {
+                Reject(Rejection.PrintingUnavailable);
+                continue;
+            }
+            printings ??= [];
             var printing = maxUsd is null ? printings.FirstOrDefault() : printings
                 .Where(p => p.Prices?.Usd is > 0 && p.Prices.Usd <= maxUsd)
                 .OrderBy(p => p.Prices!.Usd).FirstOrDefault();
@@ -1591,7 +1597,13 @@ public sealed class AiBuildService : IAiBuildService
                 var scryfallId = resolved?.ScryfallId;
                 if (scryfallId is null || (maxUsd is not null && !FitsPrice(def.Prices.Usd, maxUsd.Value)))
                 {
-                    var printings = await _scryfall.GetPrintingsAsync(def.OracleId, ct);
+                    var printings = await _scryfall.TryGetPrintingsAsync(def.OracleId, ct);
+                    if (printings is null && maxUsd is not null && !isBasic)
+                    {
+                        Reject(Rejection.PrintingUnavailable);
+                        continue;
+                    }
+                    printings ??= [];
                     var local = await LocalPrintingsAsync(printings, ct);
                     if (printings.Length > 0 && local.Count == 0)
                     { Reject(Rejection.UnknownCard); continue; }

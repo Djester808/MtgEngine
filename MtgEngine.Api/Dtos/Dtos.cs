@@ -683,10 +683,14 @@ public sealed record ManaLandSuggestion
     public CardDto? Card { get; init; }
 }
 
-public sealed record ManaFineTuneDto
+public sealed record ManaFineTuneDto : Services.IConditionalCacheEntry
 {
     public string[] Advice { get; init; } = [];
     public ManaLandSuggestion[] LandSuggestions { get; init; } = [];
+
+    // Neither member is serialised, so the answer and the stored cache rows keep their shape.
+    internal bool Unstored { get; init; }
+    bool Services.IConditionalCacheEntry.Cacheable => !Unstored;
 }
 
 // ---- Synergy scoring ----------------------------------------

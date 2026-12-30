@@ -93,8 +93,8 @@ public sealed class PriceSnapshotWorker : BackgroundService
         foreach (var oracleId in unpinnedOracles)
         {
             ct.ThrowIfCancellationRequested();
-            var printings = await _cards.GetPrintingsAsync(oracleId, ct);
-            if (printings.Length > 0)
+            var printings = await _cards.TryGetPrintingsAsync(oracleId, ct);
+            if (printings is { Length: > 0 })
                 ids.Add(printings[0].ScryfallId);
         }
 

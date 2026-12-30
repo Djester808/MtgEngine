@@ -45,8 +45,9 @@ public sealed record CollectionImportPrintingDto(
 /// <summary>
 /// One row of the file as the preview read it. <c>Status</c> is <c>matched</c> (one printing),
 /// <c>ambiguous</c> (the card is known but the row names no single printing; pick one of
-/// <c>Candidates</c>), <c>unmatched</c> (no single card by that name) or <c>invalid</c> (the row cannot be
-/// imported, including a finish unavailable on the matched printing; <c>Reason</c> says why).
+/// <c>Candidates</c>), <c>unmatched</c> (no single card by that name or its printings could not be loaded)
+/// or <c>invalid</c> (the row cannot be imported, including a finish unavailable on the matched
+/// printing; <c>Reason</c> says why).
 /// A parsed text line without a finish, or a row of a CSV without a finish column, sets
 /// <c>FinishAssumed</c>. <c>Finish</c> defaults to nonfoil, then foil or etched if the matched
 /// printing, or every candidate, lacks the one before. Candidates all have the row's finish.

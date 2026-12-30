@@ -38,7 +38,7 @@ public sealed class GuessedCardNameTests : IDisposable
     private T Get<T>() where T : notnull => _scope.ServiceProvider.GetRequiredService<T>();
 
     private const string Legend = "Legendary Creature — Goblin";
-    private static object Card(int n, string name, string type = "Artifact") => new
+    private static object Card(int n, string name, string type = "Artifact", bool art = true) => new
     {
         id = Id(n),
         oracle_id = Oracle(n),
@@ -50,7 +50,7 @@ public sealed class GuessedCardNameTests : IDisposable
         set_name = "Test",
         collector_number = n.ToString(System.Globalization.CultureInfo.InvariantCulture),
         finishes = new[] { "nonfoil" },
-        image_uris = new { normal = "https://img.invalid/card.jpg" },
+        image_uris = new { normal = art ? "https://img.invalid/card.jpg" : null },
     };
 
     private async Task LoadAsync(params object[] others)
@@ -66,6 +66,7 @@ public sealed class GuessedCardNameTests : IDisposable
         public string[] Pool { get; set; } = ["Sol Rung", "Mind-Stone"];
         public Func<Task>? OnPool { get; set; }
         public bool Down { get; set; }
+        public bool FailPrintings { get; set; }
         public List<string> Names { get; } = [];
 
         private static object Page(string[] names) => new
@@ -86,6 +87,15 @@ public sealed class GuessedCardNameTests : IDisposable
                 Names.Add(path[prefix.Length..]);
             if (Down)
                 throw new HttpRequestException("Scryfall does not answer.");
+            if (path == $"/cards/search?q=oracleid:{Oracle(4)}&unique=prints&order=released&dir=desc"
+                || path == $"/cards/search?q=oracleid:{Oracle(6)}&unique=prints&order=released&dir=desc")
+            {
+                if (FailPrintings)
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                var printing = path.Contains(Oracle(4), StringComparison.Ordinal)
+                    ? Card(4, "Mind Stone") : Card(6, "Urza's Mine", "Land");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { data = new[] { printing } }) };
+            }
             object? data = path switch
             {
                 "/pages/commanders.json" => Page(["Krenko Mob Boos", "Krenko Mob Boss"]),
@@ -153,9 +163,10 @@ public sealed class GuessedCardNameTests : IDisposable
             SendAsync(request, ct);
     }
 
-    private async Task<Collection> DeckAsync()
+    private async Task<Collection> DeckAsync(bool localPrinting = true)
     {
-        await LoadAsync(Card(3, "Sol Ring"), Card(4, "Mind Stone"), Card(8, "Old Rock"));
+        // The index skips artless printings but keeps the oracle card.
+        await LoadAsync(Card(3, "Sol Ring"), Card(4, "Mind Stone", art: localPrinting), Card(8, "Old Rock"));
         var deck = new Collection("player", "Goblins", isDeck: true)
         {
             Format = "commander",
@@ -178,6 +189,70 @@ public sealed class GuessedCardNameTests : IDisposable
         Assert.Equal(Oracle(4), Assert.Single(plan.Cards).OracleId);
         Assert.Equal(1, plan.SkippedByReason["unknown-card"]);
         Assert.Equal(["Sol Rung", "Mind-Stone"], _site.Names);
+    }
+
+    [Fact]
+    public async Task A_failed_printing_lookup_keeps_the_unpinned_pick_unless_a_price_must_be_checked()
+    {
+        var deck = await DeckAsync(localPrinting: false);
+        _site.FailPrintings = true;
+        var builder = Get<IAiBuildService>();
+        var request = new AiBuildRequest { CommanderOracleId = Oracle(1) };
+        var plan = await builder.PlanDeckAsync(deck.Id, deck.UserId, request);
+        var pick = Assert.Single(plan.Cards);
+        Assert.Equal(Oracle(4), pick.OracleId);
+        Assert.Null(pick.ScryfallId);
+
+        var budget = await builder.PlanDeckAsync(deck.Id, deck.UserId, request with { PriceRange = "budget" });
+        Assert.Empty(budget.Cards);
+        Assert.Equal(1, budget.SkippedByReason["printing-unavailable"]);
+    }
+
+    [Fact]
+    public async Task A_failed_printing_lookup_still_puts_the_commander_card_in_the_deck()
+    {
+        var deck = await DeckAsync(localPrinting: false);
+        _site.FailPrintings = true;
+        var db = Get<MtgEngineDbContext>();
+        (await db.Collections.SingleAsync()).SecondaryCommanderOracleId = Oracle(4);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await Get<IAiBuildService>().BuildDeckAsync(deck.Id, deck.UserId, new AiBuildRequest { CommanderOracleId = Oracle(1) });
+
+        var row = await db.CollectionCards.AsNoTracking().SingleAsync(c => c.OracleId == Oracle(4));
+        Assert.Null(row.ScryfallId);
+    }
+
+    [Fact]
+    public async Task A_scan_keeps_the_card_it_read_when_the_printing_lookup_failed()
+    {
+        await LoadAsync(Card(4, "Mind Stone", art: false));
+        _site.FailPrintings = true;
+        _model.Scan = "Mind Stone";
+
+        var scan = await Get<CardVisionService>().IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
+
+        Assert.Equal(("Mind Stone", Oracle(4), "3", true), (scan.CardName, scan.OracleId, scan.CollectorNumber, scan.Verified));
+        Assert.Equal((null, null), (scan.ScryfallId, scan.SetCode));
+    }
+
+    [Fact]
+    public async Task A_budget_swap_cannot_remove_the_original_card_when_the_price_lookup_failed()
+    {
+        var deck = await DeckAsync(localPrinting: false);
+        _site.FailPrintings = true;
+        var request = new AiApplySwapsRequest
+        {
+            PriceRange = "budget",
+            Swaps = [new CardSwapDto { Out = "Old Rock", In = "Mind Stone" }],
+        };
+
+        var result = await Get<IAiBuildService>().ApplySwapsAsync(deck.Id, deck.UserId, request);
+
+        Assert.Empty(result.Swaps);
+        Assert.Equal(1, result.RejectedByReason["printing-unavailable"]);
+        Assert.Equal(Oracle(8), (await Get<MtgEngineDbContext>().CollectionCards.SingleAsync()).OracleId);
     }
 
     [Fact]
@@ -259,6 +334,35 @@ public sealed class GuessedCardNameTests : IDisposable
 
         Assert.Equal("Mind Stone", Assert.Single(result.TopSynergy).Name);
         Assert.Equal(["Sol Rung", "Mind-Stone"], _site.Names);
+    }
+
+    [Theory]
+    [InlineData("suggestions", 4)]
+    [InlineData("mana-tune", 6)]
+    public async Task An_unpinned_suggestion_after_an_outage_is_returned_but_only_the_recovery_is_cached(string kind, int card)
+    {
+        await LoadAsync();
+        var db = Get<MtgEngineDbContext>();
+        async Task<string?> PinAsync()
+        {
+            if (kind == "mana-tune")
+            {
+                var advice = await Get<IManaFineTuneService>().GetFineTuneAsync(new ManaFineTuneRequest());
+                return Assert.Single(advice.LandSuggestions).ScryfallId;
+            }
+            var picks = await Get<IDeckSuggestionsService>().GetSuggestionsAsync(new DeckSuggestionsRequest { CommanderOracleId = Oracle(1) });
+            return Assert.Single(picks.TopSynergy).ScryfallId;
+        }
+
+        _site.FailPrintings = true;
+        Assert.Null(await PinAsync());
+        Assert.False(await db.AiResponseCache.AnyAsync(c => c.Kind == kind));
+
+        _site.FailPrintings = false;
+        Assert.Equal(Id(card), await PinAsync());
+        Assert.True(await db.AiResponseCache.AnyAsync(c => c.Kind == kind));
+        _site.FailPrintings = true;
+        Assert.Equal(Id(card), await PinAsync());
     }
 
     [Fact]

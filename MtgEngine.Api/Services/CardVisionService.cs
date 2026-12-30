@@ -169,7 +169,7 @@ public sealed class CardVisionService
             };
         }
 
-        var printings = await _scryfall.GetPrintingsAsync(def.OracleId, ct);
+        var printings = await _scryfall.TryGetPrintingsAsync(def.OracleId, ct) ?? [];
 
         // Prefer the model's set, but only as a hint that must match a real printing.
         var chosen = rawSet is null

@@ -67,6 +67,12 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
     internal static (int Status, string Title, string Detail) Describe(Exception exception) =>
         exception switch
         {
+            PrintingLookupException =>
+                (StatusCodes.Status502BadGateway, "Printings unavailable", PrintingLookupException.Detail),
+
+            RulingsLookupException =>
+                (StatusCodes.Status502BadGateway, "Rulings unavailable", RulingsLookupException.Detail),
+
             Community.CommunityDataException =>
                 (StatusCodes.Status502BadGateway, "Community data unavailable", "EDHREC could not be read. Please retry."),
 

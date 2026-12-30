@@ -69,7 +69,8 @@ public sealed class DeckImportService(
         var adds = new List<PreparedCardAdd>();
         var display = new Dictionary<(string Oracle, string? Printing), CardDefinition?>();
         var names = new Dictionary<string, (CardDefinition? Card, string? Suggestion)>(StringComparer.OrdinalIgnoreCase);
-        var editions = new Dictionary<string, PrintingDto[]>();
+        // One live search per card per import, even when it fails: null is a failed search.
+        var editions = new Dictionary<string, PrintingDto[]?>();
         var remaining = liveLookups.PerImport;
         foreach (var line in list.Lines)
         {
@@ -97,6 +98,7 @@ public sealed class DeckImportService(
             var pinned = pin is null ? null : await cards.GetLocalByScryfallIdAsync(pin, ct);
             var card = pinned;
             var finishes = pinned?.Finishes;
+            var searchFailed = false;
             if (card is null)
             {
                 // Only a local miss spends either allowance. Never send a file-sized name
@@ -128,10 +130,19 @@ public sealed class DeckImportService(
 
                 if (!editions.TryGetValue(card.OracleId, out var printings))
                 {
-                    printings = await cards.GetPrintingsAsync(card.OracleId, ct);
+                    printings = await cards.TryGetPrintingsAsync(card.OracleId, ct);
                     editions.Add(card.OracleId, printings);
                 }
                 var requested = cells.SetCode is not null || cells.SetName is not null || cells.CollectorNumber is not null;
+                // A line that names a printing waits for the search. One that names none is added
+                // without a printing: the card itself is known.
+                searchFailed = printings is null;
+                if (searchFailed && (requested || line.CatId is not null || cells.ScryfallId is not null))
+                {
+                    Skip("printingUnavailable");
+                    continue;
+                }
+                printings ??= [];
                 var choices = requested ? ImportFile.Match(cells, printings).Exact : printings;
                 // A partial specification leaves a choice, and so does the default for a printing
                 // that does not exist. Both prefer a printing that has the line's finish.
@@ -149,7 +160,8 @@ public sealed class DeckImportService(
             var finish = ImportFile.FinishAmong(cells, line.FinishGiven, finishes);
             if (CollectionService.PrintingFinishError(finishes, finish) is not null)
             {
-                Skip(RefusedImportReasons.Finish);
+                // With the search failed, another printing may well have this finish.
+                Skip(searchFailed ? "printingUnavailable" : RefusedImportReasons.Finish);
                 continue;
             }
 

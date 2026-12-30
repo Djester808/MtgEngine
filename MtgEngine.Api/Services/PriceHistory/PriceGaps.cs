@@ -44,7 +44,7 @@ public sealed class PriceGaps(MtgEngineDbContext db, ICardLookup cards)
         var owned = rows.Concat(past).Select(c => c.ScryfallId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var oracleId in rows.Concat(past).Where(c => c.ScryfallId is null).Select(c => c.OracleId).Distinct())
         {
-            var printings = await cards.GetPrintingsAsync(oracleId, ct).ConfigureAwait(false);
+            var printings = await cards.TryGetPrintingsAsync(oracleId, ct).ConfigureAwait(false) ?? [];
             if (printings.Length > 0)
                 owned.Add(printings[0].ScryfallId);
             if (await cards.ShownPrintingAsync(oracleId, printings, ct).ConfigureAwait(false) is { } shown)

@@ -288,9 +288,10 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         // list and takes everything they did not claim. There is no fourth "notable" tier:
         // it drew from the same pool as Top Synergy, so a card in it always sat just below
         // the section above with nothing to distinguish the two but an arbitrary cut.
-        var latest = await TakeAsync(pools[0], inDeck, shown, recentCodes, ct);
-        var gameChangers = await TakeAsync(pools[2], inDeck, shown, null, ct);
-        var top = await TakeAsync(pools[1], inDeck, shown, null, ct);
+        var editions = new SuggestionPrintings(_scryfall);
+        var latest = await TakeAsync(pools[0], inDeck, shown, recentCodes, editions, ct);
+        var gameChangers = await TakeAsync(pools[2], inDeck, shown, null, editions, ct);
+        var top = await TakeAsync(pools[1], inDeck, shown, null, editions, ct);
 
         // Provisional reveal: the cards and their scores are settled now, so the UI can render
         // them immediately. Their reasons are still the scorer's first pass and some cards may
@@ -357,7 +358,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         var informed = grounded && pools.All(p => p.Informed);
         var share = pools.Min(p => p.ScoredShare);
         var complete = share >= 1;
-        return new BuildResult(dto, informed && (complete || proposed > 0))
+        return new BuildResult(dto, editions.Complete && informed && (complete || proposed > 0))
         {
             Lifetime = complete ? null
                 : share < MinimumScoredShare && pools.Any(p => p.BatchFailed) ? ThinListLifetime
@@ -421,11 +422,13 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     /// already in the deck or already claimed by an earlier category. <paramref name="shown"/>
     /// is mutated so each category continues where the previous one stopped.
     /// </summary>
-    private async Task<SuggestedCardDto[]> TakeAsync(
+    private static async Task<SuggestedCardDto[]> TakeAsync(
         RankedPool pool,
         HashSet<string> inDeck,
         HashSet<string> shown,
-        IReadOnlySet<string>? preferSets, CancellationToken ct)
+        IReadOnlySet<string>? preferSets,
+        SuggestionPrintings editions,
+        CancellationToken ct)
     {
         var picked = new List<SuggestedCardDto>(CategorySize);
 
@@ -440,7 +443,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             if (!shown.Add(r.Card.Name))
                 continue;
 
-            var printings = await _scryfall.GetPrintingsAsync(r.Card.OracleId, ct);
+            var printings = await editions.GetAsync(r.Card.OracleId, ct);
             var printing = printings.FirstOrDefault(pr =>
                     pr.SetCode is not null && preferSets?.Contains(pr.SetCode) == true)
                 ?? printings.FirstOrDefault();

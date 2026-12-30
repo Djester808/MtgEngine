@@ -97,6 +97,18 @@ public sealed class RefusedImportLinesException(string message, IReadOnlyList<Dt
     public int Total { get; } = total;
 }
 
+/// <summary>The live printing search failed. A confirmed miss returns an empty list instead.</summary>
+public sealed class PrintingLookupException() : Exception(PrintingLookupException.Detail)
+{
+    public const string Detail = "Printings didn't load. Try again.";
+}
+
+/// <summary>Rulings are asked for by printing, and the search for one failed.</summary>
+public sealed class RulingsLookupException() : Exception(RulingsLookupException.Detail)
+{
+    public const string Detail = "Rulings didn't load. Try again.";
+}
+
 /// <summary>
 /// The card catalogue has not been loaded yet, so a card cannot be checked. Maps to 503: the
 /// same request works once the load is done.

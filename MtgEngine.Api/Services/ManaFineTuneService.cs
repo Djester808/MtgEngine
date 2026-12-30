@@ -166,10 +166,14 @@ public sealed class ManaFineTuneService : IManaFineTuneService
 
         // `= []` initializers only cover absent properties — an explicit "landSuggestions":
         // null in the reply overwrites them with null and would NRE in grounding.
+        var editions = new SuggestionPrintings(_cards);
+        var lands = await GroundSuggestionsAsync(raw.LandSuggestions ?? [], req, editions, ct);
         return new ManaFineTuneDto
         {
             Advice = raw.Advice ?? [],
-            LandSuggestions = await GroundSuggestionsAsync(raw.LandSuggestions ?? [], req, ct),
+            LandSuggestions = lands,
+            // Advice missing a pin after a failed lookup is returned, never stored.
+            Unstored = !editions.Complete,
         };
     }
 
@@ -180,8 +184,9 @@ public sealed class ManaFineTuneService : IManaFineTuneService
     /// </summary>
     /// <remarks>Internal for tests: the model call above it is faked away there.</remarks>
     internal async Task<ManaLandSuggestion[]> GroundSuggestionsAsync(
-        RawLandSuggestion[] proposed, ManaFineTuneRequest req, CancellationToken ct = default)
+        RawLandSuggestion[] proposed, ManaFineTuneRequest req, SuggestionPrintings? editions = null, CancellationToken ct = default)
     {
+        editions ??= new SuggestionPrintings(_cards);
         var inDeck = new HashSet<string>(
             req.DeckCardNames.Select(n => n.Trim()), StringComparer.OrdinalIgnoreCase);
         var seenOracleIds = new HashSet<string>(StringComparer.Ordinal);
@@ -213,7 +218,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
             if (!seenOracleIds.Add(def.OracleId))
                 continue;
 
-            var printings = await _cards.GetPrintingsAsync(def.OracleId, ct);
+            var printings = await editions.GetAsync(def.OracleId, ct);
             grounded.Add(new ManaLandSuggestion
             {
                 Name = def.Name,

@@ -58,7 +58,7 @@ public sealed class CollectionValueBackfill(MtgEngineDbContext db, ICardLookup c
         foreach (var (card, copies) in held.Copies.Where(h => Array.Exists(h.Value, c => !c.IsNone)))
         {
             var printing = card.ScryfallId
-                ?? await cards.ShownPrintingAsync(card.OracleId, await cards.GetPrintingsAsync(card.OracleId, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+                ?? await cards.ShownPrintingAsync(card.OracleId, await cards.TryGetPrintingsAsync(card.OracleId, ct).ConfigureAwait(false) ?? [], ct).ConfigureAwait(false);
             // Without the printing there is no telling what these copies were worth.
             if (printing is null)
                 return 0;

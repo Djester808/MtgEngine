@@ -1,7 +1,22 @@
+using MtgEngine.Api.Dtos;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
+
+/// <summary>One suggestion build can show unpinned cards, but only a complete lookup can be cached.</summary>
+internal sealed class SuggestionPrintings(ICardLookup cards)
+{
+    public bool Complete { get; private set; } = true;
+
+    public async Task<PrintingDto[]> GetAsync(string oracleId, CancellationToken ct)
+    {
+        var printings = await cards.TryGetPrintingsAsync(oracleId, ct);
+        if (printings is null)
+            Complete = false;
+        return printings ?? [];
+    }
+}
 
 /// <summary>
 /// The shared validation ladder for AI-proposed commander-deck cards: color identity
@@ -18,6 +33,7 @@ public static class CardGrounding
     /// <summary>Why a proposed card was not added; keys of the rejection counters.</summary>
     public static class Rejection
     {
+        public const string PrintingUnavailable = "printing-unavailable";
         public const string UnknownCard = "unknown-card";
         public const string ColorIdentity = "color-identity";
         public const string NotCommanderLegal = "not-commander-legal";

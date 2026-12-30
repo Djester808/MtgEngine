@@ -43,12 +43,27 @@ public interface ICardLookup
     Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default);
     Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default);
     Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default);
+    /// <summary>Newest first. A confirmed miss returns an empty array.</summary>
+    /// <exception cref="PrintingLookupException">The live fallback could not answer.</exception>
     Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default);
     Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default);
 }
 
 public static class CardLookupExtensions
 {
+    /// <summary>For per-card work that can continue. Null means unavailable, never a cacheable miss.</summary>
+    internal static async Task<PrintingDto[]?> TryGetPrintingsAsync(this ICardLookup cards, string oracleId, CancellationToken ct)
+    {
+        try
+        {
+            return await cards.GetPrintingsAsync(oracleId, ct).ConfigureAwait(false);
+        }
+        catch (PrintingLookupException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// The catalogue's own spelling rules first; else a potentially fuzzy live answer, where only an
     /// unambiguous whole name or face identifies a card.
@@ -365,10 +380,10 @@ public sealed class ScryfallService : ICardLookup, IDisposable
             return [];
         var encoded = Uri.EscapeDataString($"oracleid:{CardId.Canonical(id)}");
         // dir=desc: newest printing first, matching the bulk-data index ordering.
-        var json = await FetchRawAsync($"cards/search?q={encoded}&unique=prints&order=released&dir=desc", ct);
-        if (json is null)
-            return [];
-        if (!json.Value.TryGetProperty("data", out var data))
+        var (outcome, json) = await FetchResultAsync($"cards/search?q={encoded}&unique=prints&order=released&dir=desc", ct);
+        if (outcome == FetchOutcome.Transient)
+            throw new PrintingLookupException();
+        if (json is null || !json.Value.TryGetProperty("data", out var data))
             return [];
 
         // Shared mapping with the bulk-data index — the same oracle id must come back
@@ -426,7 +441,16 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     public async Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default)
     {
         // Resolve oracle ID → any printing's Scryfall ID, then fetch rulings by that ID.
-        var printings = await GetPrintingsAsync(oracleId, ct);
+        PrintingDto[] printings;
+        try
+        {
+            printings = await GetPrintingsAsync(oracleId, ct);
+        }
+        catch (PrintingLookupException)
+        {
+            // The reader asked for rulings, so the failure is worded as theirs.
+            throw new RulingsLookupException();
+        }
         if (printings.Length == 0)
             return [];
         return await GetRulingsByScryfallIdAsync(printings[0].ScryfallId, ct);
@@ -598,12 +622,6 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         {
             _rateLimiter.Release();
         }
-    }
-
-    private async Task<JsonElement?> FetchRawAsync(string path, CancellationToken ct)
-    {
-        var (_, json) = await FetchResultAsync(path, ct);
-        return json;
     }
 
     public void Dispose() => _rateLimiter.Dispose();
