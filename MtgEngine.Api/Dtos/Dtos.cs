@@ -572,6 +572,7 @@ public sealed record PrintingDto
     internal DateOnly SetRelease { get; set; }
     internal bool Unplayable { get; init; }
     internal bool Promo { get; init; }
+    internal bool SpecialFrame { get; init; }
     internal bool Reversible { get; init; }
     // This printing's rarity, so a card shown on it says so (#1173). Not on the picker's wire.
     internal string? Rarity { get; init; }

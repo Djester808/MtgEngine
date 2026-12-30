@@ -107,6 +107,10 @@ public static class ScryfallPrintingMapper
                 || (card.TryGetProperty("oversized", out var oversized) && oversized.ValueKind == JsonValueKind.True),
             Promo = setType == "promo"
                 || (card.TryGetProperty("promo", out var promo) && promo.ValueKind == JsonValueKind.True),
+            // Full art alone is not special: many ordinary basic lands have it.
+            SpecialFrame = setType is "masterpiece" or "box" || GetStr(card, "border_color") == "borderless"
+                || (card.TryGetProperty("frame_effects", out var effects) && effects.ValueKind == JsonValueKind.Array
+                    && effects.EnumerateArray().Any(e => e.ValueEquals("showcase") || e.ValueEquals("extendedart"))),
             Reversible = reversible,
             // Interned: a handful of values repeated over every printing.
             Rarity = GetStr(card, "rarity") is { } rarity ? string.Intern(rarity) : null,

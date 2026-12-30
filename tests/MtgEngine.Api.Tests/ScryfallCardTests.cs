@@ -316,6 +316,39 @@ public sealed class ScryfallCardTests : IDisposable
     }
 
     [Theory]
+    [InlineData("\"border_color\":\"borderless\"", Regular)]
+    [InlineData("\"frame_effects\":[\"legendary\",\"showcase\"]", Regular)]
+    [InlineData("\"frame_effects\":[\"extendedart\"]", Regular)]
+    [InlineData("\"set_type\":\"masterpiece\"", Regular)]
+    [InlineData("\"set_type\":\"box\"", Regular)]
+    // A frame effect every legend or double-faced card has is not a special frame.
+    [InlineData("\"frame_effects\":[\"legendary\"],\"full_art\":true", Print)]
+    public async Task A_newer_special_frame_or_bonus_sheet_printing_loses_to_a_plain_one(string mark, string expected)
+    {
+        var recent = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"alt","released_at":"2026-01-01",
+             "image_uris":{"normal":"recent"},"prices":{"usd":"2.00"},{{{mark}}} }
+            """;
+        using var catalog = await CatalogAsync(Normal, $"{recent},{Normal}");
+        Assert.Equal(expected, (await catalog.GetPrintingsAsync(Oracle))[0].ScryfallId);
+    }
+
+    [Fact]
+    public async Task A_plain_promo_does_not_beat_a_special_frame_from_a_normal_release()
+    {
+        const string borderless = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","set":"bdl","border_color":"borderless",
+             "released_at":"2020-01-01","image_uris":{"normal":"borderless"}}
+            """;
+        const string promo = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"pro","promo":true,
+             "released_at":"2026-01-01","image_uris":{"normal":"promo"}}
+            """;
+        using var catalog = await CatalogAsync(Normal, $"{promo},{borderless}");
+        Assert.Equal(Regular, (await catalog.GetPrintingsAsync(Oracle))[0].ScryfallId);
+    }
+
+    [Theory]
     [InlineData("2025-01-01", "usd", "2.00", Regular)]
     [InlineData("2024-01-01", "usd_foil", "2.00", Regular)]
     [InlineData("2025-12-31", "usd_etched", "2.00", Regular)]

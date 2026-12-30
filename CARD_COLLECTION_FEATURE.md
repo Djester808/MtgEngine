@@ -1530,7 +1530,8 @@ order supplied. A local index miss triggers a live lookup.
 
 **Usual printing (#1174, #1173).** Among English paper printings, prefer playable copies
 (no gold border, oversized card or memorabilia set), then copies outside promos and promo
-sets, then non-reversible copies. Within each group the newest set wins unless a printing
+sets, then plain copies (not borderless, a showcase or extended-art frame, a bonus sheet or a
+novelty box set), then non-reversible copies. Within each group the newest set wins unless a printing
 with a positive USD price in any finish is available from that set or up to two calendar
 years earlier. In that case take the newest such priced printing. Ties use set code and
 collector number (99 before 100). A special edition can still win when it is all there is.
