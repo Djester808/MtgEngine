@@ -327,8 +327,8 @@ public sealed class CommanderDeckSeeder : ICommanderSeeder
 
     private CommanderInfo? ParseCommanderCard(JsonElement card)
     {
-        var oracleId = GetStr(card, "oracle_id");
-        var name = GetStr(card, "name");
+        var oracleId = CardParser.OracleId(card);
+        var name = CardParser.Name(card);
         if (oracleId is null || name is null)
             return null;
 
@@ -464,8 +464,8 @@ public sealed class CommanderDeckSeeder : ICommanderSeeder
 
             foreach (var card in data.EnumerateArray())
             {
-                var oId = GetStr(card, "oracle_id");
-                var name = GetStr(card, "name");
+                var oId = CardParser.OracleId(card);
+                var name = CardParser.Name(card);
                 if (oId is null || name is null || existingIds.Contains(oId))
                     continue;
                 pool.Add(new CardEntry(oId, name));
