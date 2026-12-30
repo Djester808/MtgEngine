@@ -70,7 +70,7 @@ public sealed class DeckImportService(
         var display = new Dictionary<(string Oracle, string? Printing), CardDefinition?>();
         var names = new Dictionary<string, (CardDefinition? Card, string? Suggestion)>(StringComparer.OrdinalIgnoreCase);
         // One live search per card per import, even when it fails: null is a failed search.
-        var editions = new Dictionary<string, PrintingDto[]?>();
+        var editions = new ImportFile.PrintingSearch(cards);
         var remaining = liveLookups.PerImport;
         foreach (var line in list.Lines)
         {
@@ -129,11 +129,7 @@ public sealed class DeckImportService(
                     continue;
                 }
 
-                if (!editions.TryGetValue(card.OracleId, out var printings))
-                {
-                    printings = await cards.TryGetPrintingsAsync(card.OracleId, ct);
-                    editions.Add(card.OracleId, printings);
-                }
+                var printings = await editions.GetAsync(card.OracleId, ct);
                 var requested = cells.SetCode is not null || cells.SetName is not null || cells.CollectorNumber is not null;
                 // With the search failed the card is still added, without a printing: it is known.
                 searchFailed = printings is null;
@@ -162,7 +158,7 @@ public sealed class DeckImportService(
             }
             // Said only of a line that is added: a skipped line has its own code.
             if (searchFailed && namesPrinting)
-                Report("printingUnavailable");
+                Report(ImportFile.PrintingUnavailable);
 
             var commander = cells.Board == "commander";
             if (commander && !CollectionService.HasCommanders(deckFormat))

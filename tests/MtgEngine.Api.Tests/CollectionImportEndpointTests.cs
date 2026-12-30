@@ -139,6 +139,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
         Assert.Equal("Shelf", Assert.Single(preview.NewLocations!));
         var rows = preview.Rows;
         Assert.Equal(["invalid", "invalid", "invalid", "matched", "ambiguous", "unmatched"], rows.Select(r => r.Status));
+        Assert.All(rows, row => Assert.Null(row.ReasonCode));
         Assert.Equal("This printing doesn't come in nonfoil.", rows[0].Reason);
         Assert.Equal("This printing doesn't come in foil.", rows[1].Reason);
         Assert.Equal("This printing doesn't come in etched.", rows[2].Reason);

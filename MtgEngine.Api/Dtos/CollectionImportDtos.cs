@@ -53,6 +53,7 @@ public sealed record CollectionImportPrintingDto(
 /// printing, or every candidate, lacks the one before. Candidates all have the row's finish.
 /// <c>Reason</c> names the assumed finish unless the row is invalid, when it gives the error
 /// instead (#322, #633, #651).
+/// <c>ReasonCode</c> is <c>printingUnavailable</c> only for a failed printing lookup, otherwise null.
 /// The cell values are the row's own, trimmed and capped.
 /// </summary>
 public sealed record CollectionImportRowDto(
@@ -75,7 +76,8 @@ public sealed record CollectionImportRowDto(
     string[]? Tags = null,
     string? Notes = null,
     string? Location = null,
-    bool FinishAssumed = false);
+    bool FinishAssumed = false,
+    string? ReasonCode = null);
 
 /// <summary>What a file would import, row by row; nothing is written. <c>NewLocations</c> lists the
 /// storage location names the commit would create, so the user can see them before saying yes.</summary>

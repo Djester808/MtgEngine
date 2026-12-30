@@ -250,6 +250,8 @@ public sealed class CollectionImportServiceTests : IAsyncLifetime, IDisposable
         Assert.Equal("3 matched m11#149 nonfoil x1 en ", Summary(preview.Rows[1]));
         Assert.Equal(("ambiguous", "No printing in that set. Choose one.", 3), (preview.Rows[2].Status, preview.Rows[2].Reason, preview.Rows[2].Candidates.Length));
         Assert.Equal(("ambiguous", "Choose which printing.", 3), (preview.Rows[3].Status, preview.Rows[3].Reason, preview.Rows[3].Candidates.Length));
+        // A set or number that matches nothing is the reader's to fix, not an outage (#1140).
+        Assert.All(preview.Rows, row => Assert.Null(row.ReasonCode));
     }
 
     [Fact]

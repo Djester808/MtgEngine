@@ -425,21 +425,81 @@ public sealed class PrintingLookupTests : IDisposable
         Assert.Empty(_site.Requests);
     }
 
+    private async Task<string> PreviewPathAsync(string kind = "collection")
+    {
+        await SignInAsync();
+        using var created = await _http.PostAsJsonAsync("/api/collections", new { name = "Binder", kind });
+        var binder = await created.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+        return $"/api/collections/{binder.GetProperty("id").GetGuid()}/import/preview";
+    }
+
+    private async Task<CollectionImportPreviewDto> PreviewAsync(string path, string text)
+    {
+        using var form = new MultipartFormDataContent { { new StringContent(text), "file", "cards.txt" } };
+        using var response = await _http.PostAsync(path, form);
+        var body = await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+        var rows = body.GetProperty("rows").EnumerateArray();
+        Assert.NotEmpty(rows);
+        Assert.All(rows, row => Assert.True(row.TryGetProperty("reasonCode", out _)));
+        return body.Deserialize<CollectionImportPreviewDto>(Web)!;
+    }
+
     [Fact]
     public async Task Collection_preview_explains_the_outage_and_matches_the_next_line()
     {
-        await SignInAsync();
-        using var created = await _http.PostAsJsonAsync("/api/collections", new { name = "Binder" });
-        var binder = await created.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
-        using var form = new MultipartFormDataContent { { new StringContent("1 Sol Ring (TST) 1 *F*\n2 Mind Stone"), "file", "cards.txt" } };
-        using var response = await _http.PostAsync($"/api/collections/{binder.GetProperty("id").GetGuid()}/import/preview", form);
-        var preview = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<CollectionImportPreviewDto>())!;
+        var preview = await PreviewAsync(await PreviewPathAsync(), "1 Sol Ring (TST) 1 *F*\n2 Mind Stone");
         Assert.Equal(["unmatched", "matched"], preview.Rows.Select(r => r.Status));
         var failed = preview.Rows[0];
+        Assert.Equal("printingUnavailable", failed.ReasonCode);
+        Assert.Null(preview.Rows[1].ReasonCode);
         Assert.Equal((Detail, Oracle(1), "foil"), (failed.Reason, failed.OracleId, failed.Finish));
         Assert.Null(failed.Match);
         Assert.Empty(failed.Candidates);
         Assert.Equal(Id(2), preview.Rows[1].Match!.ScryfallId);
+        Assert.Equal([Search], _site.Requests);
+    }
+
+    [Fact]
+    public async Task Repeated_rows_share_one_failed_search_and_a_new_preview_can_recover()
+    {
+        var path = await PreviewPathAsync();
+        const string text = "1 Sol Ring\n2 Mind Stone\n3 Sol Ring (TST) 1 *F*";
+        var failed = await PreviewAsync(path, text);
+        Assert.Equal(["unmatched", "matched", "unmatched"], failed.Rows.Select(r => r.Status));
+        Assert.Equal("printingUnavailable", failed.Rows[0].ReasonCode);
+        Assert.Equal(Detail + " Finish not given; counted as regular.", failed.Rows[0].Reason);
+        Assert.Equal("printingUnavailable", failed.Rows[2].ReasonCode);
+        Assert.Equal([Search], _site.Requests);
+
+        _site.Answer = _ => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { data = new[] { Card(1) } }) };
+        var retried = (await PreviewAsync(path, text)).Rows[2];
+        Assert.Equal((3, "matched", Id(1), "foil", 3), (retried.Line, retried.Status, retried.Match!.ScryfallId, retried.Finish, retried.Quantity));
+        Assert.Null(retried.ReasonCode);
+        Assert.Equal([Search, Search], _site.Requests);
+    }
+
+    [Fact]
+    public async Task A_confirmed_empty_printing_list_is_not_a_lookup_failure()
+    {
+        _site.Answer = _ => new(HttpStatusCode.NotFound);
+        var preview = await PreviewAsync(await PreviewPathAsync(), "1 Sol Ring *F*\n2 Sol Ring *F*");
+        Assert.Equal(2, preview.Ambiguous);
+        Assert.All(preview.Rows, row =>
+        {
+            Assert.Equal(("ambiguous", "Choose which printing."), (row.Status, row.Reason));
+            Assert.Null(row.ReasonCode);
+            Assert.Empty(row.Candidates);
+        });
+        Assert.Equal([Search], _site.Requests);
+    }
+
+    [Fact]
+    public async Task A_wishlist_location_error_replaces_the_lookup_reason_and_code_together()
+    {
+        var preview = await PreviewAsync(await PreviewPathAsync("wishlist"), "1 Sol Ring | location=Box");
+        var row = Assert.Single(preview.Rows);
+        Assert.Equal(("invalid", "A wishlist holds cards you want, so they have no storage location."), (row.Status, row.Reason));
+        Assert.Null(row.ReasonCode);
         Assert.Equal([Search], _site.Requests);
     }
 

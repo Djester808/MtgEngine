@@ -1170,6 +1170,9 @@ The server reads the uploaded file only. It never calls those services. There ar
    rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
    and unmatched rows). Lines for one printing and language are summed per finish.
 
+To retry rows whose printings did not load (#1140), the client sends the same file to preview
+again and keeps the reader's choices; each retry counts against the `import` rate limit below.
+
 **Finishes per printing (#651).** Once a Scryfall id or a name lookup resolves one printing,
 preview checks any finish the file names against that printing. An unsupported finish makes
 the row `invalid` with the add route's reason
@@ -1316,8 +1319,12 @@ card and writes nothing. Tests: `CollectionExportPresetTests`
 import round trip of notes and tags that start with `'`).
 
 **Matching** uses local names and ids (#28). If a known card lacks a printing index entry,
-preview can request its printings live. Failure leaves the row unmatched with its oracle id
-and the reason "Printings didn't load. Try again." Other rows still match.
+preview can request its printings live. Each import searches once per oracle id, including
+failed searches. A new request can retry. Failure leaves the row `unmatched` with its
+`oracleId`, `reasonCode: "printingUnavailable"` (the deck import issue code) and the reason
+"Printings didn't load. Try again." The usual assumed-finish note can follow. Every other
+row has `reasonCode: null`, including an unknown or shared name, a wrong set, a confirmed
+empty printing list and any invalid row. Other cards still match.
 First the `Scryfall ID` column (ManaBox, Archidekt, and this app's full CSV and
 text exports), then the name with the set code (or set name) and collector number. The catalogue holds
 English printings, so a row in another language falls through to the name, set and number and keeps
