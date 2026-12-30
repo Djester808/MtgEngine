@@ -184,11 +184,13 @@ Trust the code for those specifics; fix the doc when you touch the area.
 
 ## User-input safety
 
-- **Regex built from user input needs a match timeout.** Compile once with
-  `new Regex(pattern, opts, TimeSpan.FromMilliseconds(50))`; catch
-  `RegexParseException`/`ArgumentException` at compile and
-  `RegexMatchTimeoutException` at match time (treat as no-match). Never run an
-  un-timed regex over a user pattern (ReDoS). See `Services/CardQuery.cs`.
+- **Regex built from user input goes through `RegexSearch`** (`Services/RegexSearch.cs`).
+  It gives each name 50 ms and the whole search 2 seconds. A name that times out is
+  tried once more, then the search is refused. Never treat a timeout as no-match:
+  that drops a card without saying so (#1131). A slow or invalid pattern is refused
+  with a reason: card search answers 400 (`CompileForCardSearch`), the collection
+  page returns no rows with `QueryError`. Never run an un-timed regex over a user
+  pattern (ReDoS).
 - **Cache keys must exclude attacker-controlled free text.** Key on stable ids
   (oracleId), then re-derive the trusted fields from your own store — do not
   trust a caller-supplied name/text as part of a cache key or a prompt (prompt
