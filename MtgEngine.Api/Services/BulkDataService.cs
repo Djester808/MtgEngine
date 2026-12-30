@@ -1211,14 +1211,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 {
                     var p = prints.FirstOrDefault(pr =>
                         pr.SetCode?.Equals(setFilter, StringComparison.OrdinalIgnoreCase) == true);
-                    // Chosen only when the set has no regular edition; it carries its own price, far from
-                    // the default's. A regular hit below still shows the default's price:
-                    // https://github.com/Djester808/MtgEngine/issues/1147
-                    if (p is not null && catalog._reversibleNames.ContainsKey(p.ScryfallId))
-                        return OnPrinting(d, catalog._byScryfallId[p.ScryfallId]);
                     if (p is not null)
-                        return CardParser.WithPrinting(d, p.ImageUriNormal, p.ImageUriLarge, p.ImageUriSmall, null,
-                                                       p.SetCode, p.ImageUriNormalBack, collectorNumber: p.CollectorNumber, finishes: p.Finishes);
+                        return OnPrinting(d, catalog._byScryfallId[p.ScryfallId]);
                 }
                 return d.ImageUriSmall is null ? EnrichWithNewestPrinting(catalog, d) : d;
             })
@@ -2087,13 +2081,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         catalog._setTypes = setTypes;
     }
 
-    /// <summary>Fills missing images from printings[0] — newest set first, per the index sort.</summary>
+    /// <summary>Fills missing images and takes prices from the same printing, regular editions first, then newest.</summary>
     private CardDefinition EnrichWithNewestPrinting(CatalogSnapshot catalog, CardDefinition oracle)
     {
         if (!catalog._printingsByOracleId.TryGetValue(oracle.OracleId, out var printings) || printings.Length == 0)
             return oracle;
-        var newest = printings[0];
-        return CardParser.WithPrinting(oracle, newest.ImageUriNormal, newest.ImageUriLarge, newest.ImageUriSmall, null, newest.SetCode, collectorNumber: newest.CollectorNumber, finishes: newest.Finishes);
+        return OnPrinting(oracle, catalog._byScryfallId[printings[0].ScryfallId]);
     }
 
     // ---- Bulk-data metadata & download -----------------------------------
