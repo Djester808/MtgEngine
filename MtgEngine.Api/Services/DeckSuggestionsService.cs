@@ -118,10 +118,14 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     //      the ranking puts on each card -- which in turn read the commander analysis.
     // v26: each cached card carries its printing's finishes (#633); older rows have none.
     // v27: discard suggestions from before invalid model replies failed the cache fill.
+    // v28: older EDHREC picks can be fuzzy guesses.
     private static string CacheVersionFor(AnthropicModels models) =>
         ModelCacheVersion.For(
-            "judge-suggestions-v27",
-            models.DeckSuggestions, models.SuggestionsJudge, models.Synergy, models.CommanderAnalysis);
+            "judge-suggestions-v28",
+            models.DeckSuggestions,
+            models.SuggestionsJudge,
+            models.Synergy,
+            models.CommanderAnalysis);
 
     public DeckSuggestionsService(
         IScryfallService scryfall,
@@ -394,7 +398,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
 
         foreach (var ec in raw)
         {
-            var def = await _scryfall.GetByNameAsync(ec.Name, ct);
+            var def = await _scryfall.GetMatchedByNameAsync(ec.Name, ct);
             if (def is null || def.OracleId == commander.OracleId)
                 continue;
             // Basic lands are the mana base, not a suggestion — the Scryfall pool path drops

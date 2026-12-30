@@ -20,7 +20,7 @@ namespace MtgEngine.Api.Services;
 /// </remarks>
 public sealed record CardVisionResult
 {
-    /// <summary>Scryfall's canonical name when resolved, otherwise the model's raw reading.</summary>
+    /// <summary>Scryfall's canonical name when verified, otherwise the model's raw reading.</summary>
     public string? CardName { get; init; }
     public string? CollectorNumber { get; init; }
 
@@ -31,7 +31,7 @@ public sealed record CardVisionResult
     public string? OracleId { get; init; }
     public string? ScryfallId { get; init; }
 
-    /// <summary>True when the card name resolved against Scryfall.</summary>
+    /// <summary>True when the reading matches a whole card name or a single face.</summary>
     public bool Verified { get; init; }
 }
 
@@ -155,11 +155,11 @@ public sealed class CardVisionService
         if (string.IsNullOrWhiteSpace(rawName))
             return new CardVisionResult { CollectorNumber = rawCollector };
 
-        var def = await _scryfall.GetByNameAsync(rawName, ct);
+        var def = await _scryfall.GetMatchedByNameAsync(rawName, ct);
         if (def is null)
         {
-            // Name did not resolve, so the set guess cannot be corroborated -- drop it
-            // rather than pass an unverifiable value to the client.
+            // The player still sees what was read. No id and no set: a guess identifies no
+            // card, so the set guess cannot be corroborated either.
             _logger.LogInformation("Vision: '{Name}' did not resolve against Scryfall", rawName);
             return new CardVisionResult
             {

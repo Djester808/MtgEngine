@@ -183,7 +183,7 @@ public sealed class SynergyService : ISynergyService
         var deckNames = new List<string>(Math.Min(request.DeckCardNames.Length, 150));
         foreach (var name in request.DeckCardNames.Take(150))
         {
-            var def = string.IsNullOrWhiteSpace(name) ? null : await _scryfall.GetByNameAsync(name, ct);
+            var def = string.IsNullOrWhiteSpace(name) ? null : await _scryfall.GetMatchedByNameAsync(name, ct);
             if (def is not null)
                 deckNames.Add(def.Name);
         }

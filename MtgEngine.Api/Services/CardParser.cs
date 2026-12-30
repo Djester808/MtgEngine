@@ -186,6 +186,7 @@ internal static class CardParser
         {
             OracleId = oracle.OracleId,
             Name = oracle.Name,
+            IsNonCard = oracle.IsNonCard,
             ManaCost = oracle.ManaCost,
             ManaCostRaw = oracle.ManaCostRaw,
             Cmc = oracle.Cmc,

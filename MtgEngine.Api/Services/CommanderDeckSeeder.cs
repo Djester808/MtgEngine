@@ -151,7 +151,7 @@ public sealed class CommanderDeckSeeder : ICommanderSeeder
         var result = new Dictionary<string, string>();
         foreach (var (color, landName) in BasicLandNames)
         {
-            var def = await _scryfall.GetByNameAsync(landName, ct);
+            var def = await _scryfall.GetMatchedByNameAsync(landName, ct);
             if (def is not null)
                 result[color] = def.OracleId;
         }
@@ -293,7 +293,7 @@ public sealed class CommanderDeckSeeder : ICommanderSeeder
                     if (name is null || !seen.Add(name))
                         continue;
 
-                    var def = await _scryfall.GetByNameAsync(name, ct);
+                    var def = await _scryfall.GetMatchedByNameAsync(name, ct);
                     if (def is null)
                         continue;
 
@@ -424,7 +424,7 @@ public sealed class CommanderDeckSeeder : ICommanderSeeder
                     if (name is null || !seen.Add(name))
                         continue;
 
-                    var def = await _scryfall.GetByNameAsync(name, ct);
+                    var def = await _scryfall.GetMatchedByNameAsync(name, ct);
                     if (def is not null)
                         pool.Add(new CardEntry(def.OracleId, def.Name));
                 }

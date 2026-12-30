@@ -33,13 +33,13 @@ public sealed class ImportNameEndpointTests : IDisposable
         _http = _host.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
     }
 
-    private static object Card(int n, string name, string layout = "normal") => new
+    private static object Card(int n, string name, string layout = "normal", string type = "Instant") => new
     {
         layout,
         id = Id(n),
         oracle_id = Oracle(n),
         name,
-        type_line = "Instant",
+        type_line = type,
         set = "tst",
         collector_number = n.ToString(System.Globalization.CultureInfo.InvariantCulture),
         lang = "en",
@@ -69,6 +69,7 @@ public sealed class ImportNameEndpointTests : IDisposable
                 "/cards/named?fuzzy=Urzas Saga" => Card(15, "Urza's Saga"),
                 "/cards/named?fuzzy=Lim Duls Vault" => Card(2, "Lim-Dûl's Vault"),
                 "/cards/named?fuzzy=Fire Ice" => Card(1, "Fire // Ice"),
+                "/cards/named?fuzzy=Royal" => Card(26, "Royal // Virtuous", "flip", "Token Enchantment — Aura Role // Token Enchantment — Aura Role"),
                 "/cards/named?fuzzy=Zombie" => Card(23, "Snake // Zombie", "double_faced_token"),
                 "/cards/named?fuzzy=Goblin" => Card(24, "_____ Goblin"),
                 "/cards/named?fuzzy=Borrowing 10,000 Arrows" => Card(25, "Borrowing 100,000 Arrows"),
@@ -109,6 +110,8 @@ public sealed class ImportNameEndpointTests : IDisposable
             Card(20, "Envoy // Swords to Plowshares"),
             Card(21, "Start // Finish"),
             Card(22, "Start // Fire"),
+            Card(26, "Royal // Virtuous", "flip", "Token Enchantment — Aura Role // Token Enchantment — Aura Role"),
+            Card(27, "Finish Line // Start"),
         };
         var lines = cards.Select(c => JsonSerializer.Serialize(c)).ToArray();
         await File.WriteAllLinesAsync(Path.Combine(_dir, "oracle_cards.json"), lines);
@@ -150,6 +153,9 @@ public sealed class ImportNameEndpointTests : IDisposable
                 new Issue(6, "1 Unknown", "unmatched"),
             ],
             result.Issues);
+        // The same cached answer is still useful for an explicit search.
+        var search = await _http.GetFromJsonAsync<JsonElement>("/api/cards/by-name?name=Lightning%20Blot");
+        Assert.Equal("Lightning Blow", search.GetProperty("name").GetString());
         Assert.Equal(["/cards/named?fuzzy=Lightning Blot", "/cards/named?fuzzy=Sol Ring", Prints(7)], _site.Requests);
     }
 
@@ -203,6 +209,7 @@ public sealed class ImportNameEndpointTests : IDisposable
 
     // A token, a name with a blank, another number and a face two cards print: none is the card asked for.
     [Theory]
+    [InlineData("4 Royal", null)]
     [InlineData("4 Zombie", null)]
     [InlineData("4 Goblin", null)]
     [InlineData("1 Borrowing 10,000 Arrows", "Borrowing 100,000 Arrows")]
@@ -257,16 +264,20 @@ public sealed class ImportNameEndpointTests : IDisposable
     }
 
     [Fact]
-    public async Task Binder_lists_the_typo_as_unmatched_and_commits_only_the_local_match()
+    public async Task Binder_distinguishes_shared_faces_from_typos_and_commits_only_the_local_match()
     {
         await SignInAsync();
         var created = await _http.PostAsJsonAsync("/api/collections", new { name = "Binder" });
         var binder = await created.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
         var path = $"/api/collections/{binder.GetProperty("id").GetGuid()}/import";
-        using var form = new MultipartFormDataContent { { new StringContent("1 Lightning Blot\n2 Fire/Ice"), "file", "cards.txt" } };
+        using var form = new MultipartFormDataContent { { new StringContent("1 Lightning Blot\n2 Fire/Ice\n1 Start\n1 Soul Tether\n1 Royal"), "file", "cards.txt" } };
         var response = await _http.PostAsync(path + "/preview", form);
         var preview = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<CollectionImportPreviewDto>())!;
-        Assert.Equal(["unmatched", "matched"], preview.Rows.Select(r => r.Status));
+        Assert.Equal(["unmatched", "matched", "unmatched", "unmatched", "unmatched"], preview.Rows.Select(r => r.Status));
+        const string shared = "Several cards have this name. Enter the full card name. Finish not given; counted as regular.";
+        Assert.Equal(shared, preview.Rows[2].Reason);
+        Assert.Equal(shared, preview.Rows[3].Reason);
+        Assert.Equal("No card has this name. Finish not given; counted as regular.", preview.Rows[4].Reason);
         var typo = preview.Rows[0];
         Assert.Equal((1, "Lightning Blot"), (typo.Line, typo.Name));
         Assert.Equal("No card has this name. Finish not given; counted as regular.", typo.Reason);

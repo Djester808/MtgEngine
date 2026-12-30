@@ -28,8 +28,9 @@ public sealed class ManaFineTuneService : IManaFineTuneService
     // Only the ManaTune role shapes the answer: the prompt carries the deck, the doctrine
     // and the request, and no commander analysis or synergy output.
     // v6: older empty advice may be an unreadable answer.
+    // v7: older advice can offer a different land from the one proposed.
     private static string CacheVersionFor(AnthropicModels models) =>
-        ModelCacheVersion.For("manatune-v6", models.ManaTune);
+        ModelCacheVersion.For("manatune-v7", models.ManaTune);
 
     public ManaFineTuneService(
         IAnthropicClient anthropic,
@@ -61,7 +62,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
         foreach (var name in req.DeckCardNames)
         {
             ct.ThrowIfCancellationRequested();
-            var card = await _cards.GetByNameAsync(name, ct);
+            var card = await _cards.GetMatchedByNameAsync(name, ct);
             if (card is null)
                 continue;
             canonical.Add(card.Name);
@@ -192,7 +193,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
             if (name.Length == 0 || inDeck.Contains(name))
                 continue;
 
-            var def = await _cards.GetByNameAsync(name, ct);
+            var def = await _cards.GetMatchedByNameAsync(name, ct);
             if (def is null)
             {
                 _logger.LogInformation("Mana-tune suggestion dropped, unknown card: {Name}", name);

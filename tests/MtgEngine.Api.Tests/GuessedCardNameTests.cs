@@ -1,0 +1,313 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Services;
+using MtgEngine.Domain.Models;
+using static MtgEngine.Api.Tests.ImportCatalog;
+
+namespace MtgEngine.Api.Tests;
+
+// Real catalogue, HTTP fallback, ranking and SQLite. Only the two sites and the model are scripted.
+public sealed class GuessedCardNameTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("guessed-names-").FullName;
+    private readonly ApiFactory _api;
+    private readonly WebApplicationFactory<Program> _host;
+    private readonly IServiceScope _scope;
+    private readonly Model _model = new();
+    private readonly Site _site = new();
+
+    public GuessedCardNameTests()
+    {
+        _api = new ApiFactory(("BulkData:Directory", _dir), ("ScryfallCache:Directory", Path.Combine(_dir, "cache")));
+        _host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.AddSingleton<IAnthropicClient>(_model);
+            services.AddHttpClient("ScryfallApi").ConfigurePrimaryHttpMessageHandler(() => _site);
+            services.AddHttpClient("EdhrecApi").ConfigurePrimaryHttpMessageHandler(() => _site);
+        }));
+        _scope = _host.Services.CreateScope();
+    }
+
+    private T Get<T>() where T : notnull => _scope.ServiceProvider.GetRequiredService<T>();
+
+    private const string Legend = "Legendary Creature — Goblin";
+    private static object Card(int n, string name, string type = "Artifact") => new
+    {
+        id = Id(n),
+        oracle_id = Oracle(n),
+        name,
+        type_line = type,
+        legalities = new { commander = "legal" },
+        color_identity = type == Legend ? new[] { "R" } : Array.Empty<string>(),
+        set = "tst",
+        set_name = "Test",
+        collector_number = n.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        finishes = new[] { "nonfoil" },
+        image_uris = new { normal = "https://img.invalid/card.jpg" },
+    };
+
+    private async Task LoadAsync(params object[] others)
+    {
+        var lines = others.Prepend(Card(1, "Krenko, Mob Boss", Legend)).Select(c => JsonSerializer.Serialize(c)).ToArray();
+        await File.WriteAllLinesAsync(Path.Combine(_dir, "oracle_cards.json"), lines);
+        await File.WriteAllLinesAsync(Path.Combine(_dir, "default_cards.json"), lines);
+        await Get<BulkDataService>().RebuildIndexesAsync();
+    }
+
+    private sealed class Site : HttpMessageHandler
+    {
+        public string[] Pool { get; set; } = ["Sol Rung", "Mind-Stone"];
+        public Func<Task>? OnPool { get; set; }
+        public List<string> Names { get; } = [];
+
+        private static object Page(string[] names) => new
+        {
+            container = new
+            {
+                json_dict = new { cardlists = new[] { new { cardviews = names.Select(name => new { name }) } } },
+            },
+        };
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = Uri.UnescapeDataString(request.RequestUri!.PathAndQuery);
+            if (path == "/pages/commanders/krenko-mob-boss.json" && OnPool is { } refresh)
+                await refresh();
+            const string prefix = "/cards/named?fuzzy=";
+            if (path.StartsWith(prefix, StringComparison.Ordinal))
+                Names.Add(path[prefix.Length..]);
+            object? data = path switch
+            {
+                "/pages/commanders.json" => Page(["Krenko Mob Boos", "Krenko Mob Boss"]),
+                "/pages/commanders/krenko-mob-boss.json" => Page(Pool),
+                prefix + "Krenko Mob Boos" => Card(2, "Krenko, Tin Street Kingpin", Legend),
+                prefix + "Krenko Mob Boss" => Card(1, "Krenko, Mob Boss", Legend),
+                prefix + "Old Rock" => Card(12, "Rock Wolf", "Creature — Goblin Wolf"),
+                prefix + "Sol Rung" => Card(3, "Sol Ring"),
+                prefix + "Mind-Stone" => Card(4, "Mind Stone"),
+                prefix + "Command Towel" => Card(5, "Command Tower", "Land"),
+                prefix + "Urzas Mine" => Card(6, "Urza's Mine", "Land"),
+                prefix + "Waste-Land" => Card(10, "Wasteland", "Land"),
+                prefix + "Mountain" => Card(7, "Mountain Valley", "Land"),
+                _ => null,
+            };
+            return data is null
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(data) };
+        }
+    }
+
+    private sealed class Model : IAnthropicClient
+    {
+        public string Scan { get; set; } = "Sol Rung";
+        public string BuildPrompt { get; private set; } = "";
+        public string Prompt { get; private set; } = "";
+
+        public Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
+        {
+            Prompt = AiFakes.PromptOf(request);
+            if (request.Operation == "AI build")
+                BuildPrompt = Prompt;
+            object answer = request.Operation switch
+            {
+                "AI build" => new { main = new[] { "Sol Rung" }, substitutes = new[] { "Mind-Stone" } },
+                "AI build assessment" => new { verdict = "Playable" },
+                "commander suggestions" => new { commanders = Picks("Krenko Mob Boos", "Krenko Mob Boss") },
+                "commander analysis" => new { },
+                "deck-scoring" => new
+                {
+                    scores = new[] { "Sol Ring", "Mind Stone" }
+                        .Where(name => Prompt.Contains($"- {name} |", StringComparison.Ordinal))
+                        .Select(name => new { name, score = 80 }),
+                },
+                "single-card scoring" => new { score = 70, reason = "Draw" },
+                "mana-tune" => new { landSuggestions = Picks("Command Towel", "Urzas Mine") },
+                "vision" => new { cardName = Scan, collectorNumber = "3", setName = "Test" },
+                _ => throw new InvalidOperationException(request.Operation),
+            };
+            return Task.FromResult(JsonSerializer.Serialize(new
+            {
+                content = new[] { new { type = "text", text = JsonSerializer.Serialize(answer) } },
+            }));
+        }
+
+        private static object[] Picks(params string[] names) => [.. names.Select(name => new { name })];
+
+        public Task<string> StreamTextAsync(
+            AnthropicRequest request,
+            Func<string, Task> onText,
+            Func<int, Task>? onThinking = null,
+            CancellationToken ct = default) =>
+            SendAsync(request, ct);
+    }
+
+    private async Task<Collection> DeckAsync()
+    {
+        await LoadAsync(Card(3, "Sol Ring"), Card(4, "Mind Stone"), Card(8, "Old Rock"));
+        var deck = new Collection("player", "Goblins", isDeck: true)
+        {
+            Format = "commander",
+            CommanderOracleId = Oracle(1),
+            Cards = [new CollectionCard { OracleId = Oracle(8), Quantity = 1, Board = "main" }],
+        };
+        var db = Get<MtgEngineDbContext>();
+        db.Collections.Add(deck);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        return deck;
+    }
+
+    [Fact]
+    public async Task Build_skips_the_guess_even_when_its_id_is_local_and_plans_the_substitute()
+    {
+        var deck = await DeckAsync();
+        var plan = await Get<IAiBuildService>().PlanDeckAsync(deck.Id, deck.UserId, new AiBuildRequest { CommanderOracleId = Oracle(1) });
+
+        Assert.Equal(Oracle(4), Assert.Single(plan.Cards).OracleId);
+        Assert.Equal(1, plan.SkippedByReason["unknown-card"]);
+        Assert.Equal(["Sol Rung", "Mind-Stone"], _site.Names);
+    }
+
+    [Fact]
+    public async Task A_catalogue_refresh_cannot_turn_a_guessed_card_into_a_tribe_or_a_tribal_pick()
+    {
+        var deck = await DeckAsync();
+        // The legal list still says Old Rock when the catalogue changes during the EDHREC read.
+        // Its fuzzy answer would introduce Wolf from the brief and also qualify as a Goblin.
+        _site.OnPool = () => LoadAsync(Card(3, "Sol Ring"), Card(4, "Mind Stone"), Card(8, "New Rock"));
+        var request = new AiBuildRequest { CommanderOracleId = Oracle(1), Brief = "Wolf tribal" };
+
+        var plan = await Get<IAiBuildService>().PlanDeckAsync(deck.Id, deck.UserId, request);
+
+        Assert.Equal(Oracle(4), Assert.Single(plan.Cards).OracleId);
+        Assert.Contains("── GOBLIN CARDS (1)", _model.BuildPrompt);
+        Assert.DoesNotContain("Rock Wolf", _model.BuildPrompt);
+        Assert.Equal(["Old Rock", "Sol Rung", "Mind-Stone"], _site.Names);
+    }
+
+    [Fact]
+    public async Task A_guessed_swap_leaves_the_card_available_for_the_next_swap()
+    {
+        var deck = await DeckAsync();
+        var request = new AiApplySwapsRequest
+        {
+            Swaps =
+            [
+                new CardSwapDto { Out = "Old Rock", In = "Sol Rung" },
+                new CardSwapDto { Out = "Old Rock", In = "Mind-Stone" },
+            ],
+        };
+
+        var result = await Get<IAiBuildService>().ApplySwapsAsync(deck.Id, deck.UserId, request);
+
+        Assert.Equal(1, result.RejectedByReason["unknown-card"]);
+        Assert.Equal("Mind Stone", Assert.Single(result.Swaps).In);
+        Assert.Equal(Oracle(4), (await Get<MtgEngineDbContext>().CollectionCards.SingleAsync()).OracleId);
+        Assert.Equal(["Sol Rung", "Mind-Stone"], _site.Names);
+    }
+
+    [Fact]
+    public async Task Seeding_skips_a_guessed_leader_pool_card_and_basic_land()
+    {
+        // Forty real picks prevent supplementation and all fit in the sample of 63.
+        var filler = Enumerable.Range(10, 39).ToArray();
+        _site.Pool = [.. _site.Pool, .. filler.Select(n => $"Rock {n}")];
+        await LoadAsync([Card(9, "Forest", "Basic Land — Forest"), .. filler.Select(n => Card(n, $"Rock {n}"))]);
+
+        await Get<ICommanderSeeder>().SeedAsync(1, 1, CancellationToken.None);
+
+        var db = Get<MtgEngineDbContext>();
+        Assert.Equal(Oracle(1), (await db.Collections.SingleAsync()).CommanderOracleId);
+        var main = await db.CollectionCards.Where(c => c.Board == "main").ToDictionaryAsync(c => c.OracleId, c => c.Quantity);
+        Assert.Equal(filler.Select(Oracle).Append(Oracle(4)).Append(Oracle(9)).Order(), main.Keys.Order());
+        Assert.Equal(1, main[Oracle(4)]);
+        Assert.Equal(36, main[Oracle(9)]);
+        Assert.Equal(
+            ["Plains", "Island", "Swamp", "Mountain", "Krenko Mob Boos", "Krenko Mob Boss", "Sol Rung", "Mind-Stone"],
+            _site.Names);
+    }
+
+    [Fact]
+    public async Task A_guessed_eligible_commander_is_unknown_but_the_other_spelling_survives()
+    {
+        await LoadAsync();
+        var result = await Get<ICommanderSuggestionService>().SuggestAsync("player", new CommanderSuggestionRequest());
+
+        Assert.Equal(Oracle(1), Assert.Single(result.Commanders).OracleId);
+        Assert.Equal(1, result.SkippedByReason["unknown-card"]);
+        Assert.Equal(["Krenko Mob Boos", "Krenko Mob Boss"], _site.Names);
+    }
+
+    [Fact]
+    public async Task Only_the_real_EDHREC_match_reaches_the_ranked_suggestions()
+    {
+        // Neither candidate is in the local latest-set or fallback pool.
+        await LoadAsync();
+        var result = await Get<IDeckSuggestionsService>().GetSuggestionsAsync(new DeckSuggestionsRequest { CommanderOracleId = Oracle(1) });
+
+        Assert.Equal("Mind Stone", Assert.Single(result.TopSynergy).Name);
+        Assert.Equal(["Sol Rung", "Mind-Stone"], _site.Names);
+    }
+
+    [Fact]
+    public async Task Synergy_scores_with_only_the_confirmed_deck_context()
+    {
+        await LoadAsync(Card(8, "Old Rock"), Card(10, "Wasteland", "Land"), Card(11, "Waste Land", "Land"));
+        var result = await Get<ISynergyService>().GetSynergyAsync(new SynergyRequest
+        {
+            CommanderOracleId = Oracle(1),
+            CardOracleId = Oracle(8),
+            DeckCardNames = ["Sol Rung", "Mind-Stone", "Waste-Land", "Wasteland", "Waste Land"],
+        });
+
+        Assert.Equal(70, result.Score);
+        Assert.Contains("Other cards already in the deck (3):\nMind Stone, Wasteland, Waste Land", _model.Prompt);
+        Assert.DoesNotContain("Sol Ring", _model.Prompt);
+        Assert.Equal(["Sol Rung", "Mind-Stone", "Waste-Land"], _site.Names);
+    }
+
+    [Fact]
+    public async Task Mana_advice_omits_guesses_from_both_the_deck_and_the_offered_lands()
+    {
+        await LoadAsync(Card(5, "Command Tower", "Land"), Card(6, "Urza's Mine", "Land"));
+        var result = await Get<IManaFineTuneService>().GetFineTuneAsync(new ManaFineTuneRequest
+        {
+            DeckCardNames = ["Sol Rung", "Mind-Stone"],
+        });
+
+        Assert.Contains("Cards in deck: Mind Stone", _model.Prompt);
+        Assert.DoesNotContain("Sol Ring", _model.Prompt);
+        Assert.Equal(Id(6), Assert.Single(result.LandSuggestions).ScryfallId);
+        Assert.Equal(["Sol Rung", "Mind-Stone", "Command Towel", "Urzas Mine"], _site.Names);
+    }
+
+    [Fact]
+    public async Task Vision_returns_a_guess_as_read_and_unverified_but_verifies_a_punctuation_variant()
+    {
+        await LoadAsync(Card(3, "Sol Ring"), Card(4, "Mind Stone"));
+        var scanner = Get<CardVisionService>();
+        var guess = await scanner.IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
+        Assert.Equal(new CardVisionResult { CardName = "Sol Rung", CollectorNumber = "3", Verified = false }, guess);
+
+        _model.Scan = "Mind-Stone";
+        var match = await scanner.IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
+        Assert.True(match.Verified);
+        Assert.Equal(("Mind Stone", Oracle(4), Id(4), "tst"), (match.CardName, match.OracleId, match.ScryfallId, match.SetCode));
+        Assert.Equal(["Sol Rung", "Mind-Stone"], _site.Names);
+    }
+
+    public void Dispose()
+    {
+        _scope.Dispose();
+        _host.Dispose();
+        _api.Dispose();
+        Directory.Delete(_dir, recursive: true);
+    }
+}

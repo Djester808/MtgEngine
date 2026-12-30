@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
 using MtgEngine.Domain.Enums;
@@ -1798,11 +1799,20 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         "vanguard",
     };
 
-    /// <summary>True when this bulk entry is not a card — see <see cref="NonCardLayouts"/>.</summary>
+    // Role tokens can have the same "flip" layout as a playable card.
+    private static readonly Regex TokenType = new(
+        @"\bToken\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(50));
+
+    /// <summary>Non-card layouts and tokens identified by their type line on any layout.</summary>
     internal static bool IsNonCard(JsonElement card) =>
-        card.TryGetProperty("layout", out var layout)
-        && layout.GetString() is { } name
-        && NonCardLayouts.Contains(name);
+        (card.TryGetProperty("layout", out var layout)
+            && layout.GetString() is { } name
+            && NonCardLayouts.Contains(name))
+        || (card.TryGetProperty("type_line", out var type)
+            && type.GetString() is { } line
+            && TokenType.IsMatch(line));
 
     private void LoadOracleCards(string path, CatalogSnapshot catalog, ParseStats stats)
     {
@@ -1813,7 +1823,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         var rarityMap = new Dictionary<string, string>(32_000, StringComparer.OrdinalIgnoreCase);
         var digital = new Dictionary<string, CardDefinition>();
-        int skippedByLayout = 0;
+        int nonCards = 0;
         int rejected = 0;
 
         ForEachRow(path, stats, card =>
@@ -1823,7 +1833,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
             if (IsNonCard(card))
             {
-                skippedByLayout++;
+                nonCards++;
                 return;
             }
 
@@ -1855,7 +1865,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         _logger.LogInformation(
             "Oracle index: {Cards} cards, {Skipped} non-card entries skipped "
             + "(art, tokens, emblems, format supplements), {Rejected} card rows rejected",
-            byOracleId.Count, skippedByLayout, rejected);
+            byOracleId.Count, nonCards, rejected);
 
         catalog._byOracleId = byOracleId;
         catalog._byName = byName;
