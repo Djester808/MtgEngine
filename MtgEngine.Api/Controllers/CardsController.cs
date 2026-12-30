@@ -54,6 +54,8 @@ public sealed class CardsController : ControllerBase
     /// cards without a rank last, then by name.
     /// </param>
     [HttpGet("search")]
+    [ProducesResponseType<CardDto[]>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<CardDto[]>> Search(
         [FromQuery] string q,
         [FromQuery] int limit = 60,

@@ -14,6 +14,10 @@ internal sealed class RegexSearch(TimeProvider clock, CancellationToken ct, Func
     /// <summary>The one refusal of a slow pattern; card search answers it as a 400.</summary>
     private static InvalidRequestException TooSlow() => new("This pattern is too slow. Try a simpler one.");
 
+    /// <summary>Card search must refuse an invalid pattern before a minus can invert a failed match.</summary>
+    internal Func<string, bool> CompileForCardSearch(string pattern, bool matchCase) =>
+        Compile(pattern, matchCase) ?? throw new InvalidRequestException("This pattern is not valid. Check its brackets and symbols.");
+
     /// <summary>
     /// Compiles a user-supplied name pattern with a hard match timeout, or null if the
     /// pattern is invalid. Compile once per pattern and reuse across the scan. Return
