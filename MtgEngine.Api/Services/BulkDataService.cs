@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
 using MtgEngine.Domain.Enums;
@@ -1799,20 +1798,15 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         "vanguard",
     };
 
-    // Role tokens can have the same "flip" layout as a playable card.
-    private static readonly Regex TokenType = new(
-        @"\bToken\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(50));
-
     /// <summary>Non-card layouts and tokens identified by their type line on any layout.</summary>
     internal static bool IsNonCard(JsonElement card) =>
         (card.TryGetProperty("layout", out var layout)
             && layout.GetString() is { } name
             && NonCardLayouts.Contains(name))
+        // Role tokens can have the same "flip" layout as a playable card.
         || (card.TryGetProperty("type_line", out var type)
             && type.GetString() is { } line
-            && TokenType.IsMatch(line));
+            && line.Split(' ').Contains("Token", StringComparer.OrdinalIgnoreCase));
 
     private void LoadOracleCards(string path, CatalogSnapshot catalog, ParseStats stats)
     {

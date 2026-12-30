@@ -65,6 +65,7 @@ public sealed class GuessedCardNameTests : IDisposable
     {
         public string[] Pool { get; set; } = ["Sol Rung", "Mind-Stone"];
         public Func<Task>? OnPool { get; set; }
+        public bool Down { get; set; }
         public List<string> Names { get; } = [];
 
         private static object Page(string[] names) => new
@@ -83,6 +84,8 @@ public sealed class GuessedCardNameTests : IDisposable
             const string prefix = "/cards/named?fuzzy=";
             if (path.StartsWith(prefix, StringComparison.Ordinal))
                 Names.Add(path[prefix.Length..]);
+            if (Down)
+                throw new HttpRequestException("Scryfall does not answer.");
             object? data = path switch
             {
                 "/pages/commanders.json" => Page(["Krenko Mob Boos", "Krenko Mob Boss"]),
@@ -96,6 +99,8 @@ public sealed class GuessedCardNameTests : IDisposable
                 prefix + "Urzas Mine" => Card(6, "Urza's Mine", "Land"),
                 prefix + "Waste-Land" => Card(10, "Wasteland", "Land"),
                 prefix + "Mountain" => Card(7, "Mountain Valley", "Land"),
+                prefix + "Fire" => Card(13, "Fire // Ice"),
+                prefix + "Cut" => Card(15, "Cut // Ribbons"),
                 _ => null,
             };
             return data is null
@@ -301,6 +306,42 @@ public sealed class GuessedCardNameTests : IDisposable
         Assert.True(match.Verified);
         Assert.Equal(("Mind Stone", Oracle(4), Id(4), "tst"), (match.CardName, match.OracleId, match.ScryfallId, match.SetCode));
         Assert.Equal(["Sol Rung", "Mind-Stone"], _site.Names);
+    }
+
+    // "Fire" and "Cut" lead one card and are on the back of another: the catalogue gives them to the first.
+    [Theory]
+    [InlineData("Fire", "Fire // Ice", 13)]
+    [InlineData("Cut", "Cut // Ribbons", 15)]
+    public async Task A_front_face_the_catalogue_knows_is_the_card_for_an_AI_caller_and_the_scan(string face, string whole, int n)
+    {
+        await LoadAsync(Card(8, "Old Rock"), Card(n, whole), Card(n + 1, $"Film Student // {face}"));
+
+        await Get<ISynergyService>().GetSynergyAsync(new SynergyRequest
+        {
+            CommanderOracleId = Oracle(1),
+            CardOracleId = Oracle(8),
+            DeckCardNames = [face],
+        });
+        Assert.Contains($"Other cards already in the deck (1):\n{whole}", _model.Prompt);
+
+        _model.Scan = face;
+        var scan = await Get<CardVisionService>().IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
+        Assert.Equal((whole, Oracle(n), true), (scan.CardName, scan.OracleId, scan.Verified));
+        Assert.Empty(_site.Names);
+    }
+
+    [Fact]
+    public async Task A_curly_apostrophe_needs_no_answer_from_Scryfall()
+    {
+        await LoadAsync(Card(14, "Urza's Saga", "Land"));
+        _site.Down = true;
+
+        await Get<IManaFineTuneService>().GetFineTuneAsync(new ManaFineTuneRequest { DeckCardNames = ["Urza’s Saga"] });
+        Assert.Contains("Cards in deck: Urza's Saga", _model.Prompt);
+
+        _model.Scan = "Urza’s Saga";
+        var scan = await Get<CardVisionService>().IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
+        Assert.Equal(("Urza's Saga", Oracle(14), true), (scan.CardName, scan.OracleId, scan.Verified));
     }
 
     public void Dispose()

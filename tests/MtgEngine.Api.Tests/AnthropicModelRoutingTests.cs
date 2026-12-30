@@ -491,7 +491,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     public static TheoryData<string> CachedServices => [.. Caches.Keys];
 
     [Theory]
-    [InlineData("DeckSuggestions", "-judge-suggestions-v28")]
+    [InlineData("DeckSuggestions", "-judge-suggestions-v27")]
     [InlineData("CommanderAnalysis", "-commander-reqs-v3")]
     [InlineData("ManaTune", "-manatune-v7")]
     [InlineData("Synergy", "-doctrine-v9-ideal")]

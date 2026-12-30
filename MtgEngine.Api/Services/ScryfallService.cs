@@ -49,23 +49,22 @@ public interface ICardLookup
 
 public static class CardLookupExtensions
 {
-    /// <summary>Check a potentially fuzzy answer. Only an unambiguous whole name or face identifies a card.</summary>
+    /// <summary>
+    /// The catalogue's own spelling rules first; else a potentially fuzzy live answer, where only an
+    /// unambiguous whole name or face identifies a card.
+    /// </summary>
     public static async Task<(CardDefinition? Card, string? Suggestion)> ResolveNameAsync(
         this ICardLookup lookup, string name, CancellationToken ct)
     {
-        var card = await lookup.GetByNameAsync(name, ct);
+        var local = await lookup.GetLocalByNameAsync(name, ct);
+        var card = local ?? await lookup.GetByNameAsync(name, ct);
         if (card is null or { IsNonCard: true })
             return default;
 
         // Wasteland and Waste Land each have an exact catalogue entry. A third
         // spelling such as Waste-Land cannot choose between them, even on a live hit.
-        if (lookup.NamesSeveralCards(name))
-        {
-            if (string.Equals(card.Name, name, StringComparison.OrdinalIgnoreCase)
-                && (await lookup.GetLocalByNameAsync(name, ct))?.OracleId == card.OracleId)
-                return (card, null);
-        }
-        else if (CardQuery.MatchesWholeNameOrFace(card.Name, name))
+        if (local is not null
+            || (!lookup.NamesSeveralCards(name) && CardQuery.MatchesWholeNameOrFace(card.Name, name)))
             return (card, null);
 
         // Never offer a card with a printed blank to someone who did not type one.
