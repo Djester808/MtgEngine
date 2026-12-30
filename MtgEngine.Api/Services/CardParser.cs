@@ -12,16 +12,61 @@ namespace MtgEngine.Api.Services;
 /// </summary>
 internal static class CardParser
 {
+    internal static bool IsReversible(JsonElement card) =>
+        card.TryGetProperty("layout", out var layout) && layout.ValueEquals("reversible_card");
+
+    /// <summary>
+    /// The card's name. A reversible printing is named for both of its sides ("Propaganda // Propaganda"),
+    /// so its faces give the name the regular printing has: decks count and match cards by it.
+    /// </summary>
+    internal static string? Name(JsonElement card)
+    {
+        var printed = card.TryGetProperty("name", out var name) ? name.GetString() : null;
+        if (!IsReversible(card) || !card.TryGetProperty("card_faces", out var faces))
+            return printed;
+        var joined = string.Join(" // ", faces.EnumerateArray()
+            .Select(face => face.TryGetProperty("name", out var side) ? side.GetString() : null)
+            .Where(side => !string.IsNullOrWhiteSpace(side))
+            .Distinct());
+        return joined.Length > 0 ? joined : printed;
+    }
+
+    /// <summary>A printing without its own oracle id can only identify one card if every face agrees.</summary>
+    internal static string? OracleId(JsonElement card)
+    {
+        static string? Read(JsonElement id) =>
+            id.ValueKind == JsonValueKind.String && id.GetString() is { } value && !string.IsNullOrWhiteSpace(value)
+                ? value : null;
+
+        if (card.ValueKind != JsonValueKind.Object)
+            return null;
+        if (card.TryGetProperty("oracle_id", out var root) && root.ValueKind != JsonValueKind.Null)
+            return Read(root);
+        if (!card.TryGetProperty("card_faces", out var faces)
+            || faces.ValueKind != JsonValueKind.Array)
+            return null;
+
+        string? shared = null;
+        foreach (var face in faces.EnumerateArray())
+        {
+            if (face.ValueKind != JsonValueKind.Object || !face.TryGetProperty("oracle_id", out var value)
+                || Read(value) is not { } id || (shared is not null && shared != id))
+                return null;
+            shared = id;
+        }
+        return shared;
+    }
+
     /// <param name="finishes">Reads the printing's finishes; the default reports nothing, for a printing another reader reports.</param>
     public static CardDefinition? Parse(JsonElement json, PrintingFinishReader? finishes = null)
     {
         try
         {
-            var oracleId = json.GetProperty("oracle_id").GetString() ?? Guid.NewGuid().ToString();
-            var name = json.GetProperty("name").GetString() ?? "";
-            var typeLineFull = json.GetProperty("type_line").GetString() ?? "";
-            // For split/prepared cards, type_line is "Creature ... // Sorcery". Decks use the primary face.
-            var typeLine = FrontFace(typeLineFull);
+            var oracleId = OracleId(json);
+            var name = Name(json);
+            if (oracleId is null || string.IsNullOrWhiteSpace(name))
+                return null;
+            var reversible = IsReversible(json);
             var oracle = json.TryGetProperty("oracle_text", out var ot) ? ot.GetString() ?? "" : "";
             // DFC cards store oracle_text on each face, not at root. Keep the front separately:
             // the display text below can consist entirely of the back face.
@@ -38,11 +83,21 @@ internal static class CardParser
                     if (facesWithText.GetArrayLength() > 1 && facesWithText[1].TryGetProperty("oracle_text", out var f1ot))
                     {
                         var back = f1ot.GetString() ?? "";
-                        if (back.Length > 0)
+                        // A reversible printing of one card says the same thing on both sides.
+                        if (back.Length > 0 && !(reversible && back == frontText))
                             oracle = oracle.Length > 0 ? oracle + "\n//\n" + back : back;
                     }
                 }
             }
+            if (!json.TryGetProperty("type_line", out var type)
+                && !(reversible && characteristics.TryGetProperty("type_line", out type)))
+                return null;
+            var typeLineFull = type.GetString();
+            if (string.IsNullOrWhiteSpace(typeLineFull))
+                return null;
+            // For split/prepared cards, type_line is "Creature ... // Sorcery". Decks use the primary face.
+            var typeLine = FrontFace(typeLineFull);
+
             // Try root-level mana_cost first; fall back to card_faces[0] for DFCs
             var mc = ManaCost.Zero;
             var mcRaw = string.Empty;
@@ -106,9 +161,15 @@ internal static class CardParser
             var setCode = json.TryGetProperty("set", out var sc) ? sc.GetString() : null;
             var rarity = json.TryGetProperty("rarity", out var rar) ? rar.GetString() : null;
 
-            // Root cmc is the sum of all faces for split/prepared cards. Prefer face[0] mana cost.
+            // A reversible printing has one mana value. Counting symbols would misprice {2/U}.
             var cmc = json.TryGetProperty("cmc", out var cmcEl) ? (int)cmcEl.GetDouble() : 0;
-            if (json.TryGetProperty("card_faces", out var cmcFaces) && cmcFaces.GetArrayLength() > 0
+            if (reversible)
+            {
+                if (cmcEl.ValueKind == JsonValueKind.Undefined && characteristics.TryGetProperty("cmc", out var frontCmc))
+                    cmc = (int)frontCmc.GetDouble();
+            }
+            // Root cmc is the sum of all faces for split/prepared cards. Prefer face[0] mana cost.
+            else if (json.TryGetProperty("card_faces", out var cmcFaces) && cmcFaces.GetArrayLength() > 0
                 && cmcFaces[0].TryGetProperty("mana_cost", out var face0McEl))
             {
                 var face0Cost = face0McEl.GetString() ?? "";
@@ -133,7 +194,8 @@ internal static class CardParser
             {
                 OracleId = oracleId,
                 Name = name,
-                IsNonCard = BulkDataService.IsNonCard(json),
+                // A reversible token says so only on its faces.
+                IsNonCard = BulkDataService.IsNonCard(reversible ? characteristics : json),
                 ManaCost = mc,
                 ManaCostRaw = mcRaw,
                 Cmc = cmc,

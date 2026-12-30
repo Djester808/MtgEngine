@@ -23,7 +23,10 @@ public static class ScryfallPrintingMapper
     /// their domain type, so the pinned-printing lookup can override a
     /// CardDefinition's prices without round-tripping through the DTO.
     /// </summary>
-    public readonly record struct ParsedPrinting(PrintingDto Dto, string? ImageUriArtCrop, CardPrices Prices);
+    public readonly record struct ParsedPrinting(PrintingDto Dto, string? ImageUriArtCrop, CardPrices Prices)
+    {
+        internal bool IsReversible { get; init; }
+    }
 
     /// <summary>
     /// Parses one Scryfall card object. Returns null for entries without a usable id or
@@ -80,11 +83,14 @@ public static class ScryfallPrintingMapper
 
         // For DFCs, combine both faces with the same separator CardParser uses so the
         // modal can split them when showing the flipped side's oracle text.
+        var reversible = CardParser.IsReversible(card);
         var oracleText = GetStr(card, "oracle_text");
         if (oracleText is null)
         {
             var f0Text = GetStr(face0, "oracle_text") ?? "";
             var f1Text = GetStr(face1, "oracle_text") ?? "";
+            if (reversible && f1Text == f0Text)
+                f1Text = "";
             oracleText = f0Text.Length > 0 && f1Text.Length > 0
                 ? f0Text + "\n//\n" + f1Text
                 : f0Text.Length > 0 ? f0Text : null;
@@ -110,7 +116,7 @@ public static class ScryfallPrintingMapper
             Finishes = (finishes ?? PrintingFinishReader.Silent).Read(card),
         };
 
-        return new ParsedPrinting(dto, imgArtCrop, prices);
+        return new ParsedPrinting(dto, imgArtCrop, prices) { IsReversible = reversible };
     }
 
     private static string? GetStr(JsonElement? el, string prop)

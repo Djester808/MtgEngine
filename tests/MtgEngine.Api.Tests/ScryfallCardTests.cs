@@ -1,0 +1,354 @@
+using System.Net;
+using System.Text;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Services;
+using MtgEngine.Domain.Enums;
+using MtgEngine.Domain.Models;
+
+namespace MtgEngine.Api.Tests;
+
+public sealed class ScryfallCardTests : IDisposable
+{
+    private const string Oracle = "00037840-6089-42ec-8c5c-281f9f474504";
+    private const string Print = "a471b306-4941-4e46-a0cb-d92895c16f8a";
+    private const string Regular = "120e2b4b-afc7-4bf0-a09f-568e08f6bd8f";
+    private const string Search = "/cards/search?q=oracleid%3A" + Oracle;
+    private const string Prints = Search + "&unique=prints&order=released&dir=desc";
+    private const string Named = "/cards/named?fuzzy=X";
+    private const string ById = "/cards/" + Print;
+    private const string Normal = $$$"""
+        {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","name":"X","type_line":"Artifact","set":"old",
+         "collector_number":"1","released_at":"2020-01-01","image_uris":{"normal":"regular"}}
+        """;
+    private const string Reversible = $$$"""
+        {"id":"{{{Print}}}","name":"X // X","layout":"reversible_card","set":"rev","set_name":"Reverse",
+         "collector_number":"42","released_at":"2026-01-01","finishes":["foil"],"prices":{"usd_foil":"3.75"},
+         "card_faces":[
+           {"oracle_id":"{{{Oracle}}}","layout":"normal","name":"X","type_line":"Artifact","mana_cost":"{2/U}",
+            "cmc":2,"colors":["U"],"oracle_text":"Draw.","image_uris":{"normal":"front","small":"thumb"}},
+           {"oracle_id":"{{{Oracle}}}","layout":"normal","name":"X","type_line":"Artifact","mana_cost":"{2/U}",
+            "cmc":2,"colors":["U"],"oracle_text":"Draw.","image_uris":{"normal":"back"}}]}
+        """;
+
+    private readonly string _dir = Directory.CreateTempSubdirectory().FullName;
+    private readonly Network _network = new();
+    private readonly IConfiguration _config;
+
+    public ScryfallCardTests()
+    {
+        _config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["BulkData:Directory"] = _dir,
+            ["ScryfallCache:Directory"] = _dir,
+        }).Build();
+    }
+
+    private sealed class Network : HttpMessageHandler, IHttpClientFactory
+    {
+        public Dictionary<string, string> Replies { get; } = [];
+        public List<string> Requests { get; } = [];
+
+        public HttpClient CreateClient(string name) => new(this, false) { BaseAddress = new Uri("https://catalog.invalid/") };
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.PathAndQuery;
+            Requests.Add(path);
+            return Task.FromResult(request.Method == HttpMethod.Get && Replies.TryGetValue(path, out var json)
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") }
+                : new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
+    }
+
+    public void Dispose()
+    {
+        _network.Dispose();
+        Directory.Delete(_dir, recursive: true);
+    }
+
+    private ScryfallService Live() => new(_network, NullLogger<ScryfallService>.Instance, _config);
+
+    private static Task<CardDefinition?> Lookup(ScryfallService live, string path) => path switch
+    {
+        Named => live.GetByNameAsync("X"),
+        ById => live.GetByScryfallIdAsync(Print),
+        Search => live.GetByOracleIdAsync(Oracle),
+        _ => throw new ArgumentOutOfRangeException(nameof(path)),
+    };
+
+    private void Reply(string path, string card) =>
+        _network.Replies[path] = path == Search ? $$"""{"data":[{{card}}]}""" : card;
+
+    [Theory]
+    [InlineData(Named)]
+    [InlineData(ById)]
+    [InlineData(Search)]
+    public async Task Reversible_card_uses_front_characteristics_and_survives_a_cold_lookup(string path)
+    {
+        Reply(path, Reversible);
+        using var live = Live();
+        var card = await Lookup(live, path);
+        Assert.NotNull(card);
+        Assert.Equal((Oracle, "X", CardType.Artifact), (card.OracleId, card.Name, card.CardTypes));
+        Assert.Equal(("{2/U}", 2, "Draw."), (card.ManaCostRaw, card.Cmc, card.OracleText));
+        Assert.Equal([ManaColor.Blue], card.Colors);
+        Assert.Equal(("front", "back"), (card.ImageUriNormal, card.ImageUriNormalBack));
+        _network.Replies.Clear();
+        using var cold = Live();
+        Assert.Equal("front", (await Lookup(cold, path))?.ImageUriNormal);
+        Assert.Equal([path], _network.Requests);
+    }
+
+    [Theory]
+    [InlineData("transform", "Draw.\n//\nBack.", 1)]
+    [InlineData("reversible_card", "Draw.\n//\nBack.", 5)]
+    public async Task Root_fields_win_and_only_transform_combines_text_and_counts_front_symbols(
+        string layout, string text, int cmc)
+    {
+        _network.Replies[Named] = $$"""
+            {"oracle_id":"{{Oracle}}","layout":"{{layout}}","name":"X // X","type_line":"Land // Artifact",
+             "cmc":5,"colors":["R"],"mana_cost":"{5}","card_faces":[
+               {"oracle_id":"{{Print}}","type_line":"Creature","mana_cost":"{U}","cmc":3,"colors":["U"],"oracle_text":"Draw."},
+               {"oracle_id":"{{Regular}}","oracle_text":"Back."}]}
+            """;
+        using var live = Live();
+        var card = await live.GetByNameAsync("X");
+        Assert.NotNull(card);
+        Assert.Equal((Oracle, CardType.Land, "{5}", cmc, text), (card.OracleId, card.CardTypes, card.ManaCostRaw, card.Cmc, card.OracleText));
+        Assert.Equal([ManaColor.Red], card.Colors);
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("""{"oracle_id":"00000000-0000-0000-0000-000000000000","name":"X","type_line":"Land"}""")]
+    [InlineData("""{"oracle_id":"00037840-6089-42ec-8c5c-281f9f474504","type_line":"Artifact"}""")]
+    [InlineData("""{"oracle_id":"00037840-6089-42ec-8c5c-281f9f474504","name":"X","type_line":false}""")]
+    [InlineData("""{"name":"X","type_line":"Land"}""")]
+    [InlineData("""{"oracle_id":null,"name":"X","type_line":"Land"}""")]
+    [InlineData("""{"oracle_id":"invalid","name":"X","type_line":"Land"}""")]
+    [InlineData("""{"oracle_id":42,"name":"X","type_line":"Land"}""")]
+    [InlineData("""{"oracle_id":"00037840-6089-42ec-8c5c-281f9f474504","name":" ","type_line":"Land"}""")]
+    [InlineData("""{"oracle_id":"00037840-6089-42ec-8c5c-281f9f474504","name":false,"type_line":"Land"}""")]
+    [InlineData("""{"name":"X","type_line":"Land","card_faces":[{"oracle_id":"00037840-6089-42ec-8c5c-281f9f474504"},{}]}""")]
+    [InlineData("""{"name":"X","type_line":"Land","card_faces":[{"oracle_id":"00037840-6089-42ec-8c5c-281f9f474504"},{"oracle_id":"120e2b4b-afc7-4bf0-a09f-568e08f6bd8f"}]}""")]
+    public async Task Invalid_card_is_neither_filed_nor_remembered_as_a_name_miss(string body)
+    {
+        using var live = Live();
+        Reply(Named, body);
+        Assert.Null(await live.GetByNameAsync("X"));
+        Assert.Empty(Directory.GetFiles(_dir, "*", SearchOption.AllDirectories));
+        Reply(Named, Normal);
+        Assert.Equal(Oracle, (await live.GetByNameAsync("X"))?.OracleId);
+        Assert.Equal([Named, Named], _network.Requests);
+    }
+
+    [Theory]
+    [InlineData("colors", "42")]
+    [InlineData("color_identity", "false")]
+    [InlineData("keywords", "{}")]
+    [InlineData("finishes", "[42]")]
+    [InlineData("produced_mana", "true")]
+    [InlineData("prices", "[]")]
+    [InlineData("prices", """{"usd":false}""")]
+    [InlineData("card_faces", """[{"colors":42}]""")]
+    [InlineData("card_faces", "[false]")]
+    [InlineData("id", "42")]
+    [InlineData("id", "\"120e2b4b-afc7-4bf0-a09f-568e08f6bd8f\"")]
+    public async Task Invalid_printing_fields_are_retried_but_absent_optional_fields_are_allowed(string field, string value)
+    {
+        using var live = Live();
+        const string minimal = $$"""{"oracle_id":"{{Oracle}}","type_line":"Artifact","name":"X"}""";
+        Reply(ById, minimal[..^1] + $",\"{field}\":{value}}}");
+        Assert.Null(await live.GetByScryfallIdAsync(Print));
+        Assert.Empty(Directory.GetFiles(_dir, "*", SearchOption.AllDirectories));
+        Reply(ById, minimal);
+        Assert.Equal(Oracle, (await live.GetByScryfallIdAsync(Print))?.OracleId);
+        Assert.Equal([ById, ById], _network.Requests);
+    }
+
+    [Theory]
+    [InlineData(Named)]
+    [InlineData(ById)]
+    public async Task Opening_a_variant_preserves_the_regular_oracle_default_across_restarts(string path)
+    {
+        Reply(Search, Normal);
+        Reply(path, Reversible);
+        using var live = Live();
+        Assert.Equal("regular", (await live.GetByOracleIdAsync(Oracle))?.ImageUriNormal);
+        Assert.Equal("front", (await Lookup(live, path))?.ImageUriNormal);
+        Assert.Equal("regular", (await live.GetByOracleIdAsync(Oracle))?.ImageUriNormal);
+        using var cold = Live();
+        Assert.Equal("regular", (await cold.GetByOracleIdAsync(Oracle))?.ImageUriNormal);
+        Assert.Equal([Search, path], _network.Requests);
+    }
+
+    [Theory]
+    [InlineData(Named, "by-name", "X")]
+    [InlineData(ById, "by-scryfall", Print)]
+    [InlineData(Search, "by-oracle", Oracle)]
+    public async Task Failed_refresh_preserves_expired_card_and_retries_immediately(string path, string folder, string key)
+    {
+        using var live = Live();
+        var file = Path.Combine(_dir, folder, key + ".json");
+        var original = Normal.Replace(Regular, Print);
+        await File.WriteAllTextAsync(file, original);
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-2));
+        Reply(path, $$"""{"oracle_id":"{{Oracle}}","name":null,"type_line":"Artifact"}""");
+        Assert.Equal("regular", (await Lookup(live, path))?.ImageUriNormal);
+        Assert.Equal(original, await File.ReadAllTextAsync(file));
+        if (path != Search)
+            Assert.Empty(Directory.GetFiles(Path.Combine(_dir, "by-oracle")));
+        Reply(path, $$"""{"oracle_id":"{{Oracle}}","name":"Recovered","type_line":"Artifact"}""");
+        Assert.Equal("Recovered", (await Lookup(live, path))?.Name);
+        Assert.Equal([path, path], _network.Requests);
+    }
+
+    [Theory]
+    [InlineData(Named, "by-name", "X")]
+    [InlineData(ById, "by-scryfall", Print)]
+    [InlineData(Search, "by-oracle", Oracle)]
+    public async Task Fresh_invalid_file_is_replaced_on_the_first_read(string path, string folder, string key)
+    {
+        using var live = Live();
+        var file = Path.Combine(_dir, folder, key + ".json");
+        await File.WriteAllTextAsync(file, path == Search ? Normal.Replace(Oracle, Print) : "[]");
+        Reply(path, Reversible);
+        Assert.Equal("front", (await Lookup(live, path))?.ImageUriNormal);
+        using var cold = Live();
+        Assert.Equal("front", (await Lookup(cold, path))?.ImageUriNormal);
+        Assert.Equal([path], _network.Requests);
+    }
+
+    [Fact]
+    public async Task Confirmed_rulings_miss_supersedes_a_previously_read_good_copy()
+    {
+        _network.Replies[Prints] = $$"""{"data":[{{Reversible}}]}""";
+        _network.Replies[ById + "/rulings"] = """{"data":[{"comment":"old"}]}""";
+        using var first = Live();
+        Assert.Equal("old", Assert.Single(await first.GetRulingsAsync(Oracle)).Comment);
+        var file = Path.Combine(_dir, "rulings", Print + ".json");
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-2));
+        _network.Replies.Remove(ById + "/rulings");
+        using var cold = Live();
+        Assert.Empty(await cold.GetRulingsAsync(Oracle));
+        Assert.Equal([Prints, ById + "/rulings", Prints, ById + "/rulings"], _network.Requests);
+    }
+
+    [Fact]
+    public async Task Reversible_token_is_not_offered_as_a_card()
+    {
+        _network.Replies[ById] = Reversible.Replace("\"type_line\":\"Artifact\"", "\"type_line\":\"Token Artifact\"");
+        using var live = Live();
+        Assert.True((await live.GetByScryfallIdAsync(Print))?.IsNonCard);
+    }
+
+    // The Tarkir "Regent" shape: a reversible printing of an adventure card, whose faces are its two halves.
+    [Fact]
+    public async Task Reversible_adventure_keeps_both_halves_under_the_regular_name()
+    {
+        _network.Replies[ById] = $$"""
+            {"id":"{{Print}}","name":"Regent // Omen // Regent","layout":"reversible_card","card_faces":[
+               {"oracle_id":"{{Oracle}}","name":"Regent","type_line":"Creature","cmc":6,"mana_cost":"{4}{U}{U}","oracle_text":"Flying","image_uris":{"normal":"front"} },
+               {"oracle_id":"{{Oracle}}","name":"Omen","type_line":"Instant","cmc":6,"mana_cost":"{3}{U}","oracle_text":"Draw."}]}
+            """;
+        _network.Replies[Prints] = $$"""{"data":[{{_network.Replies[ById]}}]}""";
+        using var live = Live();
+        var card = await live.GetByScryfallIdAsync(Print);
+        Assert.NotNull(card);
+        Assert.Equal(("Regent // Omen", CardType.Creature, 6, "Flying\n//\nDraw."), (card.Name, card.CardTypes, card.Cmc, card.OracleText));
+        Assert.Equal("Flying\n//\nDraw.", Assert.Single(await live.GetPrintingsAsync(Oracle)).OracleText);
+    }
+
+    [Fact]
+    public async Task Live_picker_keeps_a_newer_reversible_printing_behind_the_default()
+    {
+        _network.Replies[Prints] = $$"""{"data":[{{Reversible}},{{Normal}}]}""";
+        using var live = Live();
+        var prints = await live.GetPrintingsAsync(Oracle);
+        Assert.Equal([Regular, Print], prints.Select(p => p.ScryfallId));
+        Assert.Equal("Draw.", prints[1].OracleText);
+        Assert.Equal([Prints], _network.Requests);
+    }
+
+    private async Task<BulkDataService> CatalogAsync(string oracle, string prints)
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "oracle_cards.json"), $"[{oracle}]");
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), $"[{prints}]");
+        var catalog = new BulkDataService(Live(), _network, NullLogger<BulkDataService>.Instance, _config);
+        await catalog.RebuildIndexesAsync();
+        return catalog;
+    }
+
+    [Fact]
+    public async Task Bulk_picker_and_search_keep_regular_default_and_offer_the_exact_reversible_print()
+    {
+        using var catalog = await CatalogAsync(Normal, $"{Reversible},{Normal}");
+        var prints = await catalog.GetPrintingsAsync(Oracle);
+        Assert.Equal([Regular, Print], prints.Select(p => p.ScryfallId));
+        Assert.Equal("regular", (await catalog.GetLocalByOracleIdAsync(Oracle))?.ImageUriNormal);
+        Assert.Equal("regular", (await catalog.GetByNameAsync("X"))?.ImageUriNormal);
+        // Another site's list writes the printing's own name.
+        Assert.Equal("X", (await catalog.GetLocalByNameAsync("X // X"))?.Name);
+        Assert.Equal("regular", (await catalog.GetByNameAsync("X // X"))?.ImageUriNormal);
+        var pinned = await catalog.GetByScryfallIdAsync(Print);
+        Assert.Equal(("X", "front", "back"), (pinned?.Name, pinned?.ImageUriNormal, pinned?.ImageUriNormalBack));
+        Assert.Equal(("rev", "42", "front", "back"), (prints[1].SetCode, prints[1].CollectorNumber, prints[1].ImageUriNormal, prints[1].ImageUriNormalBack));
+        Assert.Equal(["foil"], prints[1].Finishes);
+        Assert.Equal(3.75m, prints[1].Prices?.UsdFoil);
+        var hit = Assert.Single(await catalog.SearchAsync("s:rev"));
+        Assert.Equal((Oracle, "front", "42"), (hit.OracleId, hit.ImageUriNormal, hit.CollectorNumber));
+        Assert.Equal(3.75m, hit.Prices.UsdFoil);
+        Assert.Empty(_network.Requests);
+    }
+
+    [Fact]
+    public async Task Scan_and_binder_add_and_import_keep_the_selected_printing()
+    {
+        using var catalog = await CatalogAsync(Normal, $"{Reversible},{Normal}");
+        const string response = """
+            {"content":[{"type":"text","text":"{\"cardName\":\"X\",\"collectorNumber\":\"42\",\"setName\":null}"}],"stop_reason":"end_turn"}
+            """;
+        var scanner = new CardVisionService(
+            AnthropicStopReasonTests.Answer(response),
+            TestModels.Options,
+            catalog,
+            NullLogger<CardVisionService>.Instance);
+        var scan = await scanner.IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
+        Assert.True(scan.Verified);
+        Assert.Equal((Oracle, Print, "rev", "42"), (scan.OracleId, scan.ScryfallId, scan.SetCode, scan.CollectorNumber));
+
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var binder = new Collection("owner", "Binder");
+        db.Collections.Add(binder);
+        await db.SaveChangesAsync();
+        var history = new CardHistoryService(db);
+        var collections = new CollectionService(db, catalog, history);
+        var added = await collections.AddCardToCollectionAsync(
+            binder.Id,
+            "owner",
+            new AddCardToCollectionRequest(Oracle, scan.ScryfallId, Quantity: 0, QuantityFoil: 1));
+        Assert.Equal("front", added.Card.CardDetails?.ImageUriNormal);
+        Assert.Equal(3.75m, added.Card.PriceUsdFoilAtAdd);
+        db.ChangeTracker.Clear();
+
+        var importer = new CollectionImportService(db, catalog, history, TimeProvider.System, NullLogger<CollectionImportService>.Instance);
+        var csv = Encoding.UTF8.GetBytes("Quantity,Name,Finish,Edition Code,Collector Number\n2,X,Foil,rev,42\n");
+        using var input = new MemoryStream(csv);
+        var preview = await importer.PreviewAsync(binder.Id, "owner", input, csv.Length, null, default);
+        var match = Assert.Single(preview.Rows);
+        Assert.Equal(Print, match.Match?.ScryfallId);
+        var request = new CollectionImportRequest([new CollectionImportLine(match.Match!.ScryfallId, match.Language, match.Finish, match.Quantity)]);
+        await importer.ApplyAsync(await importer.PlanAsync(binder.Id, "owner", request, default), "owner", default);
+        var row = await db.CollectionCards.AsNoTracking().SingleAsync();
+        Assert.Equal((Oracle, Print, 2), (row.OracleId, row.ScryfallId, row.QuantityFoil));
+        Assert.Empty(_network.Requests);
+    }
+}
