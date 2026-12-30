@@ -1064,7 +1064,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         bool matchWord = false,
         bool useRegex = false)
     {
-        if (!q.Contains('-') || (useRegex && IsRawPattern(q)))
+        if (useRegex && IsRawPattern(q))
+            return (ParseTypes(q), []);
+        RefuseGluedFilters(q);
+        if (!q.Contains('-'))
             return (ParseTypes(q), []);
 
         var terms = new List<string>();

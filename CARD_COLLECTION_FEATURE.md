@@ -2248,6 +2248,15 @@ Hyphens in `Jace-like`, `"-t:land"` and `-Jace` stay literal. Card search
 returns no cards for `-` alone. With a space, `- t:land` finds lands with
 a hyphen in their name.
 
+`t:elf or -c:r` finds Elves that are not red: an exclusion of anything but a
+type word narrows the whole search. A query takes at most 32 such exclusions;
+one more is a 400. Type words with a minus count towards the type word limit
+instead.
+
+A filter needs a space or an opening bracket before it. `c:r,t:goblin`,
+`c:r-t:goblin` or `(t:elf)r:rare` is a 400 with
+`Put a space before each filter.`, so no filter is dropped without a word.
+
 ### Type words
 
 Use `t:` once per value. Adjacent words must all match, including card types.

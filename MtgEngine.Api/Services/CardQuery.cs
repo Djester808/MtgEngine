@@ -259,12 +259,56 @@ internal static class CardQuery
         }
     }
 
+    /// <summary>
+    /// Refuses a filter written against what stands before it, as in <c>c:r,t:goblin</c>.
+    /// The readers do not all see such a filter, so it would be lost without a word.
+    /// </summary>
+    internal static void RefuseGluedFilters(string q)
+    {
+        for (var i = 0; i < q.Length; i++)
+        {
+            if (q[i] == '"')
+                i = QuoteEnd(q, i);
+            else if (IsGlued(q, i))
+                throw new InvalidRequestException("Put a space before each filter.");
+        }
+    }
+
+    private static readonly string[] CmcTokens = ["cmc=", "cmc<=", "cmc>="];
+
+    // Whether a filter starts here, its minus aside, straight after punctuation.
+    private static bool IsGlued(string q, int start)
+    {
+        var rest = q.AsSpan(start);
+        var type = rest.StartsWith("t:", StringComparison.OrdinalIgnoreCase);
+        if (!StartsWithAny(rest, QueryTokens) && !StartsWithAny(rest, CmcTokens))
+            return false;
+
+        var minus = start > 0 && q[start - 1] == '-';
+        var before = (minus ? start - 1 : start) - 1;
+        if (before < 0 || char.IsWhiteSpace(q[before]) || q[before] is '(' or '[')
+            return false;
+        // A closing bracket ends a word for type words and for every exclusion.
+        if (q[before] is ')' or ']')
+            return !type && !minus;
+        // "Cost:" is a word that ends like a filter. With a minus between, it is not one.
+        return minus || !char.IsLetterOrDigit(q[before]);
+
+        static bool StartsWithAny(ReadOnlySpan<char> text, string[] tokens)
+        {
+            foreach (var token in tokens)
+                if (text.StartsWith(token, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+    }
+
     internal static DeckLegality[] ParseFormats(string q)
     {
         var formats = new List<DeckLegality>();
         foreach (var word in QueryWords(q))
         {
-            var token = word.TrimStart('(', '[').TrimEnd(')', ']');
+            var token = word.TrimStart('(', '[').TrimEnd(')', ']', ',', ';', '.');
             var prefix = Array.Find(FormatTokens, p => token.StartsWith(p, StringComparison.OrdinalIgnoreCase));
             if (prefix is null)
                 continue;
@@ -595,7 +639,12 @@ internal static class CardQuery
                         && !word.Equals("and", StringComparison.OrdinalIgnoreCase)))
                         throw new InvalidRequestException(UnsupportedMinus);
                     if (IsExclusion(token))
+                    {
+                        // Each one is a pass over the catalogue.
+                        if (exclusions.Count == 32)
+                            throw new InvalidRequestException("Use at most 32 minus filters besides type words.");
                         exclusions.Add(token[1..]);
+                    }
                     continue;
                 }
                 if (pendingOr && !branch.Empty)
@@ -618,7 +667,8 @@ internal static class CardQuery
                         ? token[2..] : ReadTextValue(token, 2, allowWord: true);
                     var target = negate ? new TypeFilter() : branch;
                     word = word.TrimEnd(',', ';', '.').ToLowerInvariant();
-                    if (negate && word.Length == 0 && exclusions is not null)
+                    // An unclosed quote matches nothing, so its opposite would be every card.
+                    if (negate && (word.Length == 0 || word[0] == '"') && exclusions is not null)
                         throw new InvalidRequestException(UnsupportedMinus);
                     target.Add(word);
                     if (negate)

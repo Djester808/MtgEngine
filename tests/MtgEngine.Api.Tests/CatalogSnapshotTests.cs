@@ -624,6 +624,87 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal(["Guide"], await Search("(name:\"Guide\" or o:draw) -r:rare"));
         Assert.Equal(["Sage"], await Search("-name:\"^Q\"", "&useRegex=true&offset=2"));
         Assert.Equal(all, await Search("-o:draw", "&matchCase=true"));
+        // Only a plain name search reads a plural subtype, with a minus as without.
+        Assert.Equal(all, await Search("-name:\"goblins\"", "&matchWord=true"));
+        Assert.Equal(all, await Search("-name:\"goblins\"", "&useRegex=true"));
+        // A quote before a comma closes for a type word right after a bracket and a minus.
+        Assert.Equal(["Door", "Guide", "Sage"], await Search("(-t:\"goblin\",)"));
+        Assert.Equal(["Door", "Guide", "Sage"], await Search("[-t:\"goblin\",]"));
+        // Nothing starts with a small q, so a matched case leaves every card in.
+        Assert.Equal(all, await Search("-name:\"^q\"", "&useRegex=true&matchCase=true"));
+        // A comma after a format is dropped, as after a type or a rarity.
+        Assert.Equal(["Quest"], await Search("f:modern,"));
+        Assert.Equal(["Door", "Guide", "Sage"], await Search("-f:modern,"));
+    }
+
+    [Theory]
+    [InlineData("c:r,t:goblin")]
+    [InlineData("c:r,-t:goblin")]
+    [InlineData("c:r-t:goblin")]
+    [InlineData("t:elf,c:r")]
+    [InlineData("r:rare;-c:r")]
+    [InlineData("o:\"draw\"-t:land")]
+    [InlineData("(t:goblin)r:rare")]
+    [InlineData("name:\"Bolt\".cmc>=1")]
+    [InlineData("--t:land")]
+    public async Task AFilterGluedToOtherTextIsRefusedNotLost(string query)
+    {
+        await LoadAsync("Lightning");
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+
+        foreach (var path in new[] { "search", "sets" })
+        {
+            using var response = await client.SendAsync(ApiFactory.Get($"/api/cards/{path}?q={Uri.EscapeDataString(query)}", token));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Put a space before each filter.", problem.GetProperty("detail").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task FiltersHeldByABracketOrQuotedAreNotRefused()
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"scout","name":"Scout","type_line":"Creature — Goblin Elf","color_identity":["G"]}
+            {"oracle_id":"note","name":"Cost: a,t:land","type_line":"Land"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        Task<string[]> Search(string q, string options = "") => SearchNamesAsync(client, token, q, options);
+
+        Assert.Equal(["Scout"], await Search("(t:goblin)t:elf"));
+        Assert.Equal(["Scout"], await Search("(t:goblin)-c:r"));
+        Assert.Equal(["Cost: a,t:land"], await Search("name:\"a,t:land\""));
+        Assert.Equal(["Cost: a,t:land"], await Search("Cost:"));
+        // One excluded word is enough to read a regex query's filters.
+        Assert.Equal(["Scout"], await Search("^Sc -t:land", "&useRegex=true"));
+        // A set of characters in a regex is not a filter.
+        Assert.Equal(["Cost: a,t:land"], await Search("[,r:]", "&useRegex=true"));
+    }
+
+    [Fact]
+    public async Task ExclusionsBesidesTypeWordsStopAtThirtyTwo()
+    {
+        await LoadAsync("Lightning");
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = api.Client();
+        await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
+        var token = await SignInAsync(api, client);
+        var most = string.Join(' ', Enumerable.Repeat("-o:zz", 32));
+
+        Assert.Equal(["Lightning A", "Lightning Z"], await SearchNamesAsync(client, token, most + " -t:land"));
+        foreach (var path in new[] { "search", "sets" })
+        {
+            using var response = await client.SendAsync(ApiFactory.Get($"/api/cards/{path}?q={Uri.EscapeDataString(most + " -r:rare")}", token));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Use at most 32 minus filters besides type words.", problem.GetProperty("detail").GetString());
+        }
     }
 
     [Fact]
@@ -645,6 +726,9 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal(["Jace-like"], await Search("- t:land"));
         Assert.Equal(["Jace-like"], await Search("-like"));
         Assert.Empty(await Search("-like -t:land"));
+        // "id:" is refused only with a minus, and a minus alone makes no field of "foo".
+        Assert.Empty(await Search("id:r"));
+        Assert.Empty(await Search("-foo:bar"));
         Assert.Equal(["Jace-like"], await Search("Jace-like"));
         Assert.Equal(["Will-o'-the-Wisp"], await Search("will-o'-the-wisp"));
         Assert.Equal(["Note -t:land -pow>3"], await Search("\"-t:land -pow>3\""));
@@ -674,6 +758,9 @@ public sealed class CatalogSnapshotTests : IDisposable
             "-f:timeless",
             "-r:private",
             "-t:",
+            "-t:\"goblin",
+            "-t:\"time lord",
+            "-name:\"bolt",
             "-(t:goblin or pow>3)",
             "-(t:goblin or cmc>3)",
             "-(t:elf (c:r))",
@@ -960,6 +1047,10 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal(["DEF", "JKL"], await Sets("Dawn -s:abc"));
         Assert.Equal(["ABC", "DEF", "GHI"], await Sets("-t:land"));
         Assert.Equal(["DEF", "JKL"], await Sets("-s:abc"));
+        // An exclusion inside one side of an OR asks a set matching by name for a printing too.
+        Assert.Equal(["ABC", "JKL"], await Sets("Dawn (t:land or t:artifact -t:creature)"));
+        // The set list reads no plural subtype out of a name.
+        Assert.Equal(["ABC", "DEF", "JKL"], await Sets("Dawn -name:\"equipments\""));
     }
 
     [Fact]
