@@ -793,6 +793,12 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("'t:elf")]
     [InlineData("2’s:abc")]
     [InlineData("a'-t:elf")]
+    [InlineData("c:r't:goblin")]
+    [InlineData("s:lea’t:elf")]
+    [InlineData("Urza's:lea")]
+    [InlineData("goblin'cmc=3")]
+    [InlineData("c:r's:lea")]
+    [InlineData("-c:r't:goblin")]
     public async Task AFilterGluedToOtherTextIsRefusedNotLost(string query)
     {
         await LoadAsync("Lightning");
@@ -815,6 +821,7 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("don't: x")]
     [InlineData("Urza’s: x")]
     [InlineData("don’t: x")]
+    [InlineData("Urza's:")]
     public async Task ApostrophesBetweenLettersKeepFilterLikeEndingsInTheName(string text)
     {
         await LoadRegexCardsAsync(text + " Z", "Other", text + " A");

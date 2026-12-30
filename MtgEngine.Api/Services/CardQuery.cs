@@ -291,7 +291,7 @@ internal static class CardQuery
         if (q[before] is ')' or ']')
             return !type && !minus;
         // The s: in "Urza's:" and the t: in "don’t:" belong to the word.
-        if (!minus && before > 0 && q[before] is '\'' or '’' && char.IsLetter(q[before - 1]))
+        if (!minus && before > 0 && q[before] is '\'' or '’' && char.IsLetter(q[before - 1]) && EndsWord(rest))
             return false;
         // "Cost:" is a word that ends like a filter. With a minus between, it is not one.
         return minus || !char.IsLetterOrDigit(q[before]);
@@ -302,6 +302,13 @@ internal static class CardQuery
                 if (text.StartsWith(token, StringComparison.OrdinalIgnoreCase))
                     return true;
             return false;
+        }
+
+        // Nothing after the colon, so no filter value is lost.
+        static bool EndsWord(ReadOnlySpan<char> text)
+        {
+            var end = text.IndexOfAny(":<>=");
+            return text[end] == ':' && (end + 1 == text.Length || char.IsWhiteSpace(text[end + 1]));
         }
     }
 

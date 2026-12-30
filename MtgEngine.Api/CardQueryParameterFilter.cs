@@ -14,7 +14,7 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
         "Exclusions always win. Format names ignore case. Unknown positive formats are ignored. " +
         "Use - before a filter or type group, for example -t:land or -(t:goblin or t:elf). " +
         "Unsupported exclusions return 400, including an unclosed quote in an excluded type group. " +
-        "Apostrophes between letters belong to the word.";
+        "An apostrophe between letters belongs to a word that ends at its colon.";
 
     public void Apply(OpenApiParameter parameter, ParameterFilterContext context)
     {
@@ -57,7 +57,7 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
         else if (action.DeclaringType == typeof(CardsController) && action.Name == nameof(CardsController.Search))
             parameter.Description = "Search by name, name:\"...\", o:, t:, s:, r:, c: and cmc comparisons. " + FormatHelp +
                 " With useRegex=true, invalid or slow name patterns (including exclusions) return 400 with ProblemDetails detail " +
-                "\"This pattern is not valid. Check its brackets and symbols.\"or \"This pattern is too slow. Try a simpler one.\"";
+                "\"This pattern is not valid. Check its brackets and symbols.\" or \"This pattern is too slow. Try a simpler one.\"";
         else if (action.DeclaringType == typeof(ExploreController) && action.Name == nameof(ExploreController.Search))
             parameter.Description = "For kind=card, use catalogue search syntax. " + FormatHelp;
     }

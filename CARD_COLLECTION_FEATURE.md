@@ -2256,7 +2256,9 @@ instead.
 A filter needs a space or an opening bracket before it. `c:r,t:goblin`,
 `c:r-t:goblin` or `(t:elf)r:rare` is a 400 with
 `Put a space before each filter.`, so no filter is dropped without a word.
-An apostrophe between letters stays in the name, as in `Urza's: x` or `don’t: x`.
+A word with an apostrophe between letters stays in the name when it ends at the
+colon, as in `Urza's: x` or `don’t: x`. With a value after the colon it is a glued
+filter and a 400: `c:r't:goblin` or `Urza's:lea`.
 A type word or exclusion can follow a closing bracket without a space.
 `[t:goblin]t:elf` requires both subtypes.
 
