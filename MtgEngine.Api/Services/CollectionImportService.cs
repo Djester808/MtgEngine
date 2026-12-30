@@ -302,7 +302,12 @@ public sealed class CollectionImportService(
         if (cells.Name.Length > 0 && !names.ContainsKey(cells.Name))
             names[cells.Name] = await cards.GetLocalByNameAsync(cells.Name, ct).ConfigureAwait(false);
         if (names.GetValueOrDefault(cells.Name) is not { } card)
-            return Row("unmatched", "No card has this name.", cells.Finish, null, null, []);
+        {
+            var message = cards.NamesSeveralCards(cells.Name)
+                ? "Several cards have this name. Enter the full card name."
+                : "No card has this name.";
+            return Row("unmatched", message, cells.Finish, null, null, []);
+        }
 
         var printings = await cards.GetPrintingsAsync(card.OracleId, ct).ConfigureAwait(false);
         var (inSet, exact) = ImportFile.Match(cells, printings);

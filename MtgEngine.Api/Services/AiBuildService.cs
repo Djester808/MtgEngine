@@ -186,7 +186,7 @@ public sealed class AiBuildService : IAiBuildService
         foreach (var name in legal)
         {
             ct.ThrowIfCancellationRequested();
-            var def = await _scryfall.GetByNameAsync(name, ct);
+            var def = await _scryfall.GetMatchedByNameAsync(name, ct);
             if (def is null)
                 continue;
 
@@ -1180,7 +1180,7 @@ public sealed class AiBuildService : IAiBuildService
             if (addedNames.Contains(swap.In))
             { Reject("in-card-already-in-deck"); continue; }
 
-            var inDef = await _scryfall.GetByNameAsync(swap.In, ct);
+            var inDef = await _scryfall.GetMatchedByNameAsync(swap.In, ct);
             if (inDef is null)
             { Reject(Rejection.UnknownCard); continue; }
 
@@ -1437,7 +1437,7 @@ public sealed class AiBuildService : IAiBuildService
                 foreach (var name in legal)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var def = await _scryfall.GetByNameAsync(name, ct);
+                    var def = await _scryfall.GetMatchedByNameAsync(name, ct);
                     if (def is null)
                         continue;
 
@@ -1624,7 +1624,7 @@ public sealed class AiBuildService : IAiBuildService
     /// </summary>
     private async Task<CardDefinition?> FindLocalByNameAsync(string name, CancellationToken ct)
     {
-        var found = await _scryfall.GetByNameAsync(name, ct);
+        var found = await _scryfall.GetMatchedByNameAsync(name, ct);
         return found is null ? null : await _scryfall.GetLocalByOracleIdAsync(found.OracleId, ct);
     }
 

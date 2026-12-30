@@ -114,17 +114,7 @@ public sealed class DeckImportService(
                     if (card is null && CardQuery.HasLetterOrDigit(cells.Name) && remaining > 0 && liveLookups.TryTake())
                     {
                         remaining--;
-                        card = await cards.GetByNameAsync(cells.Name, ct);
-                        // A token or an art card is never added, nor offered.
-                        if (card is { IsNonCard: true })
-                            card = null;
-                        if (card is not null && (cards.NamesSeveralCards(cells.Name)
-                            || !CardQuery.MatchesWholeNameOrFace(card.Name, cells.Name)))
-                        {
-                            // Nor is a card with a blank, to a name typed without one.
-                            suggestion = card.Name.Contains('_') && !cells.Name.Contains('_') ? null : card.Name;
-                            card = null;
-                        }
+                        (card, suggestion) = await cards.ResolveNameAsync(cells.Name, ct);
                     }
                     match = (card, suggestion);
                     names.Add(cells.Name, match);

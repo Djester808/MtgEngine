@@ -53,6 +53,20 @@ public sealed class NonCardLayoutTests
         Assert.False(IsNonCard($$"""{"layout":"{{layout}}","name":"A Card"}"""));
     }
 
+    [Theory]
+    [InlineData("Token Enchantment — Aura Role // Token Enchantment — Aura Role", true)]
+    [InlineData("Creature // Token Creature", true)]
+    [InlineData("Creature — Tokenmaker", false)]
+    [InlineData("Creature — Monk // Legendary Creature — Human Monk", false)]
+    public void A_flip_card_is_excluded_only_for_the_word_Token_and_keeps_that_status_on_a_printing(string type, bool excluded)
+    {
+        using var json = JsonDocument.Parse($$"""{"oracle_id":"id","name":"Front // Back","layout":"flip","type_line":"{{type}}"}""");
+        var card = CardParser.Parse(json.RootElement);
+        Assert.NotNull(card);
+        Assert.Equal(excluded, card.IsNonCard);
+        Assert.Equal(excluded, CardParser.WithPrinting(card, null, null, null, null, "tst").IsNonCard);
+    }
+
     [Fact]
     public void An_entry_with_no_layout_is_kept()
     {
