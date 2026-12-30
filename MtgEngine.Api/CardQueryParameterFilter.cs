@@ -12,7 +12,9 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
         "Use f:commander or format:commander for legal or restricted cards, or -f:commander to exclude them. " +
         "Multiple f: filters match any listed format, with or without the word 'or'. " +
         "Exclusions always win. Format names ignore case. Unknown positive formats are ignored. " +
-        "Use - before a filter or type group, for example -t:land or -(t:goblin or t:elf). Unsupported exclusions return 400.";
+        "Use - before a filter or type group, for example -t:land or -(t:goblin or t:elf). " +
+        "Unsupported exclusions return 400, including an unclosed quote in an excluded type group. " +
+        "An apostrophe between letters belongs to a word that ends at its colon.";
 
     public void Apply(OpenApiParameter parameter, ParameterFilterContext context)
     {
@@ -53,7 +55,9 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
         if (action.DeclaringType == typeof(CardsController) && action.Name == nameof(CardsController.GetSets))
             parameter.Description = "Filter sets by card or set name, o:, t:, r:, c: and cmc comparisons. " + FormatHelp;
         else if (action.DeclaringType == typeof(CardsController) && action.Name == nameof(CardsController.Search))
-            parameter.Description = "Search by name, name:\"...\", o:, t:, s:, r:, c: and cmc comparisons. " + FormatHelp;
+            parameter.Description = "Search by name, name:\"...\", o:, t:, s:, r:, c: and cmc comparisons. " + FormatHelp +
+                " With useRegex=true, invalid or slow name patterns (including exclusions) return 400 with ProblemDetails detail " +
+                "\"This pattern is not valid. Check its brackets and symbols.\" or \"This pattern is too slow. Try a simpler one.\"";
         else if (action.DeclaringType == typeof(ExploreController) && action.Name == nameof(ExploreController.Search))
             parameter.Description = "For kind=card, use catalogue search syntax. " + FormatHelp;
     }

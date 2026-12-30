@@ -589,6 +589,33 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal("This pattern is too slow. Try a simpler one.", problem.GetProperty("detail").GetString());
     }
 
+    [Theory]
+    [InlineData("(((")]
+    [InlineData("[")]
+    [InlineData("*abc")]
+    [InlineData("a{2,1}")]
+    [InlineData("name:\"[z-a]\"")]
+    [InlineData("name:\"(abc\"")]
+    [InlineData("-name:\"(abc\"")]
+    [InlineData("name:\"^A\" -name:\"[abc\"")]
+    [InlineData("(name:\"(abc\" or o:\"(abc\")")]
+    public async Task InvalidNamePatternsRefuseTheWholeSearchWithoutEchoingThePattern(string query)
+    {
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"one","name":"Alpha","type_line":"Instant","oracle_text":"(abc"}
+            """);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        var url = $"/api/cards/search?q={Uri.EscapeDataString(query)}&useRegex=true";
+        using var response = await client.SendAsync(ApiFactory.Get(url, token));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Invalid request", problem.GetProperty("title").GetString());
+        Assert.Equal("This pattern is not valid. Check its brackets and symbols.", problem.GetProperty("detail").GetString());
+    }
+
     [Fact]
     public async Task ANameThatIsSlowTwiceRefusesTheWholeSearch()
     {
@@ -763,6 +790,15 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("(t:goblin)r:rare")]
     [InlineData("name:\"Bolt\".cmc>=1")]
     [InlineData("--t:land")]
+    [InlineData("'t:elf")]
+    [InlineData("2’s:abc")]
+    [InlineData("a'-t:elf")]
+    [InlineData("c:r't:goblin")]
+    [InlineData("s:lea’t:elf")]
+    [InlineData("Urza's:lea")]
+    [InlineData("goblin'cmc=3")]
+    [InlineData("c:r's:lea")]
+    [InlineData("-c:r't:goblin")]
     public async Task AFilterGluedToOtherTextIsRefusedNotLost(string query)
     {
         await LoadAsync("Lightning");
@@ -778,6 +814,35 @@ public sealed class CatalogSnapshotTests : IDisposable
             var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal("Put a space before each filter.", problem.GetProperty("detail").GetString());
         }
+    }
+
+    [Theory]
+    [InlineData("Urza's: x")]
+    [InlineData("don't: x")]
+    [InlineData("Urza’s: x")]
+    [InlineData("don’t: x")]
+    [InlineData("Urza's:")]
+    public async Task ApostrophesBetweenLettersKeepFilterLikeEndingsInTheName(string text)
+    {
+        await LoadRegexCardsAsync(text + " Z", "Other", text + " A");
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+
+        Assert.Equal([text + " A", text + " Z"], await SearchNamesAsync(client, token, text));
+    }
+
+    [Fact]
+    public async Task LiteralBracketsAndValidShortPatternsStillReturnNoCards()
+    {
+        await LoadAsync("Alpha");
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+
+        Assert.Empty(await SearchNamesAsync(client, token, "((("));
+        Assert.Empty(await SearchNamesAsync(client, token, ".", "&useRegex=true"));
+        Assert.Equal(["Alpha A", "Alpha Z"], await SearchNamesAsync(client, token, "^A", "&useRegex=true"));
     }
 
     [Fact]
@@ -876,7 +941,13 @@ public sealed class CatalogSnapshotTests : IDisposable
             "-t:",
             "-t:\"goblin",
             "-t:\"time lord",
+            "-(t:\"goblin)",
+            "-[t:\"goblin]",
+            "-(t:goblin or [t:\"elf])",
+            "-t:goblin\"",
+            "-(t:elf or t:gob\"lin)",
             "-name:\"bolt",
+            "-o:\"draw",
             "-(t:goblin or pow>3)",
             "-(t:goblin or cmc>3)",
             "-(t:elf (c:r))",
@@ -945,6 +1016,11 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("(t:goblin or t:elf)", "Both,Guide,Scout")]
     [InlineData("t:goblin or t:elf", "Both,Guide,Scout")]
     [InlineData("t:goblin t:elf", "Both")]
+    [InlineData("[t:goblin]t:elf", "Both")]
+    [InlineData("(t:\"goblin)", "")]
+    [InlineData("t:goblin or (t:\"elf)", "Both,Scout")]
+    [InlineData("-(t:\"goblin\")", "Castle,Charm,Flash,Guide,Hill,Ice,Walker")]
+    [InlineData("-(t:elf or t:\"\")", "Castle,Charm,Flash,Hill,Ice,Scout,Walker")]
     [InlineData("(t:instant or t:aura)", "Charm,Flash")]
     [InlineData("(t:legendary or t:snow) t:land", "Castle,Ice")]
     [InlineData("(t:goblni or t:elf)", "Both,Guide")]
@@ -1195,7 +1271,6 @@ public sealed class CatalogSnapshotTests : IDisposable
     }
 
     [Theory]
-    [InlineData("(((")]
     [InlineData("x>y")]
     [InlineData("name:")]
     [InlineData("name:\"\"")]
@@ -1543,6 +1618,16 @@ public sealed class CatalogSnapshotTests : IDisposable
             Assert.Contains("any listed format, with or without the word 'or'", description);
             Assert.Contains("Exclusions always win", description);
             Assert.Contains("Unsupported exclusions return 400", description);
+            if (path == "/api/cards/search")
+            {
+                Assert.Contains("This pattern is not valid. Check its brackets and symbols.", description);
+                Assert.Contains("This pattern is too slow. Try a simpler one.", description);
+                var responses = paths[path].GetProperty("get").GetProperty("responses");
+                Assert.True(responses.TryGetProperty("200", out _));
+                var content = responses.GetProperty("400").GetProperty("content");
+                Assert.Contains(content.EnumerateObject(), media =>
+                    media.Value.GetProperty("schema").GetProperty("$ref").GetString() == "#/components/schemas/ProblemDetails");
+            }
             if (path.StartsWith("/api/cards/", StringComparison.Ordinal))
                 Assert.Equal(1024, query.GetProperty("schema").GetProperty("maxLength").GetInt32());
         }

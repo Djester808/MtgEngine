@@ -2256,6 +2256,11 @@ instead.
 A filter needs a space or an opening bracket before it. `c:r,t:goblin`,
 `c:r-t:goblin` or `(t:elf)r:rare` is a 400 with
 `Put a space before each filter.`, so no filter is dropped without a word.
+A word with an apostrophe between letters stays in the name when it ends at the
+colon, as in `Urza's: x` or `don’t: x`. With a value after the colon it is a glued
+filter and a 400: `c:r't:goblin` or `Urza's:lea`.
+A type word or exclusion can follow a closing bracket without a space.
+`[t:goblin]t:elf` requires both subtypes.
 
 ### Type words
 
@@ -2307,7 +2312,10 @@ and deck counts still use the primary face. A Kindred Instant still reports `Ins
 Values ignore case. Use a whole subtype, quoting a multiword one as in `t:"Time Lord"`.
 A comma, semicolon or full stop after a word is dropped. An unclosed quote or an
 unknown word such as `t:goblni` cannot match, but another branch of an `or` can.
-`type:` stays name text. An empty exclusion such as `-t:` returns 400.
+Inside an exclusion, a type value with a stray quote could reverse a miss into a
+match for every card. `-t:"goblin`, `-t:goblin"` and `-(t:"goblin)` return 400 with
+`A minus is not supported here.`, as does `-t:`. This also applies inside nested
+groups and square brackets. `type:` stays name text.
 
 ### Name ranking
 
@@ -2431,7 +2439,11 @@ Two paths run a person's pattern, both through `RegexSearch`: `GET /api/cards/se
 `useRegex=true` (card names and excluded name terms; rules text stays literal) and
 `POST /api/collections/{id}/query` with `regex: true` (owned card names, query capped at 200
 characters, #29). The set list takes no patterns. Regex takes precedence over whole-word matching.
-An invalid pattern matches nothing.
+An invalid name pattern refuses the whole card search, even when excluded or paired
+with a matching rules text clause. Both `name:"(abc"` and `-name:"(abc"` return
+HTTP 400 with ProblemDetails detail “This pattern is not valid. Check its brackets and symbols.”
+The collection query returns HTTP 200, no rows and `pageData.queryError`
+“This regular expression is invalid.”
 
 Each search has two seconds of matching across all its patterns. Only time inside the engine
 counts, at most 50 ms (the match timeout) for one try. A name that reaches the timeout is tried
@@ -2440,7 +2452,7 @@ scan goes on. No name is ever skipped. A slow name or a spent budget refuses the
 
 - card search: HTTP 400, ProblemDetails detail “This pattern is too slow. Try a simpler one.”
 - collection query: HTTP 200, no rows, and `pageData.queryError` “This expression took too long to
-  run. Refine your expression.” An invalid expression answers there too.
+  run. Refine your expression.”
 
 A cancelled request stops the scan and is not reported as a slow pattern.
 

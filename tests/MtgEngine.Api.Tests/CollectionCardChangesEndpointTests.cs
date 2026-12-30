@@ -104,21 +104,22 @@ public sealed class CollectionCardChangesEndpointTests : IDisposable
         await AssertPageAgreesAsync(collection, body.GetProperty("summary"));
     }
 
-    [Fact]
-    public async Task A_slow_regex_on_the_owned_cards_is_a_notice_in_the_page_not_an_error()
+    [Theory]
+    [InlineData("(a+)+$", "This expression took too long to run. Refine your expression.")]
+    [InlineData("(abc", "This regular expression is invalid.")]
+    public async Task A_refused_regex_on_owned_cards_returns_an_empty_page_with_the_reason(string query, string reason)
     {
         var collection = await CreateAsync();
         _cards.ById[Bolt] = new CardDefinition { OracleId = Bolt, Name = new string('a', 48) + "!" };
         await AddAsync(collection, Ring, 1);
         await AddAsync(collection, Bolt, 1);
 
-        var page = await SendAsync("POST", $"/api/collections/{collection}/query", new { query = "(a+)+$", regex = true });
+        var page = await SendAsync("POST", $"/api/collections/{collection}/query", new { query, regex = true });
 
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
         var body = await page.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Empty(body.GetProperty("cards").EnumerateArray());
-        Assert.Equal("This expression took too long to run. Refine your expression.",
-            body.GetProperty("pageData").GetProperty("queryError").GetString());
+        Assert.Equal(reason, body.GetProperty("pageData").GetProperty("queryError").GetString());
     }
 
     [Fact]

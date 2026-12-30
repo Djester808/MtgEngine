@@ -1102,7 +1102,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 return card => MatchesOracleText(card, text, matchCase);
             if (EitherText(term) && ParseName(term) is { Length: > 0 } name)
             {
-                var regex = search?.Compile(name, matchCase);
+                var regex = search?.CompileForCardSearch(name, matchCase);
                 var subtype = sets || useRegex || matchWord ? null : ResolveSubtype(catalog, name);
                 return card => MatchesName(card.Name, name, matchCase, matchWord, useRegex, regex)
                     || (subtype is not null && card.Subtypes.Contains(subtype, StringComparer.OrdinalIgnoreCase));
@@ -1116,8 +1116,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         query = query.Trim();
-        if (query.Length < 2)
-            return [];
 
         var q = literalName ? "" : query;
         var nameFilter = literalName ? query : ParseName(q, useRegex);
@@ -1133,7 +1131,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var descending = sortDir.Equals("desc", StringComparison.OrdinalIgnoreCase);
 
         // Compile the regex once, with a match timeout, before scanning ~35k names.
-        var nameRegex = nameFilter is null ? null : search?.Compile(nameFilter, matchCase);
+        var nameRegex = nameFilter is null ? null : search?.CompileForCardSearch(nameFilter, matchCase);
+        // Even a single character can be an invalid pattern. Valid short queries still return no cards.
+        if (query.Length < 2)
+            return [];
 
         // "wolves" can match the Wolf subtype in search. By-name only matches titles.
         var subtype = literalName || useRegex || matchWord ? null : ResolveSubtype(catalog, nameFilter);

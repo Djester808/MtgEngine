@@ -290,6 +290,9 @@ internal static class CardQuery
         // A closing bracket ends a word for type words and for every exclusion.
         if (q[before] is ')' or ']')
             return !type && !minus;
+        // The s: in "Urza's:" and the t: in "don’t:" belong to the word.
+        if (!minus && before > 0 && q[before] is '\'' or '’' && char.IsLetter(q[before - 1]) && EndsWord(rest))
+            return false;
         // "Cost:" is a word that ends like a filter. With a minus between, it is not one.
         return minus || !char.IsLetterOrDigit(q[before]);
 
@@ -299,6 +302,13 @@ internal static class CardQuery
                 if (text.StartsWith(token, StringComparison.OrdinalIgnoreCase))
                     return true;
             return false;
+        }
+
+        // Nothing after the colon, so no filter value is lost.
+        static bool EndsWord(ReadOnlySpan<char> text)
+        {
+            var end = text.IndexOfAny(":<>=");
+            return text[end] == ':' && (end + 1 == text.Length || char.IsWhiteSpace(text[end + 1]));
         }
     }
 
@@ -666,8 +676,9 @@ internal static class CardQuery
                         ? token[2..] : ReadTextValue(token, 2, allowWord: true);
                     var target = negate ? new TypeFilter() : branch;
                     word = word.TrimEnd(',', ';', '.').ToLowerInvariant();
-                    // An unclosed quote matches nothing, so its opposite would be every card.
-                    if (negate && (word.Length == 0 || word[0] == '"') && exclusions is not null)
+                    // A stray quote matches nothing. Negating the word or its group could return every card.
+                    if (exclusions is not null && ((negate && word.Length == 0)
+                        || ((negate || insideMinus) && word.Contains('"'))))
                         throw new InvalidRequestException(UnsupportedMinus);
                     target.Add(word);
                     if (negate)
