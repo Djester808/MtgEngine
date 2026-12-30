@@ -1101,8 +1101,8 @@ listed in `unresolvedCards`. No copies of the suggestion are added (#1120).
 
 The local Scryfall id takes precedence. Otherwise set and collector number select the printing
 within the named card, using the collection rules. When several printings match, or the
-requested one does not exist (`printingFallback`), the newest that has the line's finish wins;
-a line that names no finish asks for nonfoil. With none, the newest is used, and an omitted
+requested one does not exist (`printingFallback`), the usual printing with the line's finish wins.
+A line that names no finish asks for nonfoil. With none, the usual printing is used, and an omitted
 finish then takes the first it has in nonfoil, foil, etched order. An explicit finish the chosen
 printing lacks skips the line. Text marks foil `*F*` and etched `*E*`.
 
@@ -1344,10 +1344,8 @@ list stay paper, so a row that names one only by
 name, set and number is ambiguous, and a digital-only card's name finds nothing. The bulk catalogue
 used to drop every entry Scryfall marks `digital`, which also dropped about a thousand paper cards
 whose `oracle_cards` entry is a digital printing (Palinchron, Wyluli Wolf): those now join the
-catalogue on their newest paper printing and are found by name like any other card. That is the first
-entry of the card's printing list: regular printings before reversible ones, then newest set release
-first, then set code, then collector number
-(99 before 100), so the choice never depends on the order of Scryfall's file. A card whose only paper
+catalogue on their usual paper printing and are found by name like any other card. This is the first
+entry of the card's printing list (see #1174 below). A card whose only paper
 printing is a promo (Windseeker Centaur's HarperPrism promo) joins on that promo. Scryfall's data
 has no Alchemy rebalanced (`A-`) cards any more, so none needs a rule of its own. Tests:
 `DigitalPrintingCatalogTests`. TCGplayer's
@@ -1435,8 +1433,8 @@ A plan holds only what applying it accepts, so both read the local catalogue.
   knows counts as `unknown-card` in `skippedByReason`, and a substitute fills the slot.
 - Applying: every card resolves by its ids before anything is written. One that does not is a
   400, `Card N of the plan is not in the catalogue.` (N counts from 1), and nothing changes.
-- Printing: a pinned printing stays while it fits the price limit. Otherwise, and without a
-  pin, the cheapest catalogue printing that fits is stored (the newest with `any`). If none
+- Printing: `any` keeps a pin or uses the usual printing. A price limit keeps a playable pin
+  within the limit or takes the cheapest playable catalogue printing that fits. If none
   fits, the card is skipped as `above-price-ceiling`; basic lands are kept without a printing.
 - While the catalogue loads, planning, applying and building answer 503
   `Card data is still loading. Try again in a minute.` They answer the same, before any model
@@ -1527,9 +1525,30 @@ Collections and collection cards track:
 
 ### GET /api/cards/{oracleId}/printings (#1135)
 
-Returns 200 with a `PrintingDto[]`: regular printings first, newest first, then reversible printings,
-newest first (#1142). Clients default to the first entry, so read the order as given and do not sort by
-date again. A local index miss triggers a live lookup.
+Returns 200 with a `PrintingDto[]`. Clients default to the first entry and should keep the
+order supplied. A local index miss triggers a live lookup.
+
+**Usual printing (#1174, #1173).** Among English paper printings, prefer playable copies
+(no gold border, oversized card or memorabilia set), then copies outside promos and promo
+sets, then non-reversible copies. Within each group the newest set wins unless a printing
+with a positive USD price in any finish is available from that set or up to two calendar
+years earlier. In that case take the newest such priced printing. Ties use set code and
+collector number (99 before 100). A special edition can still win when it is all there is.
+
+The catalogue orders each card's printings once per load. Every place that picks a printing
+when none was chosen reads that order: the printing list, the browse rows, AI builds, both
+imports, suggestions, mana tuning, average decks and the scan's fallback. An explicit set
+limits the choice to that set. Latest-set browse and suggestions use the newest matching set
+and prefer its normal variant. A chosen printing supplies its own images, art crop, artist,
+flavour text, rarity, collector number, finishes and prices. Missing fields stay absent.
+
+**Lookups and rows without a pin do not move.** A card looked up by name or oracle id is still
+the oracle file's record, and one that file names by a digital printing is still its newest
+paper printing. A binder or deck row with no chosen printing is shown and valued on that, as
+before, so it never jumps to another printing's price line. Card search shows the oracle
+record too; a card the file names by a digital printing, or has no picture for, is shown on
+the usual printing. No stored pin, acquisition price or price history changes.
+
 A confirmed upstream 404 returns 200 with `[]`. A failed lookup, including a rate limit,
 timeout or connection failure, returns 502 ProblemDetails with `detail` "Printings didn't load. Try again."
 `GET /api/cards/{oracleId}/rulings` returns 502 with `detail` "Rulings didn't load. Try again." when the
@@ -1550,7 +1569,7 @@ carry `oracle_id`, `type_line`, `cmc`, colours and pictures on their faces only.
 its card, not a card of its own: the oracle id is the one all faces agree on, and the name is the
 faces' name ("Propaganda", not "Propaganda // Propaganda"), so decks count it with the regular copies.
 The printed name still finds the card (import, by-name). It has its own id, set, number, finishes and
-prices, sorts behind the regular printings and is never filed as the card's default.
+prices and sorts behind otherwise comparable regular printings.
 
 ### Finishes per printing (#633)
 
@@ -2670,6 +2689,10 @@ Only a matching whole card name or face is verified (#1121). Any other reading a
 `verified: false` with `cardName` as the model read it, the collector number, and no ids or set.
 The client can still search that text by name, where a fuzzy match is allowed; it has to show
 the result as a guess beside the read text, and nothing is added without the player's tap.
+
+For a verified card, the scanner checks a collector number within the matching set, or across
+all printings when the set is unknown. An image-only fallback uses the usual printing id and
+omits the set and number. The raw number can still be shown when there is no printing id.
 
 One scan is a billed vision call, and the bill grows with the frame's pixels and with every retry.
 

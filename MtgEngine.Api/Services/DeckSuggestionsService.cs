@@ -449,9 +449,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
                 continue;
 
             var printings = await editions.GetAsync(r.Card.OracleId, ct);
-            var printing = printings.FirstOrDefault(pr =>
-                    pr.SetCode is not null && preferSets?.Contains(pr.SetCode) == true)
-                ?? printings.FirstOrDefault();
+            var printing = UsualPrinting.ForBrowse(printings, preferSets);
 
             picked.Add(new SuggestedCardDto
             {
@@ -459,7 +457,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
                 Reason = r.Reason,
                 Score = r.Score,
                 ScryfallId = printing?.ScryfallId,
-                Card = MapToCardDto(r.Card),
+                Card = DomainMapper.ToDto(r.Card, printing),
             });
         }
 
@@ -1005,10 +1003,4 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         [JsonPropertyName("commanderQuote")] public string CommanderQuote { get; set; } = string.Empty;
         [JsonPropertyName("reason")] public string Reason { get; set; } = string.Empty;
     }
-
-    // ---- Mapping ------------------------------------------------------
-
-    /// <summary>Oracle card to DTO. See <see cref="DomainMapper"/>.</summary>
-    private static CardDto MapToCardDto(CardDefinition def) => DomainMapper.ToDto(def);
-
 }

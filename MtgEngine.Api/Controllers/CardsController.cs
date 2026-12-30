@@ -163,7 +163,7 @@ public sealed class CardsController : ControllerBase
         return Ok(MapToDto(card));
     }
 
-    /// <summary>Printings: regular before reversible, newest first within each. A confirmed miss returns an empty list.</summary>
+    /// <summary>Printings: usual printing first. A confirmed miss returns an empty list.</summary>
     /// <response code="502">The live printing lookup failed. Retry the same request.</response>
     [HttpGet("{oracleId:guid}/printings")]
     [ProducesResponseType<PrintingDto[]>(StatusCodes.Status200OK)]

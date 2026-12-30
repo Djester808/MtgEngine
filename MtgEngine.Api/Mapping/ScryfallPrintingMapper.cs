@@ -25,7 +25,7 @@ public static class ScryfallPrintingMapper
     /// </summary>
     public readonly record struct ParsedPrinting(PrintingDto Dto, string? ImageUriArtCrop, CardPrices Prices)
     {
-        internal bool IsReversible { get; init; }
+        internal bool IsReversible => Dto.Reversible;
     }
 
     /// <summary>
@@ -98,9 +98,18 @@ public static class ScryfallPrintingMapper
 
         var prices = CardParser.ParsePrices(card);
 
+        var setType = GetStr(card, "set_type");
         var dto = new PrintingDto
         {
             ScryfallId = id,
+            SetRelease = DateOnly.TryParse(GetStr(card, "released_at"), out var released) ? released : default,
+            Unplayable = GetStr(card, "border_color") == "gold" || setType == "memorabilia"
+                || (card.TryGetProperty("oversized", out var oversized) && oversized.ValueKind == JsonValueKind.True),
+            Promo = setType == "promo"
+                || (card.TryGetProperty("promo", out var promo) && promo.ValueKind == JsonValueKind.True),
+            Reversible = reversible,
+            // Interned: a handful of values repeated over every printing.
+            Rarity = GetStr(card, "rarity") is { } rarity ? string.Intern(rarity) : null,
             SetCode = GetStr(card, "set") ?? "",
             SetName = GetStr(card, "set_name") ?? "",
             CollectorNumber = GetStr(card, "collector_number"),
@@ -113,11 +122,12 @@ public static class ScryfallPrintingMapper
             OracleText = oracleText,
             FlavorText = flavorText,
             ManaCost = manaCost,
+            DomainPrices = prices,
             Prices = DomainMapper.ToDto(prices),
             Finishes = (finishes ?? PrintingFinishReader.Silent).Read(card),
         };
 
-        return new ParsedPrinting(dto, imgArtCrop, prices) { IsReversible = reversible };
+        return new ParsedPrinting(dto, imgArtCrop, prices);
     }
 
     private static string? GetStr(JsonElement? el, string prop)

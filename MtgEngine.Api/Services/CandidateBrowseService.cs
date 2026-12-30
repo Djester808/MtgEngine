@@ -76,32 +76,8 @@ public sealed class CandidateBrowseService(IScryfallService cards, ICandidateRan
         {
             var printings = await cards.TryGetPrintingsAsync(d.OracleId, ct) ?? [];
 
-            // Prefer the printing from the set being browsed, so a card reprinted into
-            // the latest set is labelled with that set rather than its oldest one.
-            var printing = printings.FirstOrDefault(p =>
-                    p.SetCode is not null && setCodes?.Contains(p.SetCode) == true)
-                ?? printings.FirstOrDefault();
-
-            // The row's picture and price are those of the printing whose id it answers, which
-            // is the one an add stores. The pool's card carries the oracle file's printing.
-            var card = DomainMapper.ToDto(d);
-            if (printing is not null)
-            {
-                card = card with
-                {
-                    SetCode = printing.SetCode,
-                    CollectorNumber = printing.CollectorNumber,
-                    ImageUriNormal = printing.ImageUriNormal,
-                    ImageUriLarge = printing.ImageUriLarge,
-                    ImageUriSmall = printing.ImageUriSmall,
-                    ImageUriNormalBack = printing.ImageUriNormalBack,
-                    ImageUriArtCrop = printing.ImageUriArtCrop,
-                    Artist = printing.Artist,
-                    FlavorText = printing.FlavorText,
-                    Prices = printing.Prices,
-                    Finishes = printing.Finishes,
-                };
-            }
+            var printing = UsualPrinting.ForBrowse(printings, setCodes);
+            var card = DomainMapper.ToDto(d, printing);
 
             // Ranked responses carry the score, so the client renders the same number it
             // was ordered by instead of fetching it again and risking a different answer.

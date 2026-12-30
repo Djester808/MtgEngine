@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using MtgEngine.Domain.Models;
+using CardPrices = MtgEngine.Domain.ValueObjects.CardPrices;
 
 namespace MtgEngine.Api.Dtos;
 
@@ -566,6 +567,14 @@ public sealed record RulingDto(string Source, string PublishedAt, string Comment
 
 public sealed record PrintingDto
 {
+    // Catalogue metadata only. Bulk load settles the set date before publishing the index.
+    internal CardPrices DomainPrices { get; init; } = CardPrices.None;
+    internal DateOnly SetRelease { get; set; }
+    internal bool Unplayable { get; init; }
+    internal bool Promo { get; init; }
+    internal bool Reversible { get; init; }
+    // This printing's rarity, so a card shown on it says so (#1173). Not on the picker's wire.
+    internal string? Rarity { get; init; }
     // Candidate cards also need the crop. Keep it off the printing picker's wire format.
     internal string? ImageUriArtCrop { get; init; }
     public string ScryfallId { get; init; } = string.Empty;
@@ -678,7 +687,7 @@ public sealed record ManaLandSuggestion
     public string Name { get; init; } = string.Empty;
     public string Reason { get; init; } = string.Empty;
 
-    /// <summary>Newest printing, so the client can add the card directly.</summary>
+    /// <summary>Usual printing, so the client can add the card directly.</summary>
     public string? ScryfallId { get; init; }
 
     /// <summary>Resolved card data; suggestions that fail to resolve are dropped.</summary>

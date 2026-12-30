@@ -39,6 +39,8 @@ internal sealed class ImportCatalog : ICardLookup
             CollectorNumber = p.CollectorNumber,
             ImageUriSmall = "https://img.test/" + p.ScryfallId,
             Finishes = p.Finishes,
+            // As ScryfallPrintingMapper does: a printing carries its prices in both shapes.
+            DomainPrices = _byOracle[oracleId].Prices with { MtgoId = p.MtgoId },
             Prices = p.MtgoId is { } id ? new CardPricesDto { MtgoId = id } : null,
         })];
         foreach (var printing in printings)

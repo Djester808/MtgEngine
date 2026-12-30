@@ -87,8 +87,8 @@ public sealed class PriceSnapshotWorker : BackgroundService
             .Distinct()
             .ToListAsync(ct);
 
-        // Rows without a pinned printing display the default (newest) printing, so that
-        // is the printing whose price matters for them.
+        // The card window charts the first printing (the usual one) for a row with no pin, so record
+        // it. The value of such a row is read from the printing it shows, which PriceGaps fills.
         var ids = new HashSet<string>(pinned, StringComparer.OrdinalIgnoreCase);
         foreach (var oracleId in unpinnedOracles)
         {

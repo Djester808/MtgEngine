@@ -48,10 +48,11 @@ public sealed class DeckImportService(
 
     private static bool GuessSideboard(string? format) => !CollectionService.HasCommanders(format);
 
-    // The newest printing that has the line's finish, else the newest. A line that names no finish
+    // The usual printing with the line's finish, else the usual one. A line that names no finish
     // asks for nonfoil, so a foil-only promo does not turn a plain list into foil copies.
     private static PrintingDto? Choose(PrintingDto[] choices, string finish) =>
-        choices.FirstOrDefault(p => CollectionService.PrintingFinishError(p.Finishes, finish) is null) ?? choices.FirstOrDefault();
+        UsualPrinting.Order([.. choices.Where(p => CollectionService.PrintingFinishError(p.Finishes, finish) is null)])
+            .FirstOrDefault() ?? UsualPrinting.Order(choices).FirstOrDefault();
 
     private async Task<ImportDeckResult> ImportAsync(
         string userId, string? name, string? format, DeckListParser.ParseResult list, CancellationToken ct)
@@ -145,8 +146,9 @@ public sealed class DeckImportService(
                     Report("printingFallback");
                 printing ??= Choose(printings, cells.Finish);
                 pin = printing?.ScryfallId;
-                pinned = pin is null ? null : await cards.GetLocalByScryfallIdAsync(pin, ct);
-                finishes = printing?.Finishes ?? pinned?.Finishes ?? card.Finishes;
+                // Even a live-only printing carries its own price and pictures in this answer.
+                pinned = printing is null ? null : CardParser.WithPrinting(card, printing);
+                finishes = pinned?.Finishes ?? card.Finishes;
             }
 
             var finish = ImportFile.FinishAmong(cells, line.FinishGiven, finishes);

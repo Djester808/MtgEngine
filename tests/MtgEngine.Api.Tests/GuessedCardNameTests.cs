@@ -55,16 +55,19 @@ public sealed class GuessedCardNameTests : IDisposable
         image_uris = new { normal = art ? "https://img.invalid/card.jpg" : null },
     };
 
+    private object[] _editions = [];
+
     private async Task LoadAsync(params object[] others)
     {
         var lines = others.Prepend(Card(1, "Krenko, Mob Boss", Legend)).Select(c => JsonSerializer.Serialize(c)).ToArray();
         await File.WriteAllLinesAsync(Path.Combine(_dir, "oracle_cards.json"), lines);
-        await File.WriteAllLinesAsync(Path.Combine(_dir, "default_cards.json"), lines);
+        await File.WriteAllLinesAsync(Path.Combine(_dir, "default_cards.json"), lines.Concat(_editions.Select(p => JsonSerializer.Serialize(p))));
         await Get<BulkDataService>().RebuildIndexesAsync();
     }
 
     private sealed class Site : HttpMessageHandler
     {
+        public Dictionary<int, object[]> Editions { get; } = [];
         public string[] Pool { get; set; } = ["Sol Rung", "Mind-Stone"];
         public Func<Task>? OnPool { get; set; }
         public bool Down { get; set; }
@@ -94,6 +97,9 @@ public sealed class GuessedCardNameTests : IDisposable
                 throw new HttpRequestException("Scryfall does not answer.");
             if (FailPrintings && FailFor.Any(id => path == Search(id)))
                 return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            foreach (var (number, dataRows) in Editions)
+                if (path == Search(Oracle(number)))
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { data = dataRows }) };
             var printing = path == Search(Oracle(3)) ? Card(3, "Sol Ring")
                 : path == Search(Oracle(4)) ? Card(4, "Mind Stone")
                 : path == Search(Oracle(6)) ? Card(6, "Urza's Mine", "Land")
@@ -538,6 +544,199 @@ public sealed class GuessedCardNameTests : IDisposable
         _model.Scan = "Urza’s Saga";
         var scan = await Get<CardVisionService>().IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
         Assert.Equal(("Urza's Saga", Oracle(14), true), (scan.CardName, scan.OracleId, scan.Verified));
+    }
+
+    private static object Edition(int id, string set, string date, string usd, int oracle = 4, string? special = null) => new
+    {
+        oracle_id = Oracle(oracle),
+        id = Id(id),
+        name = oracle == 4 ? "Mind Stone" : "Urza's Mine",
+        set,
+        set_name = set,
+        collector_number = id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        set_type = special == "memorabilia" ? "memorabilia" : "expansion",
+        border_color = special == "gold" ? "gold" : "black",
+        oversized = special == "oversized",
+        promo = special == "promo",
+        released_at = date,
+        image_uris = new { normal = set + "-front", small = set + "-small", art_crop = set + "-art" },
+        artist = set + "-artist",
+        rarity = set + "-rarity",
+        prices = new { usd },
+        finishes = new[] { "nonfoil" },
+    };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_newer_printing_does_not_move_a_row_with_no_printing_or_a_stored_gold_copy(bool deck)
+    {
+        _editions = [Edition(40, "reg", "2026-01-01", "2"), Edition(41, "gld", "2026-01-01", "1", special: "gold")];
+        await LoadAsync(Card(4, "Mind Stone", usd: "8"));
+        var db = Get<MtgEngineDbContext>();
+        var target = new Collection("player", "Rocks", isDeck: deck);
+        var held = new CollectionCard(target.Id, Oracle(4), Id(41), 2) { PriceUsdAtAdd = 7m };
+        var unpinned = new CollectionCard(target.Id, Oracle(4), null, 3, board: deck ? "side" : "main") { PriceUsdAtAdd = 6m };
+        db.Collections.Add(target);
+        db.CollectionCards.AddRange(held, unpinned);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var service = Get<ICollectionService>();
+        var rows = deck ? (await service.GetDeckAsync(target.Id, "player", default))!.Cards
+            : (await service.GetCollectionAsync(target.Id, "player", default))!.Cards;
+        var saved = Assert.Single(rows, r => r.Id == held.Id);
+        Assert.Equal((Id(41), 2, 7m), (saved.ScryfallId, saved.Quantity, saved.PriceUsdAtAdd));
+        Assert.Equal(("gld", "gld-artist", "gld-art"), (saved.CardDetails?.SetCode, saved.CardDetails?.Artist, saved.CardDetails?.ImageUriArtCrop));
+        var old = Assert.Single(rows, r => r.Id == unpinned.Id);
+        Assert.Equal((null, 3, 6m), (old.ScryfallId, old.Quantity, old.PriceUsdAtAdd));
+        // Still the oracle record, not the newer printing the picker now puts first.
+        Assert.Equal(("tst", 8m), (old.CardDetails?.SetCode, old.CardDetails?.Prices?.Usd));
+    }
+
+    [Fact]
+    public async Task Both_imports_prefer_regular_but_keep_a_named_promo()
+    {
+        _editions = [Edition(40, "reg", "2025-01-01", "2"), Edition(41, "prm", "2026-01-01", "1", special: "promo")];
+        await LoadAsync(Card(4, "Mind Stone", art: false));
+        const string list = "1 Mind Stone\n2 Mind Stone (PRM) 41";
+        var deck = await Get<DeckImportService>().ImportAsync("player", new(Text: list), default);
+        Assert.Equal(Id(40), Assert.Single(deck.Deck.Cards, r => r.Quantity == 1).ScryfallId);
+        Assert.Equal(Id(41), Assert.Single(deck.Deck.Cards, r => r.Quantity == 2).ScryfallId);
+
+        var target = new Collection("player", "Binder");
+        var db = Get<MtgEngineDbContext>();
+        db.Collections.Add(target);
+        await db.SaveChangesAsync();
+        using var file = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(list));
+        var preview = await Get<CollectionImportService>().PreviewAsync(target.Id, "player", file, file.Length, null, default);
+        Assert.Equal([Id(40), Id(41)], preview.Rows[0].Candidates.Select(p => p.ScryfallId));
+        Assert.Equal(Id(41), preview.Rows[1].Match?.ScryfallId);
+    }
+
+    [Fact]
+    public async Task A_live_only_deck_import_printing_supplies_its_own_display_and_price_at_add()
+    {
+        await LoadAsync(Card(4, "Mind Stone", art: false, usd: "9"));
+        _site.Editions[4] = [Edition(40, "reg", "2025-01-01", "2")];
+        var result = await Get<DeckImportService>().ImportAsync("player", new(Text: "1 Mind Stone"), default);
+        var row = Assert.Single(result.Deck.Cards);
+        Assert.Equal(Id(40), row.ScryfallId);
+        Assert.Equal("reg-art", row.CardDetails?.ImageUriArtCrop);
+        Assert.Equal("reg-artist", row.CardDetails?.Artist);
+        Assert.Equal(2m, row.PriceUsdAtAdd);
+    }
+
+    [Theory]
+    [InlineData("gold")]
+    [InlineData("oversized")]
+    [InlineData("memorabilia")]
+    public async Task A_budget_plan_and_swap_use_the_cheapest_playable_copy_and_its_crop(string special)
+    {
+        _editions =
+        [
+            Edition(40, "reg", "2025-01-01", "2.75"),
+            Edition(41, "alt", "2020-01-01", "2"),
+            Edition(42, "bad", "2026-01-01", "0.25", special: special),
+        ];
+        var deck = await DeckAsync(localPrinting: false);
+        _model.Main = ["Mind Stone"];
+        var builder = Get<IAiBuildService>();
+        var plan = await builder.PlanDeckAsync(deck.Id, deck.UserId, new AiBuildRequest { CommanderOracleId = Oracle(1), PriceRange = "budget" });
+        var pick = Assert.Single(plan.Cards);
+        Assert.Equal((Id(41), "alt-art"), (pick.ScryfallId, pick.ImageUriArtCrop));
+
+        var swap = await builder.ApplySwapsAsync(deck.Id, deck.UserId,
+            new AiApplySwapsRequest { PriceRange = "budget", Swaps = [new CardSwapDto { Out = "Old Rock", In = "Mind Stone" }] });
+        Assert.Single(swap.Swaps);
+        Assert.Equal(Id(41), (await Get<MtgEngineDbContext>().CollectionCards.AsNoTracking().SingleAsync()).ScryfallId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_cheap_gold_copy_cannot_put_a_card_in_the_budget_pool(bool hasExpensiveCopy)
+    {
+        _editions = [Edition(41, "gld", "2026-01-01", "1", special: "gold")];
+        await LoadAsync(Card(4, "Mind Stone", art: hasExpensiveCopy, usd: "9"), Card(3, "Sol Ring", usd: "2"));
+        var pool = await Get<BulkDataService>().GetLegalCardsByRoleAsync(new HashSet<MtgEngine.Domain.Enums.ManaColor>(), 3, 3m);
+        var names = pool.Values.SelectMany(group => group).ToArray();
+        Assert.Contains("Sol Ring", names);
+        Assert.DoesNotContain("Mind Stone", names);
+    }
+
+    [Theory]
+    [InlineData("budget", 40)]
+    [InlineData("any", 41)]
+    public async Task Applying_an_old_plan_rechecks_a_gold_pin_only_when_a_budget_applies(string range, int expected)
+    {
+        _editions = [Edition(40, "reg", "2025-01-01", "2"), Edition(41, "gld", "2026-01-01", "1", special: "gold")];
+        var deck = await DeckAsync(localPrinting: false);
+        await Get<IAiBuildService>().ApplyPlanAsync(deck.Id, deck.UserId, new AiApplyPlanRequest
+        {
+            CommanderOracleId = Oracle(1),
+            PriceRange = range,
+            Cards = [new PlannedCardDto { OracleId = Oracle(4), ScryfallId = Id(41), Board = "main" }],
+        });
+
+        var row = await Get<MtgEngineDbContext>().CollectionCards.AsNoTracking().SingleAsync(c => c.OracleId == Oracle(4));
+        Assert.Equal(Id(expected), row.ScryfallId);
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(6)]
+    public async Task Suggestions_and_mana_tuning_show_every_field_of_the_offered_printing_on_a_live_lookup(int oracle)
+    {
+        await LoadAsync(Card(4, "Mind Stone", art: false, text: "Draw a card.", usd: "9"), Card(6, "Urza's Mine", "Land", art: false));
+        _site.Editions[oracle] =
+        [
+            Edition(41, "prm", "2026-01-01", "1", oracle, "promo"),
+            Edition(40, "reg", "2025-01-01", "2", oracle),
+        ];
+
+        string? id;
+        CardDto? card;
+        if (oracle == 4)
+        {
+            var picks = await Get<IDeckSuggestionsService>().GetSuggestionsAsync(new DeckSuggestionsRequest { CommanderOracleId = Oracle(1) });
+            var pick = Assert.Single(picks.LatestSet.Concat(picks.TopSynergy));
+            (id, card) = (pick.ScryfallId, pick.Card);
+        }
+        else
+        {
+            var advice = await Get<IManaFineTuneService>().GetFineTuneAsync(new ManaFineTuneRequest());
+            var pick = Assert.Single(advice.LandSuggestions);
+            (id, card) = (pick.ScryfallId, pick.Card);
+        }
+        Assert.Equal(Id(40), id);
+        Assert.NotNull(card);
+        Assert.Equal(("reg", "40", "reg-artist", "reg-rarity"), (card.SetCode, card.CollectorNumber, card.Artist, card.Rarity));
+        Assert.Equal(("reg-front", "reg-small", "reg-art"), (card.ImageUriNormal, card.ImageUriSmall, card.ImageUriArtCrop));
+        Assert.Equal(2m, card.Prices?.Usd);
+    }
+
+    [Fact]
+    public async Task A_scanned_set_and_number_keep_the_matching_promo_over_the_sets_default()
+    {
+        _editions = [Edition(2, "test", "2025-01-01", "2"), Edition(3, "test", "2025-01-01", "1", special: "promo")];
+        await LoadAsync(Card(4, "Mind Stone", art: false));
+        _model.Scan = "Mind Stone";
+        var scan = await Get<CardVisionService>().IdentifyCardAsync(TestImages.ScanFrame, default);
+        Assert.Equal((Id(3), "test", "3"), (scan.ScryfallId, scan.SetCode, scan.CollectorNumber));
+    }
+
+    [Fact]
+    public async Task A_scan_with_no_matching_set_or_number_uses_the_usual_image_without_the_guessed_number()
+    {
+        _editions = [Edition(40, "reg", "2025-01-01", "2"), Edition(41, "prm", "2026-01-01", "1", special: "promo")];
+        await LoadAsync(Card(4, "Mind Stone", art: false));
+        _model.Scan = "Mind Stone"; // The model says Test #3, neither of which exists for this card.
+        var scan = await Get<CardVisionService>().IdentifyCardAsync(TestImages.ScanFrame, default);
+        Assert.Equal(Id(40), scan.ScryfallId);
+        Assert.Null(scan.CollectorNumber);
+        Assert.Null(scan.SetName);
+        Assert.Null(scan.SetCode);
     }
 
     public void Dispose()

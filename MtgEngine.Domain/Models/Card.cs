@@ -80,6 +80,8 @@ public sealed class CardDefinition
     public int? EdhrecRank { get; init; }
     public string? CollectorNumber { get; init; }
     public IReadOnlyList<string>? ProducedMana { get; init; }
+    /// <summary>Gold-bordered, oversized or memorabilia printing, ineligible for an AI budget.</summary>
+    public bool UnplayablePrinting { get; init; }
     public string? SetCode { get; init; }
     public string? Rarity { get; init; }
     public IReadOnlyDictionary<string, string> Legalities { get; init; } = new Dictionary<string, string>();

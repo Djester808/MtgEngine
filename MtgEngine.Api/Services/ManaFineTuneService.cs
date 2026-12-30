@@ -179,7 +179,7 @@ public sealed class ManaFineTuneService : IManaFineTuneService
 
     /// <summary>
     /// Resolves each model-proposed land against the card database, so a suggestion is a
-    /// real card the client can add directly (newest printing preselected). Hallucinated
+    /// real card the client can add directly (usual printing preselected). Hallucinated
     /// names and cards already in the deck are dropped rather than shown as dead text.
     /// </summary>
     /// <remarks>Internal for tests: the model call above it is faked away there.</remarks>
@@ -218,13 +218,13 @@ public sealed class ManaFineTuneService : IManaFineTuneService
             if (!seenOracleIds.Add(def.OracleId))
                 continue;
 
-            var printings = await editions.GetAsync(def.OracleId, ct);
+            var printing = (await editions.GetAsync(def.OracleId, ct)).FirstOrDefault();
             grounded.Add(new ManaLandSuggestion
             {
                 Name = def.Name,
                 Reason = l.Reason ?? string.Empty,
-                ScryfallId = printings.FirstOrDefault()?.ScryfallId,
-                Card = DomainMapper.ToDto(def),
+                ScryfallId = printing?.ScryfallId,
+                Card = DomainMapper.ToDto(def, printing),
             });
         }
 
