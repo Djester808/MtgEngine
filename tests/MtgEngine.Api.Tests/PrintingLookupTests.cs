@@ -63,6 +63,7 @@ public sealed class PrintingLookupTests : IDisposable
             var path = request.RequestUri!.PathAndQuery;
             Requests.Add(path);
             return Task.FromResult(path == Search ? Answer(cancellationToken)
+                : path.EndsWith("/rulings", StringComparison.Ordinal) ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
                 : path == $"/cards/{Id(1)}" ? new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Card(1)) }
                 : new HttpResponseMessage(HttpStatusCode.NotFound));
         }
@@ -102,6 +103,9 @@ public sealed class PrintingLookupTests : IDisposable
     [InlineData("timeout")]
     [InlineData("offline")]
     [InlineData("bad JSON")]
+    [InlineData("array")]
+    [InlineData("null data")]
+    [InlineData("no data")]
     public async Task Failed_search_returns_a_safe_problem_and_the_same_request_can_recover(string failure)
     {
         await SignInAsync();
@@ -113,6 +117,9 @@ public sealed class PrintingLookupTests : IDisposable
             "timeout" => throw new TaskCanceledException(secret),
             "offline" => throw new HttpRequestException(secret),
             "bad JSON" => new(HttpStatusCode.OK) { Content = new StringContent("{") },
+            "array" => new(HttpStatusCode.OK) { Content = new StringContent("[]") },
+            "null data" => new(HttpStatusCode.OK) { Content = new StringContent("""{"data":null}""") },
+            "no data" => new(HttpStatusCode.OK) { Content = new StringContent("""{"object":"list"}""") },
             _ => throw new ArgumentOutOfRangeException(nameof(failure)),
         };
 
@@ -145,9 +152,18 @@ public sealed class PrintingLookupTests : IDisposable
             return new(HttpStatusCode.OK);
         };
         var cards = _host.Services.GetRequiredService<ICardLookup>();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cards.GetPrintingsAsync(Oracle(1), cancel.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cards.TryGetPrintingsAsync(Oracle(1), cancel.Token));
         Assert.True(reachedHttp);
         Assert.Equal([Search], _site.Requests);
+    }
+
+    [Fact]
+    public async Task Rulings_of_an_indexed_card_cannot_claim_an_empty_list_when_they_did_not_load()
+    {
+        await SignInAsync();
+        using var response = await _http.GetAsync($"/api/cards/{Oracle(2)}/rulings");
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal("Rulings didn't load. Try again.", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
     }
 
     [Fact]
@@ -172,21 +188,23 @@ public sealed class PrintingLookupTests : IDisposable
     }
 
     [Fact]
-    public async Task Deck_skips_a_line_that_names_a_printing_and_keeps_one_that_names_only_the_card()
+    public async Task Deck_adds_lines_without_a_printing_and_skips_a_finish_it_cannot_check()
     {
         await SignInAsync();
         const string named = "1 Sol Ring (TST) 1";
         const string etched = "1 Sol Ring *E*";
-        using var response = await _http.PostAsJsonAsync("/api/decks/import", new { text = $"{named}\n2 Mind Stone\n3 Sol Ring\n{etched}" });
+        const string namedEtched = "1 Sol Ring (TST) 1 *E*";
+        using var response = await _http.PostAsJsonAsync("/api/decks/import", new { text = $"{named}\n2 Mind Stone\n3 Sol Ring\n{etched}\n{namedEtched}" });
         var result = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<ImportDeckResult>(Web))!;
-        // Etched is not on the catalogue's printing, but another may have it: the answer says the search failed.
+        // Etched is not on the catalogue's printing, but another may have it: not the plain finish refusal.
         Assert.Equal(
-            [new DeckImportIssue(1, named, "printingUnavailable"), new DeckImportIssue(4, etched, "printingUnavailable")],
+            [new DeckImportIssue(1, named, "printingUnavailable"), new DeckImportIssue(4, etched, "finishUnchecked"),
+                new DeckImportIssue(5, namedEtched, "finishUnchecked")],
             result.Issues);
-        Assert.Equal([named, etched], result.UnresolvedCards);
-        Assert.Equal((2, 4), (result.CardsResolved, result.CardsTotal));
+        Assert.Equal([etched, namedEtched], result.UnresolvedCards);
+        Assert.Equal((3, 5), (result.CardsResolved, result.CardsTotal));
         Assert.Equal(
-            [(Oracle(1), (string?)null, 3), (Oracle(2), Id(2), 2)],
+            [(Oracle(1), (string?)null, 4), (Oracle(2), Id(2), 2)],
             result.Deck.Cards.Select(c => (c.OracleId, c.ScryfallId, c.Quantity)).Order());
         Assert.Equal([Search], _site.Requests);
 
@@ -202,14 +220,38 @@ public sealed class PrintingLookupTests : IDisposable
     [Theory]
     [InlineData("cards.csv", "quantity,name,board,scryfallId\n1,Sol Ring,main,99999999-9999-4999-8999-999999999999")]
     [InlineData("cards.dek", "<Deck><Cards CatID=\"7\" Quantity=\"1\" Name=\"Sol Ring\"/></Deck>")]
-    public async Task Deck_skips_a_line_that_names_a_printing_by_id(string file, string text)
+    public async Task Deck_keeps_a_line_that_names_a_printing_by_id(string file, string text)
     {
         await SignInAsync();
         using var form = new MultipartFormDataContent { { new StringContent(text), "file", file } };
         using var response = await _http.PostAsync("/api/decks/import/file", form);
         var result = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<ImportDeckResult>(Web))!;
         Assert.Equal("printingUnavailable", Assert.Single(result.Issues).Reason);
-        Assert.Empty(result.Deck.Cards);
+        var card = Assert.Single(result.Deck.Cards);
+        Assert.Equal((Oracle(1), null), (card.OracleId, card.ScryfallId));
+    }
+
+    [Fact]
+    public async Task Deck_keeps_the_commander_and_both_lines_while_the_search_is_down()
+    {
+        await SignInAsync();
+        using var response = await _http.PostAsJsonAsync("/api/decks/import", new { text = "Commander\n1 Sol Ring (TST) 1\nDeck\n1 Mind Stone" });
+        var result = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<ImportDeckResult>(Web))!;
+        Assert.Equal(Oracle(1), result.Deck.CommanderOracleId);
+        Assert.Equal((2, 2), (result.CardsResolved, result.CardsTotal));
+        Assert.Equal([Oracle(1), Oracle(2)], result.Deck.Cards.Select(c => c.OracleId).Order());
+        Assert.Empty(result.UnresolvedCards);
+    }
+
+    [Fact]
+    public async Task Deck_refuses_a_finish_a_known_printing_lacks_without_a_search()
+    {
+        await SignInAsync();
+        using var form = new MultipartFormDataContent { { new StringContent($"quantity,name,board,finish,scryfallId\n1,Mind Stone,main,etched,{Id(2)}"), "file", "cards.csv" } };
+        using var response = await _http.PostAsync("/api/decks/import/file", form);
+        var result = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<ImportDeckResult>(Web))!;
+        Assert.Equal("finish", Assert.Single(result.Issues).Reason);
+        Assert.Empty(_site.Requests);
     }
 
     [Fact]

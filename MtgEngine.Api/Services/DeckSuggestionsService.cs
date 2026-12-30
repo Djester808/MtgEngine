@@ -209,6 +209,8 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     // for after that gets past the thin list.
     private static readonly TimeSpan ThinListLifetime = TimeSpan.FromMinutes(1);
 
+    private static readonly TimeSpan UnpinnedLifetime = TimeSpan.FromMinutes(1);
+
     private sealed record BuildResult(
         [property: JsonRequired] DeckSuggestionsDto Suggestions,
         bool Cacheable) : IConditionalCacheEntry
@@ -358,9 +360,12 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         var informed = grounded && pools.All(p => p.Informed);
         var share = pools.Min(p => p.ScoredShare);
         var complete = share >= 1;
-        return new BuildResult(dto, editions.Complete && informed && (complete || proposed > 0))
+        return new BuildResult(dto, informed && (complete || proposed > 0))
         {
-            Lifetime = complete ? null
+            // A card left unpinned by a failed lookup is asked about again soon, and the model
+            // passes are not paid for on every view meanwhile.
+            Lifetime = !editions.Complete ? UnpinnedLifetime
+                : complete ? null
                 : share < MinimumScoredShare && pools.Any(p => p.BatchFailed) ? ThinListLifetime
                 : MissingScoreLifetime,
         };

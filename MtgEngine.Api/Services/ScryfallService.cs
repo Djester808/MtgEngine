@@ -381,10 +381,11 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         var encoded = Uri.EscapeDataString($"oracleid:{CardId.Canonical(id)}");
         // dir=desc: newest printing first, matching the bulk-data index ordering.
         var (outcome, json) = await FetchResultAsync($"cards/search?q={encoded}&unique=prints&order=released&dir=desc", ct);
-        if (outcome == FetchOutcome.Transient)
-            throw new PrintingLookupException();
-        if (json is null || !json.Value.TryGetProperty("data", out var data))
+        if (outcome == FetchOutcome.NotFound)
             return [];
+        if (json is not { ValueKind: JsonValueKind.Object } result
+            || !result.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+            throw new PrintingLookupException();
 
         // Shared mapping with the bulk-data index — the same oracle id must come back
         // identical (back-face image, combined DFC text) whichever source answered.
@@ -415,7 +416,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
         var (json, transient) = await LoadOrFetchAsync(cachePath, $"cards/{scryfallId}/rulings", ct);
         if (transient && json is null)
-            return []; // nothing cached either — retried on the next call
+            throw new RulingsLookupException(); // nothing cached either — retried on the next call
 
         if (json is null || !json.Value.TryGetProperty("data", out var data))
         {

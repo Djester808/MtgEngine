@@ -174,7 +174,8 @@ public sealed class CardsController : ControllerBase
         return Ok(printings);
     }
 
-    /// <summary>Rulings for the card. Resolving a printing can fail when the local index misses.</summary>
+    /// <summary>Rulings for the card. A stored copy is served when Scryfall cannot be reached.</summary>
+    /// <response code="502">The rulings, or the printing they are asked for by, could not be loaded.</response>
     [HttpGet("{oracleId:guid}/rulings")]
     [ProducesResponseType<RulingDto[]>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status502BadGateway)]

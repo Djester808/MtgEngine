@@ -1083,7 +1083,8 @@ listed in `unresolvedCards`. No copies of the suggestion are added (#1120).
 
 | Reason | Result |
 |---|---|
-| `printingUnavailable` | Printings could not be checked. Skipped: a line that names a printing (set, number, Scryfall id or MTGO id), or whose finish the catalogue card lacks. A line that names only the card is added without a printing and reports nothing. Retry the skipped lines. |
+| `printingUnavailable` | Added without a printing: the line names one (set, number, Scryfall id or MTGO id) and printings could not be checked. A line that names only the card is added the same way and reports nothing. |
+| `finishUnchecked` | Skipped: printings could not be checked, and the catalogue card lacks the line's finish. |
 | `printingFallback` | The search succeeded but the requested printing was absent. Try the default printing for the name. |
 | `extraCommander` | Added without commander designation. |
 | `companion` | Skipped until decks have a companion slot. |
@@ -1518,8 +1519,8 @@ Collections and collection cards track:
 Returns 200 with a `PrintingDto[]`, newest first. A local index miss triggers a live lookup.
 A confirmed upstream 404 returns 200 with `[]`. A failed lookup, including a rate limit,
 timeout or connection failure, returns 502 ProblemDetails with `detail` "Printings didn't load. Try again."
-When `GET /api/cards/{oracleId}/rulings` needs that search for a printing id and it fails, the
-502 `detail` is "Rulings didn't load. Try again."
+`GET /api/cards/{oracleId}/rulings` returns 502 with `detail` "Rulings didn't load. Try again." when the
+rulings, or the search for the printing id they are asked for by, fail and no stored copy exists.
 Retry the same request. A failed lookup supplies no cached list.
 
 ### Finishes per printing (#633)

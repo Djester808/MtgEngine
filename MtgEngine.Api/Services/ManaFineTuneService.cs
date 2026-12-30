@@ -172,8 +172,8 @@ public sealed class ManaFineTuneService : IManaFineTuneService
         {
             Advice = raw.Advice ?? [],
             LandSuggestions = lands,
-            // Advice missing a pin after a failed lookup is returned, never stored.
-            Unstored = !editions.Complete,
+            // Advice missing a pin after a failed lookup is stored for a minute only.
+            Lifetime = editions.Complete ? null : TimeSpan.FromMinutes(1),
         };
     }
 

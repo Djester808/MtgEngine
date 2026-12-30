@@ -99,6 +99,7 @@ public sealed class DeckImportService(
             var card = pinned;
             var finishes = pinned?.Finishes;
             var searchFailed = false;
+            var namesPrinting = false;
             if (card is null)
             {
                 // Only a local miss spends either allowance. Never send a file-sized name
@@ -134,14 +135,9 @@ public sealed class DeckImportService(
                     editions.Add(card.OracleId, printings);
                 }
                 var requested = cells.SetCode is not null || cells.SetName is not null || cells.CollectorNumber is not null;
-                // A line that names a printing waits for the search. One that names none is added
-                // without a printing: the card itself is known.
+                // With the search failed the card is still added, without a printing: it is known.
                 searchFailed = printings is null;
-                if (searchFailed && (requested || line.CatId is not null || cells.ScryfallId is not null))
-                {
-                    Skip("printingUnavailable");
-                    continue;
-                }
+                namesPrinting = requested || line.CatId is not null || cells.ScryfallId is not null;
                 printings ??= [];
                 var choices = requested ? ImportFile.Match(cells, printings).Exact : printings;
                 // A partial specification leaves a choice, and so does the default for a printing
@@ -149,7 +145,7 @@ public sealed class DeckImportService(
                 var printing = line.CatId is { } catId
                     ? printings.FirstOrDefault(p => p.Prices?.MtgoId == catId)
                     : cells.ScryfallId is not null && !requested ? null : Choose(choices, cells.Finish);
-                if (printing is null && (requested || line.CatId is not null || cells.ScryfallId is not null))
+                if (!searchFailed && printing is null && namesPrinting)
                     Report("printingFallback");
                 printing ??= Choose(printings, cells.Finish);
                 pin = printing?.ScryfallId;
@@ -161,9 +157,12 @@ public sealed class DeckImportService(
             if (CollectionService.PrintingFinishError(finishes, finish) is not null)
             {
                 // With the search failed, another printing may well have this finish.
-                Skip(searchFailed ? "printingUnavailable" : RefusedImportReasons.Finish);
+                Skip(searchFailed ? "finishUnchecked" : RefusedImportReasons.Finish);
                 continue;
             }
+            // Said only of a line that is added: a skipped line has its own code.
+            if (searchFailed && namesPrinting)
+                Report("printingUnavailable");
 
             var commander = cells.Board == "commander";
             if (commander && !CollectionService.HasCommanders(deckFormat))

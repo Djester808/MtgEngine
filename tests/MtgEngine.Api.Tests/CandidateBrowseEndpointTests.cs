@@ -91,6 +91,33 @@ public sealed class CandidateBrowseEndpointTests : IDisposable
             SendAsync(request, ct);
     }
 
+    private sealed class OneLookupDown : StubScryfallService
+    {
+        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
+            Task.FromResult<CardDefinition?>(new CardDefinition { OracleId = oracleId, Name = "Commander" });
+
+        public override Task<(CardDefinition[] Cards, int Total)> GetCandidatePoolAsync(
+            IReadOnlySet<ManaColor> commanderColors, CardDefinition? commander = null, string? query = null,
+            IReadOnlySet<string>? setCodes = null, bool gameChangersOnly = false,
+            CardType types = CardType.None, int? cmcMin = null, int? cmcMax = null,
+            int limit = 50, int offset = 0) =>
+            Task.FromResult<(CardDefinition[], int)>(([
+                new() { OracleId = "down", Name = "Down" }, new() { OracleId = "up", Name = "Up" }], 2));
+
+        public override Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => oracleId == "down"
+            ? throw new PrintingLookupException()
+            : Task.FromResult<PrintingDto[]>([new() { ScryfallId = "printing", SetCode = "tst" }]);
+    }
+
+    [Fact]
+    public async Task A_browse_page_keeps_the_card_whose_printing_lookup_failed()
+    {
+        var page = await new CandidateBrowseService(new OneLookupDown(), null!)
+            .BrowseAsync(CommanderId, null, null, null, null, null, null, null, 30, 0, default);
+
+        Assert.Equal([("Down", null), ("Up", "printing")], page.Cards.Select(c => (c.Card.Name, c.ScryfallId)));
+    }
+
     private async Task<(HttpClient Http, string Token)> StartAsync(IAnthropicClient model)
     {
         _host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
