@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Mapping;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
@@ -288,6 +289,73 @@ public sealed class ScryfallCardTests : IDisposable
         return catalog;
     }
 
+    // The oracle printing has no thumbnail, so a search without a set will use the reprint.
+    private const string Original = $$$"""
+        {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","name":"Dawn // Dusk","layout":"transform",
+         "type_line":"Artifact // Creature","set":"old","collector_number":"7","released_at":"2020-01-01",
+         "finishes":["nonfoil","foil"],"prices":{"usd":"8.50","usd_foil":"12.00"},"tcgplayer_id":101,
+         "card_faces":[
+           {"image_uris":{"normal":"old-front","large":"old-large","art_crop":"old-art"}},
+           {"image_uris":{"normal":"old-back"}}]}
+        """;
+    private const string Reprint = $$$"""
+        {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","name":"Dawn // Dusk","layout":"transform",
+         "type_line":"Artifact // Creature","set":"new","collector_number":"31","released_at":"2025-01-01",
+         "finishes":["nonfoil"],"prices":{"usd":"1.25"},"tcgplayer_id":202,
+         "card_faces":[
+           {"image_uris":{"normal":"new-front","small":"new-small","large":"new-large","art_crop":"new-art"}},
+           {"image_uris":{"normal":"new-back"}}]}
+        """;
+
+    [Fact]
+    public async Task Set_search_keeps_prices_faces_and_finishes_together_for_each_printing()
+    {
+        using var catalog = await CatalogAsync(Original, $"{Original},{Reprint}");
+
+        var original = Assert.Single(await catalog.SearchAsync("s:old"));
+        Assert.Equal(("old", "7"), (original.SetCode, original.CollectorNumber));
+        Assert.Equal(("old-front", "old-back", "old-art"), (original.ImageUriNormal, original.ImageUriNormalBack, original.ImageUriArtCrop));
+        Assert.Equal(["nonfoil", "foil"], original.Finishes);
+        Assert.Equal(8.50m, original.Prices.Usd);
+        Assert.Equal(12m, original.Prices.UsdFoil);
+        Assert.Equal(101, original.Prices.TcgplayerId);
+
+        var reprint = Assert.Single(await catalog.SearchAsync("s:new"));
+        Assert.Equal(("new", "31"), (reprint.SetCode, reprint.CollectorNumber));
+        Assert.Equal(("new-front", "new-back"), (reprint.ImageUriNormal, reprint.ImageUriNormalBack));
+        Assert.Equal(["nonfoil"], reprint.Finishes);
+        Assert.Equal(1.25m, reprint.Prices.Usd);
+        Assert.Null(reprint.Prices.UsdFoil);
+        Assert.Equal(202, reprint.Prices.TcgplayerId);
+        Assert.Equal(("new-small", "new-large", "new-art"), (reprint.ImageUriSmall, reprint.ImageUriLarge, reprint.ImageUriArtCrop));
+    }
+
+    [Fact]
+    public async Task Set_search_returns_no_price_for_an_unlisted_printing_of_a_priced_card()
+    {
+        const string unlisted = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"alt","finishes":["foil"],
+             "card_faces":[{"image_uris":{"normal":"alt-front"}},{"image_uris":{"normal":"alt-back"}}]}
+            """;
+        using var catalog = await CatalogAsync(Original, $"{Original},{unlisted}");
+
+        var hit = DomainMapper.ToDeckCard(Assert.Single(await catalog.SearchAsync("s:alt")));
+        Assert.Equal(("alt", "alt-front"), (hit.SetCode, hit.ImageUriNormal));
+        Assert.Null(hit.Prices);
+    }
+
+    [Fact]
+    public async Task Search_takes_price_and_both_faces_from_the_printing_that_supplies_a_missing_thumbnail()
+    {
+        using var catalog = await CatalogAsync(Original, $"{Original},{Reprint}");
+
+        var hit = Assert.Single(await catalog.SearchAsync("Dawn"));
+        Assert.Equal(("new", "new-small", "new-front"), (hit.SetCode, hit.ImageUriSmall, hit.ImageUriNormal));
+        Assert.Equal(1.25m, hit.Prices.Usd);
+        Assert.Null(hit.Prices.UsdFoil);
+        Assert.Equal(("new-back", "new-art"), (hit.ImageUriNormalBack, hit.ImageUriArtCrop));
+    }
+
     [Fact]
     public async Task Bulk_picker_and_search_keep_regular_default_and_offer_the_exact_reversible_print()
     {
@@ -306,6 +374,8 @@ public sealed class ScryfallCardTests : IDisposable
         Assert.Equal(3.75m, prints[1].Prices?.UsdFoil);
         var hit = Assert.Single(await catalog.SearchAsync("s:rev"));
         Assert.Equal((Oracle, "front", "42"), (hit.OracleId, hit.ImageUriNormal, hit.CollectorNumber));
+        Assert.Equal(("rev", "back"), (hit.SetCode, hit.ImageUriNormalBack));
+        Assert.Equal(["foil"], hit.Finishes);
         Assert.Equal(3.75m, hit.Prices.UsdFoil);
         Assert.Empty(_network.Requests);
     }
