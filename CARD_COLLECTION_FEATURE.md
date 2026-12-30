@@ -1523,6 +1523,11 @@ timeout or connection failure, returns 502 ProblemDetails with `detail` "Printin
 rulings, or the search for the printing id they are asked for by, fail and no stored copy exists.
 Retry the same request. A failed lookup supplies no cached list.
 
+A rulings answer is used only when it is an object with a `data` array, each entry is an object, and
+its `source`, `published_at` and `comment` are text, null or absent (#1138). Any other answer is a
+failed lookup: it is not stored, and an older good copy is served if there is one. A stored copy that
+fails the same check is read as missing.
+
 ### Finishes per printing (#633)
 
 `PrintingDto.Finishes` (`GET /api/cards/{oracleId}/printings`) and `CardDto.Finishes` (every card in every response; the finishes of the printing the card

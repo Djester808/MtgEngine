@@ -288,7 +288,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         }
 
         var search = Uri.EscapeDataString($"oracleid:{key}");
-        var (json, transient) = await LoadOrFetchAsync(OraclePath(id), $"cards/search?q={search}", FirstCard, ct);
+        var (json, transient) = await LoadOrFetchAsync(OraclePath(id), $"cards/search?q={search}", FirstCard, null, ct);
         if (json.HasValue)
         {
             def ??= CardParser.Parse(json.Value, _finishes);
@@ -414,18 +414,31 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         Directory.CreateDirectory(Path.Combine(_cacheDir, "rulings"));
         var cachePath = Path.Combine(_cacheDir, "rulings", $"{scryfallId}.json");
 
-        var (json, transient) = await LoadOrFetchAsync(cachePath, $"cards/{scryfallId}/rulings", ct);
+        // Missing or null text is allowed below. Other types would throw after the file was written.
+        static bool OptionalText(JsonElement item, string field) =>
+            !item.TryGetProperty(field, out var value) || value.ValueKind is JsonValueKind.String or JsonValueKind.Null;
+
+        static JsonElement? SelectRulings(JsonElement result)
+        {
+            if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("data", out var data)
+                || data.ValueKind != JsonValueKind.Array)
+                return null;
+            return data.EnumerateArray().All(r => r.ValueKind == JsonValueKind.Object
+                && OptionalText(r, "source") && OptionalText(r, "published_at") && OptionalText(r, "comment")) ? result : null;
+        }
+
+        // The disk copy is checked too: one written before this check must not be served.
+        var (json, transient) = await LoadOrFetchAsync(cachePath, $"cards/{scryfallId}/rulings", SelectRulings, SelectRulings, ct);
         if (transient && json is null)
             throw new RulingsLookupException(); // nothing cached either — retried on the next call
 
-        if (json is null || !json.Value.TryGetProperty("data", out var data))
+        if (json is null)
         {
-            if (!transient)
-                _rulingsByOracleId[scryfallId] = ([], DateTime.UtcNow);
+            _rulingsByOracleId[scryfallId] = ([], DateTime.UtcNow);
             return [];
         }
 
-        var rulings = data.EnumerateArray()
+        var rulings = json.Value.GetProperty("data").EnumerateArray()
             .Select(r => new RulingDto(
                 r.TryGetProperty("source", out var src) ? src.GetString() ?? "" : "",
                 r.TryGetProperty("published_at", out var pub) ? pub.GetString() ?? "" : "",
@@ -492,14 +505,15 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     }
     private string ScryfallPath(Guid id) => Path.Combine(_cacheDir, "by-scryfall", $"{CardId.Canonical(id)}.json");
 
-    private async Task<JsonElement?> LoadDiskAsync(string path, CancellationToken ct)
+    private async Task<JsonElement?> LoadDiskAsync(string path, Func<JsonElement, JsonElement?>? select, CancellationToken ct)
     {
         if (!File.Exists(path))
             return null;
         try
         {
             await using var stream = File.OpenRead(path);
-            return await JsonSerializer.DeserializeAsync<JsonElement>(stream, cancellationToken: ct);
+            var json = await JsonSerializer.DeserializeAsync<JsonElement>(stream, cancellationToken: ct);
+            return select is null ? json : select(json);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -533,7 +547,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     /// <summary>
     /// Disk cache first (while younger than <see cref="CacheTtl"/>), else the live API
     /// (saving to disk on success). `Transient` is true for rate limits, 5xx, network
-    /// faults and unparseable bodies — outcomes the caller must NOT cache; on those the
+    /// faults, unparseable bodies and bodies the caller's check refuses — outcomes the
+    /// caller must NOT cache; on those the
     /// expired disk copy is still returned when one exists, so an outage degrades to
     /// yesterday's prices rather than "card not found". Only a definite 404 comes back
     /// as a cacheable null.
@@ -547,32 +562,52 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     /// </remarks>
     private Task<(JsonElement? Json, bool Transient)> LoadOrFetchAsync(
         string cachePath, string apiPath, CancellationToken ct) =>
-        LoadOrFetchAsync(cachePath, apiPath, null, ct);
+        LoadOrFetchAsync(cachePath, apiPath, null, null, ct);
 
     private async Task<(JsonElement? Json, bool Transient)> LoadOrFetchAsync(
-        string cachePath, string apiPath, Func<JsonElement, JsonElement?>? select, CancellationToken ct)
+        string cachePath,
+        string apiPath,
+        Func<JsonElement, JsonElement?>? select,
+        Func<JsonElement, JsonElement?>? selectDisk,
+        CancellationToken ct)
     {
+        // A refusal is logged once per lookup, by path only: never the refused body.
+        var copyRefused = false;
+        Func<JsonElement, JsonElement?>? checkDisk = selectDisk is null ? null : stored =>
+        {
+            var usable = selectDisk(stored);
+            copyRefused |= usable is null;
+            return usable;
+        };
+
         var age = CacheFileAge(cachePath);
         if (age is not null && age < CacheTtl)
         {
-            var disk = await LoadDiskAsync(cachePath, ct);
+            var disk = await LoadDiskAsync(cachePath, checkDisk, ct);
             if (disk is not null)
                 return (disk, false);
         }
 
         var (outcome, json) = await FetchResultAsync(apiPath, ct);
+        var answerRefused = false;
         if (outcome == FetchOutcome.Ok && select is not null)
+        {
             json = select(json!.Value);
+            answerRefused = json is null;
+        }
+        var stale = json.HasValue || outcome == FetchOutcome.NotFound || age is null
+            ? null
+            : await LoadDiskAsync(cachePath, checkDisk, ct);
+        if (answerRefused || copyRefused)
+            _logger.LogWarning("Scryfall {Path}: wrong shape (answer refused: {Answer}, stored copy refused: {Copy})",
+                apiPath, answerRefused, copyRefused);
+
         if (json.HasValue)
         {
             await SaveDiskAsync(cachePath, json.Value, ct);
             return (json, false);
         }
-        if (outcome == FetchOutcome.NotFound)
-            return (null, false);
-
-        var stale = age is null ? null : await LoadDiskAsync(cachePath, ct);
-        return (stale, true);
+        return (stale, outcome != FetchOutcome.NotFound);
     }
 
     private static TimeSpan? CacheFileAge(string path)

@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.Models;
@@ -22,8 +23,13 @@ public sealed class PrintingLookupTests : IDisposable
     private readonly WebApplicationFactory<Program> _host;
     private readonly HttpClient _http;
     private readonly Site _site = new();
+    private readonly LogCapture _log = new();
     private static readonly string Search = $"/cards/search?q=oracleid%3A{Oracle(1)}&unique=prints&order=released&dir=desc";
     private static readonly string Printings = $"/api/cards/{Oracle(1)}/printings";
+    private static readonly string Rulings = $"/api/cards/{Oracle(2)}/rulings";
+    private static readonly string RulingsPath = $"/cards/{Id(2)}/rulings";
+    private string RulingsFile => Path.Combine(_dir, "cache", "rulings", $"{Id(2)}.json");
+    private const string GoodRulings = """{"data":[{"source":"wotc","published_at":"2024-01-01","comment":"new"}]}""";
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() },
@@ -35,7 +41,10 @@ public sealed class PrintingLookupTests : IDisposable
     {
         _api = new ApiFactory(("BulkData:Directory", _dir), ("ScryfallCache:Directory", Path.Combine(_dir, "cache")));
         _host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
-            services.AddHttpClient("ScryfallApi").ConfigurePrimaryHttpMessageHandler(() => _site)));
+        {
+            services.AddHttpClient("ScryfallApi").ConfigurePrimaryHttpMessageHandler(() => _site);
+            services.AddSingleton<ILoggerProvider>(_log);
+        }));
         _http = _host.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
     }
 
@@ -57,13 +66,16 @@ public sealed class PrintingLookupTests : IDisposable
     {
         public List<string> Requests { get; } = [];
         public Func<CancellationToken, HttpResponseMessage> Answer { get; set; } = _ => new(HttpStatusCode.ServiceUnavailable);
+        public string? RulingsBody { get; set; }
+        public HttpStatusCode RulingsFailure { get; set; } = HttpStatusCode.ServiceUnavailable;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.PathAndQuery;
             Requests.Add(path);
             return Task.FromResult(path == Search ? Answer(cancellationToken)
-                : path.EndsWith("/rulings", StringComparison.Ordinal) ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : path == RulingsPath && RulingsBody is { } body ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) }
+                : path == RulingsPath ? new HttpResponseMessage(RulingsFailure)
                 : path == $"/cards/{Id(1)}" ? new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Card(1)) }
                 : new HttpResponseMessage(HttpStatusCode.NotFound));
         }
@@ -161,9 +173,134 @@ public sealed class PrintingLookupTests : IDisposable
     public async Task Rulings_of_an_indexed_card_cannot_claim_an_empty_list_when_they_did_not_load()
     {
         await SignInAsync();
-        using var response = await _http.GetAsync($"/api/cards/{Oracle(2)}/rulings");
+        using var response = await _http.GetAsync(Rulings);
         Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
         Assert.Equal("Rulings didn't load. Try again.", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+    }
+
+    [Theory]
+    [InlineData("""{"object":"list"}""")]
+    [InlineData("[]")]
+    [InlineData("""{"data":null}""")]
+    public async Task An_answer_without_a_rulings_list_gives_502_and_the_next_call_recovers(string body) =>
+        await AssertRefusedThenRecovers(body);
+
+    // One odd entry beside a good one refuses the whole answer: a shortened list must not be kept.
+    [Theory]
+    [InlineData("""{"data":[{"comment":"good"},null]}""")]
+    [InlineData("""{"data":[{"comment":"good"},{"source":1}]}""")]
+    [InlineData("""{"data":[{"comment":"good"},{"published_at":false}]}""")]
+    [InlineData("""{"data":[{"comment":"good"},{"comment":{}}]}""")]
+    public async Task One_odd_entry_refuses_the_whole_rulings_answer(string body) =>
+        await AssertRefusedThenRecovers(body);
+
+    private async Task AssertRefusedThenRecovers(string body)
+    {
+        await SignInAsync();
+        _site.RulingsBody = body;
+        using var failed = await _http.GetAsync(Rulings);
+        Assert.Equal(HttpStatusCode.BadGateway, failed.StatusCode);
+        var problem = await failed.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Rulings didn't load. Try again.", problem.GetProperty("detail").GetString());
+        Assert.False(File.Exists(RulingsFile));
+        Assert.Equal([RulingsPath], _site.Requests);
+        AssertOneShapeWarning();
+
+        _site.RulingsBody = GoodRulings;
+        var recovered = await _http.GetFromJsonAsync<RulingDto[]>(Rulings);
+        Assert.Equal(new RulingDto("wotc", "2024-01-01", "new"), Assert.Single(recovered!));
+        Assert.Equal([RulingsPath, RulingsPath], _site.Requests);
+        Assert.Equal(GoodRulings, await File.ReadAllTextAsync(RulingsFile));
+    }
+
+    // Names the path and which side was refused; the body's text stays out of the log.
+    private void AssertOneShapeWarning()
+    {
+        var warning = Assert.Single(_log.Entries, e => e.Message.Contains("wrong shape", StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Equal($"Scryfall {RulingsPath[1..]}: wrong shape (answer refused: True, stored copy refused: False)", warning.Message);
+    }
+
+    [Fact]
+    public async Task Null_ruling_fields_are_read_as_empty_and_a_ruling_without_a_comment_is_left_out()
+    {
+        await SignInAsync();
+        _site.RulingsBody = """{"data":[{"source":null,"published_at":null,"comment":"x"},{"comment":null}]}""";
+
+        Assert.Equal(new RulingDto("", "", "x"), Assert.Single((await _http.GetFromJsonAsync<RulingDto[]>(Rulings))!));
+    }
+
+    [Fact]
+    public async Task A_malformed_disk_copy_and_a_missing_answer_give_an_empty_list()
+    {
+        await SignInAsync();
+        Directory.CreateDirectory(Path.GetDirectoryName(RulingsFile)!);
+        await File.WriteAllTextAsync(RulingsFile, """{"object":"list"}""");
+        _site.RulingsFailure = HttpStatusCode.NotFound;
+
+        Assert.Empty((await _http.GetFromJsonAsync<RulingDto[]>(Rulings))!);
+        Assert.Equal([RulingsPath], _site.Requests);
+        var warning = Assert.Single(_log.Entries, e => e.Message.Contains("wrong shape", StringComparison.Ordinal));
+        Assert.EndsWith("(answer refused: False, stored copy refused: True)", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Malformed_refresh_serves_the_old_rulings_without_rewriting_or_renewing_them()
+    {
+        await SignInAsync();
+        const string old = """{"data":[{"comment":"old"}]}""";
+        Directory.CreateDirectory(Path.GetDirectoryName(RulingsFile)!);
+        await File.WriteAllTextAsync(RulingsFile, old);
+        File.SetLastWriteTimeUtc(RulingsFile, DateTime.UtcNow.AddDays(-2));
+        var written = File.GetLastWriteTimeUtc(RulingsFile);
+
+        _site.RulingsBody = """{"object":"list"}""";
+        Assert.Equal("old", Assert.Single((await _http.GetFromJsonAsync<RulingDto[]>(Rulings))!).Comment);
+        Assert.Equal([RulingsPath], _site.Requests);
+        Assert.Equal(old, await File.ReadAllTextAsync(RulingsFile));
+        Assert.Equal(written, File.GetLastWriteTimeUtc(RulingsFile));
+
+        _site.RulingsBody = GoodRulings;
+        Assert.Equal("new", Assert.Single((await _http.GetFromJsonAsync<RulingDto[]>(Rulings))!).Comment);
+        Assert.Equal([RulingsPath, RulingsPath], _site.Requests);
+    }
+
+    [Fact]
+    public async Task A_malformed_disk_copy_is_replaced_even_while_fresh()
+    {
+        await SignInAsync();
+        Directory.CreateDirectory(Path.GetDirectoryName(RulingsFile)!);
+        await File.WriteAllTextAsync(RulingsFile, """{"object":"list"}""");
+        _site.RulingsBody = GoodRulings;
+
+        Assert.Equal("new", Assert.Single((await _http.GetFromJsonAsync<RulingDto[]>(Rulings))!).Comment);
+        Assert.Equal([RulingsPath], _site.Requests);
+        Assert.Equal(GoodRulings, await File.ReadAllTextAsync(RulingsFile));
+    }
+
+    [Fact]
+    public async Task A_fresh_empty_rulings_list_needs_no_refresh()
+    {
+        await SignInAsync();
+        Directory.CreateDirectory(Path.GetDirectoryName(RulingsFile)!);
+        await File.WriteAllTextAsync(RulingsFile, """{"data":[]}""");
+
+        Assert.Empty((await _http.GetFromJsonAsync<RulingDto[]>(Rulings))!);
+        Assert.Empty(_site.Requests);
+    }
+
+    [Fact]
+    public async Task Malformed_expired_rulings_cannot_mask_an_outage()
+    {
+        await SignInAsync();
+        Directory.CreateDirectory(Path.GetDirectoryName(RulingsFile)!);
+        await File.WriteAllTextAsync(RulingsFile, """{"object":"list"}""");
+        File.SetLastWriteTimeUtc(RulingsFile, DateTime.UtcNow.AddDays(-2));
+
+        using var failed = await _http.GetAsync(Rulings);
+        Assert.Equal(HttpStatusCode.BadGateway, failed.StatusCode);
+        Assert.Equal("Rulings didn't load. Try again.", (await failed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+        Assert.Equal([RulingsPath], _site.Requests);
     }
 
     [Fact]
@@ -241,6 +378,40 @@ public sealed class PrintingLookupTests : IDisposable
         Assert.Equal((2, 2), (result.CardsResolved, result.CardsTotal));
         Assert.Equal([Oracle(1), Oracle(2)], result.Deck.Cards.Select(c => c.OracleId).Order());
         Assert.Empty(result.UnresolvedCards);
+    }
+
+    [Fact]
+    public async Task Deck_keeps_the_unpinned_partner_as_second_commander_during_an_outage()
+    {
+        await SignInAsync();
+        const string partner = "1 Sol Ring (TST) 1";
+        using var response = await _http.PostAsJsonAsync("/api/decks/import", new { text = $"Commander\n1 Mind Stone\n{partner}" });
+        var result = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<ImportDeckResult>(Web))!;
+        Assert.Equal((Oracle(2), Oracle(1)), (result.Deck.CommanderOracleId, result.Deck.SecondaryCommanderOracleId));
+        Assert.Equal((2, 2), (result.CardsResolved, result.CardsTotal));
+        Assert.Empty(result.UnresolvedCards);
+        Assert.Equal(new DeckImportIssue(3, partner, "printingUnavailable"), Assert.Single(result.Issues));
+        var card = Assert.Single(result.Deck.Cards, c => c.OracleId == Oracle(1));
+        Assert.Equal(("main", null, 1), (card.Board, card.ScryfallId, card.Quantity));
+        Assert.Equal([Search], _site.Requests);
+    }
+
+    [Theory]
+    [InlineData("SB: 2 Sol Ring (TST) 1", "side", 2, 0)]
+    [InlineData("3 Sol Ring (TST) 1 *F*", "main", 0, 3)]
+    public async Task Deck_keeps_the_board_and_finish_of_an_unpinned_line_during_an_outage(
+        string line, string board, int regular, int foil)
+    {
+        await SignInAsync();
+        using var response = await _http.PostAsJsonAsync("/api/decks/import", new { text = line });
+        var result = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<ImportDeckResult>(Web))!;
+        Assert.Equal((1, 1), (result.CardsResolved, result.CardsTotal));
+        Assert.Empty(result.UnresolvedCards);
+        Assert.Equal(new DeckImportIssue(1, line, "printingUnavailable"), Assert.Single(result.Issues));
+        var card = Assert.Single(result.Deck.Cards);
+        Assert.Equal((Oracle(1), null, board), (card.OracleId, card.ScryfallId, card.Board));
+        Assert.Equal((regular, foil, 0), (card.Quantity, card.QuantityFoil, card.QuantityEtched));
+        Assert.Equal([Search], _site.Requests);
     }
 
     [Fact]

@@ -4,7 +4,7 @@ using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
 
-/// <summary>One suggestion build can show unpinned cards, but only a complete lookup can be cached.</summary>
+/// <summary>A suggestion build with an incomplete printing lookup can show unpinned cards and is cached for one minute.</summary>
 internal sealed class SuggestionPrintings(ICardLookup cards)
 {
     public bool Complete { get; private set; } = true;
