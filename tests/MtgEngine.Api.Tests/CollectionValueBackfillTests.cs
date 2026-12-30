@@ -305,6 +305,28 @@ public sealed class CollectionValueBackfillTests : IDisposable
         Assert.Equal([(20, 50.60m, 4)], await ValuesAsync(binder));
     }
 
+    [Fact]
+    public async Task AFailedPrintingSearchHoldsBackOnlyThatCollectionUntilItAnswers()
+    {
+        _bench.Cards.Printings["oracle"] = [new PrintingDto { ScryfallId = A, SetCode = "S", CollectorNumber = "1" }];
+        _bench.Cards.Shown["oracle"] = ("S", "1");
+        _bench.Cards.Failing.Add("oracle");
+        var waiting = _bench.AddCollection(December(20));
+        _bench.Change(waiting, December(20), null, regular: 1);
+        var other = _bench.AddCollection(December(20));
+        _bench.Change(other, December(20), B, regular: 1, oracleId: "b");
+
+        Assert.Equal([(20, 50m, 1)], await ValuesAsync(other));
+        Assert.Empty(_bench.Values(waiting));
+
+        _bench.Cards.Failing.Clear();
+        _bench.Clock.Advance(TimeSpan.FromDays(1));
+        _bench.Record("other", Today.AddDays(1), 1m);
+        await _bench.RunAsync();
+
+        Assert.Contains(_bench.Values(waiting), v => v.CapturedAt == December(20, 0) && v.ValueUsd == 0.20m);
+    }
+
     /// <summary>The price of a week before says the first day lacks one; without looking back the day would be worth nothing.</summary>
     [Theory]
     [InlineData(7, false)]

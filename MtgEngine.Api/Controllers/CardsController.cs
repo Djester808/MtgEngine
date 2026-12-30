@@ -163,14 +163,22 @@ public sealed class CardsController : ControllerBase
         return Ok(MapToDto(card));
     }
 
+    /// <summary>Printings, newest first. A confirmed miss returns an empty list.</summary>
+    /// <response code="502">The live printing lookup failed. Retry the same request.</response>
     [HttpGet("{oracleId:guid}/printings")]
+    [ProducesResponseType<PrintingDto[]>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status502BadGateway)]
     public async Task<ActionResult<PrintingDto[]>> GetPrintings(string oracleId, CancellationToken ct)
     {
         var printings = await _scryfall.GetPrintingsAsync(oracleId, ct);
         return Ok(printings);
     }
 
+    /// <summary>Rulings for the card. A stored copy is served when Scryfall cannot be reached.</summary>
+    /// <response code="502">The rulings, or the printing they are asked for by, could not be loaded.</response>
     [HttpGet("{oracleId:guid}/rulings")]
+    [ProducesResponseType<RulingDto[]>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status502BadGateway)]
     public async Task<ActionResult<RulingDto[]>> GetRulings(string oracleId, CancellationToken ct)
     {
         var rulings = await _scryfall.GetRulingsAsync(oracleId, ct);

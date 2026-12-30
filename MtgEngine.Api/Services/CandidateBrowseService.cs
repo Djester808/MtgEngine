@@ -74,7 +74,7 @@ public sealed class CandidateBrowseService(IScryfallService cards, ICandidateRan
 
         var rows = await Task.WhenAll(selected.Select(async d =>
         {
-            var printings = await cards.GetPrintingsAsync(d.OracleId, ct);
+            var printings = await cards.TryGetPrintingsAsync(d.OracleId, ct) ?? [];
 
             // Prefer the printing from the set being browsed, so a card reprinted into
             // the latest set is labelled with that set rather than its oldest one.

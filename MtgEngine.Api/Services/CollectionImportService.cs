@@ -13,8 +13,8 @@ namespace MtgEngine.Api.Services;
 /// anything, and a commit of the rows the user kept.
 /// </summary>
 /// <remarks>
-/// Cards are matched against the local catalogue only, never the live Scryfall API, so an import
-/// cannot stall other users' lookups (#28). Cell text from the file never reaches a log line or a
+/// Names and pins are matched locally (#28). Only a known oracle id missing from the printing
+/// index can trigger a live fallback. Cell text from the file never reaches a log line or a
 /// cache key; the log gets counts only.
 /// </remarks>
 public sealed class CollectionImportService(
@@ -309,7 +309,9 @@ public sealed class CollectionImportService(
             return Row("unmatched", message, cells.Finish, null, null, []);
         }
 
-        var printings = await cards.GetPrintingsAsync(card.OracleId, ct).ConfigureAwait(false);
+        var printings = await cards.TryGetPrintingsAsync(card.OracleId, ct).ConfigureAwait(false);
+        if (printings is null)
+            return Row("unmatched", PrintingLookupException.Detail, cells.Finish, card.OracleId, null, []);
         var (inSet, exact) = ImportFile.Match(cells, printings);
         if (exact.Length == 1)
             return Matched(card, exact[0], exact[0].ScryfallId, exact[0].Finishes);

@@ -187,8 +187,13 @@ internal sealed class PriceBackfillBench : IDisposable
         public Dictionary<string, PrintingDto[]> Printings { get; } = [];
         public Dictionary<string, (string Set, string Number)> Shown { get; } = [];
 
+        /// <summary>Cards whose live printing search fails.</summary>
+        public HashSet<string> Failing { get; } = [];
+
         public override Task<PrintingDto[]> GetPrintingsAsync(string oracleId) =>
-            Task.FromResult(Printings.GetValueOrDefault(oracleId) ?? []);
+            Failing.Contains(oracleId)
+                ? throw new PrintingLookupException()
+                : Task.FromResult(Printings.GetValueOrDefault(oracleId) ?? []);
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             Task.FromResult(Shown.TryGetValue(oracleId, out var shown)

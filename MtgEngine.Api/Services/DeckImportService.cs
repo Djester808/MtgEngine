@@ -69,7 +69,8 @@ public sealed class DeckImportService(
         var adds = new List<PreparedCardAdd>();
         var display = new Dictionary<(string Oracle, string? Printing), CardDefinition?>();
         var names = new Dictionary<string, (CardDefinition? Card, string? Suggestion)>(StringComparer.OrdinalIgnoreCase);
-        var editions = new Dictionary<string, PrintingDto[]>();
+        // One live search per card per import, even when it fails: null is a failed search.
+        var editions = new Dictionary<string, PrintingDto[]?>();
         var remaining = liveLookups.PerImport;
         foreach (var line in list.Lines)
         {
@@ -97,6 +98,8 @@ public sealed class DeckImportService(
             var pinned = pin is null ? null : await cards.GetLocalByScryfallIdAsync(pin, ct);
             var card = pinned;
             var finishes = pinned?.Finishes;
+            var searchFailed = false;
+            var namesPrinting = false;
             if (card is null)
             {
                 // Only a local miss spends either allowance. Never send a file-sized name
@@ -128,17 +131,21 @@ public sealed class DeckImportService(
 
                 if (!editions.TryGetValue(card.OracleId, out var printings))
                 {
-                    printings = await cards.GetPrintingsAsync(card.OracleId, ct);
+                    printings = await cards.TryGetPrintingsAsync(card.OracleId, ct);
                     editions.Add(card.OracleId, printings);
                 }
                 var requested = cells.SetCode is not null || cells.SetName is not null || cells.CollectorNumber is not null;
+                // With the search failed the card is still added, without a printing: it is known.
+                searchFailed = printings is null;
+                namesPrinting = requested || line.CatId is not null || cells.ScryfallId is not null;
+                printings ??= [];
                 var choices = requested ? ImportFile.Match(cells, printings).Exact : printings;
                 // A partial specification leaves a choice, and so does the default for a printing
                 // that does not exist. Both prefer a printing that has the line's finish.
                 var printing = line.CatId is { } catId
                     ? printings.FirstOrDefault(p => p.Prices?.MtgoId == catId)
                     : cells.ScryfallId is not null && !requested ? null : Choose(choices, cells.Finish);
-                if (printing is null && (requested || line.CatId is not null || cells.ScryfallId is not null))
+                if (!searchFailed && printing is null && namesPrinting)
                     Report("printingFallback");
                 printing ??= Choose(printings, cells.Finish);
                 pin = printing?.ScryfallId;
@@ -149,9 +156,13 @@ public sealed class DeckImportService(
             var finish = ImportFile.FinishAmong(cells, line.FinishGiven, finishes);
             if (CollectionService.PrintingFinishError(finishes, finish) is not null)
             {
-                Skip(RefusedImportReasons.Finish);
+                // With the search failed, another printing may well have this finish.
+                Skip(searchFailed ? "finishUnchecked" : RefusedImportReasons.Finish);
                 continue;
             }
+            // Said only of a line that is added: a skipped line has its own code.
+            if (searchFailed && namesPrinting)
+                Report("printingUnavailable");
 
             var commander = cells.Board == "commander";
             if (commander && !CollectionService.HasCommanders(deckFormat))

@@ -683,10 +683,15 @@ public sealed record ManaLandSuggestion
     public CardDto? Card { get; init; }
 }
 
-public sealed record ManaFineTuneDto
+public sealed record ManaFineTuneDto : Services.IConditionalCacheEntry
 {
     public string[] Advice { get; init; } = [];
     public ManaLandSuggestion[] LandSuggestions { get; init; } = [];
+
+    // Not serialised, so the answer and the stored cache rows keep their shape.
+    internal TimeSpan? Lifetime { get; init; }
+    bool Services.IConditionalCacheEntry.Cacheable => true;
+    TimeSpan? Services.IConditionalCacheEntry.Lifetime => Lifetime;
 }
 
 // ---- Synergy scoring ----------------------------------------

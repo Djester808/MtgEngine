@@ -1083,7 +1083,9 @@ listed in `unresolvedCards`. No copies of the suggestion are added (#1120).
 
 | Reason | Result |
 |---|---|
-| `printingFallback` | The requested printing was unavailable. Try the default printing for the name. |
+| `printingUnavailable` | Added without a printing: the line names one (set, number, Scryfall id or MTGO id) and printings could not be checked. A line that names only the card is added the same way and reports nothing. |
+| `finishUnchecked` | Skipped: printings could not be checked, and the catalogue card lacks the line's finish. |
+| `printingFallback` | The search succeeded but the requested printing was absent. Try the default printing for the name. |
 | `extraCommander` | Added without commander designation. |
 | `companion` | Skipped until decks have a companion slot. |
 | `quantity` | Skipped an invalid count or more than 99 copies. |
@@ -1155,7 +1157,7 @@ The server reads the uploaded file only. It never calls those services. There ar
    `Choose a file to import.`. The response,
    `CollectionImportPreviewDto`, carries every row with its file line and a status:
    `matched` (one printing), `ambiguous` (the card is known, the row does not name one printing;
-   up to 12 `candidates`), `unmatched` (no single card by that name) or `invalid` (`reason` says why:
+   up to 12 `candidates`), `unmatched` (no single card by that name or its printings failed to load) or `invalid` (`reason` says why:
    a quantity outside 1–9,999, an unknown finish or language, a column count that is not the
    header's, a quote that never closes). One bad row never fails the file.
    Each matched printing and each candidate on an ambiguous row includes `owned` counts
@@ -1313,8 +1315,10 @@ card and writes nothing. Tests: `CollectionExportPresetTests`
 `CollectionImportFormatTests` (each owner column, its bounds, the formula guard, and an export ->
 import round trip of notes and tags that start with `'`).
 
-**Matching** uses the local catalogue only, never the live API, so an import cannot stall other
-users' lookups (#28). First the `Scryfall ID` column (ManaBox, Archidekt, and this app's full CSV and
+**Matching** uses local names and ids (#28). If a known card lacks a printing index entry,
+preview can request its printings live. Failure leaves the row unmatched with its oracle id
+and the reason "Printings didn't load. Try again." Other rows still match.
+First the `Scryfall ID` column (ManaBox, Archidekt, and this app's full CSV and
 text exports), then the name with the set code (or set name) and collector number. The catalogue holds
 English printings, so a row in another language falls through to the name, set and number and keeps
 its own `language`.
@@ -1509,6 +1513,15 @@ Collections and collection cards track:
 - Creation time
 - Last update time
 - When cards were added to collection
+
+### GET /api/cards/{oracleId}/printings (#1135)
+
+Returns 200 with a `PrintingDto[]`, newest first. A local index miss triggers a live lookup.
+A confirmed upstream 404 returns 200 with `[]`. A failed lookup, including a rate limit,
+timeout or connection failure, returns 502 ProblemDetails with `detail` "Printings didn't load. Try again."
+`GET /api/cards/{oracleId}/rulings` returns 502 with `detail` "Rulings didn't load. Try again." when the
+rulings, or the search for the printing id they are asked for by, fail and no stored copy exists.
+Retry the same request. A failed lookup supplies no cached list.
 
 ### Finishes per printing (#633)
 

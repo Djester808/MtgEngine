@@ -38,8 +38,10 @@ public sealed class GuessedCardNameTests : IDisposable
     private T Get<T>() where T : notnull => _scope.ServiceProvider.GetRequiredService<T>();
 
     private const string Legend = "Legendary Creature — Goblin";
-    private static object Card(int n, string name, string type = "Artifact") => new
+    private static object Card(int n, string name, string type = "Artifact", bool art = true, string? text = null, string? usd = null) => new
     {
+        oracle_text = text,
+        prices = new { usd },
         id = Id(n),
         oracle_id = Oracle(n),
         name,
@@ -50,7 +52,7 @@ public sealed class GuessedCardNameTests : IDisposable
         set_name = "Test",
         collector_number = n.ToString(System.Globalization.CultureInfo.InvariantCulture),
         finishes = new[] { "nonfoil" },
-        image_uris = new { normal = "https://img.invalid/card.jpg" },
+        image_uris = new { normal = art ? "https://img.invalid/card.jpg" : null },
     };
 
     private async Task LoadAsync(params object[] others)
@@ -66,7 +68,11 @@ public sealed class GuessedCardNameTests : IDisposable
         public string[] Pool { get; set; } = ["Sol Rung", "Mind-Stone"];
         public Func<Task>? OnPool { get; set; }
         public bool Down { get; set; }
+        public bool FailPrintings { get; set; }
+        public string[] FailFor { get; set; } = [Oracle(4), Oracle(6)];
         public List<string> Names { get; } = [];
+
+        private static string Search(string oracleId) => $"/cards/search?q=oracleid:{oracleId}&unique=prints&order=released&dir=desc";
 
         private static object Page(string[] names) => new
         {
@@ -86,6 +92,14 @@ public sealed class GuessedCardNameTests : IDisposable
                 Names.Add(path[prefix.Length..]);
             if (Down)
                 throw new HttpRequestException("Scryfall does not answer.");
+            if (FailPrintings && FailFor.Any(id => path == Search(id)))
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            var printing = path == Search(Oracle(3)) ? Card(3, "Sol Ring")
+                : path == Search(Oracle(4)) ? Card(4, "Mind Stone")
+                : path == Search(Oracle(6)) ? Card(6, "Urza's Mine", "Land")
+                : null;
+            if (printing is not null)
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { data = new[] { printing } }) };
             object? data = path switch
             {
                 "/pages/commanders.json" => Page(["Krenko Mob Boos", "Krenko Mob Boss"]),
@@ -114,15 +128,20 @@ public sealed class GuessedCardNameTests : IDisposable
         public string Scan { get; set; } = "Sol Rung";
         public string BuildPrompt { get; private set; } = "";
         public string Prompt { get; private set; } = "";
+        public string[] Main { get; set; } = ["Sol Rung"];
+        public List<string> Operations { get; } = [];
 
         public Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
         {
             Prompt = AiFakes.PromptOf(request);
+            Operations.Add(request.Operation);
             if (request.Operation == "AI build")
                 BuildPrompt = Prompt;
             object answer = request.Operation switch
             {
-                "AI build" => new { main = new[] { "Sol Rung" }, substitutes = new[] { "Mind-Stone" } },
+                "AI build" => new { main = Main, substitutes = new[] { "Mind-Stone" } },
+                "suggestions" => new { reasons = new[] { new { name = "Mind Stone", cardQuote = "Draw a card", reason = "Draws a card." } } },
+                "suggestions (doctrine)" => new { checks = Array.Empty<object>() },
                 "AI build assessment" => new { verdict = "Playable" },
                 "commander suggestions" => new { commanders = Picks("Krenko Mob Boos", "Krenko Mob Boss") },
                 "commander analysis" => new { },
@@ -153,9 +172,10 @@ public sealed class GuessedCardNameTests : IDisposable
             SendAsync(request, ct);
     }
 
-    private async Task<Collection> DeckAsync()
+    private async Task<Collection> DeckAsync(bool localPrinting = true, string? usd = null, params object[] more)
     {
-        await LoadAsync(Card(3, "Sol Ring"), Card(4, "Mind Stone"), Card(8, "Old Rock"));
+        // The index skips artless printings but keeps the oracle card.
+        await LoadAsync([Card(3, "Sol Ring"), Card(4, "Mind Stone", art: localPrinting, usd: usd), Card(8, "Old Rock"), .. more]);
         var deck = new Collection("player", "Goblins", isDeck: true)
         {
             Format = "commander",
@@ -178,6 +198,113 @@ public sealed class GuessedCardNameTests : IDisposable
         Assert.Equal(Oracle(4), Assert.Single(plan.Cards).OracleId);
         Assert.Equal(1, plan.SkippedByReason["unknown-card"]);
         Assert.Equal(["Sol Rung", "Mind-Stone"], _site.Names);
+    }
+
+    [Fact]
+    public async Task A_failed_printing_lookup_keeps_the_unpinned_pick_unless_a_price_must_be_checked()
+    {
+        var deck = await DeckAsync(localPrinting: false);
+        _site.FailPrintings = true;
+        var builder = Get<IAiBuildService>();
+        var request = new AiBuildRequest { CommanderOracleId = Oracle(1) };
+        var plan = await builder.PlanDeckAsync(deck.Id, deck.UserId, request);
+        var pick = Assert.Single(plan.Cards);
+        Assert.Equal(Oracle(4), pick.OracleId);
+        Assert.Null(pick.ScryfallId);
+
+        var budget = await builder.PlanDeckAsync(deck.Id, deck.UserId, request with { PriceRange = "budget" });
+        Assert.Empty(budget.Cards);
+        // The other is the model's guessed name.
+        Assert.Equal(new Dictionary<string, int> { ["printing-unavailable"] = 1, ["unknown-card"] = 1 }, budget.SkippedByReason);
+    }
+
+    [Fact]
+    public async Task A_swap_without_a_price_limit_is_applied_unpinned_while_the_search_is_down()
+    {
+        var deck = await DeckAsync(localPrinting: false);
+        _site.FailPrintings = true;
+
+        var result = await Get<IAiBuildService>().ApplySwapsAsync(deck.Id, deck.UserId,
+            new AiApplySwapsRequest { Swaps = [new CardSwapDto { Out = "Old Rock", In = "Mind Stone" }] });
+
+        Assert.Single(result.Swaps);
+        var row = await Get<MtgEngineDbContext>().CollectionCards.AsNoTracking().SingleAsync();
+        Assert.Equal((Oracle(4), null), (row.OracleId, row.ScryfallId));
+    }
+
+    [Fact]
+    public async Task A_budget_swap_with_an_answering_search_is_applied_and_pinned()
+    {
+        var deck = await DeckAsync(usd: "0.10");
+
+        var result = await Get<IAiBuildService>().ApplySwapsAsync(deck.Id, deck.UserId,
+            new AiApplySwapsRequest { PriceRange = "budget", Swaps = [new CardSwapDto { Out = "Old Rock", In = "Mind Stone" }] });
+
+        Assert.Single(result.Swaps);
+        var row = await Get<MtgEngineDbContext>().CollectionCards.AsNoTracking().SingleAsync();
+        Assert.Equal((Oracle(4), Id(4)), (row.OracleId, row.ScryfallId));
+    }
+
+    [Fact]
+    public async Task A_basic_land_stays_in_a_capped_build_while_the_search_is_down()
+    {
+        var deck = await DeckAsync(more: Card(16, "Mountain", "Basic Land — Mountain", art: false));
+        _model.Main = ["Mountain"];
+        _site.FailPrintings = true;
+        _site.FailFor = [Oracle(16)];
+
+        var plan = await Get<IAiBuildService>().PlanDeckAsync(deck.Id, deck.UserId,
+            new AiBuildRequest { CommanderOracleId = Oracle(1), PriceRange = "budget" });
+
+        Assert.Contains(plan.Cards, c => c.OracleId == Oracle(16) && c.ScryfallId is null);
+        Assert.DoesNotContain("printing-unavailable", plan.SkippedByReason.Keys);
+    }
+
+    [Fact]
+    public async Task A_failed_printing_lookup_still_puts_the_commander_card_in_the_deck()
+    {
+        var deck = await DeckAsync(localPrinting: false);
+        _site.FailPrintings = true;
+        var db = Get<MtgEngineDbContext>();
+        (await db.Collections.SingleAsync()).SecondaryCommanderOracleId = Oracle(4);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await Get<IAiBuildService>().BuildDeckAsync(deck.Id, deck.UserId, new AiBuildRequest { CommanderOracleId = Oracle(1) });
+
+        var row = await db.CollectionCards.AsNoTracking().SingleAsync(c => c.OracleId == Oracle(4));
+        Assert.Null(row.ScryfallId);
+    }
+
+    [Fact]
+    public async Task A_scan_keeps_the_card_it_read_when_the_printing_lookup_failed()
+    {
+        await LoadAsync(Card(4, "Mind Stone", art: false));
+        _site.FailPrintings = true;
+        _model.Scan = "Mind Stone";
+
+        var scan = await Get<CardVisionService>().IdentifyCardAsync(TestImages.ScanFrame, CancellationToken.None);
+
+        Assert.Equal(("Mind Stone", Oracle(4), "3", true), (scan.CardName, scan.OracleId, scan.CollectorNumber, scan.Verified));
+        Assert.Equal((null, null), (scan.ScryfallId, scan.SetCode));
+    }
+
+    [Fact]
+    public async Task A_budget_swap_cannot_remove_the_original_card_when_the_price_lookup_failed()
+    {
+        var deck = await DeckAsync(localPrinting: false);
+        _site.FailPrintings = true;
+        var request = new AiApplySwapsRequest
+        {
+            PriceRange = "budget",
+            Swaps = [new CardSwapDto { Out = "Old Rock", In = "Mind Stone" }],
+        };
+
+        var result = await Get<IAiBuildService>().ApplySwapsAsync(deck.Id, deck.UserId, request);
+
+        Assert.Empty(result.Swaps);
+        Assert.Equal(new Dictionary<string, int> { ["printing-unavailable"] = 1 }, result.RejectedByReason);
+        Assert.Equal(Oracle(8), (await Get<MtgEngineDbContext>().CollectionCards.SingleAsync()).OracleId);
     }
 
     [Fact]
@@ -259,6 +386,75 @@ public sealed class GuessedCardNameTests : IDisposable
 
         Assert.Equal("Mind Stone", Assert.Single(result.TopSynergy).Name);
         Assert.Equal(["Sol Rung", "Mind-Stone"], _site.Names);
+    }
+
+    [Theory]
+    [InlineData("suggestions", 4)]
+    [InlineData("mana-tune", 6)]
+    public async Task An_unpinned_suggestion_after_an_outage_is_served_for_a_minute_and_then_pinned(string kind, int card)
+    {
+        await LoadAsync(Card(4, "Mind Stone", art: false, text: "Draw a card."));
+        async Task<string?> PinAsync()
+        {
+            if (kind == "mana-tune")
+            {
+                var advice = await Get<IManaFineTuneService>().GetFineTuneAsync(new ManaFineTuneRequest());
+                return Assert.Single(advice.LandSuggestions).ScryfallId;
+            }
+            var picks = await Get<IDeckSuggestionsService>().GetSuggestionsAsync(new DeckSuggestionsRequest { CommanderOracleId = Oracle(1) });
+            return Assert.Single(picks.LatestSet.Concat(picks.TopSynergy)).ScryfallId;
+        }
+
+        _site.FailPrintings = true;
+        Assert.Null(await PinAsync());
+        var paid = _model.Operations.ToArray();
+        if (kind == "suggestions")
+            Assert.Contains("suggestions (doctrine)", paid);
+
+        // Within the minute: the stored answer, and no scoring, reason or judge call.
+        _site.FailPrintings = false;
+        Assert.Null(await PinAsync());
+        Assert.Equal(paid, _model.Operations);
+
+        await AgeByAMinuteAsync(kind);
+        Assert.Equal(Id(card), await PinAsync());
+
+        // A complete answer is kept for longer than the minute.
+        _site.FailPrintings = true;
+        await AgeByAMinuteAsync(kind);
+        Assert.Equal(Id(card), await PinAsync());
+    }
+
+    private async Task AgeByAMinuteAsync(string kind)
+    {
+        var db = Get<MtgEngineDbContext>();
+        foreach (var row in await db.AiResponseCache.Where(c => c.Kind == kind).ToListAsync())
+            row.CreatedAt = row.CreatedAt.AddMinutes(-1);
+        await db.SaveChangesAsync();
+    }
+
+    // Whichever of the two is asked about first, one case has a good answer after the failed one.
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task One_failed_lookup_among_answered_ones_is_still_asked_about_again(int down)
+    {
+        await LoadAsync(Card(3, "Sol Ring", art: false), Card(4, "Mind Stone", art: false));
+        _site.Pool = ["Sol Ring", "Mind-Stone"];
+        _site.FailPrintings = true;
+        _site.FailFor = [Oracle(down)];
+        async Task<(string?, string?)> PinsAsync()
+        {
+            var picks = await Get<IDeckSuggestionsService>().GetSuggestionsAsync(new DeckSuggestionsRequest { CommanderOracleId = Oracle(1) });
+            var all = picks.LatestSet.Concat(picks.TopSynergy).Concat(picks.GameChangers).ToArray();
+            return (all.Single(c => c.Name == "Sol Ring").ScryfallId, all.Single(c => c.Name == "Mind Stone").ScryfallId);
+        }
+
+        Assert.Equal(down == 3 ? (null, Id(4)) : (Id(3), null), await PinsAsync());
+
+        _site.FailPrintings = false;
+        await AgeByAMinuteAsync("suggestions");
+        Assert.Equal((Id(3), Id(4)), await PinsAsync());
     }
 
     [Fact]
