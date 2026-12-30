@@ -47,6 +47,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public HashSet<string> _sharedLetterKeys = new(NameComparer);
         // oracle_id → ordered array of all printings
         public Dictionary<string, PrintingDto[]> _printingsByOracleId = new(32_000);
+        // scryfall_id → printed name, for reversible printings: they sort behind the regular ones
+        public Dictionary<string, string> _reversibleNames = [];
         // oracle_id → cheapest USD price across every printing, where any printing has one
         public Dictionary<string, decimal> _minUsdByOracleId = new(32_000);
         // scryfall_id → (oracleId, printing, art crop, prices) for every English printing, digital ones
@@ -1209,6 +1211,11 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 {
                     var p = prints.FirstOrDefault(pr =>
                         pr.SetCode?.Equals(setFilter, StringComparison.OrdinalIgnoreCase) == true);
+                    // Chosen only when the set has no regular edition; it carries its own price, far from
+                    // the default's. A regular hit below still shows the default's price:
+                    // https://github.com/Djester808/MtgEngine/issues/1147
+                    if (p is not null && catalog._reversibleNames.ContainsKey(p.ScryfallId))
+                        return OnPrinting(d, catalog._byScryfallId[p.ScryfallId]);
                     if (p is not null)
                         return CardParser.WithPrinting(d, p.ImageUriNormal, p.ImageUriLarge, p.ImageUriSmall, null,
                                                        p.SetCode, p.ImageUriNormalBack, collectorNumber: p.CollectorNumber, finishes: p.Finishes);
@@ -1949,6 +1956,13 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             else
                 catalog._digitalOnlyByOracleId[oracleId] = card;
         }
+        // Other sites' lists write a reversible printing's own name ("Propaganda // Propaganda").
+        foreach (var (scryfallId, printedName) in catalog._reversibleNames)
+        {
+            var oracleId = catalog._byScryfallId[scryfallId].OracleId;
+            if (catalog._byOracleId.ContainsKey(oracleId))
+                catalog._byName.TryAdd(printedName, oracleId);
+        }
         catalog._byAlias = BuildAliasIndex(catalog._byName);
         catalog._sharedLetterKeys = BuildSharedLetterKeys(catalog._byName);
         _logger.LogInformation("Digital-only cards, found by id alone: {Cards}", catalog._digitalOnlyByOracleId.Count);
@@ -1958,6 +1972,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     {
         var printings = new Dictionary<string, List<PrintingDto>>(32_000);
         var scryfallIdx = new Dictionary<string, PrintingEntry>(250_000);
+        // Published with scryfallIdx: a read that throws part-way must leave neither.
+        var reversibleNames = new Dictionary<string, string>();
         var setIdx = new Dictionary<string, HashSet<string>>(500, StringComparer.OrdinalIgnoreCase);
         var setNames = new Dictionary<string, string>(500, StringComparer.OrdinalIgnoreCase);
         var setReleaseDates = new Dictionary<string, DateOnly>(500, StringComparer.OrdinalIgnoreCase);
@@ -1972,7 +1988,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             if (card.TryGetProperty("lang", out var lang) && lang.GetString() != "en")
                 return;
 
-            var oid = card.TryGetProperty("oracle_id", out var oidEl) ? oidEl.GetString() : null;
+            var oid = CardParser.OracleId(card);
             var releasedAt = card.TryGetProperty("released_at", out var raEl) ? raEl.GetString() : null;
             var setType = card.TryGetProperty("set_type", out var stEl) ? stEl.GetString() ?? "" : "";
 
@@ -1999,6 +2015,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 catalog._digitalSets[setCode] = (name ?? setName, date);
                 return;
             }
+
+            if (parsed.Value.IsReversible && card.TryGetProperty("name", out var printedName)
+                && printedName.GetString() is { } reversibleName)
+                reversibleNames[dto.ScryfallId] = reversibleName;
 
             if (!printings.TryGetValue(oid, out var list))
             {
@@ -2031,14 +2051,15 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             }
         });
 
-        // Newest set first: printing pickers across the client default to the first entry,
-        // and "the latest printing" is the sensible default everywhere one is chosen. Printings of
+        // Printing pickers default to the first entry. Prefer regular editions to reversible
+        // variants, newest set first within each group. Printings of
         // one date order by set code, then collector number (99 before 100), never by the file's
         // order, so the default printing does not move when Scryfall reorders its file (#529).
         catalog._printingsByOracleId = printings.ToDictionary(
             kv => kv.Key,
             kv => kv.Value
-                .OrderByDescending(p =>
+                .OrderBy(p => reversibleNames.ContainsKey(p.ScryfallId))
+                .ThenByDescending(p =>
                     p.SetCode is not null && setReleaseDates.TryGetValue(p.SetCode, out var d)
                         ? d
                         : DateOnly.MinValue)
@@ -2059,6 +2080,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             .ToDictionary(x => x.Key, x => x.Min!.Value);
 
         catalog._byScryfallId = scryfallIdx;
+        catalog._reversibleNames = reversibleNames;
         catalog._bySetCode = setIdx.ToDictionary(kv => kv.Key, kv => kv.Value.ToList(), StringComparer.OrdinalIgnoreCase);
         catalog._setNames = setNames;
         catalog._setReleaseDates = setReleaseDates;

@@ -1367,7 +1367,8 @@ name, set and number is ambiguous, and a digital-only card's name finds nothing.
 used to drop every entry Scryfall marks `digital`, which also dropped about a thousand paper cards
 whose `oracle_cards` entry is a digital printing (Palinchron, Wyluli Wolf): those now join the
 catalogue on their newest paper printing and are found by name like any other card. That is the first
-entry of the card's printing list: newest set release first, then set code, then collector number
+entry of the card's printing list: regular printings before reversible ones, then newest set release
+first, then set code, then collector number
 (99 before 100), so the choice never depends on the order of Scryfall's file. A card whose only paper
 printing is a promo (Windseeker Centaur's HarperPrism promo) joins on that promo. Scryfall's data
 has no Alchemy rebalanced (`A-`) cards any more, so none needs a rule of its own. Tests:
@@ -1548,7 +1549,9 @@ Collections and collection cards track:
 
 ### GET /api/cards/{oracleId}/printings (#1135)
 
-Returns 200 with a `PrintingDto[]`, newest first. A local index miss triggers a live lookup.
+Returns 200 with a `PrintingDto[]`: regular printings first, newest first, then reversible printings,
+newest first (#1142). Clients default to the first entry, so read the order as given and do not sort by
+date again. A local index miss triggers a live lookup.
 A confirmed upstream 404 returns 200 with `[]`. A failed lookup, including a rate limit,
 timeout or connection failure, returns 502 ProblemDetails with `detail` "Printings didn't load. Try again."
 `GET /api/cards/{oracleId}/rulings` returns 502 with `detail` "Rulings didn't load. Try again." when the
@@ -1559,6 +1562,17 @@ A rulings answer is used only when it is an object with a `data` array, each ent
 its `source`, `published_at` and `comment` are text, null or absent (#1138). Any other answer is a
 failed lookup: it is not stored, and an older good copy is served if there is one. A stored copy that
 fails the same check is read as missing.
+
+The card lookups (by oracle id, name and printing id) follow the same rule (#1142). A card answer is
+refused when it has no usable oracle id, name or type line, when its printing id is not the one asked
+for, or when a list or price field is present with the wrong JSON type. An absent optional field is fine.
+
+**Reversible printings (#1142).** Scryfall's `reversible_card` rows (Secret Lair and some box promos)
+carry `oracle_id`, `type_line`, `cmc`, colours and pictures on their faces only. Each is a printing of
+its card, not a card of its own: the oracle id is the one all faces agree on, and the name is the
+faces' name ("Propaganda", not "Propaganda // Propaganda"), so decks count it with the regular copies.
+The printed name still finds the card (import, by-name). It has its own id, set, number, finishes and
+prices, sorts behind the regular printings and is never filed as the card's default.
 
 ### Finishes per printing (#633)
 

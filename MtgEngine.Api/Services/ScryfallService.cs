@@ -43,7 +43,7 @@ public interface ICardLookup
     Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default);
     Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default);
     Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default);
-    /// <summary>Newest first. A confirmed miss returns an empty array.</summary>
+    /// <summary>Regular editions before reversible ones, newest first within each group. A confirmed miss returns an empty array.</summary>
     /// <exception cref="PrintingLookupException">The live fallback could not answer.</exception>
     Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default);
     Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default);
@@ -270,31 +270,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         if (TryGetFresh(_byOracleId, key, out var mem))
             return mem;
 
-        // Search returns a list. The disk format shared with name and printing lookups
-        // is one card. A 200 with no usable match is a failed refresh, never a 404.
-        CardDefinition? def = null;
-        JsonElement? FirstCard(JsonElement result)
-        {
-            if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("data", out var data)
-                || data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0)
-                return null;
-
-            var card = data[0];
-            var parsed = CardParser.Parse(card, _finishes);
-            if (parsed?.OracleId != key)
-                return null;
-            def = parsed;
-            return card;
-        }
-
         var search = Uri.EscapeDataString($"oracleid:{key}");
-        var (json, transient) = await LoadOrFetchAsync(OraclePath(id), $"cards/search?q={search}", FirstCard, null, ct);
-        if (json.HasValue)
-        {
-            def ??= CardParser.Parse(json.Value, _finishes);
-            if (def?.OracleId != key)
-                return null;
-        }
+        var (def, transient) = await LoadCardAsync(OraclePath(id), $"cards/search?q={search}", key, null, ct);
         if (!transient)
             _byOracleId[key] = new CachedDef(def, DateTime.UtcNow); // a real card, or a definite 404
         return def; // on transient this may be a stale disk copy — served, but retried next call
@@ -310,21 +287,15 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         MakeRoomForName();
         var path = NamePath(name);
         var hadFile = File.Exists(path);
-        var (json, transient) = await LoadOrFetchAsync(path, $"cards/named?fuzzy={encoded}", ct);
+        var (def, transient) = await LoadCardAsync(path, $"cards/named?fuzzy={encoded}", null, null, ct);
         if (!hadFile && File.Exists(path))
             Interlocked.Increment(ref _nameFiles);
 
-        var def = json is null ? null : CardParser.Parse(json.Value, _finishes);
         if (!transient)
         {
             if (_byName.Count >= _maxNameEntries)
                 _byName.Clear();
             _byName[name] = new CachedDef(def, DateTime.UtcNow);
-        }
-        if (def is not null && !transient)
-        {
-            _byOracleId[def.OracleId] = new CachedDef(def, DateTime.UtcNow);
-            await SaveUnderOracleIdAsync(json, ct);
         }
         return def;
     }
@@ -334,30 +305,73 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     {
         if (!CardId.TryParse(scryfallId, out var id))
             return null;
-        var (json, transient) = await LoadOrFetchAsync(ScryfallPath(id), $"cards/{CardId.Canonical(id)}", ct);
-
-        var def = json is null ? null : CardParser.Parse(json.Value, _finishes);
-        if (def is not null && !transient)
-        {
-            _byOracleId.TryAdd(def.OracleId, new CachedDef(def, DateTime.UtcNow));
-            await SaveUnderOracleIdAsync(json, ct);
-        }
+        var (def, _) = await LoadCardAsync(ScryfallPath(id), $"cards/{CardId.Canonical(id)}", null, id, ct);
         return def;
     }
 
     /// <summary>
-    /// Also files a fetched card under its oracle id. That id comes from Scryfall's
-    /// response, which is upstream data: it names a file only once it parses as a Guid.
+    /// The card in one Scryfall card object, or null when the object has the wrong shape. A missing
+    /// optional field is fine; a malformed list or price would silently parse as empty.
     /// </summary>
-    private async Task SaveUnderOracleIdAsync(JsonElement? json, CancellationToken ct)
+    internal static CardDefinition? ParseAnswer(JsonElement card, Guid? printingId, PrintingFinishReader? finishes)
     {
-        if (json.HasValue
-            && json.Value.TryGetProperty("oracle_id", out var oid)
-            && oid.ValueKind == JsonValueKind.String
-            && CardId.TryParse(oid.GetString(), out var oracleId))
+        static bool OptionalList(JsonElement card, string key) =>
+            !card.TryGetProperty(key, out var list) || (list.ValueKind == JsonValueKind.Array
+                && list.EnumerateArray().All(value => value.ValueKind == JsonValueKind.String));
+
+        if (card.ValueKind != JsonValueKind.Object
+            || !OptionalList(card, "colors") || !OptionalList(card, "color_identity")
+            || !OptionalList(card, "keywords") || !OptionalList(card, "finishes")
+            || !OptionalList(card, "produced_mana")
+            || (card.TryGetProperty("prices", out var prices) && (prices.ValueKind != JsonValueKind.Object
+                || prices.EnumerateObject().Any(p => p.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))))
+            || (card.TryGetProperty("card_faces", out var faces) && (faces.ValueKind != JsonValueKind.Array
+                || faces.EnumerateArray().Any(f => f.ValueKind != JsonValueKind.Object || !OptionalList(f, "colors")))))
+            return null;
+        if (card.TryGetProperty("id", out var id) && (id.ValueKind != JsonValueKind.String
+            || !CardId.TryParse(id.GetString(), out var printing) || (printingId is not null && printing != printingId)))
+            return null;
+        return CardParser.Parse(card, finishes);
+    }
+
+    /// <summary>
+    /// Validates the live answer and any disk copy before either can be cached. Only an oracle
+    /// search returns a list. All three folders store one card. A name or printing hit also
+    /// files the card under its oracle id, only after that upstream id parses as a Guid.
+    /// </summary>
+    private async Task<(CardDefinition? Card, bool Transient)> LoadCardAsync(
+        string path, string apiPath, string? expectedOracle, Guid? expectedPrinting, CancellationToken ct)
+    {
+        CardDefinition? def = null;
+        Guid oracleId = default;
+        JsonElement? SelectCard(JsonElement card)
+        {
+            var parsed = ParseAnswer(card, expectedPrinting, _finishes);
+            if (parsed is null || !CardId.TryParse(parsed.OracleId, out oracleId) || oracleId == Guid.Empty
+                || (expectedOracle is not null && parsed.OracleId != expectedOracle))
+                return null;
+            def = parsed;
+            return card;
+        }
+
+        JsonElement? FirstCard(JsonElement result) =>
+            result.ValueKind == JsonValueKind.Object && result.TryGetProperty("data", out var data)
+            && data.ValueKind == JsonValueKind.Array && data.GetArrayLength() > 0
+                ? SelectCard(data[0]) : null;
+
+        var (json, transient) = await LoadOrFetchAsync(path, apiPath, expectedOracle is null ? SelectCard : FirstCard, SelectCard, ct);
+        // A reversible variant never becomes the card's default: an oracle-id lookup asks for that itself.
+        if (expectedOracle is null && !transient && json.HasValue && def is { } accepted
+            && !CardParser.IsReversible(json.Value))
         {
             await SaveDiskAsync(OraclePath(oracleId), json.Value, ct);
+            var entry = new CachedDef(accepted, DateTime.UtcNow);
+            if (expectedPrinting is null)
+                _byOracleId[accepted.OracleId] = entry;
+            else
+                _byOracleId.TryAdd(accepted.OracleId, entry);
         }
+        return (def, transient);
     }
 
     private static bool TryGetFresh(
@@ -390,13 +404,13 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         // Shared mapping with the bulk-data index — the same oracle id must come back
         // identical (back-face image, combined DFC text) whichever source answered.
         var printings = new List<PrintingDto>();
+        var reversible = new List<PrintingDto>();
         foreach (var card in data.EnumerateArray())
         {
-            var parsed = ScryfallPrintingMapper.Parse(card, _finishes);
-            if (parsed is not null)
-                printings.Add(parsed.Value.Dto);
+            if (ScryfallPrintingMapper.Parse(card, _finishes) is { } parsed)
+                (parsed.IsReversible ? reversible : printings).Add(parsed.Dto);
         }
-        return [.. printings];
+        return [.. printings, .. reversible];
     }
 
     private readonly ConcurrentDictionary<string, (RulingDto[] Rulings, DateTime CachedAt)> _rulingsByOracleId = new();
@@ -505,7 +519,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     }
     private string ScryfallPath(Guid id) => Path.Combine(_cacheDir, "by-scryfall", $"{CardId.Canonical(id)}.json");
 
-    private async Task<JsonElement?> LoadDiskAsync(string path, Func<JsonElement, JsonElement?>? select, CancellationToken ct)
+    private async Task<JsonElement?> LoadDiskAsync(string path, Func<JsonElement, JsonElement?> select, CancellationToken ct)
     {
         if (!File.Exists(path))
             return null;
@@ -513,7 +527,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         {
             await using var stream = File.OpenRead(path);
             var json = await JsonSerializer.DeserializeAsync<JsonElement>(stream, cancellationToken: ct);
-            return select is null ? json : select(json);
+            return select(json);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -560,44 +574,40 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     /// unknown-card and the importer listed as unresolved. The disk cache also had no
     /// expiry, which pinned first-fetch prices for the life of the file.
     /// </remarks>
-    private Task<(JsonElement? Json, bool Transient)> LoadOrFetchAsync(
-        string cachePath, string apiPath, CancellationToken ct) =>
-        LoadOrFetchAsync(cachePath, apiPath, null, null, ct);
-
     private async Task<(JsonElement? Json, bool Transient)> LoadOrFetchAsync(
         string cachePath,
         string apiPath,
-        Func<JsonElement, JsonElement?>? select,
-        Func<JsonElement, JsonElement?>? selectDisk,
+        Func<JsonElement, JsonElement?> select,
+        Func<JsonElement, JsonElement?> selectDisk,
         CancellationToken ct)
     {
         // A refusal is logged once per lookup, by path only: never the refused body.
         var copyRefused = false;
-        Func<JsonElement, JsonElement?>? checkDisk = selectDisk is null ? null : stored =>
+        JsonElement? CheckDisk(JsonElement stored)
         {
             var usable = selectDisk(stored);
             copyRefused |= usable is null;
             return usable;
-        };
+        }
 
         var age = CacheFileAge(cachePath);
         if (age is not null && age < CacheTtl)
         {
-            var disk = await LoadDiskAsync(cachePath, checkDisk, ct);
+            var disk = await LoadDiskAsync(cachePath, CheckDisk, ct);
             if (disk is not null)
                 return (disk, false);
         }
 
         var (outcome, json) = await FetchResultAsync(apiPath, ct);
         var answerRefused = false;
-        if (outcome == FetchOutcome.Ok && select is not null)
+        if (outcome == FetchOutcome.Ok)
         {
             json = select(json!.Value);
             answerRefused = json is null;
         }
         var stale = json.HasValue || outcome == FetchOutcome.NotFound || age is null
             ? null
-            : await LoadDiskAsync(cachePath, checkDisk, ct);
+            : await LoadDiskAsync(cachePath, CheckDisk, ct);
         if (answerRefused || copyRefused)
             _logger.LogWarning("Scryfall {Path}: wrong shape (answer refused: {Answer}, stored copy refused: {Copy})",
                 apiPath, answerRefused, copyRefused);
