@@ -29,8 +29,9 @@ public sealed class ManaFineTuneService : IManaFineTuneService
     // and the request, and no commander analysis or synergy output.
     // v6: older empty advice may be an unreadable answer.
     // v7: older advice can offer a different land from the one proposed.
+    // v8: older answers can mix one printing's id with another's pictures and price (#1173).
     private static string CacheVersionFor(AnthropicModels models) =>
-        ModelCacheVersion.For("manatune-v7", models.ManaTune);
+        ModelCacheVersion.For("manatune-v8", models.ManaTune);
 
     public ManaFineTuneService(
         IAnthropicClient anthropic,

@@ -7,7 +7,8 @@ internal static class UsualPrinting
     /// <summary>
     /// Prefer playable printings (no gold border, oversized card or memorabilia set), then
     /// non-promos outside promo sets, then a plain copy (not borderless, a showcase or extended-art
-    /// frame, a bonus sheet or a novelty box set), then non-reversible cards. Within each such group
+    /// frame, a bonus sheet or a novelty box set), then non-reversible cards, then copies that come in
+    /// nonfoil (or name no finish). Within each such group
     /// prefer a positive USD price in any finish only on sets released within two calendar
     /// years of the group's newest set (inclusive), then newest set, set code and collector
     /// number (99 before 100). Anchoring the window once avoids a non-transitive comparison.
@@ -17,7 +18,8 @@ internal static class UsualPrinting
         if (printings.Length < 2)
             return printings;
 
-        return printings.GroupBy(p => (p.Unplayable, p.Promo, p.SpecialFrame, p.Reversible))
+        return printings.GroupBy(p => (p.Unplayable, p.Promo, p.SpecialFrame, p.Reversible,
+                FoilOnly: p.Finishes.Length > 0 && !p.Finishes.Contains("nonfoil")))
             .OrderBy(group => group.Key)
             .SelectMany(group =>
             {

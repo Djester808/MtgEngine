@@ -491,9 +491,9 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     public static TheoryData<string> CachedServices => [.. Caches.Keys];
 
     [Theory]
-    [InlineData("DeckSuggestions", "-judge-suggestions-v27")]
+    [InlineData("DeckSuggestions", "-judge-suggestions-v28")]
     [InlineData("CommanderAnalysis", "-commander-reqs-v3")]
-    [InlineData("ManaTune", "-manatune-v7")]
+    [InlineData("ManaTune", "-manatune-v8")]
     [InlineData("Synergy", "-doctrine-v9-ideal")]
     public async Task A_cache_uses_the_version_of_its_last_answer_change(string service, string suffix)
     {

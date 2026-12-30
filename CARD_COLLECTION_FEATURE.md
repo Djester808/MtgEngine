@@ -1531,14 +1531,15 @@ order supplied. A local index miss triggers a live lookup.
 **Usual printing (#1174, #1173).** Among English paper printings, prefer playable copies
 (no gold border, oversized card or memorabilia set), then copies outside promos and promo
 sets, then plain copies (not borderless, a showcase or extended-art frame, a bonus sheet or a
-novelty box set), then non-reversible copies. Within each group the newest set wins unless a printing
-with a positive USD price in any finish is available from that set or up to two calendar
-years earlier. In that case take the newest such priced printing. Ties use set code and
+novelty box set), then non-reversible copies, then copies that come in nonfoil. Within each group the
+newest set wins unless a printing with a positive USD price in any finish is available from that set or
+up to two calendar years earlier. In that case take the newest such priced printing. Ties use set code and
 collector number (99 before 100). A special edition can still win when it is all there is.
 
 The catalogue orders each card's printings once per load. Every place that picks a printing
 when none was chosen reads that order: the printing list, the browse rows, AI builds, both
-imports, suggestions, mana tuning, average decks and the scan's fallback. An explicit set
+imports, suggestions, mana tuning and the scan's fallback. A copy of an average deck does not:
+its rows are added without a printing. An explicit set
 limits the choice to that set. Latest-set browse and suggestions use the newest matching set
 and prefer its normal variant. A chosen printing supplies its own images, art crop, artist,
 flavour text, rarity, collector number, finishes and prices. Missing fields stay absent.
@@ -1546,9 +1547,11 @@ flavour text, rarity, collector number, finishes and prices. Missing fields stay
 **Lookups and rows without a pin do not move.** A card looked up by name or oracle id is still
 the oracle file's record, and one that file names by a digital printing is still its newest
 paper printing. A binder or deck row with no chosen printing is shown and valued on that, as
-before, so it never jumps to another printing's price line. Card search shows the oracle
-record too; a card the file names by a digital printing, or has no picture for, is shown on
-the usual printing. No stored pin, acquisition price or price history changes.
+before, and the daily recorder keeps a price line for it and for the usual printing. A client
+that charts the first of the printing list for such a row shows the usual printing's line, not
+the row's own. Card search shows the oracle record too; a card the file names by a digital
+printing, or has no picture for, is shown on the usual printing. No stored pin, acquisition
+price or price history changes.
 
 A confirmed upstream 404 returns 200 with `[]`. A failed lookup, including a rate limit,
 timeout or connection failure, returns 502 ProblemDetails with `detail` "Printings didn't load. Try again."

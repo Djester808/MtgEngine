@@ -50,6 +50,9 @@ public sealed class PriceSnapshotTests : IDisposable
                 Prices = PricesByScryfallId.TryGetValue(scryfallId, out var p) ? p : CardPrices.None,
             });
 
+        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
+            Task.FromResult<CardDefinition?>(null);
+
         public override Task<PrintingDto[]> GetPrintingsAsync(string oracleId) =>
             Task.FromResult(DefaultPrintingByOracleId.TryGetValue(oracleId, out var id)
                 ? new[] { new PrintingDto { ScryfallId = id } }

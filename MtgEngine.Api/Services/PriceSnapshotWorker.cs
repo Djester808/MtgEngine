@@ -87,8 +87,8 @@ public sealed class PriceSnapshotWorker : BackgroundService
             .Distinct()
             .ToListAsync(ct);
 
-        // The card window charts the first printing (the usual one) for a row with no pin, so record
-        // it. The value of such a row is read from the printing it shows, which PriceGaps fills.
+        // A row with no pin is shown and valued on one printing, and a card window may chart the
+        // first (usual) one, so both keep a line.
         var ids = new HashSet<string>(pinned, StringComparer.OrdinalIgnoreCase);
         foreach (var oracleId in unpinnedOracles)
         {
@@ -96,6 +96,8 @@ public sealed class PriceSnapshotWorker : BackgroundService
             var printings = await _cards.TryGetPrintingsAsync(oracleId, ct);
             if (printings is { Length: > 0 })
                 ids.Add(printings[0].ScryfallId);
+            if (await _cards.ShownPrintingAsync(oracleId, printings ?? [], ct) is { } shown)
+                ids.Add(shown);
         }
 
         var alreadyCaptured = (await db.CardPriceSnapshots

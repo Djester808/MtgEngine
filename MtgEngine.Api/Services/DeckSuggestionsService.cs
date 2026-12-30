@@ -118,9 +118,10 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
     //      the ranking puts on each card -- which in turn read the commander analysis.
     // v26: each cached card carries its printing's finishes (#633); older rows have none.
     // v27: discard suggestions from before invalid model replies failed the cache fill.
+    // v28: older cards can mix one printing's id with another's pictures and price (#1173).
     private static string CacheVersionFor(AnthropicModels models) =>
         ModelCacheVersion.For(
-            "judge-suggestions-v27",
+            "judge-suggestions-v28",
             models.DeckSuggestions, models.SuggestionsJudge, models.Synergy, models.CommanderAnalysis);
 
     public DeckSuggestionsService(
