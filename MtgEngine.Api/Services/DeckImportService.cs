@@ -68,16 +68,16 @@ public sealed class DeckImportService(
         var commanders = new List<string>(2);
         var adds = new List<PreparedCardAdd>();
         var display = new Dictionary<(string Oracle, string? Printing), CardDefinition?>();
-        var names = new Dictionary<string, CardDefinition?>(StringComparer.OrdinalIgnoreCase);
+        var names = new Dictionary<string, (CardDefinition? Card, string? Suggestion)>(StringComparer.OrdinalIgnoreCase);
         var editions = new Dictionary<string, PrintingDto[]>();
         var remaining = liveLookups.PerImport;
         foreach (var line in list.Lines)
         {
             ct.ThrowIfCancellationRequested();
-            void Report(string reason) => issues.Add(new(line.Number, line.Text, reason));
-            void Skip(string reason)
+            void Report(string reason, string? suggestion = null) => issues.Add(new(line.Number, line.Text, reason, suggestion));
+            void Skip(string reason, string? suggestion = null)
             {
-                Report(reason);
+                Report(reason, suggestion);
                 unresolved.Add(reason == "unmatched" && line.Cells is { } c
                     ? DeckHistory.Label($"{c.Quantity}x {c.Name}")! : line.Text);
             }
@@ -106,20 +106,33 @@ public sealed class DeckImportService(
                     Skip("invalid");
                     continue;
                 }
-                if (!names.TryGetValue(cells.Name, out card))
+                if (!names.TryGetValue(cells.Name, out var match))
                 {
                     card = await cards.GetLocalByNameAsync(cells.Name, ct);
                     ct.ThrowIfCancellationRequested();
-                    if (card is null && remaining > 0 && liveLookups.TryTake())
+                    string? suggestion = null;
+                    if (card is null && CardQuery.HasLetterOrDigit(cells.Name) && remaining > 0 && liveLookups.TryTake())
                     {
                         remaining--;
                         card = await cards.GetByNameAsync(cells.Name, ct);
+                        // A token or an art card is never added, nor offered.
+                        if (card is { IsNonCard: true })
+                            card = null;
+                        if (card is not null && (cards.NamesSeveralCards(cells.Name)
+                            || !CardQuery.MatchesWholeNameOrFace(card.Name, cells.Name)))
+                        {
+                            // Nor is a card with a blank, to a name typed without one.
+                            suggestion = card.Name.Contains('_') && !cells.Name.Contains('_') ? null : card.Name;
+                            card = null;
+                        }
                     }
-                    names.Add(cells.Name, card);
+                    match = (card, suggestion);
+                    names.Add(cells.Name, match);
                 }
+                card = match.Card;
                 if (card is null)
                 {
-                    Skip("unmatched");
+                    Skip("unmatched", match.Suggestion);
                     continue;
                 }
 

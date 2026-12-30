@@ -133,6 +133,7 @@ internal static class CardParser
             {
                 OracleId = oracleId,
                 Name = name,
+                IsNonCard = BulkDataService.IsNonCard(json),
                 ManaCost = mc,
                 ManaCostRaw = mcRaw,
                 Cmc = cmc,

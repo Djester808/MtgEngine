@@ -40,8 +40,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public Dictionary<string, CardDefinition> _byOracleId = new(32_000);
         // lower-case name → oracle_id
         public Dictionary<string, string> _byName = new(32_000, StringComparer.OrdinalIgnoreCase);
-        // front face(s) of a multi-face name ("Fire" and "Fire // Ice" style prefixes) → oracle_id
-        public Dictionary<string, string> _byFrontFace = new(StringComparer.OrdinalIgnoreCase);
+        // Whole names and faces under the local lookup's spelling rules → oracle_id
+        public Dictionary<string, string> _byAlias = new(NameComparer);
+        // Letters-and-digits keys that fit two or more cards, by whole name or else by face
+        public HashSet<string> _sharedLetterKeys = new(NameComparer);
         // oracle_id → ordered array of all printings
         public Dictionary<string, PrintingDto[]> _printingsByOracleId = new(32_000);
         // oracle_id → cheapest USD price across every printing, where any printing has one
@@ -167,25 +169,50 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byName.TryGetValue(name, out var oracleId) && catalog._byOracleId.TryGetValue(oracleId, out var exact))
             return exact;
+        if (!HasLetterOrDigit(name))
+            return null;
         // One hash probe, hit or miss: a collection import asks once per distinct name, and a
         // scan of every name per miss cost 22 s for a file of 5,000 unknown names (#116).
-        return catalog._byFrontFace.TryGetValue(name, out var faceId) && catalog._byOracleId.TryGetValue(faceId, out var face) ? face : null;
+        return catalog._byAlias.TryGetValue(NameKey(name), out var id) ? catalog._byOracleId[id] : null;
     }
 
     /// <summary>
-    /// Every leading run of faces of each multi-face name, " // " apart, mapped to its card:
-    /// "Who // What // When" gives "Who" and "Who // What". Where two cards share a front
-    /// face, the first in <paramref name="byName"/>'s order keeps it.
+    /// Whole names take priority, then every leading run of faces ("Who", "Who // What"),
+    /// then each later face. A run or face that two cards print names none of them:
+    /// "Start" leads two cards, and "Soul Tether" is on the back of three.
     /// </summary>
-    internal static Dictionary<string, string> BuildFrontFaceIndex(Dictionary<string, string> byName)
+    private static Dictionary<string, string> BuildAliasIndex(Dictionary<string, string> byName)
     {
-        var index = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var index = new Dictionary<string, string>(byName.Count, NameComparer);
+        var split = new List<(string[] Faces, string OracleId)>();
         foreach (var (name, oracleId) in byName)
         {
-            for (var at = name.IndexOf(" // ", StringComparison.Ordinal); at >= 0; at = name.IndexOf(" // ", at + 1, StringComparison.Ordinal))
-                index.TryAdd(name[..at], oracleId);
+            index.TryAdd(NameKey(name), oracleId);
+            if (name.Contains(" // ", StringComparison.Ordinal))
+                split.Add((FaceKeys(name), oracleId));
         }
+        var leading = split.SelectMany(card => Enumerable.Range(1, card.Faces.Length - 1),
+                (card, count) => (Key: string.Join(" // ", card.Faces[..count]), card.OracleId))
+            .ToLookup(run => run.Key, run => run.OracleId, NameComparer);
+        var later = split.SelectMany(card => card.Faces.Skip(1), (card, face) => (Key: face, card.OracleId))
+            .ToLookup(face => face.Key, face => face.OracleId, NameComparer);
+        foreach (var owners in leading.Concat(later.Where(face => !leading.Contains(face.Key))))
+            if (owners.Distinct().Count() == 1)
+                index.TryAdd(owners.Key, owners.First());
         return index;
+    }
+
+    public bool NamesSeveralCards(string name) => Volatile.Read(ref _catalog)._sharedLetterKeys.Contains(LetterKey(name));
+
+    private static HashSet<string> BuildSharedLetterKeys(Dictionary<string, string> byName)
+    {
+        var wholes = byName.ToLookup(card => LetterKey(card.Key), card => card.Value, NameComparer);
+        var faces = byName.Where(card => card.Key.Contains(" // ", StringComparison.Ordinal))
+            .SelectMany(card => card.Key.Split(" // "), (card, face) => (Key: LetterKey(face), OracleId: card.Value))
+            .Where(face => !wholes.Contains(face.Key))
+            .ToLookup(face => face.Key, face => face.OracleId, NameComparer);
+        return wholes.Concat(faces).Where(owners => owners.Distinct().Count() > 1)
+            .Select(owners => owners.Key).ToHashSet(NameComparer);
     }
 
     public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default)
@@ -1840,7 +1867,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// Settles each card the oracle file names by a digital printing (#529). One with an English paper
     /// printing is a paper card (Palinchron, Wyluli Wolf: about a thousand of them), so it joins the
     /// catalogue on its newest paper printing. The rest stay digital-only, found by id alone. Then the
-    /// front-face index is built over every paper name. LoadOracleCards leaves every such card in
+    /// alias index is built over every paper name. LoadOracleCards leaves every such card in
     /// <c>_digitalOnlyByOracleId</c>; this keeps there only the ones with no paper printing.
     /// </summary>
     private void SettleDigitalCards(CatalogSnapshot catalog)
@@ -1857,7 +1884,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             else
                 catalog._digitalOnlyByOracleId[oracleId] = card;
         }
-        catalog._byFrontFace = BuildFrontFaceIndex(catalog._byName);
+        catalog._byAlias = BuildAliasIndex(catalog._byName);
+        catalog._sharedLetterKeys = BuildSharedLetterKeys(catalog._byName);
         _logger.LogInformation("Digital-only cards, found by id alone: {Cards}", catalog._digitalOnlyByOracleId.Count);
     }
 
