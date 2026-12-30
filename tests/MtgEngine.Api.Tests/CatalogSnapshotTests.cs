@@ -810,6 +810,7 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal(["ABC", "DEF", "JKL"], await Sets("Dawn t:artifact"));
         // One side of a group that names a subtype is enough to ask for a printing.
         Assert.Equal(["ABC", "DEF"], await Sets("Dawn (t:artifact or t:aura)"));
+        Assert.Equal(["ABC", "JKL"], await Sets("Dawn (t:artifact t:equipment or t:land)"));
         Assert.Equal(["DEF"], await Sets("Dawn (t:equipment t:aura or t:aura)"));
         Assert.Equal(["DEF"], await Sets("t:aura"));
         Assert.Empty(await Sets("Dawn t:goblni"));
