@@ -28,6 +28,7 @@ public sealed class ScryfallCardTests : IDisposable
     private const string Reversible = $$$"""
         {"id":"{{{Print}}}","name":"X // X","layout":"reversible_card","set":"rev","set_name":"Reverse",
          "collector_number":"42","released_at":"2026-01-01","finishes":["foil"],"prices":{"usd_foil":"3.75"},
+         "color_identity":["U"],"keywords":["Flying"],"legalities":{"commander":"legal"},
          "card_faces":[
            {"oracle_id":"{{{Oracle}}}","layout":"normal","name":"X","type_line":"Artifact","mana_cost":"{2/U}",
             "cmc":2,"colors":["U"],"oracle_text":"Draw.","image_uris":{"normal":"front","small":"thumb"}},
@@ -97,6 +98,9 @@ public sealed class ScryfallCardTests : IDisposable
         Assert.Equal((Oracle, "X", CardType.Artifact), (card.OracleId, card.Name, card.CardTypes));
         Assert.Equal(("{2/U}", 2, "Draw."), (card.ManaCostRaw, card.Cmc, card.OracleText));
         Assert.Equal([ManaColor.Blue], card.Colors);
+        Assert.Equal([ManaColor.Blue], card.ColorIdentity);
+        Assert.Equal(["Flying"], card.Keywords);
+        Assert.Equal("legal", card.Legalities["commander"]);
         Assert.Equal(("front", "back"), (card.ImageUriNormal, card.ImageUriNormalBack));
         _network.Replies.Clear();
         using var cold = Live();
@@ -303,6 +307,18 @@ public sealed class ScryfallCardTests : IDisposable
         var hit = Assert.Single(await catalog.SearchAsync("s:rev"));
         Assert.Equal((Oracle, "front", "42"), (hit.OracleId, hit.ImageUriNormal, hit.CollectorNumber));
         Assert.Equal(3.75m, hit.Prices.UsdFoil);
+        Assert.Empty(_network.Requests);
+    }
+
+    // An array file cut off part-way fails that file's read; the cards read before it still load.
+    [Fact]
+    public async Task Cut_off_printing_array_after_a_reversible_row_still_loads_the_cards()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "oracle_cards.json"), $"[{Normal}]");
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), $"[{Reversible},{{\"id\":");
+        using var catalog = new BulkDataService(Live(), _network, NullLogger<BulkDataService>.Instance, _config);
+        await catalog.RebuildIndexesAsync();
+        Assert.Equal("regular", (await catalog.GetLocalByNameAsync("X"))?.ImageUriNormal);
         Assert.Empty(_network.Requests);
     }
 

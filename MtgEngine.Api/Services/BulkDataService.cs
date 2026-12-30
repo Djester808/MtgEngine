@@ -1211,7 +1211,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 {
                     var p = prints.FirstOrDefault(pr =>
                         pr.SetCode?.Equals(setFilter, StringComparison.OrdinalIgnoreCase) == true);
-                    // Chosen only when the set has no regular edition. Its price is far from the default's.
+                    // Chosen only when the set has no regular edition; it carries its own price, far from
+                    // the default's. A regular hit below still shows the default's price:
+                    // https://github.com/Djester808/MtgEngine/issues/1147
                     if (p is not null && catalog._reversibleNames.ContainsKey(p.ScryfallId))
                         return OnPrinting(d, catalog._byScryfallId[p.ScryfallId]);
                     if (p is not null)
@@ -1970,6 +1972,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     {
         var printings = new Dictionary<string, List<PrintingDto>>(32_000);
         var scryfallIdx = new Dictionary<string, PrintingEntry>(250_000);
+        // Published with scryfallIdx: a read that throws part-way must leave neither.
+        var reversibleNames = new Dictionary<string, string>();
         var setIdx = new Dictionary<string, HashSet<string>>(500, StringComparer.OrdinalIgnoreCase);
         var setNames = new Dictionary<string, string>(500, StringComparer.OrdinalIgnoreCase);
         var setReleaseDates = new Dictionary<string, DateOnly>(500, StringComparer.OrdinalIgnoreCase);
@@ -2014,7 +2018,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
             if (parsed.Value.IsReversible && card.TryGetProperty("name", out var printedName)
                 && printedName.GetString() is { } reversibleName)
-                catalog._reversibleNames[dto.ScryfallId] = reversibleName;
+                reversibleNames[dto.ScryfallId] = reversibleName;
 
             if (!printings.TryGetValue(oid, out var list))
             {
@@ -2054,7 +2058,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         catalog._printingsByOracleId = printings.ToDictionary(
             kv => kv.Key,
             kv => kv.Value
-                .OrderBy(p => catalog._reversibleNames.ContainsKey(p.ScryfallId))
+                .OrderBy(p => reversibleNames.ContainsKey(p.ScryfallId))
                 .ThenByDescending(p =>
                     p.SetCode is not null && setReleaseDates.TryGetValue(p.SetCode, out var d)
                         ? d
@@ -2076,6 +2080,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             .ToDictionary(x => x.Key, x => x.Min!.Value);
 
         catalog._byScryfallId = scryfallIdx;
+        catalog._reversibleNames = reversibleNames;
         catalog._bySetCode = setIdx.ToDictionary(kv => kv.Key, kv => kv.Value.ToList(), StringComparer.OrdinalIgnoreCase);
         catalog._setNames = setNames;
         catalog._setReleaseDates = setReleaseDates;
