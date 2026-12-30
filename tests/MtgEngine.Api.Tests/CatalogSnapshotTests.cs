@@ -930,7 +930,7 @@ public sealed class CatalogSnapshotTests : IDisposable
         var blank = cards.EnumerateArray().Single(row => row.GetProperty("name").GetString() == "Blank // Leader");
         Assert.Equal("Leader can be your commander.", blank.GetProperty("oracleText").GetString());
         Assert.Equal("https://img.invalid/1", blank.GetProperty("imageUriNormal").GetString());
-        Assert.Empty(formats["Marit Lage"]);
+        Assert.DoesNotContain("Marit Lage", formats.Keys); // a token is no card at all (#1123)
         Assert.Empty(formats["Noble Heritage"]);
         Assert.Equal(["commander", "brawl"], formats["Faceless One"]); // a legendary creature too
         Assert.Equal(["commander", "brawl"], formats["Grist, the Hunger Tide"]);

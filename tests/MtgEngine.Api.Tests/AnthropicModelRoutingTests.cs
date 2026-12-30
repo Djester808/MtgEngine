@@ -493,9 +493,9 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     [Theory]
     [InlineData("DeckSuggestions", "-judge-suggestions-v27")]
     [InlineData("CommanderAnalysis", "-commander-reqs-v3")]
-    [InlineData("ManaTune", "-manatune-v6")]
+    [InlineData("ManaTune", "-manatune-v7")]
     [InlineData("Synergy", "-doctrine-v9-ideal")]
-    public async Task A_cache_uses_the_first_version_after_unreadable_answers_were_excluded(string service, string suffix)
+    public async Task A_cache_uses_the_version_of_its_last_answer_change(string service, string suffix)
     {
         Assert.EndsWith(suffix, await Caches[service].Version(TestModels.Ids()), StringComparison.Ordinal);
     }

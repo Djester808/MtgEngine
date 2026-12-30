@@ -394,7 +394,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
 
         foreach (var ec in raw)
         {
-            var def = await _scryfall.GetByNameAsync(ec.Name, ct);
+            var def = await _scryfall.GetMatchedByNameAsync(ec.Name, ct);
             if (def is null || def.OracleId == commander.OracleId)
                 continue;
             // Basic lands are the mana base, not a suggestion — the Scryfall pool path drops

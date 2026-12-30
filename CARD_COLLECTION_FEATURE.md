@@ -1107,8 +1107,9 @@ ignoring case, accents and straight versus curly quotes. One or two slashes sepa
 faces, with or without spaces. The catalogue also accepts a leading sequence of faces.
 A face that two or more cards print, front ("Start") or back ("Soul Tether"), names none
 of them; an exact whole name still wins. A slash inside a face ("SP//dr") does not split it.
-A live answer that is no card for a deck (token, emblem, art card: the layouts the catalogue
-leaves out) is never added or suggested. The blank in "_____ Goblin" is part of the name, and
+Non-cards such as tokens, emblems and art cards are never added or suggested. A type line
+with the word `Token` also excludes Role tokens with the `flip` layout (#1123).
+The blank in "_____ Goblin" is part of the name, and
 a name typed without it gets neither the card nor a suggestion. Other printed names (Godzilla
 for Zilortha) are not accepted; the real name is suggested.
 The live answer is judged on letters and digits alone, so punctuation and spacing do not
@@ -1154,7 +1155,7 @@ The server reads the uploaded file only. It never calls those services. There ar
    `Choose a file to import.`. The response,
    `CollectionImportPreviewDto`, carries every row with its file line and a status:
    `matched` (one printing), `ambiguous` (the card is known, the row does not name one printing;
-   up to 12 `candidates`), `unmatched` (no card by that name) or `invalid` (`reason` says why:
+   up to 12 `candidates`), `unmatched` (no single card by that name) or `invalid` (`reason` says why:
    a quantity outside 1–9,999, an unknown finish or language, a column count that is not the
    header's, a quote that never closes). One bad row never fails the file.
    Each matched printing and each candidate on an ambiguous row includes `owned` counts
@@ -1340,6 +1341,7 @@ has no Alchemy rebalanced (`A-`) cards any more, so none needs a rule of its own
 LP, good and light_played → MP, played → HP, poor → DMG). Moxfield writes `Good (Lightly Played)` for
 LP and `Played` for MP. Binder preview uses the same indexed local name and face matches as
 deck import (#1120). A miss is `unmatched` without a live name lookup or suggestion.
+For a shared face, `reason` asks for the full card name (#1123).
 Columns are found by header name,
 case-insensitively, never by position. Cell text never reaches a log line or a cache key; the log
 gets counts only. The reader (`CsvFile`) handles quoted fields with commas, doubled quotes and line
@@ -2515,6 +2517,11 @@ Tests: `RequestBoundsTests`, `RequestBoundsEndpointTests`, `RequestBodyLimitTest
 Kestrel), `HttpUrlAttributeTests`, `EachStringLengthTests`.
 
 ### Card scanner cost (#125)
+
+Only a matching whole card name or face is verified (#1121). Any other reading answers
+`verified: false` with `cardName` as the model read it, the collector number, and no ids or set.
+The client can still search that text by name, where a fuzzy match is allowed; it has to show
+the result as a guess beside the read text, and nothing is added without the player's tap.
 
 One scan is a billed vision call, and the bill grows with the frame's pixels and with every retry.
 
