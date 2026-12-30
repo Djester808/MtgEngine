@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.RegularExpressions;
 using MtgEngine.Domain.Enums;
@@ -333,33 +334,46 @@ internal static class CardQuery
         return q[start..end];
     }
 
-    internal sealed record TypeFilter(CardType Flags, HashSet<string> Supertypes, HashSet<string> Subtypes);
-
-    /// <summary>Card types are alternatives. Every supertype and subtype must be present on the front face.</summary>
-    internal static IEnumerable<CardDefinition> WhereTypes(this IEnumerable<CardDefinition> cards, TypeFilter types)
+    // A branch requires all its words and one alternative from each nested group.
+    // Ordinary queries need only a mask and short lists, with no per-card allocations.
+    internal sealed class TypeFilter
     {
-        if (types.Flags == CardType.None && types.Supertypes.Count == 0 && types.Subtypes.Count == 0)
-            return cards;
+        internal CardType Flags { get; private set; }
+        internal HashSet<string> Supertypes { get; } = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _subtypes = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<AnyOf> _groups = [];
+        private bool _noCard;
+        internal bool OnlyFlags => !_noCard && Supertypes.Count == 0 && _subtypes.Count == 0 && _groups.Count == 0;
+        internal bool Empty => Flags == CardType.None && OnlyFlags;
+        internal bool NamesSubtype => _subtypes.Count > 0 || _groups.Exists(group => group.NamesSubtype);
 
-        return cards.Where(card =>
-            (types.Flags == CardType.None || (card.CardTypes & types.Flags) != CardType.None)
-            && types.Supertypes.IsSubsetOf(card.Supertypes)
-            && types.Subtypes.IsSubsetOf(card.Subtypes));
-    }
+        // A minus before a group of type words is not supported, so the group finds nothing.
+        internal static TypeFilter NoCard() => new() { _noCard = true };
 
-    internal static TypeFilter ParseTypes(string q)
-    {
-        var flags = CardType.None;
-        var supertypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var subtypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var i = 0;
-        while ((i = IndexOfToken(q, "t:", i)) >= 0)
+        // One card type, supertype or subtype and nothing else.
+        private bool OneWord => !_noCard && _groups.Count == 0
+            && (Flags == CardType.None
+                ? Supertypes.Count + _subtypes.Count == 1
+                : BitOperations.IsPow2((int)Flags) && Supertypes.Count + _subtypes.Count == 0);
+
+        internal void AddGroup(TypeFilter[] group)
         {
-            i += 2;
-            // An unclosed quote is kept in the word, so it matches nothing instead of being dropped.
-            var word = i < q.Length && q[i] == '"' && QuoteEnd(q, i) == i ? q[i..] : ReadTextValue(q, i, allowWord: true);
-            // No type ends in punctuation, so "t:creature, goblin" still means creature.
-            var token = word.TrimEnd(')', ']', ',', ';', '.').ToLowerInvariant();
+            // Parentheses without alternatives need no extra work during the scan.
+            if (group.Length == 1)
+            {
+                var child = group[0];
+                Flags |= child.Flags;
+                Supertypes.UnionWith(child.Supertypes);
+                _subtypes.UnionWith(child._subtypes);
+                _groups.AddRange(child._groups);
+                _noCard |= child._noCard;
+            }
+            else if (group.Length > 1)
+                _groups.Add(new AnyOf(group));
+        }
+
+        internal void Add(string token)
+        {
             var type = token switch
             {
                 "creature" => CardType.Creature,
@@ -371,17 +385,208 @@ internal static class CardQuery
                 "planeswalker" => CardType.Planeswalker,
                 "token" => CardType.Token,
                 "battle" => CardType.Battle,
+                "kindred" or "tribal" => CardType.Tribal,
                 "other" => CardType.Other,
                 _ => CardType.None
             };
             if (type != CardType.None)
-                flags |= type;
+                Flags |= type;
             else if (token is "legendary" or "basic" or "snow" or "world")
-                supertypes.Add(token);
+                Supertypes.Add(token);
             else if (token.Length > 0)
-                subtypes.Add(token);
+                _subtypes.Add(token);
         }
-        return new TypeFilter(flags, supertypes, subtypes);
+
+        internal bool MatchesFlags(CardDefinition card) => ((card.SearchTypes?.Flags ?? card.CardTypes) & Flags) == Flags;
+
+        internal bool Matches(CardDefinition card)
+        {
+            if (_noCard || (Flags != CardType.None && !MatchesFlags(card)))
+                return false;
+            var search = card.SearchTypes;
+            foreach (var word in Supertypes)
+                if (!Contains(search?.Supertypes ?? card.Supertypes, word))
+                    return false;
+            foreach (var word in _subtypes)
+                if (!Contains(search?.Subtypes ?? card.Subtypes, word))
+                    return false;
+            foreach (var group in _groups)
+                if (!group.Matches(card))
+                    return false;
+            return true;
+        }
+
+        private static bool Contains(IReadOnlyList<string> words, string word)
+        {
+            for (var i = 0; i < words.Count; i++)
+                if (word.Equals(words[i], StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
+        // The single words of an OR group are collected, so a long list still reads each
+        // of a card's words once. Only the other alternatives are tried one by one.
+        private sealed class AnyOf
+        {
+            private readonly CardType _flags;
+            private readonly HashSet<string> _supertypes = new(StringComparer.OrdinalIgnoreCase);
+            private readonly HashSet<string> _subtypes = new(StringComparer.OrdinalIgnoreCase);
+            private readonly List<TypeFilter> _others = [];
+
+            internal AnyOf(TypeFilter[] branches)
+            {
+                foreach (var branch in branches)
+                {
+                    if (!branch.OneWord)
+                    {
+                        _others.Add(branch);
+                        continue;
+                    }
+                    _flags |= branch.Flags;
+                    _supertypes.UnionWith(branch.Supertypes);
+                    _subtypes.UnionWith(branch._subtypes);
+                }
+            }
+
+            internal bool NamesSubtype => _subtypes.Count > 0 || _others.Exists(branch => branch.NamesSubtype);
+
+            internal bool Matches(CardDefinition card)
+            {
+                var search = card.SearchTypes;
+                if (((search?.Flags ?? card.CardTypes) & _flags) != CardType.None
+                    || Overlaps(_supertypes, search?.Supertypes ?? card.Supertypes)
+                    || Overlaps(_subtypes, search?.Subtypes ?? card.Subtypes))
+                    return true;
+                foreach (var branch in _others)
+                    if (branch.Matches(card))
+                        return true;
+                return false;
+            }
+
+            private static bool Overlaps(HashSet<string> wanted, IReadOnlyList<string> words)
+            {
+                for (var i = 0; i < words.Count; i++)
+                    if (wanted.Contains(words[i]))
+                        return true;
+                return false;
+            }
+        }
+    }
+
+    /// <summary>Apply the same grouped type words to the card and set searches.</summary>
+    internal static IEnumerable<CardDefinition> WhereTypes(this IEnumerable<CardDefinition> cards, TypeFilter types)
+    {
+        if (types.Empty)
+            return cards;
+        return types.OnlyFlags ? cards.Where(types.MatchesFlags) : cards.Where(types.Matches);
+    }
+
+    // The words and brackets of a query. A space or a bracket ends a word anywhere
+    // outside quotes, including the client's name/oracle pair. "-(" is a bracket
+    // with a minus straight before it.
+    private static IEnumerable<string> TypeTokens(string q)
+    {
+        var start = 0;
+        for (var i = 0; i <= q.Length; i++)
+        {
+            if (i < q.Length && q[i] == '"')
+            {
+                i = QuoteEnd(q, i);
+                continue;
+            }
+            var opens = i < q.Length && q[i] is '(' or '[';
+            var closes = i < q.Length && q[i] is ')' or ']';
+            if (i < q.Length && !opens && !closes && !char.IsWhiteSpace(q[i]))
+                continue;
+
+            var word = q[start..i];
+            start = i + 1;
+            var minus = opens && word == "-";
+            // In "t:(goblin" the bracket is part of an unknown value. Without this the
+            // word would be empty and the whole filter would be gone.
+            if ((opens || closes) && word.Equals("t:", StringComparison.OrdinalIgnoreCase) && HasValue(q, i))
+                yield return "t:?";
+            else if (word.Length > 0 && !minus)
+                yield return word;
+            if (opens)
+                yield return minus ? "-(" : "(";
+            else if (closes)
+                yield return ")";
+        }
+
+        static bool HasValue(string q, int start)
+        {
+            var end = start;
+            while (end < q.Length && !char.IsWhiteSpace(q[end]))
+                end++;
+            return q.AsSpan(start, end - start).TrimEnd(")],;.").Length > 0;
+        }
+    }
+
+    internal static TypeFilter ParseTypes(string q)
+    {
+        if (!TypeTokens(q).Any(token => token.StartsWith("t:", StringComparison.OrdinalIgnoreCase)))
+            return new TypeFilter();
+
+        using var tokens = TypeTokens(q).GetEnumerator();
+        var terms = 0;
+        var branches = ReadGroup(0);
+        if (branches.Length == 1)
+            return branches[0];
+        var root = new TypeFilter();
+        root.AddGroup(branches);
+        return root;
+
+        TypeFilter[] ReadGroup(int depth)
+        {
+            if (depth > 32)
+                throw new InvalidRequestException("Use at most 32 levels of brackets in a type search.");
+
+            var alternatives = new List<TypeFilter>();
+            var branch = new TypeFilter();
+            var pendingOr = false;
+            while (tokens.MoveNext())
+            {
+                var token = tokens.Current;
+                if (token == ")")
+                {
+                    if (depth > 0)
+                        break;
+                    continue; // Nothing to close.
+                }
+
+                var group = token is "(" or "-(" ? ReadGroup(depth + 1) : null;
+                if (token == "-(" && group is { Length: > 0 })
+                    group = [TypeFilter.NoCard()];
+                if (group is not { Length: > 0 } && !token.StartsWith("t:", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Other filters apply to the whole search, so they never cancel an "or"
+                    // between two type words.
+                    pendingOr |= token.TrimEnd(',', ';', '.').Equals("or", StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+                if (pendingOr && !branch.Empty)
+                {
+                    alternatives.Add(branch);
+                    branch = new TypeFilter();
+                }
+                pendingOr = false;
+                if (group is not null)
+                    branch.AddGroup(group);
+                else
+                {
+                    if (++terms > 256)
+                        throw new InvalidRequestException("Use at most 256 type words.");
+                    // Keep an unclosed quote in the word so it cannot match.
+                    var word = token.Length > 2 && token[2] == '"' && QuoteEnd(token, 2) == 2
+                        ? token[2..] : ReadTextValue(token, 2, allowWord: true);
+                    branch.Add(word.TrimEnd(',', ';', '.').ToLowerInvariant());
+                }
+            }
+            if (!branch.Empty)
+                alternatives.Add(branch);
+            return [.. alternatives];
+        }
     }
 
     internal static string? ParseSet(string q)

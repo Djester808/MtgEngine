@@ -3,6 +3,9 @@ using MtgEngine.Domain.ValueObjects;
 
 namespace MtgEngine.Domain.Models;
 
+/// <summary>Type words available to catalogue search when they differ from the front-face fields.</summary>
+public sealed record CardSearchTypes(CardType Flags, IReadOnlyList<string> Supertypes, IReadOnlyList<string> Subtypes);
+
 /// <summary>
 /// Catalog data used by collection and deck features, loaded from Scryfall.
 /// Includes Oracle characteristics and the resolved printing's display/price metadata.
@@ -20,6 +23,7 @@ public sealed class CardDefinition
     /// <summary>Authoritative mana value (CMC) from Scryfall's cmc field. Use this for filtering.</summary>
     public int Cmc { get; init; }
     public CardType CardTypes { get; init; }
+    public CardSearchTypes? SearchTypes { get; init; }
     public IReadOnlyList<string> Subtypes { get; init; } = [];
     public IReadOnlyList<string> Supertypes { get; init; } = [];
     public string OracleText { get; init; } = string.Empty;

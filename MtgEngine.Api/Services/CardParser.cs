@@ -20,7 +20,7 @@ internal static class CardParser
             var oracleId = json.GetProperty("oracle_id").GetString() ?? Guid.NewGuid().ToString();
             var name = json.GetProperty("name").GetString() ?? "";
             var typeLineFull = json.GetProperty("type_line").GetString() ?? "";
-            // For split/prepared cards, type_line is "Creature ... // Sorcery" — only parse the primary face
+            // For split/prepared cards, type_line is "Creature ... // Sorcery". Decks use the primary face.
             var typeLine = FrontFace(typeLineFull);
             var oracle = json.TryGetProperty("oracle_text", out var ot) ? ot.GetString() ?? "" : "";
             // DFC cards store oracle_text on each face, not at root. Keep the front separately:
@@ -138,6 +138,7 @@ internal static class CardParser
                 ManaCostRaw = mcRaw,
                 Cmc = cmc,
                 CardTypes = cardTypes,
+                SearchTypes = ParseSearchTypes(json, typeLineFull, typeLine, cardTypes, supertypes, subtypes),
                 Subtypes = subtypes,
                 Supertypes = supertypes,
                 OracleText = oracle,
@@ -191,6 +192,7 @@ internal static class CardParser
             ManaCostRaw = oracle.ManaCostRaw,
             Cmc = oracle.Cmc,
             CardTypes = oracle.CardTypes,
+            SearchTypes = oracle.SearchTypes,
             Subtypes = oracle.Subtypes,
             Supertypes = oracle.Supertypes,
             OracleText = oracle.OracleText,
@@ -318,6 +320,47 @@ internal static class CardParser
         try
         { return ManaCost.Parse(cleaned); }
         catch { return ManaCost.Zero; }
+    }
+
+    // The DTO and deck summaries read CardTypes. Keep the historical Tribal bit and
+    // the other parts of a single printed side in the search index only.
+    private static CardSearchTypes? ParseSearchTypes(
+        JsonElement card,
+        string full,
+        string front,
+        CardType flags,
+        IReadOnlyList<string> supertypes,
+        IReadOnlyList<string> subtypes)
+    {
+        // Neither word is a subtype, so the whole type line can be asked.
+        static bool IsKindred(string line) =>
+            line.Contains("Kindred", StringComparison.Ordinal) || line.Contains("Tribal", StringComparison.Ordinal);
+
+        var kindred = IsKindred(front);
+        if (kindred)
+            flags |= CardType.Tribal;
+        if (card.TryGetProperty("layout", out var layout) && layout.GetString() is "split" or "adventure" or "flip" or "prepare")
+        {
+            var lines = full.Split("//", StringSplitOptions.TrimEntries);
+            if (lines.Length == 1 && card.TryGetProperty("card_faces", out var faces) && faces.ValueKind == JsonValueKind.Array)
+            {
+                lines = [.. faces.EnumerateArray().Select(face =>
+                    face.TryGetProperty("type_line", out var type) ? type.GetString() ?? "" : "")];
+            }
+            if (lines.Length > 1)
+            {
+                foreach (var line in lines.Skip(1))
+                {
+                    flags |= ParseCardTypes(line);
+                    if (IsKindred(line))
+                        flags |= CardType.Tribal;
+                    supertypes = [.. supertypes, .. ParseSupertypes(line)];
+                    subtypes = [.. subtypes, .. ParseSubtypes(line)];
+                }
+                return new CardSearchTypes(flags, supertypes, subtypes);
+            }
+        }
+        return kindred ? new CardSearchTypes(flags, supertypes, subtypes) : null;
     }
 
     private static CardType ParseCardTypes(string typeLine)

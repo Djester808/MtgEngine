@@ -314,7 +314,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             // Matching only card text meant "hobbit" listed the Lord of the Rings sets
             // (they contain cards with Hobbit in the name) and not The Hobbit itself.
             // With a format or subtype filter even a named set needs an eligible printing.
-            var requirePrinting = formats.Length != 0 || types.Subtypes.Count != 0;
+            var requirePrinting = formats.Length != 0 || types.NamesSubtype;
             var namedSets = nameFilter == "" ? [] : MatchSetCodes(catalog, nameFilter ?? q).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var relevantSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (!requirePrinting)

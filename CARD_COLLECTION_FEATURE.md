@@ -2230,19 +2230,44 @@ text, as do bare brackets such as `(((`.
 
 ### Type words
 
-Use `t:` once per value. Card types are alternatives, so `t:artifact t:creature`
-and `(t:artifact OR t:creature)` both accept either type. Every supertype
-(`legendary`, `basic`, `snow`, `world`) and every subtype is required, even with
-`OR` or brackets. For example, `t:legendary t:vehicle` finds legendary Vehicles.
+Use `t:` once per value. Adjacent words must all match, including card types.
+`t:artifact t:creature` finds artifact creatures. For either type use
+`t:artifact or t:creature`. The same rule applies to supertypes and subtypes.
 
-Values ignore case and use the front face only: a Vehicle on the back of a two-faced
-card is not found, and `t:adventure` and `t:omen` never match. Any other word must
-match a whole subtype. Quote a multiword subtype as in `t:"Time Lord"`. A comma,
-semicolon or full stop after a word is dropped. A quote that is never closed gives no
-matches. So does a misspelling such as `t:goblni`, and the words `plane`, `scheme`,
-`vanguard`, `conspiracy`, `dungeon` and `kindred`. Kindred is tracked in
-MtgEngine#1117. A set matching by name also needs a printing with
-the requested subtype. `type:` stays name text and `-t:` is ignored.
+| Query | Matches |
+|---|---|
+| `(t:goblin or t:elf) c:r` | Goblins or Elves that pass the red colour filter |
+| `t:goblin t:elf` | Cards with both subtypes |
+| `(t:instant or t:aura)` | Instants or Auras |
+| `(t:legendary or t:snow) t:land` | Legendary lands or snow lands |
+| `t:kindred` or `t:tribal` | Both spellings of the card type. A Kindred Instant — Goblin also matches `t:instant` and `t:goblin` |
+
+Within type expressions, adjacent terms bind before `or`. Round and square brackets
+can nest, and a bracket ends a word wherever it stands outside quotes, so
+`r:mythic(t:goblin)` keeps both filters. Other filters such as colour, rarity and name
+keep their own rules above and apply to the whole type expression, wherever they stand:
+`t:goblin c:r or t:elf` is `t:goblin or t:elf c:r`, and in
+`t:goblin or r:rare or t:elf` the two type words are alternatives and the rarity
+applies to both.
+
+A minus before a group is not supported. A group of type words with a minus straight
+before it, as in `-(t:goblin or t:elf)`, matches no card, so it never lists the cards
+it was meant to exclude. `-t:land` on its own is ignored, as before. A set matching by name also needs a printing
+that matches the type expression when it names a subtype; with card types and
+supertypes alone it is listed anyway. Type searches allow 32 levels of brackets and
+256 type words within the existing query length limit; a query past either is a 400
+that says which limit it passed.
+
+Card types, supertypes and subtypes use all parts of a split, adventure (omen cards
+included), flip or prepare card. Different words can match different parts, so
+`t:dragon t:omen` can find a Dragon with an Omen. Cards that turn over use the front
+alone. Returned card characteristics
+and deck counts still use the primary face. A Kindred Instant still reports `Instant`.
+
+Values ignore case. Use a whole subtype, quoting a multiword one as in `t:"Time Lord"`.
+A comma, semicolon or full stop after a word is dropped. An unclosed quote or an
+unknown word such as `t:goblni` cannot match, but another branch of an `or` can.
+`type:` stays name text and `-t:` is ignored.
 
 ### Name ranking
 
