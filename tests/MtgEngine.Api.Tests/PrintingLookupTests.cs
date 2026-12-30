@@ -433,11 +433,9 @@ public sealed class PrintingLookupTests : IDisposable
         return $"/api/collections/{binder.GetProperty("id").GetGuid()}/import/preview";
     }
 
-    private async Task<CollectionImportPreviewDto> PreviewAsync(string path, string text, string? lineNumbers = null)
+    private async Task<CollectionImportPreviewDto> PreviewAsync(string path, string text)
     {
         using var form = new MultipartFormDataContent { { new StringContent(text), "file", "cards.txt" } };
-        if (lineNumbers is not null)
-            form.Add(new StringContent(lineNumbers), "lineNumbers");
         using var response = await _http.PostAsync(path, form);
         var body = await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
         var rows = body.GetProperty("rows").EnumerateArray();
@@ -474,7 +472,7 @@ public sealed class PrintingLookupTests : IDisposable
         Assert.Equal([Search], _site.Requests);
 
         _site.Answer = _ => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { data = new[] { Card(1) } }) };
-        var retried = Assert.Single((await PreviewAsync(path, text, "3")).Rows);
+        var retried = (await PreviewAsync(path, text)).Rows[2];
         Assert.Equal((3, "matched", Id(1), "foil", 3), (retried.Line, retried.Status, retried.Match!.ScryfallId, retried.Finish, retried.Quantity));
         Assert.Null(retried.ReasonCode);
         Assert.Equal([Search, Search], _site.Requests);
@@ -484,7 +482,7 @@ public sealed class PrintingLookupTests : IDisposable
     public async Task A_confirmed_empty_printing_list_is_not_a_lookup_failure()
     {
         _site.Answer = _ => new(HttpStatusCode.NotFound);
-        var preview = await PreviewAsync(await PreviewPathAsync(), "1 Sol Ring *F*\n2 Sol Ring *F*", "1,2");
+        var preview = await PreviewAsync(await PreviewPathAsync(), "1 Sol Ring *F*\n2 Sol Ring *F*");
         Assert.Equal(2, preview.Ambiguous);
         Assert.All(preview.Rows, row =>
         {
@@ -493,15 +491,6 @@ public sealed class PrintingLookupTests : IDisposable
             Assert.Empty(row.Candidates);
         });
         Assert.Equal([Search], _site.Requests);
-    }
-
-    [Fact]
-    public async Task A_partial_text_preview_never_searches_for_an_unselected_card()
-    {
-        var preview = await PreviewAsync(await PreviewPathAsync(), "1 Sol Ring\n# comment\n2 Mind Stone", "3");
-        var row = Assert.Single(preview.Rows);
-        Assert.Equal((3, Id(2)), (row.Line, row.Match!.ScryfallId));
-        Assert.Empty(_site.Requests);
     }
 
     [Fact]

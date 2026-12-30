@@ -58,15 +58,8 @@ public sealed class CollectionImportService(
 
     /// <summary>Reads <paramref name="file"/> and reports, row by row, what it would import.</summary>
     /// <param name="source">One of <see cref="CollectionImportFormat.Sources"/>, or null to tell it from the header.</param>
-    /// <param name="lineNumbers">Original file lines to match again, or null for the entire file.</param>
     public async Task<CollectionImportPreviewDto> PreviewAsync(
-        Guid collectionId,
-        string owner,
-        Stream? file,
-        long length,
-        string? source,
-        CancellationToken ct,
-        IReadOnlyCollection<int>? lineNumbers = null)
+        Guid collectionId, string owner, Stream? file, long length, string? source, CancellationToken ct)
     {
         await OwnCollectionAsync(collectionId, owner, ct).ConfigureAwait(false);
         var text = await ImportFile.ReadAsync(file, length, ct).ConfigureAwait(false);
@@ -88,16 +81,6 @@ public sealed class CollectionImportService(
             lines = [.. records.Skip(1).Select(record => ImportFile.ReadRow(format, record, false))];
         }
         ImportFile.CheckRows(lines.Count);
-
-        if (lineNumbers is not null)
-        {
-            // Each row has its own line, so a repeated number, the header or a skipped line makes
-            // the selected count come up short.
-            var requested = lineNumbers.ToHashSet();
-            lines.RemoveAll(row => !requested.Contains(row.Line));
-            if (lines.Count != lineNumbers.Count)
-                throw new InvalidRequestException(CollectionImportSelection.InvalidDetail);
-        }
 
         var rows = new List<CollectionImportRowDto>(lines.Count);
         // A name the catalogue lacks costs a scan of every name (the front-face match), so each
@@ -127,9 +110,6 @@ public sealed class CollectionImportService(
         }
 
         var newLocations = await FlagLocationsAsync(collectionId, owner, rows, ct).ConfigureAwait(false);
-        // A skipped line can claim the first location for a printing or take the last free slot.
-        if (lineNumbers is not null)
-            newLocations = null;
         var owned = await IncludeOwnedAsync(collectionId, rows, ct).ConfigureAwait(false);
         FlagTags(rows, owned);
         int Count(string status) => rows.Count(r => r.Status == status);

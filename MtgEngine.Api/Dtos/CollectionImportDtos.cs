@@ -1,7 +1,5 @@
 using System.ComponentModel.DataAnnotations;
-using System.Globalization;
 using System.Text.Json.Serialization;
-using Microsoft.AspNetCore.Mvc;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Dtos;
@@ -30,35 +28,6 @@ public static class CollectionImportLimits
 
     /// <summary>Copies of one finish of one printing, the same cap as adding or editing a card.</summary>
     public const int MaxCopies = 9999;
-}
-
-/// <summary>
-/// The preview's optional form field <c>lineNumbers</c>: the file lines to match again, such as
-/// <c>2,5</c>. One field holds them all, as 500 parts would not fit the multipart allowance.
-/// </summary>
-public sealed class CollectionImportSelection : IValidatableObject
-{
-    public const string InvalidDetail = "Choose 1 to 500 different card lines from this file.";
-
-    // 1 to 500 numbers. A 2 MB file has at most seven digits in a line number.
-    private static readonly RegularExpressionAttribute Format = new("[1-9][0-9]{0,6}(,[1-9][0-9]{0,6}){0,499}");
-
-    /// <summary>
-    /// The field as sent. It binds as a list so that a blank field (one null entry) is not the
-    /// same as no field (null), which a single string would be, and a second field is seen.
-    /// </summary>
-    [FromForm(Name = "lineNumbers")]
-    public string?[]? LineNumbers { get; init; }
-
-    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
-    {
-        if (LineNumbers is { } sent && (sent is not [{ } list] || !Format.IsValid(list)))
-            yield return new(InvalidDetail, [nameof(LineNumbers)]);
-    }
-
-    /// <summary>The numbers of a validated field, or null for the whole file.</summary>
-    public int[]? Lines() =>
-        LineNumbers is [{ } list] ? [.. list.Split(',').Select(n => int.Parse(n, CultureInfo.InvariantCulture))] : null;
 }
 
 /// <summary>Existing copies on the previewed printing, language and board before any import.
@@ -111,8 +80,7 @@ public sealed record CollectionImportRowDto(
     string? ReasonCode = null);
 
 /// <summary>What a file would import, row by row; nothing is written. <c>NewLocations</c> lists the
-/// storage location names the commit would create, so the user can see them before saying yes.
-/// A partial preview counts only the selected rows and leaves <c>NewLocations</c> null.</summary>
+/// storage location names the commit would create, so the user can see them before saying yes.</summary>
 public sealed record CollectionImportPreviewDto(
     string Source, int Matched, int Ambiguous, int Unmatched, int Invalid, CollectionImportRowDto[] Rows, string[]? NewLocations = null);
 
