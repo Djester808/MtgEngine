@@ -571,27 +571,43 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         Func<JsonElement, JsonElement?>? selectDisk,
         CancellationToken ct)
     {
+        // A refusal is logged once per lookup, by path only: never the refused body.
+        var copyRefused = false;
+        Func<JsonElement, JsonElement?>? checkDisk = selectDisk is null ? null : stored =>
+        {
+            var usable = selectDisk(stored);
+            copyRefused |= usable is null;
+            return usable;
+        };
+
         var age = CacheFileAge(cachePath);
         if (age is not null && age < CacheTtl)
         {
-            var disk = await LoadDiskAsync(cachePath, selectDisk, ct);
+            var disk = await LoadDiskAsync(cachePath, checkDisk, ct);
             if (disk is not null)
                 return (disk, false);
         }
 
         var (outcome, json) = await FetchResultAsync(apiPath, ct);
+        var answerRefused = false;
         if (outcome == FetchOutcome.Ok && select is not null)
+        {
             json = select(json!.Value);
+            answerRefused = json is null;
+        }
+        var stale = json.HasValue || outcome == FetchOutcome.NotFound || age is null
+            ? null
+            : await LoadDiskAsync(cachePath, checkDisk, ct);
+        if (answerRefused || copyRefused)
+            _logger.LogWarning("Scryfall {Path}: wrong shape (answer refused: {Answer}, stored copy refused: {Copy})",
+                apiPath, answerRefused, copyRefused);
+
         if (json.HasValue)
         {
             await SaveDiskAsync(cachePath, json.Value, ct);
             return (json, false);
         }
-        if (outcome == FetchOutcome.NotFound)
-            return (null, false);
-
-        var stale = age is null ? null : await LoadDiskAsync(cachePath, selectDisk, ct);
-        return (stale, true);
+        return (stale, outcome != FetchOutcome.NotFound);
     }
 
     private static TimeSpan? CacheFileAge(string path)

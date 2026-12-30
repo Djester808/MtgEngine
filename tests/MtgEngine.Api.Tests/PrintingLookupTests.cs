@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
 using MtgEngine.Domain.Models;
@@ -22,6 +23,7 @@ public sealed class PrintingLookupTests : IDisposable
     private readonly WebApplicationFactory<Program> _host;
     private readonly HttpClient _http;
     private readonly Site _site = new();
+    private readonly LogCapture _log = new();
     private static readonly string Search = $"/cards/search?q=oracleid%3A{Oracle(1)}&unique=prints&order=released&dir=desc";
     private static readonly string Printings = $"/api/cards/{Oracle(1)}/printings";
     private static readonly string Rulings = $"/api/cards/{Oracle(2)}/rulings";
@@ -39,7 +41,10 @@ public sealed class PrintingLookupTests : IDisposable
     {
         _api = new ApiFactory(("BulkData:Directory", _dir), ("ScryfallCache:Directory", Path.Combine(_dir, "cache")));
         _host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
-            services.AddHttpClient("ScryfallApi").ConfigurePrimaryHttpMessageHandler(() => _site)));
+        {
+            services.AddHttpClient("ScryfallApi").ConfigurePrimaryHttpMessageHandler(() => _site);
+            services.AddSingleton<ILoggerProvider>(_log);
+        }));
         _http = _host.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
     }
 
@@ -62,6 +67,7 @@ public sealed class PrintingLookupTests : IDisposable
         public List<string> Requests { get; } = [];
         public Func<CancellationToken, HttpResponseMessage> Answer { get; set; } = _ => new(HttpStatusCode.ServiceUnavailable);
         public string? RulingsBody { get; set; }
+        public HttpStatusCode RulingsFailure { get; set; } = HttpStatusCode.ServiceUnavailable;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -69,7 +75,7 @@ public sealed class PrintingLookupTests : IDisposable
             Requests.Add(path);
             return Task.FromResult(path == Search ? Answer(cancellationToken)
                 : path == RulingsPath && RulingsBody is { } body ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) }
-                : path == RulingsPath ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : path == RulingsPath ? new HttpResponseMessage(RulingsFailure)
                 : path == $"/cards/{Id(1)}" ? new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Card(1)) }
                 : new HttpResponseMessage(HttpStatusCode.NotFound));
         }
@@ -198,12 +204,44 @@ public sealed class PrintingLookupTests : IDisposable
         Assert.Equal("Rulings didn't load. Try again.", problem.GetProperty("detail").GetString());
         Assert.False(File.Exists(RulingsFile));
         Assert.Equal([RulingsPath], _site.Requests);
+        AssertOneShapeWarning();
 
         _site.RulingsBody = GoodRulings;
         var recovered = await _http.GetFromJsonAsync<RulingDto[]>(Rulings);
         Assert.Equal(new RulingDto("wotc", "2024-01-01", "new"), Assert.Single(recovered!));
         Assert.Equal([RulingsPath, RulingsPath], _site.Requests);
         Assert.Equal(GoodRulings, await File.ReadAllTextAsync(RulingsFile));
+    }
+
+    // Names the path and which side was refused; the body's text stays out of the log.
+    private void AssertOneShapeWarning()
+    {
+        var warning = Assert.Single(_log.Entries, e => e.Message.Contains("wrong shape", StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Equal($"Scryfall {RulingsPath[1..]}: wrong shape (answer refused: True, stored copy refused: False)", warning.Message);
+    }
+
+    [Fact]
+    public async Task Null_ruling_fields_are_read_as_empty_and_a_ruling_without_a_comment_is_left_out()
+    {
+        await SignInAsync();
+        _site.RulingsBody = """{"data":[{"source":null,"published_at":null,"comment":"x"},{"comment":null}]}""";
+
+        Assert.Equal(new RulingDto("", "", "x"), Assert.Single((await _http.GetFromJsonAsync<RulingDto[]>(Rulings))!));
+    }
+
+    [Fact]
+    public async Task A_malformed_disk_copy_and_a_missing_answer_give_an_empty_list()
+    {
+        await SignInAsync();
+        Directory.CreateDirectory(Path.GetDirectoryName(RulingsFile)!);
+        await File.WriteAllTextAsync(RulingsFile, """{"object":"list"}""");
+        _site.RulingsFailure = HttpStatusCode.NotFound;
+
+        Assert.Empty((await _http.GetFromJsonAsync<RulingDto[]>(Rulings))!);
+        Assert.Equal([RulingsPath], _site.Requests);
+        var warning = Assert.Single(_log.Entries, e => e.Message.Contains("wrong shape", StringComparison.Ordinal));
+        Assert.EndsWith("(answer refused: False, stored copy refused: True)", warning.Message, StringComparison.Ordinal);
     }
 
     [Fact]
