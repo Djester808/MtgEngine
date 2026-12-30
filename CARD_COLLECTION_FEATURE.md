@@ -255,7 +255,7 @@ Content-Type: application/json
   "oracleId": "e95a0f49-39fa-4bef-b83d-3f08fe85f4d0",
   "scryfallId": "c0e3a3d4-2f8d-4b5e-9c3a-1d2e4f5a6b7c",
   "quantity": 2,
-  "isFoil": false,
+  "quantityFoil": 0,
   "notes": "Playset for main deck"
 }
 ```
@@ -263,8 +263,11 @@ Content-Type: application/json
 into an existing one): every `CollectionCardDto` field plus `summary` (see "Card changes
 answer with the page's totals" below).
 
-`notes` on an add that folds into an existing row joins that row's note by the line rule under
-"Card notes" below, and a join past 4,000 characters refuses the whole add.
+All finishes share the row's note (#1009). Adding a foil to a regular row, for example, fills an
+empty note or appends only new lines by the move rule under "Card notes" below. Repeating the
+add increments the quantity again but keeps each existing line once. An omitted or blank note
+leaves the stored note alone. A join past 4,000 characters refuses the whole add with the same
+400 message as a move. The row, including every finish count, stays unchanged.
 
 **A printing's finishes bound the add** (#633). When `scryfallId` names a printing, a positive
 `quantity`, `quantityFoil` or `quantityEtched` for a finish that printing does not come in (see

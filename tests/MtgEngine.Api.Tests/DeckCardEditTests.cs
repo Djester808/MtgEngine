@@ -727,6 +727,22 @@ public sealed partial class DeckCardEditTests : IDisposable
     }
 
     [Fact]
+    public async Task Adding_a_foil_to_a_regular_row_keeps_the_first_note_once_across_retries()
+    {
+        var binder = await BinderAsync();
+        var row = Id(await AddAsync(binder, printing: AllFinishesA));
+
+        var foil = await AddAsync(binder, 0, 1, printing: AllFinishesA, notes: "signed");
+        Assert.Equal(row, Id(foil));
+        AssertRow(foil, "main", AllFinishesA, 1, 1, 0);
+        Assert.Equal("signed", Text(foil, "notes"));
+
+        await AddAsync(binder, 0, 1, printing: AllFinishesA, notes: "signed");
+        var stored = Assert.Single(await StoredRowsAsync(binder));
+        Assert.Equal((row, 1, 2, "signed"), (stored.Id, stored.Quantity, stored.QuantityFoil, stored.Notes));
+    }
+
+    [Fact]
     public async Task Undoing_a_noted_add_restores_the_note_the_row_had()
     {
         var binder = await BinderAsync();

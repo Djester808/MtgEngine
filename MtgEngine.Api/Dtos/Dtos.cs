@@ -566,6 +566,8 @@ public sealed record RulingDto(string Source, string PublishedAt, string Comment
 
 public sealed record PrintingDto
 {
+    // Candidate cards also need the crop. Keep it off the printing picker's wire format.
+    internal string? ImageUriArtCrop { get; init; }
     public string ScryfallId { get; init; } = string.Empty;
     public string SetCode { get; init; } = string.Empty;
     public string SetName { get; init; } = string.Empty;

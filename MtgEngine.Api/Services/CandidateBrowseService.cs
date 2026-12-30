@@ -82,10 +82,31 @@ public sealed class CandidateBrowseService(IScryfallService cards, ICandidateRan
                     p.SetCode is not null && setCodes?.Contains(p.SetCode) == true)
                 ?? printings.FirstOrDefault();
 
+            // The row's picture and price are those of the printing whose id it answers, which
+            // is the one an add stores. The pool's card carries the oracle file's printing.
+            var card = DomainMapper.ToDto(d);
+            if (printing is not null)
+            {
+                card = card with
+                {
+                    SetCode = printing.SetCode,
+                    CollectorNumber = printing.CollectorNumber,
+                    ImageUriNormal = printing.ImageUriNormal,
+                    ImageUriLarge = printing.ImageUriLarge,
+                    ImageUriSmall = printing.ImageUriSmall,
+                    ImageUriNormalBack = printing.ImageUriNormalBack,
+                    ImageUriArtCrop = printing.ImageUriArtCrop,
+                    Artist = printing.Artist,
+                    FlavorText = printing.FlavorText,
+                    Prices = printing.Prices,
+                    Finishes = printing.Finishes,
+                };
+            }
+
             // Ranked responses carry the score, so the client renders the same number it
             // was ordered by instead of fetching it again and risking a different answer.
             return new CandidateCardDto(
-                DomainMapper.ToDto(d), printing?.ScryfallId, printing?.SetCode?.ToUpperInvariant(), printing?.SetName,
+                card, printing?.ScryfallId, printing?.SetCode?.ToUpperInvariant(), printing?.SetName,
                 scoreOf.TryGetValue(d.OracleId, out var score) && score >= 0 ? score : null);
         }));
 

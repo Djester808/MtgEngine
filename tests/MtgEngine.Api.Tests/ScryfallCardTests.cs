@@ -300,12 +300,83 @@ public sealed class ScryfallCardTests : IDisposable
         """;
     private const string Reprint = $$$"""
         {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","name":"Dawn // Dusk","layout":"transform",
-         "type_line":"Artifact // Creature","set":"new","collector_number":"31","released_at":"2025-01-01",
+         "type_line":"Artifact // Creature","set":"new","set_name":"New Set","set_type":"expansion",
+         "collector_number":"31","released_at":"2025-01-01",
          "finishes":["nonfoil"],"prices":{"usd":"1.25"},"tcgplayer_id":202,
+         "artist":"New Artist","flavor_text":"New flavor",
          "card_faces":[
            {"image_uris":{"normal":"new-front","small":"new-small","large":"new-large","art_crop":"new-art"}},
            {"image_uris":{"normal":"new-back"}}]}
         """;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Latest_browse_shows_the_selected_sets_printing_even_when_a_newer_promo_exists(bool hasThumbnail)
+    {
+        // A release needs 50 Commander-legal cards. The first also serves as the commander.
+        var others = string.Join(",", Enumerable.Range(1, 49).Select(i => $$$"""
+            {"oracle_id":"00000000-0000-0000-0000-{{{i:D12}}}","id":"10000000-0000-0000-0000-{{{i:D12}}}",
+             "name":"Other {{{i}}}","type_line":"Creature","legalities":{"commander":"legal"},
+             "set":"new","set_type":"expansion","released_at":"2025-01-01","image_uris":{"normal":"other"}}
+            """));
+        var images = hasThumbnail ? """{"normal":"old-front","small":"old-small"}""" : "{}";
+        var original = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","name":"Dawn // Dusk","type_line":"Artifact // Creature",
+             "set":"old","legalities":{"commander":"legal"},"prices":{"usd_foil":"12"},"image_uris":{{{images}}} }
+            """;
+        const string promo = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"20000000-0000-0000-0000-000000000001","set":"prm","set_type":"promo",
+             "released_at":"2026-01-01","image_uris":{"normal":"promo","small":"promo-small"},"prices":{"usd":"99"}}
+            """;
+        using var catalog = await CatalogAsync($"{original},{others}", $"{original},{Reprint},{promo},{others}");
+        var browse = new CandidateBrowseService(catalog, null!);
+
+        var page = await browse.BrowseAsync("00000000-0000-0000-0000-000000000001", "Dawn", "latest", null, null, null, null, null, 30, 0, default);
+
+        var row = Assert.Single(page.Cards);
+        Assert.Equal((Print, "NEW", "New Set"), (row.ScryfallId, row.SetCode, row.SetName));
+        var card = row.Card;
+        Assert.Equal(("new", "31"), (card.SetCode, card.CollectorNumber));
+        Assert.Equal(("new-small", "new-front", "new-large"), (card.ImageUriSmall, card.ImageUriNormal, card.ImageUriLarge));
+        Assert.Equal(("new-back", "new-art"), (card.ImageUriNormalBack, card.ImageUriArtCrop));
+        Assert.Equal(("New Artist", "New flavor"), (card.Artist, card.FlavorText));
+        Assert.Equal(1.25m, card.Prices?.Usd);
+        Assert.Equal(202, card.Prices?.TcgplayerId);
+        Assert.Null(card.Prices?.UsdFoil);
+        Assert.Equal(["nonfoil"], card.Finishes);
+        Assert.Empty(_network.Requests);
+    }
+
+    [Fact]
+    public async Task Unscoped_browse_takes_no_price_or_back_from_the_default_when_the_newest_printing_has_none()
+    {
+        const string commander = """
+            {"oracle_id":"00000000-0000-0000-0000-000000000001","id":"10000000-0000-0000-0000-000000000001",
+             "name":"Other","type_line":"Creature","legalities":{"commander":"legal"},"image_uris":{"normal":"other"}}
+            """;
+        const string original = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Regular}}}","name":"Dawn // Dusk","layout":"transform",
+             "type_line":"Artifact // Creature","set":"old","released_at":"2020-01-01",
+             "legalities":{"commander":"legal"},"prices":{"usd":"8.50"},
+             "card_faces":[
+               {"image_uris":{"normal":"old-front","small":"old-small"}},
+               {"image_uris":{"normal":"old-back"}}]}
+            """;
+        const string newest = $$$"""
+            {"oracle_id":"{{{Oracle}}}","id":"{{{Print}}}","set":"alt","released_at":"2026-01-01",
+             "image_uris":{"normal":"alt-front","small":"alt-small"}}
+            """;
+        using var catalog = await CatalogAsync($"{original},{commander}", $"{original},{newest},{commander}");
+        var browse = new CandidateBrowseService(catalog, null!);
+
+        var page = await browse.BrowseAsync("00000000-0000-0000-0000-000000000001", "Dawn", null, null, null, null, null, null, 30, 0, default);
+
+        var row = Assert.Single(page.Cards);
+        Assert.Equal((Print, "alt-front"), (row.ScryfallId, row.Card.ImageUriNormal));
+        Assert.Null(row.Card.Prices);
+        Assert.Null(row.Card.ImageUriNormalBack);
+    }
 
     [Fact]
     public async Task Set_search_keeps_prices_faces_and_finishes_together_for_each_printing()
