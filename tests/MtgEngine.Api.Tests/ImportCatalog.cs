@@ -23,7 +23,7 @@ internal sealed class ImportCatalog : ICardLookup
     }
 
     private readonly Dictionary<string, CardDefinition> _byOracle = [];
-    private readonly Dictionary<string, (string Oracle, Printing Printing)> _byPrinting = [];
+    private readonly Dictionary<string, (string Oracle, PrintingDto Printing)> _byPrinting = [];
     private readonly Dictionary<string, PrintingDto[]> _printings = [];
 
     public static Printing P(string scryfallId, string setCode, string setName, string collectorNumber) => new(scryfallId, setCode, setName, collectorNumber);
@@ -43,7 +43,7 @@ internal sealed class ImportCatalog : ICardLookup
             DomainPrices = _byOracle[oracleId].Prices with { MtgoId = p.MtgoId },
             Prices = p.MtgoId is { } id ? new CardPricesDto { MtgoId = id } : null,
         })];
-        foreach (var printing in printings)
+        foreach (var printing in _printings[oracleId])
             _byPrinting[printing.ScryfallId] = (oracleId, printing);
         return this;
     }
@@ -87,7 +87,7 @@ internal sealed class ImportCatalog : ICardLookup
 
     public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct) =>
         Answer(_byPrinting.TryGetValue(scryfallId, out var hit)
-            ? CardParser.WithPrinting(_byOracle[hit.Oracle], null, null, null, null, hit.Printing.SetCode, null, _byOracle[hit.Oracle].Prices with { MtgoId = hit.Printing.MtgoId }, hit.Printing.CollectorNumber, hit.Printing.Finishes)
+            ? CardParser.WithPrinting(_byOracle[hit.Oracle], hit.Printing)
             : null, ct);
 
     public Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct) =>
@@ -97,7 +97,7 @@ internal sealed class ImportCatalog : ICardLookup
     public Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct) => Answer(_printings.GetValueOrDefault(oracleId, []), ct);
 
     public Task<PrintingDto?> GetLocalPrintingAsync(string scryfallId, CancellationToken ct) =>
-        Answer(_byPrinting.TryGetValue(scryfallId, out var hit) ? _printings[hit.Oracle].Single(p => p.ScryfallId == scryfallId) : null, ct);
+        Answer(_byPrinting.TryGetValue(scryfallId, out var hit) ? hit.Printing : null, ct);
 
     public Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct) => throw new NotSupportedException("The importer must not reach the live API.");
 

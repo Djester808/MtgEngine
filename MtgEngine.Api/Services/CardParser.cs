@@ -194,6 +194,7 @@ internal static class CardParser
             return new CardDefinition
             {
                 OracleId = oracleId,
+                ScryfallId = json.TryGetProperty("id", out var id) ? id.GetString() : null,
                 Name = name,
                 // A reversible token says so only on its faces.
                 IsNonCard = BulkDataService.IsNonCard(reversible ? characteristics : json),
@@ -254,10 +255,11 @@ internal static class CardParser
             printing.Artist,
             printing.FlavorText,
             printing.Unplayable,
-            printing.Rarity);
+            printing.Rarity,
+            printing.ScryfallId);
 
     /// <summary>
-    /// Copies a CardDefinition but overrides the image URIs and set code for a specific
+    /// Copies a CardDefinition but overrides the id, image URIs and set code for a specific
     /// printing. Prices replace wholesale when given — falling back per-field would show
     /// another printing's price for a finish this printing does not have. Finishes replace
     /// wholesale the same way. Missing art and artist credits stay absent.
@@ -276,10 +278,12 @@ internal static class CardParser
         string? artist = null,
         string? flavorText = null,
         bool unplayable = false,
-        string? rarity = null) =>
+        string? rarity = null,
+        string? scryfallId = null) =>
         new()
         {
             OracleId = oracle.OracleId,
+            ScryfallId = scryfallId,
             Name = oracle.Name,
             IsNonCard = oracle.IsNonCard,
             ManaCost = oracle.ManaCost,

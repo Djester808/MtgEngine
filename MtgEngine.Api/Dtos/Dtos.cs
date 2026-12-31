@@ -18,6 +18,8 @@ public sealed record CardDto
 {
     public string CardId { get; init; } = string.Empty;
     public string OracleId { get; init; } = string.Empty;
+    /// <summary>The displayed printing's public id. CardId and OracleId identify the card across printings.</summary>
+    public string? ScryfallId { get; init; }
     public string Name { get; init; } = string.Empty;
     public string ManaCost { get; init; } = string.Empty;
     public int ManaValue { get; init; }
