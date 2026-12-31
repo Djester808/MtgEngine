@@ -774,13 +774,18 @@ internal static class CardQuery
         }
     }
 
-    internal static string? ParseSet(string q)
+    internal static string? ParseSet(string q) => ParseSets(q).FirstOrDefault();
+
+    internal static IEnumerable<string> ParseSets(string q)
     {
-        var idx = IndexOfToken(q, "s:");
-        if (idx < 0)
-            return null;
-        var set = ReadValue(q, idx + 2, char.IsLetterOrDigit);
-        return set.Length > 0 ? set : null;
+        var i = 0;
+        while ((i = IndexOfToken(q, "s:", i)) >= 0)
+        {
+            i += 2;
+            var set = ReadValue(q, i, char.IsLetterOrDigit);
+            if (set.Length > 0)
+                yield return set;
+        }
     }
 
     internal static HashSet<string> ParseRarities(string q)

@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Services;
+using MtgEngine.Domain.Enums;
 
 namespace MtgEngine.Api.Tests;
 
@@ -697,6 +698,130 @@ public sealed class CatalogSnapshotTests : IDisposable
             () => controller.Search("^Al", useRegex: true, ct: leave.Token));
         Assert.Equal(leave.Token, error.CancellationToken);
         Assert.Equal(cancelAt * 2, _clock.Reads);
+    }
+
+    private async Task LoadRarityCardsAsync()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
+            {"id":"a1","oracle_id":"a","set":"abc","released_at":"2024-01-01","rarity":"rare","image_uris":{"normal":"a-rare"}}
+            {"id":"a2","oracle_id":"a","set":"xyz","released_at":"2025-01-01","rarity":"mythic","image_uris":{"normal":"a-mythic"}}
+            {"id":"b1","oracle_id":"b","set":"abc","rarity":"mythic","image_uris":{"normal":"b-mythic"}}
+            {"id":"b2","oracle_id":"b","set":"xyz","rarity":"rare","image_uris":{"normal":"b-rare"}}
+            {"id":"c1","oracle_id":"c","set":"abc","rarity":"mythic","image_uris":{"normal":"c-plain"}}
+            {"id":"c2","oracle_id":"c","set":"abc","rarity":"rare","promo":true,"image_uris":{"normal":"c-promo"}}
+            {"id":"d1","oracle_id":"d","set":"def","set_name":"Delta","rarity":"common","image_uris":{"normal":"d-common"}}
+            """);
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"a","name":"Amber","type_line":"Instant","rarity":"mythic","legalities":{"commander":"legal"}}
+            {"oracle_id":"b","name":"Blue","type_line":"Instant","rarity":"rare","legalities":{"commander":"legal"}}
+            {"oracle_id":"c","name":"Copper","type_line":"Instant","rarity":"rare","image_uris":{"small":"old","normal":"c-promo"},"legalities":{"commander":"legal"}}
+            {"oracle_id":"d","name":"Aardvark","type_line":"Instant","rarity":"rare","legalities":{"commander":"legal"}}
+            """);
+    }
+
+    [Theory]
+    [InlineData("s:ABC r:rare", "Amber:a-rare:rare,Copper:c-promo:rare")]
+    [InlineData("r:mythic s:abc", "Blue:b-mythic:mythic,Copper:c-plain:mythic")]
+    [InlineData("s:abc -r:rare", "Blue:b-mythic:mythic")]
+    [InlineData("s:abc -r:mythic", "Amber:a-rare:rare")]
+    [InlineData("s:abc r:rare -r:mythic", "Amber:a-rare:rare")]
+    [InlineData("s:abc r:mythic -r:rare", "Blue:b-mythic:mythic")]
+    public async Task SetRarityMatchesAnyVariantAndMinusRejectsTheWholeCard(string query, string expected)
+    {
+        await LoadRarityCardsAsync();
+        var hits = await _catalog.SearchAsync(query);
+        Assert.Equal(expected.Split(','), hits.Select(c => $"{c.Name}:{c.ImageUriNormal}:{c.Rarity}"));
+    }
+
+    [Fact]
+    public async Task AMatchingVariantSuppliesTheImageEvenWhenTheMainRarityAlreadyMatches()
+    {
+        await LoadRarityCardsAsync();
+        var hit = Assert.Single(await _catalog.SearchAsync("Copper s:abc r:rare"));
+        Assert.Equal(("abc", "c-promo", "rare"), (hit.SetCode, hit.ImageUriNormal, hit.Rarity));
+    }
+
+    [Fact]
+    public async Task RepeatedSetsUseTheNewestMatchingSetOnceAndExcludeAcrossAllOfThem()
+    {
+        await LoadRarityCardsAsync();
+        var hits = await _catalog.SearchAsync("(s:ABC or s:\"xyz\") r:rare");
+        Assert.Equal(["a-rare", "b-rare", "c-promo"], hits.Select(c => c.ImageUriNormal));
+        Assert.Empty(await _catalog.SearchAsync("s:xyz s:abc -r:rare"));
+        var later = await _catalog.SearchAsync("s:missing s:xyz s:abc r:rare");
+        Assert.Equal(["a-rare", "b-rare", "c-promo"], later.Select(c => c.ImageUriNormal));
+        var either = await _catalog.SearchAsync("s:abc s:xyz r:rare r:mythic");
+        Assert.Equal(["a-mythic", "b-rare", "c-plain"], either.Select(c => c.ImageUriNormal));
+    }
+
+    [Fact]
+    public async Task SetRarityPrefersAPricedVariantEvenWhenANewerSetMovesTheGlobalPriceWindow()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
+            {"id":"1","oracle_id":"a","set":"old","released_at":"2010-01-01","rarity":"rare","collector_number":"1","image_uris":{"normal":"first"}}
+            {"id":"2","oracle_id":"a","set":"old","rarity":"rare","collector_number":"2","prices":{"usd":"1.00"},"image_uris":{"normal":"priced"}}
+            {"id":"3","oracle_id":"a","set":"new","released_at":"2025-01-01","rarity":"mythic","image_uris":{"normal":"latest"}}
+            """);
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"a","name":"Amber","type_line":"Instant","rarity":"mythic"}
+            """);
+        var hit = Assert.Single(await _catalog.SearchAsync("s:old r:rare"));
+        Assert.Equal(("priced", "2", "rare"), (hit.ImageUriNormal, hit.CollectorNumber, hit.Rarity));
+    }
+
+    [Theory]
+    [InlineData("Copper", "c-plain")]
+    [InlineData("r:rare", "b-rare")]
+    [InlineData("-r:rare", "d-common,a-mythic,c-plain")]
+    [InlineData("r:mythic", "a-mythic,c-plain")]
+    public async Task WithoutASetTheUsualPrintingDeterminesBothRarityAndArt(string query, string expected)
+    {
+        await LoadRarityCardsAsync();
+        Assert.Equal(expected.Split(','), (await _catalog.SearchAsync(query)).Select(c => c.ImageUriNormal));
+    }
+
+    [Fact]
+    public async Task TheByNameFallbackStillShowsTheCardRecord()
+    {
+        await LoadRarityCardsAsync();
+        var hit = Assert.Single(await _catalog.SearchAsync("Copper", literalName: true));
+        Assert.Equal(("c-promo", "rare"), (hit.ImageUriNormal, hit.Rarity));
+    }
+
+    [Fact]
+    public async Task PagingCountsOnlyDistinctCardsWithAMatchingPrinting()
+    {
+        await LoadRarityCardsAsync();
+        // Aardvark sorts first but fails rarity. Amber and Blue each belong to two sets.
+        const string query = "s:abc s:xyz s:def r:rare";
+        Assert.Equal("a-rare", Assert.Single(await _catalog.SearchAsync(query, limit: 1)).ImageUriNormal);
+        Assert.Equal("b-rare", Assert.Single(await _catalog.SearchAsync(query, limit: 1, offset: 1)).ImageUriNormal);
+        Assert.Equal("c-promo", Assert.Single(await _catalog.SearchAsync(query, limit: 1, offset: 2)).ImageUriNormal);
+        Assert.Empty(await _catalog.SearchAsync(query, limit: 1, offset: 3));
+    }
+
+    [Fact]
+    public async Task SetPickerCountsMatchingCardsInEachSetEvenWhenTheSetNameMatches()
+    {
+        await LoadRarityCardsAsync();
+        var sets = await _catalog.GetSetsAsync("r:rare");
+        Assert.Equal([("XYZ", 1), ("ABC", 2)], sets.Select(s => (s.Code, s.CardCount)));
+        Assert.Empty(await _catalog.GetSetsAsync("Delta r:rare"));
+        var excluded = await _catalog.GetSetsAsync("-r:rare");
+        Assert.Equal([("XYZ", 1), ("ABC", 1), ("DEF", 1)], excluded.Select(s => (s.Code, s.CardCount)));
+    }
+
+    [Fact]
+    public async Task RecentNamesCheckAllNamedSetsBeforeDiscardingAReprint()
+    {
+        await LoadRarityCardsAsync();
+        var rare = new HashSet<string> { "rare" };
+        var sets = new HashSet<string> { "ABC", "def" };
+        Assert.Equal(["Amber", "Copper"], await _catalog.GetRecentCardNamesAsync(sets, new HashSet<ManaColor>(), rare));
+        sets.Add("xyz");
+        var names = await _catalog.GetRecentCardNamesAsync(sets, new HashSet<ManaColor>(), rare);
+        Assert.Equal(["Amber", "Blue", "Copper"], names.Order());
+        Assert.Equal(["Amber", "Blue", "Copper", "Aardvark"], await _catalog.GetRecentCardNamesAsync(sets, new HashSet<ManaColor>()));
     }
 
     [Fact]

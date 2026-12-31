@@ -1549,9 +1549,18 @@ the oracle file's record, and one that file names by a digital printing is still
 paper printing. A binder or deck row with no chosen printing is shown and valued on that, as
 before, and the daily recorder keeps a price line for it and for the usual printing. A client
 that charts the first of the printing list for such a row shows the usual printing's line, not
-the row's own. Card search shows the oracle record too; a card the file names by a digital
-printing, or has no picture for, is shown on the usual printing. No stored pin, acquisition
-price or price history changes.
+the row's own. No stored pin, acquisition price or price history changes.
+
+**Rarity in card search (#1177).** Without a set, search shows and filters the usual
+printing, falling back to the card record when no printing is available. Repeated `s:`
+codes are alternatives. A card qualifies if any printing in those sets has a requested
+rarity. The row shows the newest matching set (set code breaks ties) and its preferred
+matching variant. A `-r:` term drops the whole card if any eligible printing has that
+rarity, so `s:abc r:mythic -r:rare` leaves out a card printed in `abc` at both. Without a
+set only the usual printing is eligible. Search counts a card once before paging. The
+by-name lookup's fallback still shows the card's record. With a rarity filter a set
+picker entry counts the cards a search of that set alone would keep (all other filters
+applied), and a set with none is not listed; without one it counts the whole set.
 
 A confirmed upstream 404 returns 200 with `[]`. A failed lookup, including a rate limit,
 timeout or connection failure, returns 502 ProblemDetails with `detail` "Printings didn't load. Try again."
@@ -2378,7 +2387,7 @@ It reverses the result after checking the same faces as the positive search.
 | `-(-t:goblin)` | Goblins |
 
 A set matching by name still needs a matching printing when the query includes
-a subtype, format or exclusion. With positive card types and supertypes alone
+a subtype, format, rarity or exclusion. With positive card types and supertypes alone
 it is listed anyway. Type searches allow 32 levels of brackets and
 256 type words within the existing query length limit; a query past either is a 400
 that says which limit it passed.

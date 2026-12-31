@@ -70,9 +70,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public Dictionary<string, (string? Name, DateOnly? ReleasedAt)> _digitalSets = new(StringComparer.OrdinalIgnoreCase);
         // set code → Scryfall set_type (expansion, commander, promo, alchemy, token, ...)
         public Dictionary<string, string> _setTypes = new(StringComparer.OrdinalIgnoreCase);
-        // oracle_id → rarity of canonical printing
-        public Dictionary<string, string> _rarityByOracleId = new(32_000, StringComparer.OrdinalIgnoreCase);
-
+        // Oracle id → set → preferred printing of each rarity, in usual order.
+        public Dictionary<string, Dictionary<string, PrintingDto[]>> _byOracleAndSet = [];
 
         public CardDefinition[]? Commanders;
         public CommanderPairPolicy.PartnerIndex Partners = new([]);
@@ -254,8 +253,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     }
 
     /// <summary>
-    /// A card as a search or pool page shows it: one with no picture, or one the oracle file names by a
-    /// digital printing, is shown on its usual printing.
+    /// A card as a partner or pool page, or a lookup by name, shows it: one with no picture, or one the
+    /// oracle file names by a digital printing, is shown on its usual printing.
     /// </summary>
     private static CardDefinition Shown(CatalogSnapshot catalog, CardDefinition card) =>
         (card.ImageUriSmall is null || catalog._namedByDigital.Contains(card.OracleId))
@@ -304,6 +303,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var catalog = Volatile.Read(ref _catalog);
 
         IEnumerable<KeyValuePair<string, List<string>>> source = catalog._bySetCode;
+        Dictionary<string, int>? matchingCounts = null;
 
         if (!string.IsNullOrWhiteSpace(filterQuery))
         {
@@ -312,8 +312,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var oracleFilter = ParseOracleText(q);
             var either = EitherText(q);
             var formats = ParseFormats(q);
-            var (types, exclusions) = ReadTypesAndExclusions(catalog, q, colorMode, sets: true);
-            var raritySet = ParseRarities(q);
+            var (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode, sets: true);
             var (cmcOp, cmcVal) = ParseCmc(q);
             var (colorFilter, multicolor, colorless, colorSet) = ParseColors(q);
 
@@ -321,15 +320,16 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 .Where(d => MatchesFormats(d, formats))
                 .WhereTypes(types)
                 .Without(exclusions)
-                .Where(d => raritySet.Count == 0 || (catalog._rarityByOracleId.TryGetValue(d.OracleId, out var r) && raritySet.Contains(r)))
                 .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
                 .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
 
             // A bare word is far more likely to name the set than a card inside it.
             // Matching only card text meant "hobbit" listed the Lord of the Rings sets
             // (they contain cards with Hobbit in the name) and not The Hobbit itself.
-            // With a format, subtype or exclusion even a named set needs an eligible printing.
-            var requirePrinting = formats.Length != 0 || types.NamesSubtype || types.HasExclusion || exclusions.Length != 0;
+            // With a format, subtype, rarity or exclusion even a named set needs an eligible printing.
+            var requirePrinting = formats.Length != 0 || types.NamesSubtype || types.HasExclusion || exclusions.Length != 0 || rarity.Active;
+            if (rarity.Active)
+                matchingCounts = new(StringComparer.OrdinalIgnoreCase);
             var namedSets = nameFilter == "" ? [] : MatchSetCodes(catalog, nameFilter ?? q).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var relevantSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (!requirePrinting)
@@ -343,10 +343,21 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                     either);
                 if (!matchesText && (!requirePrinting || namedSets.Count == 0))
                     continue;
-                if (catalog._printingsByOracleId.TryGetValue(card.OracleId, out var prints))
-                    foreach (var p in prints)
-                        if (p.SetCode is not null && (matchesText || namedSets.Contains(p.SetCode)))
-                            relevantSets.Add(p.SetCode);
+                if (!catalog._byOracleAndSet.TryGetValue(card.OracleId, out var bySet))
+                    continue;
+                // Each picker entry answers the search for that set alone.
+                foreach (var (code, variants) in bySet)
+                {
+                    if (!matchesText && !namedSets.Contains(code))
+                        continue;
+                    if (matchingCounts is not null)
+                    {
+                        if (rarity.Pick(card, variants) is null)
+                            continue;
+                        matchingCounts[code] = matchingCounts.GetValueOrDefault(code) + 1;
+                    }
+                    relevantSets.Add(code);
+                }
             }
 
             source = catalog._bySetCode.Where(kv => relevantSets.Contains(kv.Key));
@@ -359,7 +370,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             .Select(kv => new SetSummaryDto(
                 kv.Key.ToUpperInvariant(),
                 catalog._setNames.TryGetValue(kv.Key, out var name) ? name : kv.Key.ToUpperInvariant(),
-                kv.Value.Count,
+                matchingCounts?[kv.Key] ?? kv.Value.Count,
                 catalog._setReleaseDates.TryGetValue(kv.Key, out var d) ? d : null))
             .OrderByDescending(s => s.ReleasedAt.HasValue)
             .ThenByDescending(s => s.ReleasedAt)
@@ -1024,6 +1035,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var catalog = Volatile.Read(ref _catalog);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var names = new List<string>(256);
+        var rarity = allowedRarities is { Count: > 0 } ? new RarityFilter(allowedRarities) : null;
 
         // Iterate set codes in a fixed order: HashSet enumeration order is not part of
         // its contract, and callers depend on this list being stable to build a
@@ -1034,9 +1046,13 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 continue;
             foreach (var oid in oracleIds)
             {
-                if (!seen.Add(oid))
-                    continue;
+                ct.ThrowIfCancellationRequested();
                 if (!catalog._byOracleId.TryGetValue(oid, out var def))
+                    continue;
+                // A later named set may have the requested rarity even when this one doesn't.
+                if (rarity is not null && rarity.Pick(def, catalog._byOracleAndSet[oid][setCode]) is null)
+                    continue;
+                if (!seen.Add(oid))
                     continue;
                 // Not-legal cards (Un-sets, Alchemy, standalone Universes Beyond
                 // products) must never be spotlighted -- they cannot go in the deck.
@@ -1048,10 +1064,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 if (def.Supertypes.Contains("Basic"))
                     continue;
                 if (def.CardTypes.HasFlag(Domain.Enums.CardType.Token))
-                    continue;
-                // Rarity filter
-                if (allowedRarities != null && allowedRarities.Count > 0 &&
-                    !allowedRarities.Contains(def.Rarity ?? string.Empty))
                     continue;
                 // Color identity check
                 if (commanderColors.Count > 0 &&
@@ -1068,7 +1080,37 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return [.. names];
     }
 
-    private (TypeFilter Types, Func<CardDefinition, bool>[] Exclusions) ReadTypesAndExclusions(
+    private sealed class RarityFilter(IReadOnlySet<string> included)
+    {
+        public HashSet<string> Excluded { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool Active => included.Count > 0 || Excluded.Count > 0;
+
+        private bool Includes(string rarity) => included.Count == 0 || included.Contains(rarity);
+
+        public bool Matches(string rarity) => Includes(rarity) && !Excluded.Contains(rarity);
+
+        // A minus rejects the card if ANY eligible printing matches it, even after
+        // finding a positive match. Missing rarity follows CardParser.WithPrinting.
+        public PrintingDto? Pick(CardDefinition card, IEnumerable<PrintingDto> choices)
+        {
+            PrintingDto? match = null;
+            foreach (var printing in choices)
+            {
+                var rarity = printing.Rarity ?? card.Rarity ?? string.Empty;
+                if (Excluded.Contains(rarity))
+                    return null;
+                if (match is null && Includes(rarity))
+                {
+                    match = printing;
+                    if (Excluded.Count == 0)
+                        break;
+                }
+            }
+            return match;
+        }
+    }
+
+    private (TypeFilter Types, Func<CardDefinition, bool>[] Exclusions, RarityFilter Rarity) ReadTypesAndExclusions(
         CatalogSnapshot catalog,
         string q,
         string? colorMode,
@@ -1078,18 +1120,24 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         RegexSearch? search = null)
     {
         var useRegex = search is not null;
+        var rarity = new RarityFilter(ParseRarities(q));
         if (useRegex && IsRawPattern(q))
-            return (ParseTypes(q), []);
+            return (ParseTypes(q), [], rarity);
         RefuseGluedFilters(q);
         if (!q.Contains('-'))
-            return (ParseTypes(q), []);
+            return (ParseTypes(q), [], rarity);
 
         var terms = new List<string>();
         var types = ParseTypes(q, terms);
-        var exclusions = new Func<CardDefinition, bool>[terms.Count];
-        for (var i = 0; i < terms.Count; i++)
-            exclusions[i] = Positive(terms[i]);
-        return (types, exclusions);
+        var exclusions = new List<Func<CardDefinition, bool>>(terms.Count);
+        foreach (var term in terms)
+        {
+            if (ParseRarities(term) is { Count: > 0 } rarities)
+                rarity.Excluded.UnionWith(rarities);
+            else
+                exclusions.Add(Positive(term));
+        }
+        return (types, [.. exclusions], rarity);
 
         // Compile each positive predicate once, against the same snapshot as the
         // rest of the query. A card in several sets is excluded by any one of them.
@@ -1100,8 +1148,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 var ids = catalog._bySetCode.GetValueOrDefault(code)?.ToHashSet();
                 return card => ids?.Contains(card.OracleId) == true;
             }
-            if (ParseRarities(term) is { Count: > 0 } rarities)
-                return card => catalog._rarityByOracleId.TryGetValue(card.OracleId, out var rarity) && rarities.Contains(rarity);
             if (ParseCmc(term) is ({ } op, var value))
                 return card => MatchesCmc(card, op, value);
             if (ParseColors(term) is (true, var multi, var colorless, var colors))
@@ -1136,9 +1182,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var either = EitherText(q);
         var formats = ParseFormats(q);
         var search = useRegex ? new RegexSearch(_clock, ct) : null;
-        var (types, exclusions) = ReadTypesAndExclusions(catalog, q, colorMode, matchCase: matchCase, matchWord: matchWord, search: search);
-        var setFilter = ParseSet(q);
-        var raritySet = ParseRarities(q);
+        var (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode, matchCase: matchCase, matchWord: matchWord, search: search);
+        // As in latest-set browse, prefer the newest matching set, then its usual variant.
+        var sets = ParseSets(q).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(code => catalog._setReleaseDates.GetValueOrDefault(code))
+            .ThenBy(code => code, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
         var (cmcOp, cmcVal) = ParseCmc(q);
         var (colorFilter, multicolor, colorless, colorSet) = ParseColors(q);
         var descending = sortDir.Equals("desc", StringComparison.OrdinalIgnoreCase);
@@ -1153,11 +1202,23 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         var subtype = literalName || useRegex || matchWord ? null : ResolveSubtype(catalog, nameFilter);
 
         IEnumerable<CardDefinition> cards = catalog._byOracleId.Values;
-        if (setFilter is not null)
+        if (sets.Length > 0)
         {
-            if (!catalog._bySetCode.TryGetValue(setFilter, out var setList) || setList.Count == 0)
-                return []; // An empty filtered catalog result must not become an unrelated fuzzy-name hit.
-            cards = setList.Select(oid => catalog._byOracleId.GetValueOrDefault(oid)).OfType<CardDefinition>();
+            cards = sets.SelectMany(code => catalog._bySetCode.GetValueOrDefault(code) ?? [])
+                .Distinct()
+                .Select(oid => catalog._byOracleId.GetValueOrDefault(oid))
+                .OfType<CardDefinition>();
+        }
+
+        PrintingDto? Printing(CardDefinition card)
+        {
+            if (sets.Length == 0)
+                return catalog._printingsByOracleId.GetValueOrDefault(card.OracleId)?[0];
+            var bySet = catalog._byOracleAndSet[card.OracleId];
+            var choices = sets.Length == 1
+                ? bySet[sets[0]]
+                : sets.SelectMany(code => bySet.GetValueOrDefault(code) ?? []);
+            return rarity.Pick(card, choices);
         }
 
         // Scan each oracle id once, even for a bare name. The name index can
@@ -1177,8 +1238,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             })
             .WhereTypes(types)
             .Without(exclusions)
-            .Where(d => raritySet.Count == 0 ||
-                        (catalog._rarityByOracleId.TryGetValue(d.OracleId, out var r) && raritySet.Contains(r)))
+            .Where(d => !rarity.Active || (sets.Length == 0
+                ? rarity.Matches(Printing(d)?.Rarity ?? d.Rarity ?? string.Empty)
+                : Printing(d) is not null))
             .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
             .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
 
@@ -1213,11 +1275,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             .ThenBy(d => d.OracleId, StringComparer.Ordinal)
             .Skip(offset)
             .Take(limit)
-            .Select(d => setFilter is not null
-                && catalog._printingsByOracleId.TryGetValue(d.OracleId, out var prints)
-                && UsualPrinting.InSet(prints, setFilter) is { } inSet
-                    ? CardParser.WithPrinting(d, inSet)
-                    : Shown(catalog, d))
+            // A literal name is the by-name lookup's fallback: lookups keep the card's record (#1174).
+            .Select(d => literalName ? Shown(catalog, d)
+                : Printing(d) is { } printing ? CardParser.WithPrinting(d, printing) : d)
             .ToArray();
 
         if (results.Length > 0 || offset > 0)
@@ -1879,7 +1939,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         _logger.LogInformation("Parsing oracle_cards.json…");
 
-        var rarityMap = new Dictionary<string, string>(32_000, StringComparer.OrdinalIgnoreCase);
         var digital = new Dictionary<string, CardDefinition>();
         int nonCards = 0;
         int rejected = 0;
@@ -1904,7 +1963,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
             // Every value is read before the card is filed, so a row that cannot be read leaves nothing.
             var isDigital = card.TryGetProperty("digital", out var dig) && dig.GetBoolean();
-            var rarity = card.TryGetProperty("rarity", out var rEl) ? rEl.GetString() ?? "" : "";
 
             // The file names each card by one printing. A digital one there does not make the card
             // digital-only: SettleDigitalCards decides once the printings are known (#529).
@@ -1915,9 +1973,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 byOracleId[def.OracleId] = def;
                 byName[def.Name] = def.OracleId;
             }
-
-            if (rarity.Length > 0)
-                rarityMap[def.OracleId] = rarity;
         });
 
         _logger.LogInformation(
@@ -1928,7 +1983,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         catalog._byOracleId = byOracleId;
         catalog._byName = byName;
         catalog._digitalOnlyByOracleId = digital;
-        catalog._rarityByOracleId = rarityMap;
     }
 
     /// <summary>
@@ -2058,6 +2112,18 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                     printing.SetRelease = setReleaseDates.GetValueOrDefault(printing.SetCode);
                 return UsualPrinting.Order([.. kv.Value]);
             });
+        // Reset the price window within each set, as UsualPrinting.InSet does.
+        // Only sets with variants need sorting. Keep references to the original DTOs.
+        catalog._byOracleAndSet = catalog._printingsByOracleId.ToDictionary(
+            kv => kv.Key,
+            kv => kv.Value.GroupBy(p => p.SetCode, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.Count() == 1
+                        ? group.ToArray()
+                        : UsualPrinting.Order([.. group]).DistinctBy(p => p.Rarity, StringComparer.OrdinalIgnoreCase).ToArray(),
+                    StringComparer.OrdinalIgnoreCase));
+
         // What the card actually costs to acquire: the cheapest playable printing.
         // A staple reprinted at bulk rates is a budget card however much its first printing
         // goes for, and a price filter that read the newest printing would say otherwise.
