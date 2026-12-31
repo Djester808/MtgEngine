@@ -700,6 +700,52 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal(cancelAt * 2, _clock.Reads);
     }
 
+    [Theory]
+    [InlineData("s:abc r:rare", "1", "abc", "17", "promo")]
+    [InlineData("r:mythic", "2", "abc", "3", "plain")]
+    [InlineData("Amber", "2", "abc", "3", "plain")]
+    [InlineData("s:abc s:xyz r:rare", "3", "xyz", "41", "recent")]
+    public async Task SearchNamesTheExactPrintingShownInThePicker(
+        string query, string variant, string set, string number, string image)
+    {
+        const string oracle = "00000000-0000-4000-8000-000000000001";
+        const string prefix = "10000000-0000-4000-8000-00000000000";
+        const string record = $$$"""
+            {"oracle_id":"{{{oracle}}}","id":"{{{prefix}}}1","name":"Amber","type_line":"Instant","set":"abc","collector_number":"17","released_at":"2024-01-01","rarity":"rare","promo":true,"image_uris":{"normal":"promo"}}
+            """;
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), $$$"""
+            {{{record}}}
+            {"oracle_id":"{{{oracle}}}","id":"{{{prefix}}}2","set":"abc","collector_number":"3","released_at":"2024-01-01","rarity":"mythic","image_uris":{"normal":"plain"}}
+            {"oracle_id":"{{{oracle}}}","id":"{{{prefix}}}3","set":"xyz","collector_number":"41","released_at":"2025-01-01","rarity":"rare","promo":true,"image_uris":{"normal":"recent"}}
+            """);
+        await LoadSearchCardsAsync(record);
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+        var encoded = Uri.EscapeDataString(query);
+        using var search = await client.SendAsync(ApiFactory.Get("/api/cards/search?q=" + encoded, token));
+        search.EnsureSuccessStatusCode();
+        var card = Assert.Single((await search.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+        Assert.Equal(oracle, card.GetProperty("cardId").GetString());
+        Assert.Equal(oracle, card.GetProperty("oracleId").GetString());
+        var id = card.GetProperty("scryfallId").GetString();
+        Assert.Equal(prefix + variant, id);
+
+        using var picker = await client.SendAsync(ApiFactory.Get($"/api/cards/{oracle}/printings", token));
+        picker.EnsureSuccessStatusCode();
+        var prints = await picker.Content.ReadFromJsonAsync<JsonElement>();
+        var chosen = Assert.Single(prints.EnumerateArray(), p => p.GetProperty("scryfallId").GetString() == id);
+        var explore = await client.GetFromJsonAsync<JsonElement>("/api/explore/search?kind=card&q=" + encoded);
+        var publicCard = Assert.Single(explore.EnumerateArray()).GetProperty("card");
+        Assert.Equal(id, publicCard.GetProperty("scryfallId").GetString());
+        foreach (var row in new[] { card, chosen, publicCard })
+        {
+            Assert.Equal(set, row.GetProperty("setCode").GetString());
+            Assert.Equal(number, row.GetProperty("collectorNumber").GetString());
+            Assert.Equal(image, row.GetProperty("imageUriNormal").GetString());
+        }
+    }
+
     private async Task LoadRarityCardsAsync()
     {
         await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """

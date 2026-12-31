@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Tests;
@@ -34,6 +35,22 @@ public sealed class AiCacheServiceTests : IDisposable
     }
 
     private sealed record Payload(string Value, int Number);
+
+    // A stored answer is a paid one (#1180): a card saved before it named its printing is served as it is.
+    [Fact]
+    public async Task Stored_advice_without_a_printing_id_is_served_without_a_new_paid_call()
+    {
+        var old = new { Card = new { OracleId = "oracle" } };
+        await _sut.GetOrCreateAsync("mana-tune", "v8", ["a"], () => Task.FromResult(new { LandSuggestions = new[] { old } }));
+        _db.ChangeTracker.Clear();
+
+        var answer = await _sut.GetOrCreateAsync<ManaFineTuneDto>(
+            "mana-tune", "v8", ["a"], () => throw new InvalidOperationException("The model was asked again."));
+
+        var card = Assert.Single(answer.LandSuggestions).Card;
+        Assert.NotNull(card);
+        Assert.Equal(("oracle", null), (card.OracleId, card.ScryfallId));
+    }
 
     [Fact]
     public async Task ConcurrentCacheWinnerDoesNotPoisonLaterBusinessSave()

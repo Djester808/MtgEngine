@@ -107,7 +107,8 @@ public sealed class ScryfallCardTests : IDisposable
         Assert.Equal(("front", "back"), (card.ImageUriNormal, card.ImageUriNormalBack));
         _network.Replies.Clear();
         using var cold = Live();
-        Assert.Equal("front", (await Lookup(cold, path))?.ImageUriNormal);
+        var cached = await Lookup(cold, path);
+        Assert.Equal((Print, "front"), (cached?.ScryfallId, cached?.ImageUriNormal));
         Assert.Equal([path], _network.Requests);
     }
 
@@ -251,7 +252,10 @@ public sealed class ScryfallCardTests : IDisposable
     {
         _network.Replies[ById] = Reversible.Replace("\"type_line\":\"Artifact\"", "\"type_line\":\"Token Artifact\"");
         using var live = Live();
-        Assert.True((await live.GetByScryfallIdAsync(Print))?.IsNonCard);
+        var token = await live.GetByScryfallIdAsync(Print);
+        Assert.NotNull(token);
+        Assert.True(token.IsNonCard);
+        Assert.Equal((Oracle, Print, "front"), (token.OracleId, token.ScryfallId, token.ImageUriNormal));
     }
 
     // The Tarkir "Regent" shape: a reversible printing of an adventure card, whose faces are its two halves.
@@ -584,6 +588,7 @@ public sealed class ScryfallCardTests : IDisposable
         var row = Assert.Single(page.Cards);
         Assert.Equal((Print, "NEW", "New Set"), (row.ScryfallId, row.SetCode, row.SetName));
         var card = row.Card;
+        Assert.Equal(Print, card.ScryfallId);
         Assert.Equal(("new", "31"), (card.SetCode, card.CollectorNumber));
         Assert.Equal(("new-small", "new-front", "new-large"), (card.ImageUriSmall, card.ImageUriNormal, card.ImageUriLarge));
         Assert.Equal(("new-back", "new-art"), (card.ImageUriNormalBack, card.ImageUriArtCrop));
@@ -623,6 +628,44 @@ public sealed class ScryfallCardTests : IDisposable
         Assert.Equal((Print, "alt-front"), (row.ScryfallId, row.Card.ImageUriNormal));
         Assert.Null(row.Card.Prices);
         Assert.Null(row.Card.ImageUriNormalBack);
+    }
+
+    [Fact]
+    public async Task Deck_rows_keep_the_saved_pin_separate_from_the_printing_shown_on_both_faces()
+    {
+        using var catalog = await CatalogAsync(Original, $"{Original},{Reprint}");
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var deck = new Collection("owner", "Deck", isDeck: true);
+        deck.Cards.Add(new CollectionCard(deck.Id, Oracle, Print));
+        deck.Cards.Add(new CollectionCard(deck.Id, Oracle, null));
+        db.Collections.Add(deck);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var collections = new CollectionService(db, catalog, new CardHistoryService(db));
+        var result = await collections.GetDeckAsync(deck.Id, "owner");
+        Assert.NotNull(result);
+        var pinned = Assert.Single(result.Cards, row => row.ScryfallId == Print).CardDetails;
+        var unpinned = Assert.Single(result.Cards, row => row.ScryfallId is null).CardDetails;
+        Assert.NotNull(pinned);
+        Assert.NotNull(unpinned);
+        Assert.Equal(
+            (Print, "new", "31", "new-front", "new-back"),
+            (pinned.ScryfallId, pinned.SetCode, pinned.CollectorNumber, pinned.ImageUriNormal, pinned.ImageUriNormalBack));
+        Assert.Equal(
+            (Regular, "old", "7", "old-front", "old-back"),
+            (unpinned.ScryfallId, unpinned.SetCode, unpinned.CollectorNumber, unpinned.ImageUriNormal, unpinned.ImageUriNormalBack));
+        Assert.Equal(1.25m, pinned.Prices?.Usd);
+        Assert.Equal(8.50m, unpinned.Prices?.Usd);
+        Assert.Equal(["nonfoil"], pinned.Finishes);
+        Assert.Equal(["nonfoil", "foil"], unpinned.Finishes);
+        // The card's record and its printing entry hold one string for the id, not one each.
+        var prints = await catalog.GetPrintingsAsync(Oracle);
+        Assert.Same(Assert.Single(prints, p => p.ScryfallId == Regular).ScryfallId, unpinned.ScryfallId);
+        Assert.Empty(_network.Requests);
     }
 
     [Fact]
@@ -740,6 +783,7 @@ public sealed class ScryfallCardTests : IDisposable
             "owner",
             new AddCardToCollectionRequest(Oracle, scan.ScryfallId, Quantity: 0, QuantityFoil: 1));
         Assert.Equal("front", added.Card.CardDetails?.ImageUriNormal);
+        Assert.Equal(Print, added.Card.CardDetails?.ScryfallId);
         Assert.Equal(3.75m, added.Card.PriceUsdFoilAtAdd);
         db.ChangeTracker.Clear();
 

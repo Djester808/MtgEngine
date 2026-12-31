@@ -34,6 +34,7 @@ public static class DomainMapper
     {
         CardId = def.OracleId,
         OracleId = def.OracleId,
+        ScryfallId = def.ScryfallId,
         Name = def.Name,
         ManaCost = string.IsNullOrEmpty(def.ManaCostRaw) ? def.ManaCost.ToString() : def.ManaCostRaw,
         // Scryfall's cmc, not ManaCost.ManaValue: the parsed cost sums generic + coloured
