@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Data.Common;
 using System.Net;
 using System.Net.Http.Headers;
@@ -271,15 +272,18 @@ public sealed class PreferencesTests : IDisposable
     [InlineData("movers", "gainsAndLosses,table,art")]
     [InlineData("cardsAdded", "columns,table,runningTotal")]
     [InlineData("valueOverTime", "line,changes,table")]
+    [InlineData("colorBalance", "donut,splitBar,table")]
+    [InlineData("priceByGroup", "tiles,bars,table")]
+    [InlineData("subtypes", "bars,table")]
+    [InlineData("deckRarity", "splitBar,bars,donut,table")]
     public async Task Every_insight_view_a_section_offers_is_kept(string section, string views)
     {
         var (_, owner) = await SignInAsync();
         foreach (var view in views.Split(','))
         {
-            using var response = await SaveViewsAsync(owner, new Dictionary<string, string> { [section] = view });
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            var saved = Assert.Single((await GetAsync(owner)).GetProperty("insightViews").EnumerateObject());
-            Assert.Equal((section, view), (saved.Name, saved.Value.GetString()));
+            var insightViews = new Dictionary<string, string> { [section] = view };
+            using var response = await SaveViewsAsync(owner, insightViews);
+            await AssertSavedAsync(owner, response, new { insightViews });
         }
     }
 
@@ -290,6 +294,10 @@ public sealed class PreferencesTests : IDisposable
     [InlineData("""{"manaCurve":"runningTotal"}""")]
     [InlineData("""{"cardsAdded":"line"}""")]
     [InlineData("""{"valueOverTime":"columns"}""")]
+    [InlineData("""{"colorBalance":"bars"}""")]
+    [InlineData("""{"priceByGroup":"splitBar"}""")]
+    [InlineData("""{"subtypes":"icons"}""")]
+    [InlineData("""{"deckRarity":"tiles"}""")]
     [InlineData("""{"types":"Bars"}""")]
     [InlineData("""{"types":null}""")]
     [InlineData("""{"colors":"bars","sets":"pie"}""")]
@@ -309,6 +317,61 @@ public sealed class PreferencesTests : IDisposable
         Assert.Equal(("colors", "table"), (saved.Name, saved.Value.GetString()));
     }
 
+    private static Dictionary<string, string> CollectionViews() => new()
+    {
+        ["colors"] = "bars",
+        ["manaCurve"] = "table",
+        ["types"] = "table",
+        ["sets"] = "bars",
+        ["rarityAndFinish"] = "bars",
+        ["mostValuable"] = "bars",
+        ["movers"] = "table",
+        ["cardsAdded"] = "table",
+        ["valueOverTime"] = "changes",
+    };
+
+    private static Dictionary<string, string> AllViews() => new(CollectionViews())
+    {
+        ["colorBalance"] = "splitBar",
+        ["priceByGroup"] = "tiles",
+        ["subtypes"] = "bars",
+        ["deckRarity"] = "donut",
+    };
+
+    [Fact]
+    public async Task All_thirteen_views_round_trip_and_a_collection_only_save_keeps_the_deck_sections()
+    {
+        var (_, owner) = await SignInAsync();
+        var choices = AllViews();
+        using var all = await SaveViewsAsync(owner, choices);
+        await AssertSavedAsync(owner, all, new { insightViews = choices });
+
+        var collection = CollectionViews();
+        collection["manaCurve"] = "line";
+        using var older = await SaveViewsAsync(owner, collection);
+        choices["manaCurve"] = "line";
+        await AssertSavedAsync(owner, older, new { insightViews = choices });
+    }
+
+    [Fact]
+    public async Task A_fourteenth_section_exceeds_the_count_limit_and_leaves_saved_views_unchanged()
+    {
+        var (_, owner) = await SignInAsync();
+        using var first = await SaveViewsAsync(owner, new { colors = "donut" });
+        var before = await AssertSavedAsync(owner, first, new { insightViews = new { colors = "donut" } });
+
+        var oversized = AllViews();
+        oversized["extra"] = "table";
+        using var rejected = await SaveViewsAsync(owner, oversized);
+
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        var errors = (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("errors");
+        Assert.Contains(
+            new MaxLengthAttribute(13).FormatErrorMessage("InsightViews"),
+            errors.GetProperty("InsightViews").EnumerateArray().Select(e => e.GetString()));
+        Assert.True(JsonElement.DeepEquals(before, await GetAsync(owner)));
+    }
+
     [Fact]
     public async Task An_older_client_that_sends_no_insight_views_is_accepted_and_keeps_the_saved_ones()
     {
@@ -316,20 +379,9 @@ public sealed class PreferencesTests : IDisposable
         using var response = await SaveDisplayAsync(owner, 1, true);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(JsonValueKind.Null, (await GetAsync(owner)).GetProperty("insightViews").ValueKind);
-        var choices = new Dictionary<string, string>
-        {
-            ["colors"] = "bars",
-            ["manaCurve"] = "table",
-            ["types"] = "table",
-            ["sets"] = "bars",
-            ["rarityAndFinish"] = "bars",
-            ["mostValuable"] = "bars",
-            ["movers"] = "table",
-            ["cardsAdded"] = "table",
-            ["valueOverTime"] = "changes",
-        };
+        var choices = CollectionViews();
         using var all = await SaveViewsAsync(owner, choices);
-        Assert.Equal(HttpStatusCode.OK, all.StatusCode);
+        await AssertSavedAsync(owner, all, new { insightViews = choices });
 
         // The older client replaces the profile without the map: its own fields change, the views stay.
         using var older = await SaveDisplayAsync(owner, 1.5, false);

@@ -2602,8 +2602,11 @@ has none leaves the field out of the JSON.
   `CollectionInsightPoint` as private, so no anonymous response can carry them.
 
 **Saved views.** `GET` and `PUT /api/preferences` return an optional `insightViews` map stored in
-the preferences JSON. Each section's view applies to all collections. PUT replaces the forum
-and collection preferences and the deck layout. It updates only the Insights sections supplied.
+the preferences JSON. The map holds up to 13 sections. Each choice applies to the whole account,
+not to one deck or collection. Deck and collection Insights share `manaCurve`, `types` and
+`mostValuable`. `colorBalance`, `priceByGroup`, `subtypes` and `deckRarity` belong to the deck's
+Insights. The other six belong to the collection's. PUT replaces the forum and
+collection preferences and the deck layout. It updates only the Insights sections supplied.
 Omitting `insightViews`, sending `null` or sending `{}` keeps all saved views.
 Concurrent saves to different sections preserve both choices.
 PUT returns the merged map. To restore a section's default, send its first view below.
@@ -2621,6 +2624,10 @@ doesn't offer returns 400 and nothing is saved.
 | `movers` | `gainsAndLosses`, `table`, `art` |
 | `cardsAdded` | `columns`, `table`, `runningTotal` |
 | `valueOverTime` | `line`, `changes`, `table` |
+| `colorBalance` | `donut`, `splitBar`, `table` |
+| `priceByGroup` | `tiles`, `bars`, `table` |
+| `subtypes` | `bars`, `table` |
+| `deckRarity` | `splitBar`, `bars`, `donut`, `table` |
 
 Tests: `CollectionInsightsTests`, `PreferencesTests`.
 

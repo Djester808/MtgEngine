@@ -11,7 +11,7 @@ namespace MtgEngine.Api.Dtos;
 public sealed class InsightViewsAttribute() : ValidationAttribute("{0} must name a known view for each known section.")
 {
     /// <summary>How many sections have a view to choose, so the map can never hold more.</summary>
-    public const int Sections = 9;
+    public const int Sections = 13;
 
     private static bool Offers(string section, string view) => section switch
     {
@@ -24,6 +24,10 @@ public sealed class InsightViewsAttribute() : ValidationAttribute("{0} must name
         "movers" => view is "gainsAndLosses" or "table" or "art",
         "cardsAdded" => view is "columns" or "table" or "runningTotal",
         "valueOverTime" => view is "line" or "changes" or "table",
+        "colorBalance" => view is "donut" or "splitBar" or "table",
+        "priceByGroup" => view is "tiles" or "bars" or "table",
+        "subtypes" => view is "bars" or "table",
+        "deckRarity" => view is "splitBar" or "bars" or "donut" or "table",
         _ => false,
     };
 
