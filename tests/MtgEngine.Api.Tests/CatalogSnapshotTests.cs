@@ -812,6 +812,57 @@ public sealed class CatalogSnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task ASetNamedByTheTypedWordCountsOnlyWhatItsSearchKeeps()
+    {
+        await LoadRarityCardsAsync();
+        Assert.Equal([("DEF", 0)], (await _catalog.GetSetsAsync("Delta r:common")).Select(s => (s.Code, s.CardCount)));
+        Assert.Empty(await _catalog.SearchAsync("Delta s:def r:common"));
+    }
+
+    [Theory]
+    [InlineData("goblin r:rare", 2)]
+    [InlineData("-name:\"goblin\" r:rare", 1)]
+    public async Task ARarityCountReadsSubtypesAsItsSearchDoes(string query, int expected)
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
+            {"id":"g1","oracle_id":"g","set":"abc","rarity":"rare","image_uris":{"normal":"g"}}
+            {"id":"h1","oracle_id":"h","set":"abc","rarity":"rare","image_uris":{"normal":"h"}}
+            {"id":"i1","oracle_id":"i","set":"abc","rarity":"rare","image_uris":{"normal":"i"}}
+            """);
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"g","name":"Scout","type_line":"Creature — Goblin"}
+            {"oracle_id":"h","name":"Goblin Guide","type_line":"Creature — Goblin Scout"}
+            {"oracle_id":"i","name":"Elf","type_line":"Creature — Elf"}
+            """);
+        Assert.Equal(expected, Assert.Single(await _catalog.GetSetsAsync(query)).CardCount);
+        Assert.Equal(expected, (await _catalog.SearchAsync($"{query} s:abc")).Length);
+    }
+
+    [Fact]
+    public async Task APrintingWithoutARarityTakesTheCardsRarity()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
+            {"id":"n1","oracle_id":"n","set":"abc","image_uris":{"normal":"n"}}
+            """);
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"n","name":"Nameless","type_line":"Instant","rarity":"rare"}
+            """);
+        Assert.Equal("rare", Assert.Single(await _catalog.SearchAsync("s:abc r:rare")).Rarity);
+        Assert.Single(await _catalog.SearchAsync("r:rare"));
+        Assert.Empty(await _catalog.SearchAsync("s:abc -r:rare"));
+        Assert.Equal(1, Assert.Single(await _catalog.GetSetsAsync("r:rare")).CardCount);
+    }
+
+    [Theory]
+    [InlineData("s:abc -s:xyz r:rare", "c-promo")]
+    [InlineData("-s:xyz r:mythic", "c-plain")]
+    public async Task AnExcludedSetStillAppliesBesideARarity(string query, string expected)
+    {
+        await LoadRarityCardsAsync();
+        Assert.Equal(expected, Assert.Single(await _catalog.SearchAsync(query)).ImageUriNormal);
+    }
+
+    [Fact]
     public async Task RecentNamesCheckAllNamedSetsBeforeDiscardingAReprint()
     {
         await LoadRarityCardsAsync();

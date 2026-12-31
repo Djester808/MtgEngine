@@ -313,6 +313,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var either = EitherText(q);
             var formats = ParseFormats(q);
             var (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode, sets: true);
+            // A rarity count promises what a search of the set keeps, so text is read as search reads it:
+            // by subtype too, which a set list without counts leaves out.
+            if (rarity.Active)
+            {
+                matchingCounts = new(StringComparer.OrdinalIgnoreCase);
+                (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode);
+            }
+            var subtype = rarity.Active ? ResolveSubtype(catalog, nameFilter) : null;
             var (cmcOp, cmcVal) = ParseCmc(q);
             var (colorFilter, multicolor, colorless, colorSet) = ParseColors(q);
 
@@ -327,9 +335,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             // Matching only card text meant "hobbit" listed the Lord of the Rings sets
             // (they contain cards with Hobbit in the name) and not The Hobbit itself.
             // With a format, subtype, rarity or exclusion even a named set needs an eligible printing.
+            // Under a rarity filter it stays listed when its count is zero: the word names the set.
             var requirePrinting = formats.Length != 0 || types.NamesSubtype || types.HasExclusion || exclusions.Length != 0 || rarity.Active;
-            if (rarity.Active)
-                matchingCounts = new(StringComparer.OrdinalIgnoreCase);
             var namedSets = nameFilter == "" ? [] : MatchSetCodes(catalog, nameFilter ?? q).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var relevantSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (!requirePrinting)
@@ -338,7 +345,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 var matchesText = MatchesText(
-                    nameFilter is null ? null : MatchesName(card.Name, nameFilter, matchCase: false, matchWord: false, useRegex: false, compiled: null),
+                    nameFilter is null ? null : NameHit(card, nameFilter, subtype, matchCase: false, matchWord: false, useRegex: false, compiled: null),
                     oracleFilter is null ? null : MatchesOracleText(card, oracleFilter, matchCase: false),
                     either);
                 if (!matchesText && (!requirePrinting || namedSets.Count == 0))
@@ -354,7 +361,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                     {
                         if (rarity.Pick(card, variants) is null)
                             continue;
-                        matchingCounts[code] = matchingCounts.GetValueOrDefault(code) + 1;
+                        // A card in a named set that misses the text lists the set and is not counted.
+                        matchingCounts[code] = matchingCounts.GetValueOrDefault(code) + (matchesText ? 1 : 0);
                     }
                     relevantSets.Add(code);
                 }
@@ -1167,6 +1175,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         }
     }
 
+    // The name half of the text filter, one reading for search and the set picker's counts.
+    // A quote in the text matches either spelling in a stored name. A pattern sees the original.
+    private static bool NameHit(CardDefinition card, string filter, string? subtype, bool matchCase, bool matchWord, bool useRegex, Func<string, bool>? compiled) =>
+        MatchesName(!useRegex && filter.Contains('"') ? FoldQuotes(card.Name) : card.Name, filter, matchCase, matchWord, useRegex, compiled)
+        || (subtype is not null && card.Subtypes.Contains(subtype, StringComparer.OrdinalIgnoreCase));
+
     public async Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, string? colorMode = null, bool literalName = false, CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
@@ -1175,9 +1189,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         var q = literalName ? "" : PrepareQuery(query, useRegex);
         var nameFilter = literalName ? query : ParseName(q, useRegex);
-        // A quote in the text matches either spelling in a stored name. A pattern sees the original.
-        var foldName = !useRegex && nameFilter?.Contains('"') == true;
-        string SearchName(CardDefinition card) => foldName ? FoldQuotes(card.Name) : card.Name;
         var oracleFilter = ParseOracleText(q);
         var either = EitherText(q);
         var formats = ParseFormats(q);
@@ -1230,8 +1241,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 if (!MatchesFormats(d, formats))
                     return false;
                 bool? named = nameFilter is null ? null
-                    : MatchesName(SearchName(d), nameFilter, matchCase, matchWord, useRegex, nameRegex)
-                      || (subtype is not null && d.Subtypes.Contains(subtype, StringComparer.OrdinalIgnoreCase));
+                    : NameHit(d, nameFilter, subtype, matchCase, matchWord, useRegex, nameRegex);
                 return MatchesText(named,
                     oracleFilter is null ? null : MatchesOracleText(d, oracleFilter, matchCase),
                     either);

@@ -1558,9 +1558,15 @@ rarity. The row shows the newest matching set (set code breaks ties) and its pre
 matching variant. A `-r:` term drops the whole card if any eligible printing has that
 rarity, so `s:abc r:mythic -r:rare` leaves out a card printed in `abc` at both. Without a
 set only the usual printing is eligible. Search counts a card once before paging. The
-by-name lookup's fallback still shows the card's record. With a rarity filter a set
-picker entry counts the cards a search of that set alone would keep (all other filters
-applied), and a set with none is not listed; without one it counts the whole set.
+by-name lookup's fallback still shows the card's record. `GET /api/explore/search`
+follows this only with `kind=card`; `kind=commander`, the default, shows the record.
+
+With a rarity filter a set picker entry counts exactly the cards a search of that set
+alone keeps: same text (name, subtype, oracle text) and same other filters. An `s:` typed
+into the query is not applied by the picker. A set is listed when that count is above
+zero, or when the typed word names the set and it holds a card passing the other filters
+and the rarity; such a set can show 0, so that it can still be found by name. Without a
+rarity filter the picker lists and counts as before: the whole set.
 
 A confirmed upstream 404 returns 200 with `[]`. A failed lookup, including a rate limit,
 timeout or connection failure, returns 502 ProblemDetails with `detail` "Printings didn't load. Try again."
