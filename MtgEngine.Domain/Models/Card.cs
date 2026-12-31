@@ -14,6 +14,8 @@ public sealed record CardSearchTypes(CardType Flags, IReadOnlyList<string> Super
 public sealed class CardDefinition
 {
     public string OracleId { get; init; } = string.Empty;
+    /// <summary>The printing behind the images, prices and finishes, or null without a source printing.</summary>
+    public string? ScryfallId { get; init; }
     public string Name { get; init; } = string.Empty;
     /// <summary>A token, emblem, art card or other entry that is no card for a deck.</summary>
     public bool IsNonCard { get; init; }

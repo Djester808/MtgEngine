@@ -33,9 +33,12 @@ public static class ScryfallPrintingMapper
     /// front image — an art-less printing is not worth offering in a printing picker.
     /// </summary>
     /// <param name="finishes">Reads the printing's finishes; the default reports nothing.</param>
-    public static ParsedPrinting? Parse(JsonElement card, PrintingFinishReader? finishes = null)
+    /// <param name="recordId">Reuse the oracle record's printing id when both files describe the same printing.</param>
+    public static ParsedPrinting? Parse(JsonElement card, PrintingFinishReader? finishes = null, string? recordId = null)
     {
-        var id = GetStr(card, "id");
+        if (card.ValueKind != JsonValueKind.Object || !card.TryGetProperty("id", out var value))
+            return null;
+        var id = recordId is not null && value.ValueEquals(recordId) ? recordId : value.GetString();
         if (string.IsNullOrEmpty(id))
             return null;
 

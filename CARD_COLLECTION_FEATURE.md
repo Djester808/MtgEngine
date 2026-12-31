@@ -2278,6 +2278,18 @@ ends selection. On phones the View sheet has Reset in the header and Done at the
 
 ## Card catalogue search order (#954)
 
+`GET /api/cards/search` returns `CardDto[]`. Each card's `scryfallId` is the public printing
+id for its set, collector number, pictures, prices and finishes (#1180). Use it when adding
+the shown printing. A set or rarity filter can select a different printing from the first
+one in `GET /api/cards/{oracleId}/printings`. Both `cardId` and `oracleId` remain the Oracle id.
+
+This field has the same meaning on every `CardDto` and is null for a definition without
+a source printing. A deck or collection row's own `scryfallId` is still its saved choice.
+An unpinned row keeps that field null while `cardDetails.scryfallId` names the printing
+shown. If a saved printing cannot be resolved, the details identify the fallback printing.
+A card in a suggestion or land advice stored before this field existed also has null: the
+stored answer is served as it is, and a missing id never asks the model again.
+
 `GET /api/cards/search` defaults to `sortBy=name`. A bare name, a quoted phrase or
 the name part of `(name:"Forest" or o:"Forest")` sets the order, including alongside
 filters such as `t:land`. The search ranks matches before applying `offset` and `limit`.

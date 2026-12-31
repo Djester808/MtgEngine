@@ -2057,7 +2057,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 return;
 
             // Shared mapping with the live-API path; skips art-less printings.
-            var parsed = ScryfallPrintingMapper.Parse(card, finishes);
+            var parsed = ScryfallPrintingMapper.Parse(card, finishes, catalog.Card(oid)?.ScryfallId);
             if (parsed is null)
                 return;
             var dto = parsed.Value.Dto;
