@@ -4,6 +4,7 @@
 #   pr-quality.sh BODY_FILE FILES_FILE
 #
 # BODY_FILE is the PR body as Markdown. FILES_FILE lists the changed paths, one per line.
+# PR_DRAFT=true says the PR is a draft.
 # Prints one "::error::" line per missing item and exits 1, or exits 0 when every item is there.
 # The same file lives in Djester808/MtgEngine and Djester808/mtg-client; keep the two identical.
 #
@@ -16,7 +17,10 @@
 #      line, or "N/A" after the keyword followed by a reason.
 #      Code is .cs/.ts/.js/.mjs/.cjs, except EF migrations, *.Designer.cs, *.d.ts, spec and test
 #      files, test projects and folders, e2e/, .github/ and *.conf.js / *.config.* files.
-#   4. UI changed -> a prototype line with a link (a URL, #N or owner/repo#N).
+#      Product code is code under src/, MtgEngine.Api/ or MtgEngine.Domain/ (not a testing/
+#      folder): it needs a score, and "N/A" is refused. A draft may say "pending" instead.
+#   4. UI changed -> a prototype line and a plan line, each with a link (a URL, #N or
+#      owner/repo#N), and a line "Skills: ..." that names a UI skill and what it found.
 #      UI is src/**/*.html|scss|css. A *.component.ts change alone is logic, not UI.
 #   A line that negates its keyword ("No prototype", "not mutation tested") never counts.
 set -euo pipefail
@@ -126,18 +130,39 @@ lines_with() { grep -iE "$1" <<<"$text" | grep -viE "$(negated "$1")" || true; }
 not_code='(^|/)Migrations/|\.Designer\.cs$|\.d\.ts$|\.(spec|test)\.[cm]?[jt]s$|(^|/)(tests?|e2e|\.github)/|(^|/)[^/]*\.Tests/|(^|/)[^/]*\.(conf|config)\.[cm]?[jt]s$'
 code=$(grep -E '\.(cs|ts|js|mjs|cjs)$' <<<"$files" | grep -vE "$not_code" || true)
 if [ -n "$code" ]; then
-  score='[0-9]+(\.[0-9]+)?[[:space:]]*%|(mutation|stryker)[^|]*(^|[^[:alnum:]])n/a[^[:alnum:]]+[[:alpha:]]{2,}'
-  if ! grep -qiE "$score" <<<"$(lines_with 'mutation|stryker')"; then
+  product=$(grep -E '^(src|MtgEngine\.Api|MtgEngine\.Domain)/' <<<"$code" | grep -vE '(^|/)testing/' || true)
+  mutation=$(lines_with 'mutation|stryker')
+  pending='(^|[^[:alpha:]])pending([^[:alpha:]]|$)'
+  percent='[0-9]+(\.[0-9]+)?[[:space:]]*%'
+  # "Mutation: N/A, the limit is 80%" states no score.
+  unscored='(mutation|stryker)([[:space:]]+(score|testing|gate|run))?[^[:alnum:]%|]*(n/a|pending)'
+  if [ "${PR_DRAFT:-}" = true ] && grep -qiE "$pending" <<<"$mutation"; then
+    : # CI measures it when the PR is ready.
+  elif [ -n "$product" ]; then
+    if ! grep -qiE "$percent" <<<"$(grep -viE "$unscored" <<<"$mutation" || true)"; then
+      missing "the mutation score of the changed code: a line with \"mutation\" or \"Stryker\" and NN%. Product code changed, so N/A is not accepted (a draft may say \"pending\")"
+    fi
+  elif ! grep -qiE "$percent|(mutation|stryker)[^|]*(^|[^[:alnum:]])n/a[^[:alnum:]]+[[:alpha:]]{2,}" <<<"$mutation"; then
     missing "the mutation score of the changed code: a line with \"mutation\" or \"Stryker\" and NN%, or N/A and a reason"
   fi
 fi
 
-# 4. Prototype link when UI changed
+# 4. Design direction when UI changed
 ui=$(grep -E '^src/.*\.(html|scss|css)$' <<<"$files" || true)
 if [ -n "$ui" ]; then
   link='https?://[^[:space:]]+|(^|[^[:alnum:]_])([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+'
   if ! grep -qiE "$link" <<<"$(lines_with 'prototype')"; then
     missing "a prototype link (UI files changed): a line with \"prototype\" and a URL or #N"
+  fi
+  plan='(^|[^[:alpha:]])plan([^[:alpha:]]|$)'
+  if ! grep -qiE "$link" <<<"$(grep -iE "$plan" <<<"$text" | grep -viE "$(negated 'plan')" || true)"; then
+    missing "a link to the plan on the issue (UI files changed): a line with \"plan\" and a URL or #N"
+  fi
+  skill='(animate|animation-vocabulary|apple-design|baseline-ui|break-ui|design-taste-frontend|emil-design-eng|find-animation-opportunities|fixing-accessibility|fixing-motion-performance|frontend-design|impeccable|improve-animations|improve-ui|mobile-native|review-animations|ui-build|ui-design|ui-ux-pro-max|ux-designer)'
+  skills_line='^[[:space:]]*(([-*+>]|#{1,6})[[:space:]]+)?[*_]*skills([[:space:]]+(ran|used))?[*_]*[[:space:]]*:'
+  named=$(grep -iE "$skills_line" <<<"$text" | grep -iE "(^|[^[:alnum:]-])$skill([^[:alnum:]-]|$)" || true)
+  if ! grep -qiE '(^|[^[:alpha:]])(found|finds|findings?)([^[:alpha:]]|$)' <<<"$named"; then
+    missing "the UI skills (UI files changed): a line \"Skills: <name> found ...\" naming each skill that ran and what it found, or \"no findings\""
   fi
 fi
 

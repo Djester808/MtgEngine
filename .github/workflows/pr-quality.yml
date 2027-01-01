@@ -2,7 +2,7 @@ name: pr-quality
 
 # Required check "quality-bar": every PR into master links its issue, states the owner's 11-point
 # quality bar with a verdict and evidence per row, reports the mutation score when code changed,
-# and links the prototype when UI changed. The rules live in .github/scripts/pr-quality.sh.
+# and links the prototype and plan and names the UI skills when UI changed. The rules live in .github/scripts/pr-quality.sh.
 #
 # pull_request_target runs this file and the script as they are on the BASE branch, so a PR cannot
 # rewrite its own check. The job checks out only github.sha and never the PR head; it reads
@@ -58,4 +58,7 @@ jobs:
 
       - name: Check the PR body
         if: github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          # A draft may say "Mutation: pending"; ready_for_review runs this again.
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
         run: bash .github/scripts/pr-quality.sh "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/files.txt"
