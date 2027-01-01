@@ -135,7 +135,17 @@ for na in 'Mutation: N/A - only a log message changed' 'Mutation score: N/A, no 
 done
 check fail-client-product-na    files-component-ts.txt 'mutation score' table-good.md 'Fixes #12' 'Mutation: N/A, CI measures it'
 check fail-domain-product-na    files-domain-code.txt  'mutation score' table-good.md 'Fixes #12' 'Mutation: N/A, a rename'
-check pass-score-with-na-mutants files-api-code.txt    '' table-good.md 'Fixes #12' 'Mutation: 87% (2 mutants N/A as equivalent)'
+check fail-score-line-that-says-na files-api-code.txt  'mutation score' table-good.md 'Fixes #12' 'Mutation: 87% (2 mutants N/A as equivalent)'
+# N/A anywhere on a mutation line, beside any other percentage.
+for na in 'Mutation score (Stryker, changed code): N/A, the gate is 80%' \
+  'Mutation score (changed code): N/A, the gate is 80%' 'Mutation testing is N/A here (limit 80%)'; do
+  check "fail-product-na: $na" files-component-ts.txt 'mutation score' table-good.md 'Fixes #12' "$na"
+done
+check fail-na-beside-a-score    files-api-code.txt 'mutation score' table-good.md 'Fixes #12' "$MUT" 'Stryker job: N/A'
+check fail-threshold-is-no-score files-api-code.txt 'mutation score' table-good.md 'Fixes #12' 'Mutation testing: the gate is 80%'
+check fail-limit-is-no-score    files-api-code.txt 'mutation score' table-good.md 'Fixes #12' 'Mutation limit: 80%'
+check pass-no-mutants           files-api-code.txt '' table-good.md 'Fixes #12' 'Mutation: no mutants, only comments changed'
+check pass-data-mutation-in-a-row files-api-code.txt '' table-good.md 'Fixes #12' "$MUT" '| 9 | CQS | N/A | no mutation here |'
 check pass-test-helpers-are-not-product files-testing-helper.txt '' table-good.md 'Fixes #12' 'Mutation: N/A, only a test helper changed'
 
 echo "# pending passes on a draft only"
@@ -158,6 +168,9 @@ check pass-ui-skills-heading    files-styles-only.txt '' table-good.md 'Fixes #1
 check fail-ui-no-plan           files-styles-only.txt 'link to the plan' table-good.md 'Fixes #12' "$SKILLS" 'Prototype: #114'
 check fail-ui-plan-without-link files-styles-only.txt 'link to the plan' table-good.md 'Fixes #12' "$SKILLS" 'Prototype: #114' 'Plan: posted on the issue'
 check fail-ui-plan-negated      files-styles-only.txt 'link to the plan' table-good.md 'Fixes #12' "$SKILLS" 'Prototype: #114' 'No plan, see #114'
+
+check fail-ui-skill-not-run     files-styles-only.txt 'UI skills' table-good.md 'Fixes #12' "$PLAN" 'Prototype: #114' 'Skills: ui-design was not run, no findings'
+check fail-ui-test-plan-is-no-plan files-styles-only.txt 'link to the plan' table-good.md 'Fixes #12' "$SKILLS" 'Prototype: #114' 'Test plan: see #1'
 
 echo
 echo "$passed passed, $failures failed"

@@ -1,1 +1,3 @@
 src/app/testing/styled-frame.ts
+src/test.ts
+src/app/components/card.fixtures.ts

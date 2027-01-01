@@ -18,7 +18,8 @@
 #      Code is .cs/.ts/.js/.mjs/.cjs, except EF migrations, *.Designer.cs, *.d.ts, spec and test
 #      files, test projects and folders, e2e/, .github/ and *.conf.js / *.config.* files.
 #      Product code is code under src/, MtgEngine.Api/ or MtgEngine.Domain/ (not a testing/
-#      folder): it needs a score, and "N/A" is refused. A draft may say "pending" instead.
+#      folder, src/test.ts or *.fixtures.ts): it needs a line "Mutation: NN%" or "Mutation: no
+#      mutants", and no line about mutation testing may say "N/A" or, outside a draft, "pending".
 #   4. UI changed -> a prototype line and a plan line, each with a link (a URL, #N or
 #      owner/repo#N), and a line "Skills: ..." that names a UI skill and what it found.
 #      UI is src/**/*.html|scss|css. A *.component.ts change alone is logic, not UI.
@@ -130,18 +131,26 @@ lines_with() { grep -iE "$1" <<<"$text" | grep -viE "$(negated "$1")" || true; }
 not_code='(^|/)Migrations/|\.Designer\.cs$|\.d\.ts$|\.(spec|test)\.[cm]?[jt]s$|(^|/)(tests?|e2e|\.github)/|(^|/)[^/]*\.Tests/|(^|/)[^/]*\.(conf|config)\.[cm]?[jt]s$'
 code=$(grep -E '\.(cs|ts|js|mjs|cjs)$' <<<"$files" | grep -vE "$not_code" || true)
 if [ -n "$code" ]; then
-  product=$(grep -E '^(src|MtgEngine\.Api|MtgEngine\.Domain)/' <<<"$code" | grep -vE '(^|/)testing/' || true)
+  product=$(grep -E '^(src|MtgEngine\.Api|MtgEngine\.Domain)/' <<<"$code" | grep -vE '(^|/)testing/|^src/test\.ts$|\.fixtures\.ts$' || true)
   mutation=$(lines_with 'mutation|stryker')
   pending='(^|[^[:alpha:]])pending([^[:alpha:]]|$)'
   percent='[0-9]+(\.[0-9]+)?[[:space:]]*%'
-  # "Mutation: N/A, the limit is 80%" states no score.
-  unscored='(mutation|stryker)([[:space:]]+(score|testing|gate|run))?[^[:alnum:]%|]*(n/a|pending)'
-  if [ "${PR_DRAFT:-}" = true ] && grep -qiE "$pending" <<<"$mutation"; then
-    : # CI measures it when the PR is ready.
-  elif [ -n "$product" ]; then
-    if ! grep -qiE "$percent" <<<"$(grep -viE "$unscored" <<<"$mutation" || true)"; then
-      missing "the mutation score of the changed code: a line with \"mutation\" or \"Stryker\" and NN%. Product code changed, so N/A is not accepted (a draft may say \"pending\")"
+  # A line about mutation testing: it names the run, or starts with the word.
+  about='stryker|mutation[[:space:]]+(score|testing|gate|run|job)|^[[:space:]|*_#>+-]*mutation'
+  said=$(grep -iE "$about" <<<"$text" || true)
+  # A score is what follows the label's colon. A percentage anywhere else may be the threshold.
+  label='^[[:space:]]*(([-*+>]|#{1,6})[[:space:]]+)?[*_]*(mutation|stryker)([[:space:]]+score)?([[:space:]]+(of|on)[[:space:]]+[[:alpha:][:space:]]+)?([[:space:]]*\([^)]*\))?[*_]*[[:space:]]*:[*_`[:space:]]*'
+  score="${label}([0-9]+(\\.[0-9]+)?[[:space:]]*%|no mutants)"
+  na='(^|[^[:alnum:]])n/a([^[:alnum:]]|$)'
+  if [ -n "$product" ]; then
+    draft=false
+    if [ "${PR_DRAFT:-}" = true ] && grep -qiE "$pending" <<<"$said"; then draft=true; fi
+    if grep -qiE "$na" <<<"$said" ||
+      { [ "$draft" = false ] && { grep -qiE "$pending" <<<"$said" || ! grep -qiE "$score" <<<"$text"; }; }; then
+      missing "the mutation score of the changed code: a line \"Mutation: NN%\" (or \"Mutation: no mutants\"). Product code changed, so no mutation line may say N/A (a draft may say \"pending\")"
     fi
+  elif [ "${PR_DRAFT:-}" = true ] && grep -qiE "$pending" <<<"$mutation"; then
+    : # CI measures it when the PR is ready.
   elif ! grep -qiE "$percent|(mutation|stryker)[^|]*(^|[^[:alnum:]])n/a[^[:alnum:]]+[[:alpha:]]{2,}" <<<"$mutation"; then
     missing "the mutation score of the changed code: a line with \"mutation\" or \"Stryker\" and NN%, or N/A and a reason"
   fi
@@ -155,12 +164,14 @@ if [ -n "$ui" ]; then
     missing "a prototype link (UI files changed): a line with \"prototype\" and a URL or #N"
   fi
   plan='(^|[^[:alpha:]])plan([^[:alpha:]]|$)'
-  if ! grep -qiE "$link" <<<"$(grep -iE "$plan" <<<"$text" | grep -viE "$(negated 'plan')" || true)"; then
+  # "Test plan" is a heading of many bodies, not the plan on the issue.
+  if ! grep -qiE "$link" <<<"$(grep -iE "$plan" <<<"$text" | grep -viE "$(negated 'plan')|test[[:space:]]+plan" || true)"; then
     missing "a link to the plan on the issue (UI files changed): a line with \"plan\" and a URL or #N"
   fi
   skill='(animate|animation-vocabulary|apple-design|baseline-ui|break-ui|design-taste-frontend|emil-design-eng|find-animation-opportunities|fixing-accessibility|fixing-motion-performance|frontend-design|impeccable|improve-animations|improve-ui|mobile-native|review-animations|ui-build|ui-design|ui-ux-pro-max|ux-designer)'
   skills_line='^[[:space:]]*(([-*+>]|#{1,6})[[:space:]]+)?[*_]*skills([[:space:]]+(ran|used))?[*_]*[[:space:]]*:'
-  named=$(grep -iE "$skills_line" <<<"$text" | grep -iE "(^|[^[:alnum:]-])$skill([^[:alnum:]-]|$)" || true)
+  named=$(grep -iE "$skills_line" <<<"$text" | grep -iE "(^|[^[:alnum:]-])$skill([^[:alnum:]-]|$)" |
+    grep -viE 'not[[:space:]]+(run|used)|did[[:space:]]+not[[:space:]]+run|never[[:space:]]+ran|skipped' || true)
   if ! grep -qiE '(^|[^[:alpha:]])(found|finds|findings?)([^[:alpha:]]|$)' <<<"$named"; then
     missing "the UI skills (UI files changed): a line \"Skills: <name> found ...\" naming each skill that ran and what it found, or \"no findings\""
   fi
