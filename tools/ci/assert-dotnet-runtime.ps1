@@ -34,7 +34,7 @@ $ErrorActionPreference = 'Stop'
 
 $installed = dotnet --list-runtimes
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "::error::dotnet --list-runtimes failed with exit code $LASTEXITCODE."
+    Write-Output "::error::dotnet --list-runtimes failed with exit code $LASTEXITCODE."
     exit 1
 }
 
@@ -61,12 +61,12 @@ foreach ($framework in $Frameworks) {
         $failures += "$framework $newest is below the required $Minimum."
     }
     else {
-        Write-Host "$framework $newest meets the required $Minimum."
+        Write-Output "$framework $newest meets the required $Minimum."
     }
 }
 
 if ($failures.Count -gt 0) {
-    $failures | ForEach-Object { Write-Host $_ }
-    Write-Host "::error::The .NET runtime is below the required floor $Minimum."
+    $failures | Write-Output
+    Write-Output "::error::The .NET runtime is below the required floor $Minimum."
     exit 1
 }
