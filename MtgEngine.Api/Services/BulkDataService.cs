@@ -2148,7 +2148,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                     printing.SetRelease = setReleaseDates.GetValueOrDefault(printing.SetCode);
                 return UsualPrinting.Order([.. kv.Value]);
             });
-        // Newest does not depend on the file's order, so an export names the same printing every day.
+        // Among digital printings the newest, whatever the file's order. A paper id below replaces it, by the usual order.
         var mtgoIds = digitalOnMtgo.ToDictionary(kv => kv.Key, kv => UsualPrinting.Newest([.. kv.Value]).DomainPrices.MtgoId!.Value);
         foreach (var (oracleId, ordered) in catalog._printingsByOracleId)
         {

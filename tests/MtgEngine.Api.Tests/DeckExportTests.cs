@@ -190,20 +190,21 @@ public sealed class DeckExportTests
     }
 
     // Spellings from real MTGO exports (magefree/mage Mage.Tests/src/test/data/importer/testdeck.dek):
-    // "Murderous Rider" (adventure), "Nezumi Shortfang" (flip), "Refuse/Cooperate" and "Dead/Gone" (split).
-    // The card types are the ones a guess from types would get wrong, or none at all.
+    // "Murderous Rider" (adventure), "Nezumi Shortfang" (flip), "Kessig Prowler" (transform),
+    // "Riverglide Pathway" (modal_dfc), "Refuse/Cooperate" and "Dead/Gone" (split). A Room keeps its spaces in
+    // MTGO's published deck lists. The types are the ones a guess from types would get wrong.
     [Theory]
-    [InlineData("split", "Dead // Gone", CardTypeDto.Creature, "Dead/Gone")]
-    [InlineData("split", "Bottomless Pool // Locker Room", CardTypeDto.Enchantment, "Bottomless Pool/Locker Room")]
+    [InlineData("split", "Dead // Gone", CardTypeDto.Creature, "Dead/Gone", "Aura")]
+    [InlineData("split", "Unholy Annex // Ritual Chamber", CardTypeDto.Enchantment, "Unholy Annex // Ritual Chamber", "Room")]
     [InlineData("adventure", "Murderous Rider // Swift End", CardTypeDto.Instant, "Murderous Rider")]
     [InlineData("flip", "Nezumi Shortfang // Stabwhisker the Odious", CardTypeDto.Instant, "Nezumi Shortfang")]
     [InlineData("transform", "Kessig Prowler // Sinuous Predator", CardTypeDto.Instant, "Kessig Prowler")]
-    [InlineData("modal_dfc", "Valakut Awakening // Valakut Stoneforge", CardTypeDto.Instant, "Valakut Awakening")]
+    [InlineData("modal_dfc", "Riverglide Pathway // Lavaglide Pathway", CardTypeDto.Instant, "Riverglide Pathway")]
     [InlineData("prepare", "Front Half // Spell Half", CardTypeDto.Instant, "Front Half")]
-    public void Mtgo_dek_names_a_card_by_its_layout_and_not_its_types(string layout, string name, CardTypeDto type, string expected)
+    public void Mtgo_dek_names_a_card_by_its_layout_and_not_its_types(string layout, string name, CardTypeDto type, string expected, params string[] subtypes)
     {
         var row = Row(name, 1);
-        row = row with { CardDetails = row.CardDetails! with { Layout = layout, CardTypes = [type] } };
+        row = row with { CardDetails = row.CardDetails! with { Layout = layout, CardTypes = [type], Subtypes = subtypes } };
 
         var card = XDocument.Parse(Export(new DeckDetailDto { Cards = [row] }, "mtgo")).Root!.Element("Cards")!;
 

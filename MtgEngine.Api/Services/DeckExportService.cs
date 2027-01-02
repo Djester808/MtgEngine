@@ -208,12 +208,17 @@ public sealed class DeckExportService(ICollectionService decks, ICardLookup card
     /// <summary>
     /// MTGO joins a split card's halves with a bare slash ("Refuse/Cooperate") and names every other
     /// multi-face card by its front face ("Kessig Prowler", "Murderous Rider", "Nezumi Shortfang").
-    /// Scryfall gives Duskmourn's Rooms the split layout too; no real MTGO file with one confirms that name.
+    /// A Room has the split layout too, but MTGO's published deck lists keep its spaces
+    /// ("Unholy Annex // Ritual Chamber").
     /// </summary>
-    private static string MtgoName(CollectionCardDto card) =>
-        card.CardDetails?.Layout == "split"
-            ? Name(card).Replace(" // ", "/", StringComparison.Ordinal)
-            : FrontFace(Name(card));
+    private static string MtgoName(CollectionCardDto card)
+    {
+        if (card.CardDetails is not { Layout: "split" } details)
+            return FrontFace(Name(card));
+        return details.Subtypes.Contains("Room")
+            ? Name(card)
+            : Name(card).Replace(" // ", "/", StringComparison.Ordinal);
+    }
 
     private static string OneLine(string value) => value.Replace('\r', ' ').Replace('\n', ' ');
 
