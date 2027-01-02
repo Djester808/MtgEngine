@@ -170,6 +170,24 @@ public sealed class PictureAddressTests : IDisposable
     }
 
     [Fact]
+    public void A_picture_of_the_whole_card_wins_over_the_pictures_of_its_faces()
+    {
+        var printing = ScryfallPrintingMapper.Parse(JsonSerializer.SerializeToElement(new
+        {
+            id = Card,
+            image_uris = new { grid = "whole" },
+            card_faces = new[] { new { image_uris = new { grid = "front" } }, new { image_uris = new { grid = "back" } } },
+        }));
+
+        Assert.NotNull(printing);
+        Assert.Equal(("whole", null), (printing.Value.Dto.ImageUriNormal, printing.Value.Dto.ImageUriNormalBack));
+    }
+
+    [Fact]
+    public void A_card_without_pictures_or_faces_is_passed_over() =>
+        Assert.Null(ScryfallPrintingMapper.Parse(JsonSerializer.SerializeToElement(new { id = Card, card_faces = (object[]?)null })));
+
+    [Fact]
     public void A_placeholder_picture_is_passed_on_as_it_is()
     {
         const string soon = "https://cards.scryfall.io/soon.webp";
