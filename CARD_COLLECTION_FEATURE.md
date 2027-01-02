@@ -1714,8 +1714,8 @@ retention, windows, owner guard, purge cascade), `CollectionValueHistoryEndpoint
       finish at its latest earlier price, looking back a week before the first day being filled.
       If none is known, use its first later price, including today's. A finish with no known price
       adds nothing to the gap. Only prices from the day itself count towards the value and copy count.
-  - **On disk.** The two files (about 170 MB) and `progress.json` sit in `price-history` beside
-    the app. Progress keeps one snapshot ID from the last import that added prices and, at every
+  - **On disk.** The two files (about 170 MB) and `progress.json` sit in `price-history` in
+    `Data:Directory`, or else beside the app. Progress keeps one snapshot ID from the last import that added prices and, at every
     save, one from the newest day across all sources. If a database restore removes either row,
     the worker checks all owned printings again. Older progress files keep their coverage and
     gain the second ID on the next save.
@@ -2009,26 +2009,17 @@ The feature includes proper:
 
 ### appsettings.json
 
-Currently uses SQLite. To use a different database:
+The database is SQLite, and only SQLite. `ConnectionStrings:Default` chooses its file; without it
+the file is `mtgengine.db` in `Data:Directory`, or else in the folder the API is started from. See
+"Configuration" in `README.md`.
 
 ```json
 {
   "ConnectionStrings": {
-    "DefaultConnection": "Data Source=mtgengine.db"
+    "Default": "Data Source=/data/mtgengine.db"
   }
 }
 ```
-
-**PostgreSQL** example:
-```json
-{
-  "ConnectionStrings": {
-    "DefaultConnection": "Host=localhost;Port=5432;Database=mtgengine;Username=postgres;Password=password"
-  }
-}
-```
-
-Then use `services.AddDbContext<MtgEngineDbContext>(options => options.UseNpgsql(...))` in Program.cs.
 
 ## Security Notes
 

@@ -18,7 +18,7 @@ namespace MtgEngine.Api.Tests;
 /// </summary>
 /// <remarks>
 /// The test server ignores Kestrel's limits, so this host runs on real Kestrel, on a free
-/// loopback port (the appsettings endpoints are pointed away from 7001 and 5001). Bodies are
+/// loopback port. Bodies are
 /// padded with JSON whitespace to an exact byte count. The numbers are literals on purpose:
 /// 2,097,152 is the configured <c>Kestrel:Limits:MaxRequestBodySize</c> and 1,414,488 is
 /// <c>IdentifyCardRequest.MaxBodyBytes</c>.

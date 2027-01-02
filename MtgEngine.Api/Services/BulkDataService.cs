@@ -138,8 +138,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         _downloadClient = httpClientFactory.CreateClient("ScryfallBulk");
         _logger = logger;
         _clock = clock ?? TimeProvider.System;
-        _bulkDir = config["BulkData:Directory"]
-                          ?? Path.Combine(AppContext.BaseDirectory, "bulk-data");
+        _bulkDir = DataLocations.BulkData(config);
         Directory.CreateDirectory(_bulkDir);
     }
 

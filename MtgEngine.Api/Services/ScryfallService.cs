@@ -246,8 +246,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         _http = httpClientFactory.CreateClient("ScryfallApi");
         _logger = logger;
         _finishes = new PrintingFinishReader(logger);
-        _cacheDir = config["ScryfallCache:Directory"]
-                     ?? Path.Combine(AppContext.BaseDirectory, "card-cache");
+        _cacheDir = DataLocations.CardCache(config);
         _maxNameEntries = config.GetValue("ScryfallCache:MaxNameEntries", 5_000);
         if (_maxNameEntries <= 0)
             throw new ConfigurationException("ScryfallCache:MaxNameEntries must be above zero.");

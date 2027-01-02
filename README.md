@@ -80,6 +80,33 @@ The API listens on `https://localhost:7001`; the dev client runs on `http://loca
 
 `CARD_COLLECTION_QUICKSTART.md` walks through exercising the API by hand.
 
+## Configuration
+
+Every setting can come from `appsettings.json`, user secrets, an environment variable (`__` for
+`:`) or the command line; the last of these wins. A blank value counts as not set, and a bad one
+stops the start with one sentence that says what to change.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `ConnectionStrings__Default` | `mtgengine.db` in `Data__Directory`, or else in the folder the API is started from | The SQLite database, e.g. `Data Source=/data/mtgengine.db`. A plain path, not a `file:` URI; its folder must exist |
+| `Data__Directory` | not set | One folder for everything the API keeps. A full path; created if missing |
+| `BulkData__Directory` | `bulk-data` in `Data__Directory`, or else beside the app | Scryfall's card files |
+| `ScryfallCache__Directory` | `card-cache` in `Data__Directory`, or else beside the app | Answers of the live card API |
+| `PriceBackfill__Directory` | `price-history` in `Data__Directory`, or else beside the app | MTGJSON's price files |
+| `--urls` or `ASPNETCORE_URLS` | `https://localhost:7001;http://localhost:5001` | The addresses to listen on. `ASPNETCORE_HTTP_PORTS`, `ASPNETCORE_HTTPS_PORTS` and `Kestrel__Endpoints__...` work too |
+
+So a place is the setting of its own first, then `Data__Directory`, then the default. The API logs
+the four full paths at every start.
+
+To move existing data, stop the API and move `mtgengine.db` together with its `-wal` and `-shm`
+files and the three folders. Otherwise the API starts with a new, empty database.
+
+`dotnet run` takes the ports from the launch profile, so name others after `--`:
+
+```bash
+dotnet run --project MtgEngine.Api -- --urls http://localhost:8080
+```
+
 ## Rate limits
 
 Every request passes a global limiter, and each endpoint below also carries a named policy

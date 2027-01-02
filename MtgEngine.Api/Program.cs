@@ -21,6 +21,12 @@ var builder = WebApplication.CreateBuilder(args);
 // unless an action raises it with [RequestSizeLimit]. The host binds only Kestrel:Endpoints by
 // itself, so without this the 30 MB default applied.
 builder.WebHost.ConfigureKestrel(o => builder.Configuration.GetSection("Kestrel:Limits").Bind(o.Limits));
+if (ListenAddresses.Defaults(builder.Configuration) is { } addresses)
+    builder.WebHost.UseUrls(addresses);
+
+// Where the files go is settled before anything opens one; a bad setting stops startup (#60).
+DataLocations.PrepareDirectory(builder.Configuration);
+var connectionString = DataLocations.ConnectionString(builder.Configuration);
 
 // ---- Services --------------------------------------------
 
@@ -90,7 +96,7 @@ builder.Services.AddPriceBackfill(builder.Configuration);
 
 // ---- Database --------------------------------------------
 builder.Services.AddDbContext<MtgEngineDbContext>(options =>
-    options.UseSqlite("Data Source=mtgengine.db"));
+    options.UseSqlite(connectionString));
 
 builder.Services.AddScoped<ICollectionService, CollectionService>();
 builder.Services.AddScoped<DeckLibraryService>();
@@ -305,6 +311,12 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
     await db.Database.MigrateAsync();
 }
+app.Logger.LogInformation(
+    "Data: database {Database}, bulk files {BulkData}, card cache {CardCache}, price files {PriceHistory}",
+    DataLocations.DatabaseFile(connectionString),
+    Path.GetFullPath(DataLocations.BulkData(app.Configuration)),
+    Path.GetFullPath(DataLocations.CardCache(app.Configuration)),
+    Path.GetFullPath(DataLocations.PriceHistory(app.Configuration)));
 
 // Outermost, so every response carries the headers, the exception handler's included.
 app.UseSecurityHeaders(swaggerExempt: app.Environment.IsDevelopment());
