@@ -129,15 +129,18 @@ ReverseProxy__KnownProxies__0=10.0.0.5
 ```
 
 The proxy itself must set both headers and drop what the client sent: `X-Forwarded-For` to the
-address it got the request from, `X-Forwarded-Proto` to the scheme the client used. In nginx:
+address it got the request from, `X-Forwarded-Proto` to the scheme the client used. It must also pass
+on the host name the client asked for, which `AllowedHosts` is compared with. In nginx:
 
 ```
+proxy_set_header Host $host;
 proxy_set_header X-Forwarded-For $remote_addr;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
 
 With two proxies in a row (`ReverseProxy__ForwardLimit=2`, both listed) only the outer one does this.
-The inner one adds the outer one's address to `X-Forwarded-For` and passes `X-Forwarded-Proto` on.
+The inner one adds the outer one's address to `X-Forwarded-For` and passes `Host` and
+`X-Forwarded-Proto` on.
 
 List only proxies you run. Whoever is listed can claim any client address, and so a new rate limit
 with every request. `ASPNETCORE_FORWARDEDHEADERS_ENABLED` believes every sender and stops the start.

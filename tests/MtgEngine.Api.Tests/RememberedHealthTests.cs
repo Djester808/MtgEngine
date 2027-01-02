@@ -29,6 +29,8 @@ public sealed class RememberedHealthTests : IDisposable
         {
             services.Replace(ServiceDescriptor.Singleton<TimeProvider>(_clock));
             services.AddSingleton<ILoggerProvider>(_logs);
+            // A rule for one provider, as Windows has for its event log, beats a rule for them all.
+            services.AddLogging(logging => logging.AddFilter<LogCapture>((string?)null, LogLevel.Trace));
             services.AddHealthChecks().AddAsyncCheck("extra", () =>
             {
                 Interlocked.Increment(ref _runs);

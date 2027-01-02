@@ -1,5 +1,7 @@
+using System.Data.Common;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using MtgEngine.Api.Data;
@@ -81,6 +83,46 @@ public sealed class HealthCheckTests : IDisposable
 
         Assert.Equal(HealthStatus.Unhealthy, result.Status);
         Assert.Equal("The database can't be reached.", result.Description);
+    }
+
+    /// <summary>A disk that does not answer: opening the database blocks its thread and heeds no token.</summary>
+    private sealed class Hang(ManualResetEventSlim end) : DbConnectionInterceptor
+    {
+        private readonly TaskCompletionSource _opening = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Opening => _opening.Task;
+
+        public override InterceptionResult ConnectionOpening(DbConnection connection, ConnectionEventData eventData, InterceptionResult result)
+        {
+            _opening.TrySetResult();
+            end.Wait(TimeSpan.FromMinutes(1));
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task A_database_that_hangs_does_not_hold_the_check_past_its_limit()
+    {
+        using var end = new ManualResetEventSlim();
+        using var limit = new CancellationTokenSource();
+        var hang = new Hang(end);
+        await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>()
+            .UseSqlite($"Data Source={_files.PathOf("slow.db")};Pooling=False").AddInterceptors(hang).Options);
+
+        try
+        {
+            var check = Task.Run(() => new DatabaseHealthCheck(db).CheckHealthAsync(new HealthCheckContext(), limit.Token));
+            await hang.Opening.WaitAsync(TimeSpan.FromSeconds(30));
+
+            // What the framework does when the five seconds are up; it then reports the check as unhealthy.
+            await limit.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            end.Set();
+        }
     }
 
     /// <summary>A container whose rules document cannot be read.</summary>

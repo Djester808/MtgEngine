@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MtgEngine.Api.Health;
 
@@ -68,16 +69,16 @@ internal sealed class RememberedHealth(HealthCheckService checks, TimeProvider c
 
 internal static class RememberedHealthRegistration
 {
-    // The framework's service writes a line for every check of every call.
-    private const string FrameworkLog = "Microsoft.Extensions.Diagnostics.HealthChecks";
-
     /// <summary>Puts <see cref="RememberedHealth"/> in front of the framework's service. Call after AddHealthChecks.</summary>
     public static void RememberReadiness(this IServiceCollection services)
     {
         var framework = services.Single(service => service.ServiceType == typeof(HealthCheckService)).ImplementationType!;
+        // The framework's service writes a line for every check of every run, so it gets a logger that
+        // writes nothing. A log filter would not do: a provider with a rule of its own, such as the
+        // event log on Windows, does not look at it.
+        var silent = Activator.CreateInstance(typeof(NullLogger<>).MakeGenericType(framework))!;
         services.Replace(ServiceDescriptor.Singleton<HealthCheckService>(provider =>
             ActivatorUtilities.CreateInstance<RememberedHealth>(
-                provider, (HealthCheckService)ActivatorUtilities.CreateInstance(provider, framework))));
-        services.AddLogging(logging => logging.AddFilter(FrameworkLog, LogLevel.None));
+                provider, (HealthCheckService)ActivatorUtilities.CreateInstance(provider, framework, silent))));
     }
 }
