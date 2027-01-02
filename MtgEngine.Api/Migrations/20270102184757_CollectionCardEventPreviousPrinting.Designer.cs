@@ -11,7 +11,7 @@ using MtgEngine.Api.Data;
 namespace MtgEngine.Api.Migrations
 {
     [DbContext(typeof(MtgEngineDbContext))]
-    [Migration("20270102180906_CollectionCardEventPreviousPrinting")]
+    [Migration("20270102184757_CollectionCardEventPreviousPrinting")]
     partial class CollectionCardEventPreviousPrinting
     {
         /// <inheritdoc />
@@ -290,6 +290,9 @@ namespace MtgEngine.Api.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CommanderOracleId")
+                        .HasFilter("\"CommanderOracleId\" IS NOT NULL");
 
                     b.HasIndex("DeletedAt");
 
