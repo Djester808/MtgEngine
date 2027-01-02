@@ -2669,6 +2669,29 @@ the saved value. Sending `false` turns Build off. An invalid value returns 400 a
 GET returns old layouts unchanged. The server keeps `visual` because only the client knows
 the old direction. The client uses Stacks for columns and Grid otherwise (#847).
 
+### Free arrange on the account (#855)
+
+Only the owner can `GET` or `PUT /api/decks/{deckId}/arrangement`. Both require sign-in (401).
+A missing deck, a deck pending deletion, a binder or someone else's deck returns 404 (`Deck not found`).
+
+GET returns 200 with `{ version, columns }`, initially `{ "version": 0, "columns": [] }`.
+PUT sends the loaded version and the complete ordered columns. Each column has a unique
+nonempty GUID `id`, a trimmed `name` (the browser's `label`), an optional integer `width` in pixels
+and a required `cardIds` array. Use deck **row** GUIDs in display order, once per copy.
+Both reads and saves omit rows outside this deck and keep empty columns. The client reconciles copy counts.
+
+PUT accepts a nonnegative version, 1 to 200 non-null columns, 1 to 100 characters per trimmed name,
+120 to 4000 pixels per supplied width and up to 5000 row ids in total, counting repeats before
+filtering. Invalid input returns 400. A body over 384 KiB returns 413.
+
+A change returns 200 with `{ version }` incremented by one. Retrying identical columns after trimming
+and filtering returns the stored version without a write, even with an old version. A different
+save with a mismatched version returns 409 (`This arrangement was changed somewhere else. Load it again.`).
+
+An arrangement save has no Undo and leaves deck history, `updatedAt` and list order alone.
+Duplicates and forum posts never carry the arrangement. Undoing deck deletion restores access.
+Permanent deck or account deletion removes the arrangement.
+
 ### Query bounds (issue #29)
 
 `CollectionPageQuery` is validated before the service runs; a violation is a 400 ValidationProblemDetails naming the field:

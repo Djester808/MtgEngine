@@ -75,11 +75,14 @@ public sealed class RequestBodyLimitTests : IDisposable
         return [.. body, .. Enumerable.Repeat((byte)' ', bytes - body.Length)];
     }
 
-    private async Task<HttpResponseMessage> PostAsync(string? token, string path, byte[] body, string mediaType = "application/json")
+    private Task<HttpResponseMessage> PostAsync(string? token, string path, byte[] body, string mediaType = "application/json") =>
+        SendAsync(HttpMethod.Post, token, path, body, mediaType);
+
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string? token, string path, byte[] body, string mediaType = "application/json")
     {
         var content = new ByteArrayContent(body);
         content.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
-        var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
+        var request = new HttpRequestMessage(method, path) { Content = content };
         if (token is not null)
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.ExpectContinue = true;
@@ -108,6 +111,22 @@ public sealed class RequestBodyLimitTests : IDisposable
 
         Assert.Equal(HttpStatusCode.OK, atLimit.StatusCode);
         await AssertTooLargeAsync(pastLimit);
+    }
+
+    [Fact]
+    [Trait("Scope", "Deck")]
+    public async Task An_arrangement_accepts_384_KiB_and_rejects_one_byte_more()
+    {
+        var token = await TokenAsync();
+        var deck = await PostAsync(token, "/api/decks", Encoding.UTF8.GetBytes("""{"name":"Body"}"""));
+        var id = (await deck.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var column = new { id = Guid.NewGuid(), name = "A", cardIds = Array.Empty<Guid>() };
+        var json = JsonSerializer.Serialize(new { version = 0, columns = new[] { column } });
+        Task<HttpResponseMessage> Save(int bytes) =>
+            SendAsync(HttpMethod.Put, token, $"/api/decks/{id}/arrangement", Padded(json, bytes));
+
+        Assert.Equal(HttpStatusCode.OK, (await Save(393_216)).StatusCode);
+        await AssertTooLargeAsync(await Save(393_217));
     }
 
     [Fact]

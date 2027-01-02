@@ -1,4 +1,3 @@
-using System.Data.Common;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -6,7 +5,6 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -16,18 +14,16 @@ using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Tests;
 
-/// <summary>Race DeckLibraryService and CollectionService writes on separate SQLite connections.</summary>
-[Trait("Scope", "Deck")]
-public sealed class DeckLibraryLockTests : IDisposable
+/// <summary>Race deck writes on separate SQLite connections.</summary>
+public abstract class DeckWriteLockTest : IDisposable
 {
-    private const string Folders = "/api/decks/folders";
     private readonly string _file = Path.Combine(Path.GetTempPath(), $"folders-{Guid.NewGuid():N}.db");
     private readonly ApiFactory _api = new();
-    private readonly WebApplicationFactory<Program> _host;
-    private readonly HttpClient _http;
-    private readonly WriteOverlap _overlap = new();
+    private protected readonly WebApplicationFactory<Program> _host;
+    private protected readonly HttpClient _http;
+    private protected readonly WriteOverlap _overlap = new();
 
-    public DeckLibraryLockTests()
+    private protected DeckWriteLockTest()
     {
         _host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
         {
@@ -47,7 +43,7 @@ public sealed class DeckLibraryLockTests : IDisposable
             File.Delete(path);
     }
 
-    private async Task LoginAsync()
+    private protected async Task LoginAsync()
     {
         var user = new User { Username = "owner", Email = "owner@example.test", PasswordHash = PasswordHasher.Hash(ApiFactory.Password) };
         using var scope = _host.Services.CreateScope();
@@ -59,42 +55,13 @@ public sealed class DeckLibraryLockTests : IDisposable
         var token = (await login.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
+}
 
-    // Hold the first uncommitted write until the other request reaches BEGIN on its own connection.
-    private sealed class WriteOverlap : DbTransactionInterceptor
-    {
-        private readonly TaskCompletionSource<DbConnection> _writing = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource<DbConnection> _waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private bool _armed;
-
-        public async Task<HttpResponseMessage[]> RaceAsync(Func<Task<HttpResponseMessage>> first, Func<Task<HttpResponseMessage>> second)
-        {
-            _armed = true;
-            var pending = first();
-            var writer = await _writing.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            var responses = await Task.WhenAll(pending, second());
-            Assert.NotSame(writer, await _waiting.Task.WaitAsync(TimeSpan.FromSeconds(10)));
-            return responses;
-        }
-
-        public override ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
-            DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result,
-            CancellationToken cancellationToken = default)
-        {
-            if (_writing.Task.IsCompleted)
-                _waiting.TrySetResult(connection);
-            return ValueTask.FromResult(result);
-        }
-
-        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(
-            DbTransaction transaction, TransactionEventData eventData, InterceptionResult result,
-            CancellationToken cancellationToken = default)
-        {
-            if (_armed && _writing.TrySetResult(transaction.Connection!))
-                await _waiting.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
-            return result;
-        }
-    }
+/// <summary>Race DeckLibraryService and CollectionService writes on separate SQLite connections.</summary>
+[Trait("Scope", "Deck")]
+public sealed class DeckLibraryLockTests : DeckWriteLockTest
+{
+    private const string Folders = "/api/decks/folders";
 
     [Fact]
     public async Task Concurrent_creates_of_the_same_name_return_created_and_conflict_and_leave_one_folder()

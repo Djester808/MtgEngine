@@ -14,6 +14,7 @@ public sealed class MtgEngineDbContext : DbContext
     public DbSet<CollectionUndo> CollectionUndos => Set<CollectionUndo>();
     public DbSet<DeckFolder> DeckFolders => Set<DeckFolder>();
     public DbSet<DeckHistoryEntry> DeckHistory => Set<DeckHistoryEntry>();
+    public DbSet<DeckArrangement> DeckArrangements => Set<DeckArrangement>();
     public DbSet<DeckCategory> DeckCategories => Set<DeckCategory>();
     public DbSet<Collection> Collections => Set<Collection>();
     public DbSet<CollectionCard> CollectionCards => Set<CollectionCard>();
@@ -199,6 +200,13 @@ public sealed class MtgEngineDbContext : DbContext
             entity.Property(e => e.CardName).HasMaxLength(200);
             entity.Property(e => e.From).HasMaxLength(200);
             entity.Property(e => e.To).HasMaxLength(200);
+        });
+
+        modelBuilder.Entity<DeckArrangement>(entity =>
+        {
+            entity.HasKey(a => a.DeckId);
+            entity.HasQueryFilter(a => Collections.Any(d => d.Id == a.DeckId));
+            entity.HasOne<Collection>().WithOne().HasForeignKey<DeckArrangement>(a => a.DeckId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<DeckCategory>(entity =>
