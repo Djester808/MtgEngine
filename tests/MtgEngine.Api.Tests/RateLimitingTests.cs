@@ -186,6 +186,20 @@ public sealed class RateLimitingTests
     }
 
     [Fact]
+    public async Task A_seat_sign_in_refused_as_invalid_does_not_use_up_the_names_budget()
+    {
+        using var api = Limited("SeatUsername", 1);
+        using var http = api.Client();
+        await api.AddUserAsync("Jace");
+
+        var invalid = await http.SendAsync(ApiFactory.Post("/api/auth/seat-token", new { username = "jace", password = "" }));
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        var seat = await http.SendAsync(ApiFactory.Post("/api/auth/seat-token", new { username = "jace", password = ApiFactory.Password }));
+        Assert.Equal(HttpStatusCode.OK, seat.StatusCode);
+    }
+
+    [Fact]
     public async Task With_the_shipped_limits_the_11th_seat_sign_in_for_one_name_in_a_minute_is_rejected()
     {
         using var api = new ApiFactory();

@@ -12,7 +12,8 @@ namespace MtgEngine.Api.RateLimiting;
 /// (<see cref="RateLimitingOptions.SeatUsername"/>).
 /// </summary>
 /// <remarks>
-/// The per-IP policy bounds one address; this bounds guessing one player's password from many.
+/// The per-IP policy bounds one address; this bounds guessing one player's password through the
+/// seat sign-in from many. App login has only its per-address limit.
 /// It counts the name rather than the account, so a name nobody has is refused the same way and
 /// the limit does not tell a caller which accounts exist.
 /// </remarks>
@@ -38,6 +39,7 @@ public sealed class LimitSeatSignInsPerUsernameAttribute : Attribute, IAsyncActi
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         var http = context.HttpContext;
+        // mutation-gate equivalent `context.ActionArguments.Values.OfType<SeatTokenRequest>().SingleOrDefault`: the action takes exactly one request and an invalid body is refused before this filter
         var request = context.ActionArguments.Values.OfType<SeatTokenRequest>().Single();
 
         using var lease = http.RequestServices.GetRequiredService<SeatUsernameLimiter>().Acquire(request.Username);

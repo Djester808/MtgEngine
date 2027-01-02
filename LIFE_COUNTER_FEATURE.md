@@ -4,8 +4,8 @@ A counter for a game of Magic played with real cards, on a real table, by up to 
 people sharing one device. It lives under **Tools** (`/tools/life-counter`): it is a phone
 lying next to a game nobody's software is refereeing, not software that plays the game.
 
-Read this before changing `LifeMatchService`, `MatchesController`, `TokenService`, or the
-client's `tools/life-counter` components.
+Read this before changing `LifeMatchService`, `MatchesController`, `SeatTokensController`,
+`SeatUsernameLimiter`, `TokenService`, or the client's `tools/life-counter` components.
 
 ## The one rule this feature is built around
 
@@ -168,11 +168,13 @@ sign-out and filing count against `seat-auth` (per IP, see README "Rate limits")
 cannot lock the owner out of login.
 
 A seat sign-in is also counted per **name typed**, across every address (`RateLimiting:SeatUsername`,
-10 a minute), which bounds guessing one player's password from many addresses. Right and wrong
-passwords both count, and so does a name with no account, so the 429 reveals nothing. Two
-consequences: a username and the same account's email have a budget each, and a stranger can hold a
-name's seat sign-in shut for up to a minute at a time. That player can still sit as a guest, and
-their login to the app is not affected.
+10 a minute), which bounds guessing one player's password through the seat sign-in from many
+addresses. App login checks the same password and has only its per-address limit; nothing there
+counts per name yet (#34). Right and wrong passwords both count, and so does a name with no
+account, so the 429 reveals nothing. Two consequences: a username and the same account's email have
+a budget each, and a stranger can hold a name's seat sign-in shut for up to a minute at a time, and
+can repeat that without a pause. That player can still sit as a guest, and their login to the app
+is not affected.
 
 The seat endpoints are in `SeatTokensController`, apart from `AuthController`, so app login does not
 depend on the life counter. Their paths are unchanged.
