@@ -51,7 +51,7 @@ const RULES = [
     why: 'The collection/price domain and its DTO shapes are defined there.',
   },
   {
-    test: /(lifematchservice|matchescontroller|tokenservice|lifecounterdtos|lifematch)\.cs$/,
+    test: /(lifematchservice|matchescontroller|tokenservice|lifecounterdtos|lifematch|seattokenscontroller|seatusernamelimiter)\.cs$/,
     docs: ['LIFE_COUNTER_FEATURE.md'],
     why: 'A seat counts towards an account only when that account signed in at that seat, and the token check is the only thing enforcing it. What that buys and what it does not is decided there.',
   },
