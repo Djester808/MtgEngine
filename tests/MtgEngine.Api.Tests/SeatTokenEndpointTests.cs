@@ -1,7 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Tests;
 
@@ -63,6 +67,21 @@ public sealed class SeatTokenEndpointTests : IDisposable
         await _api.AddUserAsync("Owner");
         var (_, cookie) = await OwnerLoginAsync("owner");
         Assert.StartsWith("compleat_refresh=", cookie, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_owner_can_log_in_while_the_seat_service_cannot_start()
+    {
+        await _api.AddUserAsync("Owner");
+        using var broken = _api.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+            s.AddScoped<ILifeMatchService>(_ => throw new ConfigurationException("no seat service"))));
+        using var http = broken.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), HandleCookies = false });
+
+        var seat = await http.SendAsync(ApiFactory.Post("/api/auth/seat-token", new { username = "owner", password = ApiFactory.Password }));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, seat.StatusCode);
+
+        var login = await http.SendAsync(ApiFactory.Post("/api/auth/login", new { username = "owner", password = ApiFactory.Password }));
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
     }
 
     [Fact]

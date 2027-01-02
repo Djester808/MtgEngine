@@ -98,7 +98,19 @@ public sealed class LifeMatchService : ILifeMatchService
         if (await ReplayAsync(callerId, request, ct).ConfigureAwait(false) is { } filed)
             return filed;
 
-        var attribution = await ResolveSeatOwnersAsync(seats, ct).ConfigureAwait(false);
+        Dictionary<int, SeatProof> attribution;
+        try
+        {
+            attribution = await ResolveSeatOwnersAsync(seats, ct).ConfigureAwait(false);
+        }
+        catch (SeatSignInException)
+        {
+            // The same game sent twice at once: the other request can file it, spending these
+            // sign-ins, after the id was checked above and before they were read.
+            if (await ReplayAsync(callerId, request, ct).ConfigureAwait(false) is { } raced)
+                return raced;
+            throw;
+        }
 
         // A stream of records needs an owner: the device's own account when it has one, else
         // the first player who signed in at a seat. A table with neither is nobody's game.

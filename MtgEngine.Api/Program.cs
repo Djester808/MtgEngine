@@ -156,6 +156,7 @@ builder.Services.AddScryfallImageOptions();
 
 // Game execution is absent while the foundation models are rebuilt.
 
+builder.Services.AddSingleton<AiCacheFlights>();
 builder.Services.AddScoped<IAiCacheService, AiCacheService>();
 
 // Reads each commander's text once and returns its requirements as structured data, so no
@@ -209,7 +210,7 @@ builder.Services.AddHostedService<CommanderSeedWorker>();
 // ---- Auth ------------------------------------------------
 builder.Services.AddScoped<TokenService>();
 // Read once here so a bad LifeCounter:SeatTokenLifetime stops startup, rather than turning
-// every login (AuthController builds the seat service) into a 503 later.
+// every seat sign-in into a 503 later.
 _ = SeatTokenService.ReadLifetime(builder.Configuration);
 builder.Services.AddScoped<ISeatTokenService, SeatTokenService>();
 builder.Services.AddScoped<AccountManagementService>();
