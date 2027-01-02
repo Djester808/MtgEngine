@@ -214,8 +214,11 @@ public sealed class CancellationTests : IDisposable
     {
         var db = Db();
         var model = new HeldModel();
-        var analysis = new CommanderAnalysis(new AiCacheService(db, NullLogger<AiCacheService>.Instance), model,
-            TestModels.Options, NullLogger<CommanderAnalysis>.Instance);
+        var analysis = new CommanderAnalysis(
+            new AiCacheService(db, NullLogger<AiCacheService>.Instance, new AiCacheFlights()),
+            model,
+            TestModels.Options,
+            NullLogger<CommanderAnalysis>.Instance);
         using var leave = new CancellationTokenSource();
 
         var analyse = analysis.AnalyseAsync(Card("cmd", "Whenever you attack, draw a card."), leave.Token);
@@ -231,7 +234,7 @@ public sealed class CancellationTests : IDisposable
     public async Task A_caller_that_leaves_while_the_model_answers_gets_no_cache_entry()
     {
         var db = Db();
-        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance, new AiCacheFlights());
         using var leave = new CancellationTokenSource();
 
         // The answer arrives just as the caller goes: the write is the work left to stop.
@@ -248,7 +251,7 @@ public sealed class CancellationTests : IDisposable
     [Fact]
     public async Task A_cache_lookup_for_a_caller_that_has_left_never_calls_the_model()
     {
-        var cache = new AiCacheService(Db(), NullLogger<AiCacheService>.Instance);
+        var cache = new AiCacheService(Db(), NullLogger<AiCacheService>.Instance, new AiCacheFlights());
         using var gone = new CancellationTokenSource();
         await gone.CancelAsync();
         var calls = 0;

@@ -210,6 +210,7 @@ Trust the code for those specifics; fix the doc when you touch the area.
 
 ## Caching & correctness
 
+- Equal AI cache misses at the same moment share one call through `AiCacheFlights`. The factory must never ask for its own key.
 - Versioned caches carry a `ModelVersion`/`CacheVersion` in the lookup key, so a
   bumped version invalidates stale rows instead of serving them.
 - Model ids come from `Anthropic:Models` (`AnthropicModels`, one property per AI role,
