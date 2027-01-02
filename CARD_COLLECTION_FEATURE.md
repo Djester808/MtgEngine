@@ -1193,8 +1193,12 @@ applies to the whole quantity. The match's `owned` still shows all three counts 
 
 On an ambiguous row the candidates are only printings that have the row's finish, filtered
 before the 12-candidate cap. A finish that was not given is the first of `nonfoil`, `foil`,
-`etched` that any of those printings has. A named finish none of them has makes the row
-`invalid` with the reason above. An unmatched row keeps `nonfoil`. As on add, null `Finishes`
+`etched` that any of those printings has. A finish none of them has makes the row `invalid`,
+and the reason says what was looked for: `No matching printing comes in etched.`,
+`No printing in that set has this collector number, and none in that set comes in etched.` or
+`No printing in that set, and no other printing comes in etched.` A row that names no set gets
+`No printing has this collector number, and none comes in etched.` A card with no listed
+printings stays `ambiguous` with no candidates. An unmatched row keeps `nonfoil`. As on add, null `Finishes`
 is not checked (such a candidate is kept, and the default stays `nonfoil`). An empty list
 allows no finish. The Scryfall reader supplies `["nonfoil"]` when the source lists no known
 finish.
@@ -2482,8 +2486,9 @@ card's color identity with the picked W/U/B/R/G colors.
 
 C adds colorless cards independently. M restricts colored results to two or more
 colors. M alone finds all multicolor cards. With no pips there is no color filter.
-The Filters panel says "Showing 5 of 5 cards" from `pageData.matchingCopies` and
-`valuation.copies`, the same copies the header counts, foils and etched included.
+The Filters panel's header says "5 cards", or "3 of 5 cards" while a filter is active, from
+`pageData.matchingCopies` and `valuation.copies`, the same copies the collection header counts,
+foils and etched included.
 
 Send `colorMode` beside `colors` in the collection query body or alongside the existing
 `q=c:bg` on GET /api/cards/search and GET /api/cards/sets. An omitted mode preserves
