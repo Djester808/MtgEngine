@@ -4,12 +4,14 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
 using MtgEngine.Api;
 using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Errors;
+using MtgEngine.Api.Health;
 using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Security;
 using MtgEngine.Api.Services;
@@ -146,8 +148,10 @@ builder.Services.AddSingleton<ICommanderDoctrine, CommanderDoctrine>();
 // Singleton for the same reason, and because parsing the Comprehensive Rules is real work
 // (~3,200 rules and 740 glossary entries) that has exactly one correct answer per release.
 // Doing it in the constructor also means a malformed rules file fails at startup rather
-// than serving a knowledge base that is quietly missing half the document.
+// than serving a knowledge base that is quietly missing half the document: RulesStartup asks
+// for it then.
 builder.Services.AddSingleton<IComprehensiveRules, ComprehensiveRules>();
+builder.Services.AddHostedService<RulesStartup>();
 
 // The one path to the Messages API. Owns the auth header, the API version, the
 // error-to-exception mapping and the prompt-cache logging, so the services above it
@@ -305,6 +309,15 @@ builder.Services.AddCors(opts =>
             .AllowCredentials());
 });
 
+// ---- Health ----------------------------------------------
+// What /health/ready asks (#62). Without cards the app works with less, so that check is never worse
+// than degraded, not even when it fails itself.
+var healthTimeout = TimeSpan.FromSeconds(5);
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseHealthCheck>("database", timeout: healthTimeout)
+    .AddCheck<CardsHealthCheck>("cards", failureStatus: HealthStatus.Degraded, timeout: healthTimeout)
+    .AddCheck<RulesHealthCheck>("rules", timeout: healthTimeout);
+
 // ---- Build -----------------------------------------------
 
 var app = builder.Build();
@@ -350,6 +363,12 @@ app.UseAuthorization();
 app.UseRateLimiter();
 
 app.MapControllers();
+
+// For whatever watches the server: no sign-in and no limit, which would read as an outage.
+app.MapHealthChecks("/health/live", new() { Predicate = _ => false, ResponseWriter = HealthAnswer.WriteAsync })
+    .AllowAnonymous().DisableRateLimiting();
+app.MapHealthChecks("/health/ready", new() { ResponseWriter = HealthAnswer.WriteAsync })
+    .AllowAnonymous().DisableRateLimiting();
 
 // Play. Authorised by the hub itself; the seat comes from the token, never from a message.
 

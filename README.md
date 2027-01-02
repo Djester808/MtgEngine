@@ -156,6 +156,25 @@ names (see "Behind a proxy"); behind any other proxy every caller shares the pro
 `RateLimitCoverageTests` fails when an anonymous endpoint has no policy or an AI-backed one
 is not under `ai` or `candidate-browse` (the policies that meter model calls).
 
+## Health
+
+Two addresses for whatever watches the server. Neither needs a sign-in nor counts towards a rate
+limit, and neither calls another site.
+
+- `GET /health/live` answers 200 `{"status":"healthy"}` while the server runs.
+- `GET /health/ready` checks the database, the card data and the rules:
+
+```json
+{"status":"degraded","checks":{"database":{"status":"healthy"},"cards":{"status":"degraded","detail":"Card data is still loading.","lastRefreshedAt":null},"rules":{"status":"healthy"}}}
+```
+
+`healthy` and `degraded` are 200, `unhealthy` is 503. Degraded means the app works with less: the card
+data is loading, incomplete or more than two days old. Read `status` to hear of it, and do not take
+the server away for it. `lastRefreshedAt` is the last time (UTC) the card data was known to be current.
+
+Plain http is redirected to https here like everywhere else, and a host name that `AllowedHosts` does
+not list gets a 400.
+
 ## Security headers
 
 Every API response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,

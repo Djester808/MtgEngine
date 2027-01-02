@@ -95,6 +95,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     private const string OracleFile = "oracle_cards.json";
     private const string DefaultFile = "default_cards.json";
+    private const string LastRefreshFile = "last-refresh";
 
     /// <summary>
     /// Downloads over a file already in place, by file name, with their version. Each waits in its
@@ -124,6 +125,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     private readonly TaskCompletionSource _firstLoad =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>UTC ticks of the last successful refresh, or zero.</summary>
+    private long _lastRefresh;
+
     private record PrintingEntry(string OracleId, PrintingDto Printing);
 
     public BulkDataService(
@@ -140,6 +144,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         _clock = clock ?? TimeProvider.System;
         _bulkDir = DataLocations.BulkData(config);
         Directory.CreateDirectory(_bulkDir);
+        _lastRefresh = ReadLastRefresh();
     }
 
     // ---- IScryfallService ------------------------------------------------
@@ -1323,6 +1328,53 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         // finish. A load that ran to its end is not repeated over the same files.
         if (changed || _pending.Count > 0 || (NeedsRetry && BulkFilesSeen() != _loadedFiles))
             await RebuildIndexesAsync();
+
+        if (IsUpToDate(meta))
+            RecordRefresh();
+    }
+
+    /// <summary>
+    /// True when Scryfall named both files, both in place hold that version or a newer one, and the
+    /// last load read them whole (which <see cref="NeedsRetry"/> answers for <see cref="IsComplete"/> too).
+    /// </summary>
+    private bool IsUpToDate(BulkMeta? meta)
+    {
+        return meta is { OracleCards: { } cards, DefaultCards: { } printings }
+            && Holds(OracleFile, cards) && Holds(DefaultFile, printings)
+            && !NeedsRetry;
+
+        bool Holds(string file, BulkEntry entry) =>
+            File.Exists(Path.Combine(_bulkDir, file))
+            && DateTimeOffset.TryParse(ReadMarker(Path.Combine(_bulkDir, file + ".meta")), out var version)
+            && version >= entry.UpdatedAt;
+    }
+
+    private void RecordRefresh()
+    {
+        var now = _clock.GetUtcNow();
+        Interlocked.Exchange(ref _lastRefresh, now.UtcTicks);
+        try
+        {
+            File.WriteAllText(Path.Combine(_bulkDir, LastRefreshFile), now.ToString("O", CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not record when the card data was refreshed");
+        }
+    }
+
+    private long ReadLastRefresh()
+    {
+        try
+        {
+            return DateTimeOffset.TryParseExact(ReadMarker(Path.Combine(_bulkDir, LastRefreshFile)), "O",
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var at) ? at.UtcTicks : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not read when the card data was last refreshed");
+            return 0;
+        }
     }
 
     private string BulkFilesSeen() => string.Join('|', new[] { OracleFile, DefaultFile }
@@ -1334,6 +1386,16 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     /// <summary>True when the loaded catalogue holds both cards and printings.</summary>
     public bool IsComplete => _complete;
+
+    /// <summary>True once the first load has ended, whatever it managed to read.</summary>
+    public bool FirstLoadEnded => _firstLoad.Task.IsCompleted;
+
+    /// <summary>
+    /// When the card data was last seen to be what Scryfall publishes, whether or not there was
+    /// anything to download. Kept beside the files, so a restart knows it; null when never.
+    /// </summary>
+    public DateTimeOffset? LastSuccessfulRefresh =>
+        Interlocked.Read(ref _lastRefresh) is var ticks and not 0 ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
 
     // ---- Internal --------------------------------------------------------
 

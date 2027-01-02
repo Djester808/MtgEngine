@@ -1056,7 +1056,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
             .Replace("\"Bear\"", "\"Wolf\"");
 
         /// <summary>A new service over the same directory and network, as after a process restart.</summary>
-        public BulkDataService Restart(ILogger<BulkDataService>? logger = null)
+        public BulkDataService Restart(ILogger<BulkDataService>? logger = null, TimeProvider? clock = null)
         {
             var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -1064,7 +1064,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
                 ["ScryfallCache:Directory"] = Path.Combine(_dir, "cache"),
             }).Build();
             return new BulkDataService(new ScryfallService(Network, NullLogger<ScryfallService>.Instance, config), Network,
-                logger ?? NullLogger<BulkDataService>.Instance, config);
+                logger ?? NullLogger<BulkDataService>.Instance, config, clock);
         }
 
         public string PathOf(string file) => Path.Combine(_dir, file);
@@ -1091,6 +1091,8 @@ public sealed class BulkDataRecoveryTests : IDisposable
 
         public bool Down { get; set; }
         public bool DefaultDown { get; set; }
+        /// <summary>The list of files names only the card file.</summary>
+        public bool DefaultUnlisted { get; set; }
         public string Stamp { get; set; } = Updated;
         public byte[] Oracle { get; set; } = Encoding.UTF8.GetBytes(BulkFiles.OracleLine);
         public byte[] Default { get; set; } = Encoding.UTF8.GetBytes(BulkFiles.PrintingLine);
@@ -1110,7 +1112,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             var body = path switch
             {
-                "/bulk-data" => Encoding.UTF8.GetBytes($$"""{"data":[{"type":"oracle_cards","name":"Oracle","updated_at":"{{Stamp}}","jsonl_download_uri":"https://catalog.invalid/oracle"},{"type":"default_cards","name":"Default","updated_at":"{{Stamp}}","jsonl_download_uri":"https://catalog.invalid/default"}]}"""),
+                "/bulk-data" => Encoding.UTF8.GetBytes($$"""{"data":[{"type":"oracle_cards","name":"Oracle","updated_at":"{{Stamp}}","jsonl_download_uri":"https://catalog.invalid/oracle"},{"type":"{{(DefaultUnlisted ? "other" : "default_cards")}}","name":"Default","updated_at":"{{Stamp}}","jsonl_download_uri":"https://catalog.invalid/default"}]}"""),
                 "/oracle" => Oracle,
                 "/default" => Default,
                 _ => null,
