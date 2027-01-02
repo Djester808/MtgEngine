@@ -38,7 +38,8 @@ public sealed class Collection
     public string UserId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
-    public string? CoverUri { get; set; }
+    /// <summary>An old Scryfall address is kept in its current form (<see cref="ScryfallPictures"/>).</summary>
+    public string? CoverUri { get; set => field = value is null ? null : ScryfallPictures.Current(value); }
     public string? Format { get; set; }
     public string? CommanderOracleId { get; set; }
     public string? SecondaryCommanderOracleId { get; set; }

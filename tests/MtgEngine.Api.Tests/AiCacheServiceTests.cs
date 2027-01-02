@@ -111,6 +111,18 @@ public sealed class AiCacheServiceTests : IDisposable
         Assert.Equal(0, _flights.Count);
     }
 
+    [Fact]
+    public async Task A_stored_answer_with_an_old_picture_address_is_served_with_the_new_one_and_not_asked_again()
+    {
+        const string path = "/front/0/0/00037840-6089-42ec-8c5c-281f9f474504";
+        await _sut.GetOrCreateAsync("kind", "v1", ["a"], () => Task.FromResult(
+            new Payload("https://cards.scryfall.io/normal" + path + ".jpg?1562", 1)));
+        // The answer comes from the row: the first context kept nothing of it.
+        var served = await _other.GetOrCreateAsync<Payload>("kind", "v1", ["a"], () => throw new InvalidOperationException("Asked again."));
+
+        Assert.Equal(new Payload("https://cards.scryfall.io/grid" + path + ".webp?1562", 1), served);
+    }
+
     private async Task SeedExpiredAsync()
     {
         await _sut.GetOrCreateAsync("kind", "v1", ["a"], () => Task.FromResult(new Payload("old", 1)));

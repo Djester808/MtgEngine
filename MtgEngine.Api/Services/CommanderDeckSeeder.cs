@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MtgEngine.Api.Data;
+using MtgEngine.Api.Mapping;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
@@ -339,32 +340,9 @@ public sealed class CommanderDeckSeeder : ICommanderSeeder
         if (colors.Length == 0)
             return null;
 
-        // A double-faced card carries no top-level image_uris — each face has its own — so
-        // reading only the top level left every DFC commander's deck with a blank cover.
-        string? imgUri = PickArt(card);
-        if (imgUri is null
-            && card.TryGetProperty("card_faces", out var faces)
-            && faces.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var face in faces.EnumerateArray())
-            {
-                imgUri = PickArt(face);
-                if (imgUri is not null)
-                    break;
-            }
-        }
-
-        return new CommanderInfo(oracleId, name, colors, imgUri);
-    }
-
-    /// <summary>Art crop for a card or one face of it, preferring the crop over the full frame.</summary>
-    private static string? PickArt(JsonElement el)
-    {
-        if (!el.TryGetProperty("image_uris", out var imgs))
-            return null;
-        if (imgs.TryGetProperty("art_crop", out var art))
-            return art.GetString();
-        return imgs.TryGetProperty("normal", out var norm) ? norm.GetString() : null;
+        // Art crop for the card or its front face, preferring the crop over the full frame.
+        var pictures = CardPictures.Read(card);
+        return new CommanderInfo(oracleId, name, colors, pictures.ArtCrop ?? pictures.Normal);
     }
 
     // ─────────────────────────────────────────────────────────────────────────

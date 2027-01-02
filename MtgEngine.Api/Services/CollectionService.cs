@@ -105,11 +105,12 @@ public sealed class CollectionService : ICollectionService
 
     /// <summary>
     /// The client sends the stored cover back with a rename, and it may predate the host rule,
-    /// so only a changed address has to be on the image host.
+    /// so only a changed address has to be on the image host. The stored one is read in its current
+    /// form, and a client may still hold the old one.
     /// </summary>
     private void RequireCover(string? requested, string? stored)
     {
-        if (requested != stored && !HttpUrlAttribute.IsCover(requested, _imageHost))
+        if (requested is not null && ScryfallPictures.Current(requested) != stored && !HttpUrlAttribute.IsCover(requested, _imageHost))
             throw new InvalidRequestException("CoverUri must be an HTTPS URL on the Scryfall image host.");
     }
 
