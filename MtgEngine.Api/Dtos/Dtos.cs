@@ -16,6 +16,8 @@ public enum CardTypeDto { Creature, Instant, Sorcery, Enchantment, Artifact, Lan
 
 public sealed record CardDto
 {
+    /// <summary>Scryfall's layout, for the deck export (#262). Internal, so no response carries it.</summary>
+    internal string? Layout { get; init; }
     public string CardId { get; init; } = string.Empty;
     public string OracleId { get; init; } = string.Empty;
     /// <summary>The displayed printing's public id. CardId and OracleId identify the card across printings.</summary>

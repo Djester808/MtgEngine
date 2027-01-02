@@ -375,6 +375,12 @@ function splitFixture(t, n, source = lines(n)) {
       const reply = scripts.shift();
       if (reply === 'timeout') return { error: { code: 'ETIMEDOUT' } };
       if (reply === 'failed') return { status: 1 };
+      if (reply?.crash) {
+        fs.mkdirSync(path.join(args[4], 'reports'), { recursive: true });
+        const text = typeof reply.crash === 'string' ? reply.crash : JSON.stringify(reply.crash);
+        fs.writeFileSync(path.join(args[4], 'reports', 'mutation-report.json'), text);
+        return reply.end;
+      }
       const dir = path.join(args[4], 'reports');
       const late = reply?.late;
       now += late ? options.timeout + 1000 : 90000;
@@ -447,7 +453,7 @@ for (const [n, starts] of [
       assert.equal(config.project, 'MtgEngine.Api.csproj');
       assert.equal('test-case-filter' in config, false);
       assert.notEqual(config['coverage-analysis'], 'off');
-      assert.equal(timeout, 35 * 60_000);
+      assert.equal(timeout, 55 * 60_000);
     }
     const score = merge();
     assert.equal(score.status, 1);
@@ -514,7 +520,7 @@ test('a timed out job fails and names its lines without losing completed neighbo
   assert.equal(shard(3, report(row(250, 'Timeout'))).status, 0);
   const result = merge({ SHARD_RESULT: 'failure' });
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /Stryker timeout after 35 minutes/);
+  assert.match(result.stdout, /Stryker timeout after 55 minutes/);
   assert.match(result.stdout, /167 of 250 changed lines tested, 2 of 2 known mutants tested/);
   assert.match(result.stdout, /Mutation score: 100%/);
   assert.deepEqual(result.stdout.match(/Foo\.cs:\d+-\d+/g), ['Foo.cs:85-167']);
@@ -529,7 +535,8 @@ test('a report completed as the timeout fires counts even after the deadline', (
   assert.equal(score.status, 0, score.stdout);
   assert.match(score.stdout, /1 of 1 changed lines tested, 1 of 1 known mutants tested/);
   assert.match(score.stdout, /Mutation score: 100%/);
-  assert.match(run.stdout, /finished.*35\.0 min/);
+  assert.match(run.stdout, /finished.*55\.0 min/);
+  assert.match(run.stdout, /ended with ETIMEDOUT after it wrote a complete report/);
 });
 
 test('a partial JSON file at timeout is unmeasured and cannot pass', (t) => {
@@ -537,14 +544,118 @@ test('a partial JSON file at timeout is unmeasured and cannot pass', (t) => {
   assert.equal(shard(1, { late: 'partial' }).status, 1);
   const result = merge();
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /timeout after 35 minutes[\s\S]*Foo.cs:1-2/);
+  assert.match(result.stdout, /timeout after 55 minutes[\s\S]*Foo.cs:1-2/);
+});
+
+for (const [end, shown] of [
+  [{ status: 1 }, '1'],
+  [{ status: null, signal: 'SIGABRT' }, 'SIGABRT'],
+]) {
+  test(`a report written before Stryker ends with ${shown} is scored, and the crash is shown`, (t) => {
+    const { shard, invoke, report, merge, part, read } = splitFixture(t, 2);
+    const killed = ['a', 'b', 'c', 'd'].map((mutant) => row(1, 'Killed', 1, mutant));
+    const crash = report(...killed, row(2, 'Survived'));
+    const run = shard(1, { crash, end });
+    assert.equal(run.status, 0, run.stderr);
+    const note =
+      `Stryker shard 1 (MtgEngine.Api, 2 lines): Stryker ended with ${shown} after it wrote a complete report.`;
+    assert.ok(run.stdout.includes('\n' + note), run.stdout);
+    const score = merge();
+    assert.equal(score.status, 0, score.stdout);
+    assert.match(score.stdout, /2 of 2 changed lines tested, 5 of 5 known mutants tested/);
+    assert.match(score.stdout, /Mutation score: 80%/);
+    const comment = `### Stryker exits with an error\n\n- Stryker shard 1 (MtgEngine.Api, 2 lines): Stryker ended with ${shown}.\n`;
+    for (const file of ['summary.md', 'full.md'])
+      assert.ok(read('.mutation-gate/' + file).endsWith(comment), read('.mutation-gate/' + file));
+    const onGitHub = invoke(['--shard', '1', '--out', part(1)], [{ crash, end }], {
+      GITHUB_ACTIONS: 'true',
+    });
+    assert.ok(onGitHub.stdout.includes(`\n::warning title=Stryker did not end cleanly::${note}`), onGitHub.stdout);
+  });
+}
+
+test('a crash after the report never lifts a score below the threshold', (t) => {
+  const { shard, report, merge } = splitFixture(t, 2);
+  const crash = report(row(1, 'Killed'), row(2, 'Survived'));
+  assert.equal(shard(1, { crash, end: { status: 1 } }).status, 0);
+  const score = merge();
+  assert.equal(score.status, 1);
+  assert.match(score.stdout, /The mutation score of the changed code is 50%, below the 80% threshold/);
+  assert.match(score.stdout, /Foo\.cs:2.*Survived/);
+  assert.doesNotMatch(score.stdout, /mutation job failed|Not measured/);
+});
+
+for (const [name, crash, reason] of [
+  ['an untested mutant', (r) => r(row(1, 'Killed'), row(2, 'Pending')), /left 1 changed mutant\(s\) untested/],
+  ['a cut-off report', (r) => JSON.stringify(r(row(1, 'Killed'))).slice(0, -2), /SyntaxError/],
+  ['a planned file missing', () => ({ files: {} }), /Missing from Stryker report: MtgEngine\.Api\/Foo\.cs/],
+]) {
+  test(`a crash that leaves ${name} is not measured, and the log says why`, (t) => {
+    const { shard, report, merge } = splitFixture(t, 2);
+    const run = shard(1, { crash: crash(report), end: { status: 1 } });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, reason);
+    const score = merge({ SHARD_RESULT: 'failure' });
+    assert.equal(score.status, 1);
+    assert.match(score.stdout, /0 of 2 changed lines tested[\s\S]*A mutation job failed/);
+    assert.match(score.stdout, /Mutation score: n\/a[\s\S]*Foo\.cs:1-2/);
+  });
+}
+
+test('a crash before the report names the exit code and fails', (t) => {
+  const { shard, merge } = splitFixture(t, 2);
+  const run = shard(1, 'failed');
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /Stryker ended with 1 and wrote no report\./);
+  const score = merge({ SHARD_RESULT: 'failure' });
+  assert.equal(score.status, 1);
+  assert.match(score.stdout, /A mutation job failed[\s\S]*Foo\.cs:1-2/);
+  assert.match(score.stdout, /### Stryker exits with an error\n\n- .*Stryker ended with 1\.\n/);
+});
+
+test('a clean exit that leaves a changed mutant untested is not measured', (t) => {
+  const { shard, report, merge } = splitFixture(t, 2);
+  const run = shard(1, report(row(1, 'Killed'), row(2, 'Pending')));
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stderr, /Stryker left 1 changed mutant\(s\) untested/);
+  const score = merge({ SHARD_RESULT: 'failure' });
+  assert.equal(score.status, 1);
+  assert.match(score.stdout, /0 of 2 changed lines tested[\s\S]*Foo\.cs:1-2/);
+  assert.doesNotMatch(score.stdout, /Stryker exits with an error/);
+});
+
+test('an untested mutant on a line the change did not touch does not count', (t) => {
+  const { gate, root } = fixtureRepo(t);
+  gate(['--plan', '--base', 'HEAD']);
+  const folder = path.join(root, '.mutation-gate', 'MtgEngine.Api', 'reports');
+  fs.mkdirSync(folder, { recursive: true });
+  const score = (...mutants) => {
+    const files = { [foo]: { source: '', mutants } };
+    fs.writeFileSync(path.join(folder, 'mutation-report.json'), JSON.stringify({ files }));
+    return gate(['--score']);
+  };
+  const untouched = score(row(3, 'Killed'), row(1, 'Pending'));
+  assert.equal(untouched.status, 0, untouched.stdout);
+  const changed = score(row(3, 'Killed'), row(3, 'Pending', 3, 'x'));
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /Stryker left 1 changed mutant\(s\) untested/);
+});
+
+test('a timeout that leaves a changed mutant untested is not measured', (t) => {
+  const { shard, report, merge } = splitFixture(t, 2);
+  const run = shard(1, { late: report(row(1, 'Killed'), row(2, 'Pending')) });
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stdout, /finished.*timeout/);
+  const score = merge({ SHARD_RESULT: 'failure' });
+  assert.equal(score.status, 1);
+  assert.match(score.stdout, /0 of 2 changed lines tested[\s\S]*Stryker timeout after 55 minutes/);
 });
 
 test('logs the project, budget and elapsed minutes around the run', (t) => {
   const { shard, report } = splitFixture(t, 1);
   const run = shard(1, report());
   assert.equal(run.status, 0);
-  assert.match(run.stdout, /Stryker.*MtgEngine\.Api.*starting.*35 min\n.*finished.*1\.5 min.*ok/);
+  assert.match(run.stdout, /Stryker.*MtgEngine\.Api.*starting.*55 min\n.*finished.*1\.5 min.*ok/);
 });
 
 test('empty reports pass, but a stale base, wrong scope or broken file loses only its shard', (t) => {
@@ -607,10 +718,10 @@ test('workflow merges failed shards, keeps the time budget and isolates comment 
   const [readOnly, comment] = yaml.split('\n  comment:');
   assert.match(readOnly, /permissions:\n  contents: read/);
   assert.doesNotMatch(readOnly, /: write/);
-  assert.match(readOnly, /MUTATION_THRESHOLD: '80'[\s\S]*MUTATION_MAX_LINES: '400'[\s\S]*MUTATION_TIMEOUT_MIN: '35'/);
+  assert.match(readOnly, /MUTATION_THRESHOLD: '80'[\s\S]*MUTATION_MAX_LINES: '400'[\s\S]*MUTATION_TIMEOUT_MIN: '55'/);
   const limits = [...yaml.matchAll(/^  (\w+):\n(?:    .*\n)*?    timeout-minutes: (\d+)$/gm)];
   assert.deepEqual(limits.map(([, job, minutes]) => [job, Number(minutes)]), [
-    ['plan', 5], ['shard', 40], ['mutation', 10], ['comment', 5],
+    ['plan', 5], ['shard', 60], ['mutation', 10], ['comment', 5],
   ]);
   assert.match(comment, /compgen -G '\*-rerun\.config\.json'[\s\S]*only the tests that cover it/);
   assert.match(readOnly, /--matrix[\s\S]*fail-fast: false[\s\S]*fromJSON\(needs.plan.outputs.shards\)/);
