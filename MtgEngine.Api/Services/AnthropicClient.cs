@@ -123,6 +123,7 @@ public sealed class AnthropicClient : IAnthropicClient
     private readonly ILogger<AnthropicClient> _logger;
     private readonly TimeProvider _clock;
     private readonly string _apiKey;
+    private readonly HashSet<string> _fallbackModels = new(StringComparer.Ordinal);
 
     private const string ApiVersion = "2023-06-01";
 
@@ -145,6 +146,12 @@ public sealed class AnthropicClient : IAnthropicClient
         _logger = logger;
         _clock = clock;
         _apiKey = SecretConfig.AnthropicApiKey(config);
+        foreach (var entry in config.GetSection("Anthropic:FallbackModels").GetChildren())
+        {
+            var model = entry.Value;
+            if (!string.IsNullOrWhiteSpace(model))
+                _fallbackModels.Add(model);
+        }
     }
 
     // Wrap only provider I/O. A progress callback can itself fail writing to the caller.
@@ -206,19 +213,34 @@ public sealed class AnthropicClient : IAnthropicClient
         return await buffered.ReadAsStringAsync(ct);
     }
 
-    public async Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
+    private string SerializeBody(AnthropicRequest request, bool stream)
     {
-        var callWatch = System.Diagnostics.Stopwatch.StartNew();
         var payload = BuildPayload(request);
+        if (stream)
+            payload["stream"] = true;
+        if (_fallbackModels.Contains(request.Model))
+            payload["fallbacks"] = "default";
+        return JsonSerializer.Serialize(payload);
+    }
 
-        var http = _httpFactory.CreateClient("AnthropicApi");
-        using var httpReq = new HttpRequestMessage(HttpMethod.Post, "v1/messages")
+    private HttpRequestMessage CreateRequest(AnthropicRequest request, string body)
+    {
+        var httpReq = new HttpRequestMessage(HttpMethod.Post, "v1/messages")
         {
-            Content = new StringContent(
-                JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
         };
         httpReq.Headers.Add("x-api-key", _apiKey);
         httpReq.Headers.Add("anthropic-version", ApiVersion);
+        if (_fallbackModels.Contains(request.Model))
+            httpReq.Headers.Add("anthropic-beta", "server-side-fallback-2026-07-01");
+        return httpReq;
+    }
+
+    public async Task<string> SendAsync(AnthropicRequest request, CancellationToken ct = default)
+    {
+        var callWatch = System.Diagnostics.Stopwatch.StartNew();
+        var http = _httpFactory.CreateClient("AnthropicApi");
+        using var httpReq = CreateRequest(request, SerializeBody(request, stream: false));
         if (request.MaxRetries is { } maxRetries)
             httpReq.Options.Set(AnthropicResilience.BudgetKey, new AnthropicResilience.RetryBudget(maxRetries));
 
@@ -255,14 +277,48 @@ public sealed class AnthropicClient : IAnthropicClient
         {
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
-            if (root.ValueKind == JsonValueKind.Object
-                && root.TryGetProperty("stop_reason", out var sr) && sr.ValueKind == JsonValueKind.String)
-                CheckStopReason(request, sr.GetString(), StopDetails(root));
+            if (root.ValueKind != JsonValueKind.Object)
+                return;
+            var reason = root.TryGetProperty("stop_reason", out var sr) && sr.ValueKind == JsonValueKind.String
+                ? sr.GetString()
+                : null;
+            LogFallback(request, ReadFallbackModel(root), reason);
+            CheckStopReason(request, reason, StopDetails(root));
         }
         catch (JsonException)
         {
             // Not our concern here; the caller's own parse reports an unusable body.
         }
+    }
+
+    // A repeat request can go straight to the second model without a fallback content block.
+    private static string? ReadFallbackModel(JsonElement holder)
+    {
+        if (!holder.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object
+            || !usage.TryGetProperty("iterations", out var iterations) || iterations.ValueKind != JsonValueKind.Array)
+            return null;
+
+        foreach (var entry in iterations.EnumerateArray())
+        {
+            if (entry.ValueKind == JsonValueKind.Object
+                && entry.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
+                && type.ValueEquals("fallback_message")
+                && entry.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String
+                && model.GetString() is { } name && !string.IsNullOrWhiteSpace(name))
+                return name;
+        }
+        return null;
+    }
+
+    // A refusal by every model has its own warning, so it is never reported as answered.
+    private void LogFallback(AnthropicRequest request, string? model, string? stopReason)
+    {
+        if (model is not null && stopReason != "refusal")
+            _logger.LogWarning(
+                "Anthropic {Operation} was refused by {Model}; {Fallback} answered.",
+                request.Operation,
+                request.Model,
+                AiExceptionHandler.SafeField(model, _apiKey));
     }
 
     /// <summary>The provider's stop details, if present.</summary>
@@ -363,9 +419,7 @@ public sealed class AnthropicClient : IAnthropicClient
         using var deadline = new CancellationTokenSource(StreamDeadline, _clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
         var callWatch = System.Diagnostics.Stopwatch.StartNew();
-        var payload = BuildPayload(request);
-        payload["stream"] = true;
-        var body = JsonSerializer.Serialize(payload);
+        var body = SerializeBody(request, stream: true);
         var budget = new AnthropicResilience.RetryBudget(request.MaxRetries);
         try
         {
@@ -402,13 +456,8 @@ public sealed class AnthropicClient : IAnthropicClient
         int thinkingChars = 0;
         bool sawThinking = false;
         var http = _httpFactory.CreateClient("AnthropicApi");
-        using var httpReq = new HttpRequestMessage(HttpMethod.Post, "v1/messages")
-        {
-            Content = new StringContent(body, Encoding.UTF8, "application/json"),
-        };
+        using var httpReq = CreateRequest(request, body);
         httpReq.Options.Set(AnthropicResilience.BudgetKey, budget);
-        httpReq.Headers.Add("x-api-key", _apiKey);
-        httpReq.Headers.Add("anthropic-version", ApiVersion);
 
         // Headers-read, or HttpClient buffers the whole body and the point is lost.
         using var resp = await FromProviderAsync(
@@ -430,6 +479,7 @@ public sealed class AnthropicClient : IAnthropicClient
         string? stopReason = null;
         bool messageStopped = false;
         JsonElement? stopDetails = null;
+        string? fallbackModel = null;
         var usage = new Dictionary<string, int>();
         using var stream = await ReadWithIdleTimeoutAsync(resp.Content.ReadAsStreamAsync, ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -480,6 +530,7 @@ public sealed class AnthropicClient : IAnthropicClient
                 if (frameType == "message_delta")
                 {
                     ReadUsage(root);
+                    fallbackModel ??= ReadFallbackModel(root);
                     if (root.TryGetProperty("delta", out var md)
                         && md.TryGetProperty("stop_reason", out var sr)
                         && sr.ValueKind == JsonValueKind.String)
@@ -549,6 +600,7 @@ public sealed class AnthropicClient : IAnthropicClient
         if (usage.Count > 0)
             LogCacheUsage(request.Operation, name => usage.GetValueOrDefault(name));
 
+        LogFallback(request, fallbackModel, stopReason);
         CheckStopReason(request, stopReason, stopDetails, outputTokens, full.Length, thinkingChars);
         _logger.LogInformation(
             "Anthropic {Operation} stream complete in {Elapsed}ms: stop={Stop}, {Output} "
