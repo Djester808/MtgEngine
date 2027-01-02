@@ -1922,6 +1922,7 @@ entity still holds the copies it is about to lose.
 The DbContext is configured with:
 - **SQLite** for development/simple deployments
 - **Relationships**: Collections have many CollectionCards (cascade delete)
+- `IX_Collections_CommanderOracleId` indexes only non-null `CommanderOracleId` values. EF emits a bare `IsDeck` predicate, so SQLite cannot use it as a leading search key.
 - **Constraints**:
   - Unique index on `(CollectionId, ScryfallId, Board)` — this only constrains rows that
     **pin a printing**. SQLite treats NULLs as distinct, so it silently permitted any
