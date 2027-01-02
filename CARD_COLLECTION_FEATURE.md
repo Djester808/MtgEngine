@@ -1745,8 +1745,11 @@ retention, windows, owner guard, purge cascade), `CollectionValueHistoryEndpoint
     only days with at least one Scryfall price row. It replays `CollectionCardEvent`s (`CopyHistory`)
     to value the copies held at the end of each UTC day at that day's prices. It skips a day when
     - the events do not add up to the cards held now (only days since the last change are known),
-    - a card's printing changed while the board held several others (the event names only the new
-      one),
+    - a card's printing changed while the board held several others, and the event does not name the
+      old one: re-pins recorded before #772, and re-pins of a row without a fixed printing. An event
+      that names it moves exactly that row's copies. A re-pin right after the old printing was
+      removed from one row and the new one changed on another looks like a merge, so its copies do
+      not move, the events stop adding up and days go missing. The line never shows a wrong value,
     - a card is older than the card history itself (the days before the first event), or
     - copies without a price that day were worth over 2% of the rest. Estimate that gap for each
       finish at its latest earlier price, looking back a week before the first day being filled.
@@ -1800,7 +1803,7 @@ GET /api/cards/{oracleId}/history?limit=100
 |---|---|
 | `Added` | A new row was created for the card |
 | `QuantityChanged` | Copies were added to or taken off an existing row (sign says which) |
-| `PrintingChanged` | The row was re-pinned to a different printing |
+| `PrintingChanged` | The row was re-pinned to a different printing, or Undo put the old one back. `previousScryfallId` is the printing it had before |
 | `Removed` | The row was deleted — including when its whole collection or deck was |
 | `MovedOut` / `MovedIn` | The two halves of a move or merge, each naming the other end |
 
@@ -1819,6 +1822,14 @@ GET /api/cards/{oracleId}/history?limit=100
   replaces the rows and records the loss and gain by board (see Deck history). A split or fold records
   the loss and gain on the two rows (`Removed` or `Added` for a row that disappears or
   appears, otherwise `QuantityChanged`). A re-pin records `PrintingChanged` on the survivor.
+- **Printing changes (#772).** `previousScryfallId` is null on every other event, on re-pins
+  recorded before #772, and when the row had no fixed printing. A merging re-pin's
+  `quantityAfter` is the merged row's whole count. Adding a fixed printing to a row without one
+  pins the copies it had, and records `PrintingChanged` before the new copies. An edit that changes printing and
+  count records `PrintingChanged` with the copies that changed printing, then `QuantityChanged`
+  with the new count. Undo records the same two in reverse printings, in its own transaction.
+  A re-pin that merged into another row, or split one, is undone with `Added`/`Removed` and
+  `QuantityChanged` only: no row changes printing then, and those events name both printings.
 - `SetCode`/`PriceUsd` are only populated where the server already had the card definition
   in hand (the add path). Resolving them on every event would put a Scryfall lookup inside
   merge loops that already iterate hundreds of rows. Null means "not recorded".

@@ -417,6 +417,94 @@ public sealed class CollectionValueBackfillTests : IDisposable
         Assert.Equal([(20, 100m, 2)], await ValuesAsync(binder));
     }
 
+    /// <summary>Two printings share the board. The event says which one moved (#772), so the days before it are known.</summary>
+    [Fact]
+    public async Task ARePinThatNamesTheOldPrintingFillsTheDaysBeforeItBesideAnotherPrinting()
+    {
+        var binder = _bench.AddCollection(December(16));
+        _bench.Change(binder, December(16), A, regular: 2, foil: 1, etched: 1);
+        _bench.Change(binder, December(16), "third", regular: 1);
+        await _bench.EditPrintingAsync(binder, December(19), from: A, to: B);
+
+        // Copies without any price add nothing: "third", and the foil and etched copies of B.
+        Assert.Equal([
+            (16, 0.32m + 1.60m + 16m, 4), (17, 0.34m + 1.70m + 17m, 4), (18, 0.36m + 1.80m + 18m, 4),
+            (19, 100m, 2), (20, 100m, 2)], await ValuesAsync(binder));
+    }
+
+    [Fact]
+    public async Task AnUndoneRePinIsPricedAsTheNewPrintingOnlyWhileItWasHeld()
+    {
+        var binder = _bench.AddCollection(December(16));
+        _bench.Change(binder, December(16), A, regular: 2);
+        _bench.Change(binder, December(16), "third", regular: 1);
+        var undo = await _bench.EditPrintingAsync(binder, December(18), from: A, to: B, regular: 3);
+        await _bench.UndoAsync(binder, December(20), undo);
+
+        Assert.Equal([(16, 0.32m, 2), (17, 0.34m, 2), (18, 150m, 3), (19, 150m, 3), (20, 0.40m, 2)], await ValuesAsync(binder));
+    }
+
+    /// <summary>The app records a merge as a loss, a gain and a re-pin. The re-pin must not move the copies again.</summary>
+    [Fact]
+    public async Task ARePinMergedIntoAPrintingAlreadyHeldMovesItsCopiesOnce()
+    {
+        var binder = _bench.AddCollection(December(16));
+        _bench.Change(binder, December(16), A, regular: 2);
+        _bench.Change(binder, December(17), B, regular: 1);
+        var undo = await _bench.EditPrintingAsync(binder, December(18), from: A, to: B);
+        await _bench.UndoAsync(binder, December(20), undo);
+
+        Assert.Equal([(16, 0.32m, 2), (17, 50.34m, 3), (18, 150m, 3), (19, 150m, 3), (20, 50.40m, 3)], await ValuesAsync(binder));
+    }
+
+    /// <summary>Rows in two languages share a printing, and only one of them changes it.</summary>
+    [Fact]
+    public async Task ARePinMovesOnlyTheCopiesOfItsOwnRow()
+    {
+        var binder = _bench.AddCollection(December(16));
+        _bench.Change(binder, December(16), A, regular: 1);
+        _bench.Change(binder, December(16), A, regular: 2, language: "ja");
+        await _bench.EditPrintingAsync(binder, December(18), from: A, to: B);
+        await _bench.EditPrintingAsync(binder, December(20), from: A, to: B, language: "ja");
+
+        Assert.Equal([(16, 0.48m, 3), (17, 0.51m, 3), (18, 50.36m, 3), (19, 50.38m, 3), (20, 150m, 3)], await ValuesAsync(binder));
+    }
+
+    /// <summary>
+    /// Near misses of a merge, each with one of its two events missing before the re-pin: the old
+    /// printing only changed count, another printing left, or the new printing gained nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(A, 1, B)]
+    [InlineData("third", -1, B)]
+    [InlineData(A, -1, "third")]
+    public async Task ARePinAfterUnrelatedChangesStillMovesItsCopies(string first, int copies, string second)
+    {
+        var binder = _bench.AddCollection(December(17));
+        _bench.Change(binder, December(17, hour: 1), "fourth", regular: 1);
+        _bench.Change(binder, December(17, hour: 1), A, regular: 1);
+        _bench.Change(binder, December(17, hour: 2), first, regular: 1, language: "ja");
+        _bench.Change(binder, December(18, hour: 1), first, regular: copies, language: "ja");
+        _bench.Change(binder, December(18, hour: 2), second, regular: 1, language: "de");
+        await _bench.EditPrintingAsync(binder, December(19), from: A, to: B);
+
+        Assert.Equal([17, 18, 19, 20], (await ValuesAsync(binder)).Select(v => v.Day));
+    }
+
+    /// <summary>The re-pinned row held more copies than the history brought in, and later changes hide the difference.</summary>
+    [Fact]
+    public async Task ARePinOfCopiesTheHistoryNeverSawIsAGap()
+    {
+        var binder = _bench.AddCollection(December(15));
+        _bench.Change(binder, December(15), A, regular: 1);
+        _bench.Change(binder, December(16), A, regular: 1, record: false);
+        await _bench.EditPrintingAsync(binder, December(17), from: A, to: B);
+        _bench.Change(binder, December(18), A, regular: 1);
+        _bench.Change(binder, December(19), A, regular: -1, record: false);
+
+        Assert.Equal([(19, 100m, 2), (20, 100m, 2)], await ValuesAsync(binder));
+    }
+
     /// <summary>
     /// A change without an event: the counts no longer add up, so only the days after it are known, with
     /// what the collection holds now on every board.

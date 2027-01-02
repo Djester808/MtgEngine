@@ -90,7 +90,8 @@ internal sealed class PriceBackfillBench : IDisposable
             row.Quantity += regular;
             row.QuantityFoil += foil;
             row.QuantityEtched += etched;
-            if (row.Quantity + row.QuantityFoil + row.QuantityEtched == 0)
+            var emptied = row.Quantity + row.QuantityFoil + row.QuantityEtched == 0;
+            if (emptied)
                 db.Remove(row);
             if (record)
             {
@@ -101,7 +102,7 @@ internal sealed class PriceBackfillBench : IDisposable
                     OracleId = oracleId,
                     ScryfallId = printing,
                     Board = board,
-                    EventType = CollectionCardEventType.QuantityChanged,
+                    EventType = emptied ? CollectionCardEventType.Removed : CollectionCardEventType.QuantityChanged,
                     QuantityDelta = regular,
                     QuantityFoilDelta = foil,
                     QuantityEtchedDelta = etched,
@@ -112,7 +113,42 @@ internal sealed class PriceBackfillBench : IDisposable
             return db.SaveChanges();
         });
 
-    /// <summary>Points a row at another printing, which the app records with no counts and no old printing.</summary>
+    /// <summary>
+    /// Saves a new printing, and a new regular count when given, through the app's own edit and undo
+    /// services, so the events are the ones they write. Returns the undo token.
+    /// </summary>
+    public Task<Guid> EditPrintingAsync(Collection collection, DateTime at, string from, string to, int? regular = null, string language = "en") =>
+        AsAppAsync(collection, at, async (db, history, undo) =>
+        {
+            var row = await db.CollectionCards.AsNoTracking().SingleAsync(c => c.CollectionId == collection.Id
+                && c.ScryfallId == from && c.Board == "main" && c.Language == language);
+            var request = new UpdateCollectionCardRequest(regular ?? row.Quantity, row.QuantityFoil, to);
+            var edit = await new CollectionService(db, Cards, history).PrepareUpdateAsync(collection.Id, row.Id, Owner, request, default);
+            return (await undo.RunAsync(Owner, [collection.Id], ["oracle"], edit, false, default)).Token;
+        });
+
+    public Task UndoAsync(Collection collection, DateTime at, Guid token) =>
+        AsAppAsync(collection, at, (_, _, undo) => undo.TryUndoAsync(token, Owner, default));
+
+    /// <summary>The services stamp events with the real time; this moves the new ones to <paramref name="at"/>, in the order written.</summary>
+    private async Task<T> AsAppAsync<T>(Collection collection, DateTime at,
+        Func<MtgEngineDbContext, CardHistoryService, CollectionMutationUndoService, Task<T>> act)
+    {
+        using var scope = _provider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
+        var before = await db.CollectionCardEvents.Select(e => e.Id).ToListAsync();
+        var history = new CardHistoryService(db);
+        var result = await act(db, history, new CollectionMutationUndoService(db, Clock, history));
+        var written = await db.CollectionCardEvents.Where(e => !before.Contains(e.Id)).OrderBy(e => e.CreatedAt).ToListAsync();
+        var start = written.Min(e => e.CreatedAt);
+        foreach (var change in written)
+            change.CreatedAt = at + (change.CreatedAt - start);
+        (await db.Collections.SingleAsync(c => c.Id == collection.Id)).UpdatedAt = at;
+        await db.SaveChangesAsync();
+        return result;
+    }
+
+    /// <summary>Points a row at another printing as the app recorded it before #772: with no counts and no old printing.</summary>
     public void Repin(Collection collection, DateTime at, string from, string to, string board = "main") => With(db =>
     {
         db.CollectionCards.Single(c => c.CollectionId == collection.Id && c.ScryfallId == from && c.Board == board).ScryfallId = to;
@@ -194,6 +230,9 @@ internal sealed class PriceBackfillBench : IDisposable
             Failing.Contains(oracleId)
                 ? throw new PrintingLookupException()
                 : Task.FromResult(Printings.GetValueOrDefault(oracleId) ?? []);
+
+        /// <summary>No printing is known by its id, which an edit allows.</summary>
+        public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) => Task.FromResult<CardDefinition?>(null);
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
             Task.FromResult(Shown.TryGetValue(oracleId, out var shown)

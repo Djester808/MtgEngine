@@ -426,6 +426,20 @@ public sealed class PriceBackfillTests : IDisposable
         Assert.Equal((90, 0), (_bench.Prices(Printing).Count, _bench.Prices(Other).Count));
     }
 
+    /// <summary>The event that brought the old printing in is out of the window, so only the re-pin names it.</summary>
+    [Fact]
+    public async Task ThePrintingACardHadBeforeARePinInsideTheWindowIsFilled()
+    {
+        ServeFlat(1.25m);
+        var binder = _bench.AddCollection(First.AddDays(-30));
+        _bench.Change(binder, First.AddDays(-20), Printing, regular: 1);
+        await _bench.EditPrintingAsync(binder, First, from: Printing, to: Other);
+
+        await _bench.RunAsync();
+
+        Assert.Equal(90, _bench.Prices(Printing).Count);
+    }
+
     [Fact]
     public async Task MoreRowsThanOneWriteHoldsAllArrive()
     {

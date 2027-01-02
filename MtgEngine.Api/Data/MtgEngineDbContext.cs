@@ -348,6 +348,7 @@ public sealed class MtgEngineDbContext : DbContext
             entity.Property(e => e.IsDeck).IsRequired().HasDefaultValue(false);
             entity.Property(e => e.OracleId).IsRequired().HasMaxLength(256);
             entity.Property(e => e.ScryfallId).HasMaxLength(256);
+            entity.Property(e => e.PreviousScryfallId).HasMaxLength(256);
             entity.Property(e => e.SetCode).HasMaxLength(16);
             entity.Property(e => e.Board).IsRequired().HasDefaultValue("main");
             entity.Property(e => e.EventType).IsRequired();

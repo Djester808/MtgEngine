@@ -86,7 +86,7 @@ internal static class CopyHistory
         // A re-pin and a new count saved by one edit are two events; the re-pin comes first.
         var ordered = events.OrderBy(e => e.CreatedAt).ThenByDescending(e => e.EventType == CollectionCardEventType.PrintingChanged).ToList();
         var copies = new Dictionary<(string? Printing, string Board), Copies>();
-        // A re-pin does not say which printing the row had, so with one in the history the events
+        // An old re-pin does not say which printing the row had, so with any in the history the events
         // must account for every copy themselves. Without one, what they leave over was there first.
         if (ordered.TrueForAll(e => e.EventType != CollectionCardEventType.PrintingChanged))
         {
@@ -104,7 +104,7 @@ internal static class CopyHistory
         {
             for (; next < ordered.Count && ordered[next].CreatedAt < End(days[i]); next++)
             {
-                if (!Apply(ordered[next], copies))
+                if (!Apply(ordered, next, copies))
                     return null;
             }
             foreach (var ((printing, _), count) in copies)
@@ -117,17 +117,31 @@ internal static class CopyHistory
         }
         for (; next < ordered.Count; next++)
         {
-            if (!Apply(ordered[next], copies))
+            if (!Apply(ordered, next, copies))
                 return null;
         }
         return copies.Keys.Union(now.Keys).All(p => copies.GetValueOrDefault(p) == now.GetValueOrDefault(p)) ? unrecorded : null;
     }
 
     /// <returns>False when the event cannot be right for the copies held at that moment.</returns>
-    private static bool Apply(CollectionCardEvent change, Dictionary<(string? Printing, string Board), Copies> copies)
+    private static bool Apply(List<CollectionCardEvent> ordered, int index, Dictionary<(string? Printing, string Board), Copies> copies)
     {
+        var change = ordered[index];
         var place = Place(change);
-        if (change.EventType == CollectionCardEventType.PrintingChanged)
+        if (change.PreviousScryfallId is { } previous)
+        {
+            var old = (previous, change.Board);
+            if (!IsMerge(ordered, index, old))
+            {
+                // Only this row's copies: a row in another language can share the old printing.
+                var moved = new Copies(change.QuantityAfter, change.QuantityFoilAfter, change.QuantityEtchedAfter);
+                copies[old] = copies.GetValueOrDefault(old) - moved;
+                copies[place] = copies.GetValueOrDefault(place) + moved;
+                if (copies[old].IsNegative)
+                    return false;
+            }
+        }
+        else if (change.EventType == CollectionCardEventType.PrintingChanged)
         {
             // The event names only the new printing. The old one is certain when the board held one other.
             var from = copies.Where(c => c.Key.Board == place.Board && c.Key != place && !c.Value.IsNone).Select(c => c.Key).ToList();
@@ -139,6 +153,15 @@ internal static class CopyHistory
         copies[place] = copies.GetValueOrDefault(place) + Delta(change);
         return !copies[place].IsNegative;
     }
+
+    /// <summary>
+    /// Whether the re-pin put its copies on a row that already had the new printing. The two events before
+    /// it then took the old row away and added its copies, so there is nothing left to move.
+    /// </summary>
+    private static bool IsMerge(List<CollectionCardEvent> ordered, int index, (string? Printing, string Board) old) =>
+        // mutation-gate equivalent `index > 2`: a removal as the first event takes more than was held, and the replay stops there
+        index >= 2 && ordered[index - 2].EventType == CollectionCardEventType.Removed
+        && Place(ordered[index - 2]) == old && Place(ordered[index - 1]) == Place(ordered[index]);
 
     private static DateTime End(DateTime day) => day.AddDays(1);
     private static (string? Printing, string Board) Place(CollectionCardEvent e) => (e.ScryfallId, e.Board);
