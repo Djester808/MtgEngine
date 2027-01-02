@@ -97,7 +97,7 @@ public sealed class DecksController : ControllerBase
 
     [HttpPost("{deckId:guid}/history/{entryId:long}/restore")]
     [RequestSizeLimit(1024)]
-    [ProducesResponseType(StatusCodes.Status413PayloadTooLarge)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status413PayloadTooLarge)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
