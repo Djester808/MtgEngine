@@ -60,7 +60,13 @@ public sealed class ContentSafetyTests : IDisposable
 
     private User AddUser(string name)
     {
-        var user = new User { Username = name, Email = name + "@example.test", PasswordHash = PasswordHasher.Hash("ValidPassword!123") };
+        var user = new User
+        {
+            Username = name,
+            Email = name + "@example.test",
+            EmailVerifiedAt = DateTime.UtcNow,
+            PasswordHash = PasswordHasher.Hash("ValidPassword!123"),
+        };
         _db.Users.Add(user);
         _db.SaveChanges();
         return user;
@@ -96,6 +102,19 @@ public sealed class ContentSafetyTests : IDisposable
 
     private Task ActAsync(ModerationActionKind action, ContentKind kind, string target, string? note = null) =>
         _moderation.ActAsync(Id(_mod), new ModerationActionRequest(kind, target, action, note), default);
+
+    // Authentication rejects these ids before HTTP requests reach ForumService.
+    [Theory]
+    [InlineData("not-a-guid")]
+    [InlineData("00000000-0000-4000-8000-000000000032")]
+    public async Task A_malformed_or_unknown_account_id_cannot_comment_as_a_verified_author(string userId)
+    {
+        var post = await PublishAsync(_alice);
+
+        await Assert.ThrowsAsync<EmailNotVerifiedException>(
+            () => _forum.AddCommentAsync(post, userId, _alice.Username, new("Forged")));
+        Assert.False(await _db.ForumComments.IgnoreQueryFilters().AnyAsync());
+    }
 
     // ---- Blocks ------------------------------------------------------------
 
