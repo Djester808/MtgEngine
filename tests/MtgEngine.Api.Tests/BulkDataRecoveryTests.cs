@@ -1098,6 +1098,85 @@ public sealed class BulkDataRecoveryTests : IDisposable
         await worker.StopAsync(default);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_download_file_held_by_another_program_is_tried_again_after_a_minute(bool heldBeforeTheDownload)
+    {
+        var clock = new ManualClock();
+        using var worker = new BulkDataRefreshWorker(_files.Service, NullLogger<BulkDataRefreshWorker>.Instance, clock);
+        await worker.StartAsync(default);
+        await UntilAsync(() => clock.NextDueIn is not null);
+
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        _files.Network.DefaultDown = true;
+        var loaded = _files.Service.CatalogVersion;
+        var path = _files.PathOf("oracle_cards.json.tmp");
+        using (var hold = new DownloadHold(path, FileShare.None))
+        {
+            if (heldBeforeTheDownload)
+            {
+                File.WriteAllText(path, "");
+                hold.Open();
+            }
+            else
+                // The destination closes before the response stream, then the last line is checked.
+                _files.Network.OnOracleClosed = hold.Open;
+            await ExpectCheckAfterAsync(clock, TimeSpan.FromHours(24), checks: 1);
+        }
+        // Nothing new was taken, so the files in place are not read again.
+        Assert.Equal(loaded, _files.Service.CatalogVersion);
+        _files.Network.OnOracleClosed = null;
+        await ExpectCheckAfterAsync(clock, TimeSpan.FromMinutes(1), checks: 2);
+
+        Assert.Equal(TimeSpan.FromHours(24), clock.NextDueIn);
+        Assert.Equal("Wolf", (await _files.Service.GetLocalByOracleIdAsync(Wolf))?.Name);
+        await worker.StopAsync(default);
+    }
+
+    [Fact]
+    public async Task A_cut_download_is_deleted_and_the_files_in_place_are_not_read_again()
+    {
+        await _files.Service.RefreshAsync();
+        var loaded = _files.Service.CatalogVersion;
+        _files.Network.Stamp = NewStamp;
+        _files.Network.DefaultDown = true;
+        Cut("oracle_cards.json");
+
+        await _files.Service.RefreshAsync();
+
+        Assert.False(File.Exists(_files.PathOf("oracle_cards.json.tmp")));
+        Assert.Equal(loaded, _files.Service.CatalogVersion);
+    }
+
+    [Fact]
+    public async Task A_cancelled_download_ends_the_refresh_without_an_error_in_the_log()
+    {
+        using var log = new LogCapture();
+        using var service = _files.Restart(log.For<BulkDataService>());
+        using var stop = new CancellationTokenSource();
+        _files.Network.OracleStream = new CancelledStream(stop.Cancel);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.RefreshAsync(stop.Token));
+
+        Assert.DoesNotContain(log.Entries, e => e.Level >= LogLevel.Error);
+        Assert.Equal(0, _files.Network.DefaultDownloads);
+    }
+
+    [Fact]
+    public async Task A_download_that_the_source_lets_time_out_is_an_error_and_the_other_file_is_still_taken()
+    {
+        using var log = new LogCapture();
+        using var service = _files.Restart(log.For<BulkDataService>());
+        _files.Network.OracleStream = new CancelledStream(() => { });
+
+        await service.RefreshAsync();
+
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Error && e.Message == "Failed to download oracle_cards.json");
+        Assert.Equal(BulkFiles.PrintingLine, File.ReadAllText(_files.PathOf("default_cards.json")));
+    }
+
     /// <summary>Takes the last twenty bytes off the file the source serves.</summary>
     private void Cut(string file)
     {
@@ -1123,11 +1202,11 @@ public sealed class BulkDataRecoveryTests : IDisposable
             await Task.Delay(10, patience.Token);
     }
 
-    private sealed class DownloadHold(string path) : IDisposable
+    private sealed class DownloadHold(string path, FileShare share = FileShare.Read) : IDisposable
     {
         private FileStream? _stream;
 
-        public void Open() => _stream ??= File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        public void Open() => _stream ??= File.Open(path, FileMode.Open, FileAccess.Read, share);
 
         public void Dispose() => _stream?.Dispose();
     }
@@ -1234,6 +1313,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
         public byte[] Default { get; set; } = Encoding.UTF8.GetBytes(BulkFiles.PrintingLine);
         public bool OracleBreaks { get; set; }
         public Action? OnOracleClosed { get; set; }
+        public Stream? OracleStream { get; set; }
         public int Checks { get; private set; }
         public int Downloads { get; private set; }
         public int DefaultDownloads { get; private set; }
@@ -1262,15 +1342,26 @@ public sealed class BulkDataRecoveryTests : IDisposable
                 DefaultDownloads++;
             HttpContent content = path switch
             {
+                "/oracle" when OracleStream is not null => new StreamContent(OracleStream),
                 "/oracle" when OracleBreaks => new StreamContent(new BrokenStream(body)),
-                "/oracle" when OnOracleClosed is not null => new StreamContent(new OracleStream(body, OnOracleClosed)),
+                "/oracle" when OnOracleClosed is not null => new StreamContent(new ClosingStream(body, OnOracleClosed)),
                 _ => new ByteArrayContent(body),
             };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         }
     }
 
-    private sealed class OracleStream(byte[] bytes, Action closed) : MemoryStream(bytes)
+    /// <summary>Runs an action at the first read, then ends as a cancelled read does.</summary>
+    private sealed class CancelledStream(Action onRead) : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            onRead();
+            throw new TaskCanceledException();
+        }
+    }
+
+    private sealed class ClosingStream(byte[] bytes, Action closed) : MemoryStream(bytes)
     {
         protected override void Dispose(bool disposing)
         {

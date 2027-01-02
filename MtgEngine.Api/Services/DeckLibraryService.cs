@@ -107,17 +107,31 @@ public sealed class DeckLibraryService(MtgEngineDbContext db, ICardHistoryServic
         await tx.CommitAsync(ct);
     }
 
+    internal static string CopyName(string name)
+    {
+        const string suffix = " (Copy)";
+        var length = Math.Min(name.Length, Collection.DeckNameLimit - suffix.Length);
+        if (length > 0 && char.IsHighSurrogate(name[length - 1]))
+            length--;
+        return name[..length] + suffix;
+    }
+
+    internal static Dictionary<Guid, DeckCategory> CopyCategories(Collection source, Guid deckId) =>
+        source.Categories.ToDictionary(c => c.Id, c => new DeckCategory
+        {
+            DeckId = deckId,
+            Name = c.Name,
+            NameKey = c.NameKey,
+            Position = c.Position,
+        });
+
     public async Task<DuplicateDeckDto> DuplicateAsync(string owner, Guid deckId, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var source = await DeckCategoryService.ReadWithCardsAsync(db,
             db.Collections.Where(d => d.Id == deckId && d.IsDeck && d.UserId == owner), ct)
             ?? throw new ResourceNotFoundException("Deck not found");
-        const string suffix = " (Copy)";
-        var length = Math.Min(source.Name.Length, Collection.DeckNameLimit - suffix.Length);
-        if (length > 0 && char.IsHighSurrogate(source.Name[length - 1]))
-            length--;
-        var copy = new Collection(owner, source.Name[..length] + suffix, source.Description, true, source.CoverUri)
+        var copy = new Collection(owner, CopyName(source.Name), source.Description, true, source.CoverUri)
         {
             Format = source.Format,
             FolderId = source.FolderId,
@@ -126,13 +140,7 @@ public sealed class DeckLibraryService(MtgEngineDbContext db, ICardHistoryServic
             Notes = source.Notes,
             Tags = [.. source.Tags],
         };
-        var categories = source.Categories.ToDictionary(c => c.Id, c => new DeckCategory
-        {
-            DeckId = copy.Id,
-            Name = c.Name,
-            NameKey = c.NameKey,
-            Position = c.Position,
-        });
+        var categories = CopyCategories(source, copy.Id);
         copy.Categories = [.. categories.Values];
         foreach (var row in source.Cards)
         {

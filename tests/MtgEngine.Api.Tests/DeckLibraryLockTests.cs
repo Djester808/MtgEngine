@@ -34,6 +34,8 @@ public sealed class DeckLibraryLockTests : IDisposable
             services.RemoveAll<DbContextOptions<MtgEngineDbContext>>();
             services.RemoveAll<IDbContextOptionsConfiguration<MtgEngineDbContext>>();
             services.AddDbContext<MtgEngineDbContext>(o => o.UseSqlite($"Data Source={_file};Pooling=False").AddInterceptors(_overlap));
+            // The host's own catalogue never loads, and a deck copy waits for it.
+            services.AddSingleton<ICardLookup, LoadedCatalogue>();
         }));
         _http = _host.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), HandleCookies = false });
     }
@@ -46,6 +48,8 @@ public sealed class DeckLibraryLockTests : IDisposable
         foreach (var path in new[] { _file, _file + "-wal", _file + "-shm" })
             File.Delete(path);
     }
+
+    private sealed class LoadedCatalogue : StubScryfallService;
 
     private async Task LoginAsync()
     {
@@ -94,6 +98,26 @@ public sealed class DeckLibraryLockTests : IDisposable
                 await _waiting.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
             return result;
         }
+    }
+
+    [Fact]
+    public async Task Concurrent_copies_of_one_post_with_the_same_id_share_one_deck()
+    {
+        await LoginAsync();
+        using var scope = _host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
+        var deck = new Collection("author", "Storm", isDeck: true);
+        var post = new ForumPost { AuthorId = deck.UserId, AuthorUsername = "author", DeckId = deck.Id };
+        db.AddRange(deck, post);
+        await db.SaveChangesAsync();
+        var copyId = Guid.NewGuid();
+        Task<HttpResponseMessage> Copy() => _http.PostAsJsonAsync($"/api/forum/{post.Id}/copy", new { copyId });
+        var responses = await _overlap.RaceAsync(Copy, Copy);
+        Assert.Equal(HttpStatusCode.Created, responses[0].StatusCode);
+        Assert.Equal(HttpStatusCode.OK, responses[1].StatusCode);
+        var id = await db.Collections.Where(d => d.Id != deck.Id).Select(d => d.Id).SingleAsync();
+        foreach (var response in responses)
+            Assert.Equal(id, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
     }
 
     [Fact]

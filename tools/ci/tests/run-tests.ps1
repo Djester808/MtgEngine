@@ -7,10 +7,15 @@
 
     Run it locally from the repository root with PowerShell 7:
         pwsh -File tools/ci/tests/run-tests.ps1
+
+.PARAMETER Path
+    The folder that holds the test files.
 #>
 #Requires -Version 7.4
 [CmdletBinding()]
-param()
+param(
+    [string] $Path = $PSScriptRoot
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -18,7 +23,7 @@ $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot/../import-module.ps1" -Name Pester -Version 5.9.0
 
 $configuration = New-PesterConfiguration
-$configuration.Run.Path = $PSScriptRoot
+$configuration.Run.Path = $Path
 $configuration.Run.PassThru = $true
 $configuration.Output.Verbosity = 'Detailed'
 

@@ -108,6 +108,17 @@ public sealed class CatalogNameLookupTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _catalog.GetLocalByNameAsync("Fire", cancelled.Token));
     }
 
+    // Both names fold to one key. Each card's own spelling still finds that card (#224).
+    [Theory]
+    [InlineData("Séance", "accented")]
+    [InlineData("Seance", "plain")]
+    public async Task An_exact_name_wins_over_another_cards_name_that_differs_only_in_accents(string name, string oracleId)
+    {
+        await LoadAsync([("accented", "Séance"), ("plain", "Seance")]);
+
+        Assert.Equal(oracleId, (await _catalog.GetLocalByNameAsync(name, CancellationToken.None))?.OracleId);
+    }
+
     // A later face that two cards print names neither: picking one would be a guess (#1120).
     [Fact]
     public async Task A_later_face_on_two_cards_finds_nothing()

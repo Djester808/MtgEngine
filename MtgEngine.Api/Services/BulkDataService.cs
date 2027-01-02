@@ -47,6 +47,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public HashSet<string> _sharedLetterKeys = new(NameComparer);
         // oracle_id → ordered array of all printings
         public Dictionary<string, PrintingDto[]> _printingsByOracleId = new(32_000);
+        // oracle_id → the MTGO catalog id of its first paper printing that has one, else of its newest digital one
+        public Dictionary<string, int> _mtgoIdByOracleId = [];
         // scryfall_id → printed name, for reversible printings: preserve their aliases
         public Dictionary<string, string> _reversibleNames = [];
         // oracle_id → cheapest positive USD price across playable printings
@@ -116,7 +118,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     private volatile bool _loadedCleanly;
     private volatile bool _cardsClean;
     private volatile bool _printingsClean;
-    /// <summary>Files whose download arrived cut and has one more attempt coming.</summary>
+    /// <summary>Files whose download arrived cut, or whose download file was held, and has another attempt coming.</summary>
     private readonly HashSet<string> _cutDownloads = [];
     /// <summary>The two bulk files as the last load that ran to its end saw them.</summary>
     private string? _loadedFiles;
@@ -270,6 +272,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         ct.IsCancellationRequested
             ? Task.FromCanceled<PrintingDto?>(ct)
             : Task.FromResult(Volatile.Read(ref _catalog)._byScryfallId.GetValueOrDefault(CardId.Normalize(scryfallId))?.Printing);
+
+    public int? GetLocalMtgoId(string oracleId) =>
+        Volatile.Read(ref _catalog)._mtgoIdByOracleId.TryGetValue(CardId.Normalize(oracleId), out var id) ? id : null;
 
     public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default)
     {
@@ -1382,7 +1387,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         .Select(name => new FileInfo(Path.Combine(_bulkDir, name)))
         .Select(file => file.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}" : "-"));
 
-    /// <summary>True until the last load read both bulk files whole, or while a cut download is owed another try.</summary>
+    /// <summary>True until the last load read both bulk files whole, or while a cut or held download is owed another try.</summary>
     internal bool NeedsRetry => !_loadedCleanly || _cutDownloads.Count > 0 || _pending.Count > 0;
 
     /// <summary>True when the loaded catalogue holds both cards and printings.</summary>
@@ -1805,9 +1810,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     /// Whether a downloaded file stops part way: its last non-blank line is not JSON. The
     /// closing bracket of the array shape counts as whole.
     /// </summary>
-    private static async Task<bool> IsCutAsync(string path, CancellationToken ct)
+    private static async Task<bool> IsCutAsync(FileStream file, CancellationToken ct)
     {
-        await using var file = File.OpenRead(path);
         for (var size = 64L * 1024; ; size *= 2)
         {
             var start = Math.Max(0, file.Length - size);
@@ -2110,6 +2114,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     private void LoadDefaultCards(string path, CatalogSnapshot catalog, ParseStats stats)
     {
         var printings = new Dictionary<string, List<PrintingDto>>(32_000);
+        // Digital printings with an MTGO id: many older cards are on MTGO only in those (#272).
+        var digitalOnMtgo = new Dictionary<string, List<PrintingDto>>();
         var scryfallIdx = new Dictionary<string, PrintingEntry>(250_000);
         // Published with scryfallIdx: a read that throws part-way must leave neither.
         var reversibleNames = new Dictionary<string, string>();
@@ -2151,6 +2157,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 if (dto.SetRelease != default && (date is null || dto.SetRelease < date))
                     date = dto.SetRelease;
                 catalog._digitalSets[setCode] = (name ?? setName, date);
+                if (dto.DomainPrices.MtgoId is not null)
+                {
+                    if (!digitalOnMtgo.TryGetValue(oid, out var online))
+                        digitalOnMtgo[oid] = online = [];
+                    online.Add(dto);
+                }
                 return;
             }
 
@@ -2199,6 +2211,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                     printing.SetRelease = setReleaseDates.GetValueOrDefault(printing.SetCode);
                 return UsualPrinting.Order([.. kv.Value]);
             });
+        // Among digital printings the newest, whatever the file's order. A paper id below replaces it, by the usual order.
+        var mtgoIds = digitalOnMtgo.ToDictionary(kv => kv.Key, kv => UsualPrinting.Newest([.. kv.Value]).DomainPrices.MtgoId!.Value);
+        foreach (var (oracleId, ordered) in catalog._printingsByOracleId)
+        {
+            if (ordered.Select(p => p.DomainPrices.MtgoId).FirstOrDefault(id => id is not null) is { } id)
+                mtgoIds[oracleId] = id;
+        }
+        catalog._mtgoIdByOracleId = mtgoIds;
         // Reset the price window within each set, as UsualPrinting.InSet does.
         // Only sets with variants need sorting. Keep references to the original DTOs.
         catalog._byOracleAndSet = catalog._printingsByOracleId.ToDictionary(
@@ -2357,6 +2377,21 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         }
     }
 
+    /// <summary>Null when another program holds the download file: the file is then owed another try, soon.</summary>
+    private FileStream? OpenDownload(string tmpPath, string fileName, Func<string, FileStream> open)
+    {
+        try
+        {
+            return open(tmpPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "The download file of {File} is in use; the download is tried again soon", fileName);
+            _cutDownloads.Add(fileName);
+            return null;
+        }
+    }
+
     private async Task<bool> DownloadIfStaleAsync(BulkEntry entry, string fileName, CancellationToken ct)
     {
         var localPath = Path.Combine(_bulkDir, fileName);
@@ -2389,8 +2424,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
             var tmpPath = localPath + ".tmp";
             await using (var raw = await response.Content.ReadAsStreamAsync(ct))
-            await using (var dest = File.Create(tmpPath))
+            await using (var dest = OpenDownload(tmpPath, fileName, File.Create))
             {
+                if (dest is null)
+                    return false;
                 // The file that waited is overwritten from here on.
                 _pending.Remove(fileName);
                 // Whether the body still needs decompressing depends on the URL, the
@@ -2422,20 +2459,30 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 File.Move(tmpPath, localPath);
                 await File.WriteAllTextAsync(metaPath, version, ct);
             }
-            else if (await IsCutAsync(tmpPath, ct))
-            {
-                DeleteDownload(tmpPath);
-                Refuse(localPath, version);
-                return false;
-            }
             else
+            {
+                bool cut;
+                await using (var written = OpenDownload(tmpPath, fileName, File.OpenRead))
+                {
+                    if (written is null)
+                        return false;
+                    cut = await IsCutAsync(written, ct);
+                }
+                if (cut)
+                {
+                    DeleteDownload(tmpPath);
+                    Refuse(localPath, version);
+                    return false;
+                }
                 _pending[fileName] = version;
+            }
 
             _cutDownloads.Remove(fileName);
             _logger.LogInformation("Downloaded {File} ({Size:F1} MB)", fileName, size);
             return true;
         }
-        catch (Exception ex)
+        // Our own cancellation ends the refresh. A source that timed out is a failed download.
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             _logger.LogError(ex, "Failed to download {File}", fileName);
             return false;
