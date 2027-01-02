@@ -11,8 +11,11 @@ dotnet build
 2. **Run the API**:
 ```bash
 cd MtgEngine.Api
-dotnet run
+dotnet run --launch-profile no-ai
 ```
+
+That profile switches the AI off. Plain `dotnet run` uses your Anthropic key, and AI calls are
+billed (see `README.md`, Running).
 
 The database (`mtgengine.db`) will be created automatically on first run.
 
@@ -217,7 +220,7 @@ Get-Process dotnet | Stop-Process -Force
 ```bash
 # Recreate database
 rm mtgengine.db
-dotnet run
+dotnet run --launch-profile no-ai
 ```
 
 ### Scryfall API Timeout
@@ -232,5 +235,5 @@ The ScryfallService has a 10-second timeout. If cards aren't loading:
 netstat -ano | findstr :5000
 
 # Or use different port
-dotnet run --urls "https://localhost:7001"
+dotnet run --launch-profile no-ai --urls "https://localhost:7001"
 ```

@@ -86,7 +86,13 @@ dotnet run --project MtgEngine.Api --launch-profile no-ai
 ```
 
 It sets `Anthropic__Enabled=false`, so no request goes to Anthropic, and a dummy key in place of
-yours. A route that needs the model answers **503**; AI answers already cached are still served.
+yours. A route that has to ask the model answers **503**. An answer that is cached whole is still
+served. Card suggestions whose scores are all stored come back without the reason check. A blank
+`Anthropic__Enabled` counts as on; any other value but true or false stops startup.
+
+On a branch without the `no-ai` profile the command only warns "The launch profile "no-ai" could
+not be applied" and starts anyway, with your key. Merge master first if the profile is missing.
+
 Set both variables yourself when you start the built dll, which reads no launch profile. To run
 beside another API, move the ports first with `Kestrel__Endpoints__Https__Url` and
 `Kestrel__Endpoints__Http__Url`.

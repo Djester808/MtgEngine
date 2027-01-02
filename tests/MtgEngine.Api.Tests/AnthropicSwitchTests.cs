@@ -108,12 +108,20 @@ public sealed class AnthropicSwitchTests : IDisposable
     [Fact]
     public async Task A_streamed_ai_route_ends_in_a_503_event_when_switched_off()
     {
-        var (host, api, provider) = Start(("Anthropic:Enabled", "false"));
+        const string path = "/api/decks/suggestions/stream";
+        var body = new { commanderOracleId = CommanderId };
 
-        var response = await AskAsync(host, api, "/api/decks/suggestions/stream", new { commanderOracleId = CommanderId });
+        // With the AI on the same stream asks the provider and does not end in this error.
+        var on = Start(("Anthropic:Enabled", "true"));
+        var asked = await (await AskAsync(on.Host, on.Api, path, body)).Content.ReadAsStringAsync();
+        Assert.NotEqual(0, on.Provider.Requests);
+        Assert.DoesNotContain(SwitchedOff, asked, StringComparison.Ordinal);
+
+        var off = Start(("Anthropic:Enabled", "false"));
+        var response = await AskAsync(off.Host, off.Api, path, body);
 
         var events = await response.Content.ReadAsStringAsync();
-        Assert.Equal(0, provider.Requests);
+        Assert.Equal(0, off.Provider.Requests);
         Assert.Contains("event: error", events, StringComparison.Ordinal);
         Assert.Contains("\"status\":503", events, StringComparison.Ordinal);
         Assert.Contains(SwitchedOff, events, StringComparison.Ordinal);
@@ -158,14 +166,17 @@ public sealed class AnthropicSwitchTests : IDisposable
         Assert.Equal("Anthropic:Enabled must be true or false.", refused.GetBaseException().Message);
     }
 
-    /// <summary>The run command in README.md and CLAUDE.md, over a key like the one in user-secrets.</summary>
+    /// <summary>
+    /// What the profile in launchSettings.json contains. That its variables win over user-secrets
+    /// is the framework's order of configuration sources, which this test does not exercise.
+    /// </summary>
     [Fact]
-    public async Task The_no_ai_launch_profile_hides_the_configured_key_and_sends_nothing()
+    public async Task The_no_ai_launch_profile_switches_the_ai_off_and_sets_a_dummy_key()
     {
         var settings = ProfileVariables("no-ai")
             .Where(v => v.Name.StartsWith("Anthropic__", StringComparison.Ordinal))
             .Select(v => (v.Name.Replace("__", ":", StringComparison.Ordinal), v.Value.GetString()!));
-        var (host, api, provider) = Start([("Anthropic:ApiKey", "the-owners-key"), .. settings]);
+        var (host, api, provider) = Start([.. settings]);
 
         var response = await AskAsync(host, api, "/api/vision/identify-card", new { imageBase64 = TestImages.ScanFrame });
 

@@ -25,7 +25,7 @@ internal static class AnthropicSwitch
         return services.AddSingleton<IAnthropicClient, AnthropicClient>();
     }
 
-    // On when absent. A value that is neither stops the app: read as "on", a typo would be billed.
+    // On when absent or blank. Any other value that is neither stops the app: read as "on", a typo would be billed.
     private static bool IsEnabled(IConfiguration config)
     {
         var value = config[EnabledPath];
@@ -43,8 +43,9 @@ internal static class AnthropicSwitch
 /// <see cref="HttpClient"/>, so there is nothing it could send a request with.
 /// </summary>
 /// <remarks>
-/// A <see cref="ConfigurationException"/>, so an AI route answers 503 like any other missing
-/// setup. The services fall back on a provider failure, not on this.
+/// A <see cref="ConfigurationException"/>, so a route that has to ask the model answers 503 like
+/// any other missing setup, even where scoring would serve the stored scores after a provider
+/// failure. Card suggestions whose scores are all stored come back without the reason check.
 /// </remarks>
 internal sealed class SwitchedOffAnthropicClient : IAnthropicClient
 {
