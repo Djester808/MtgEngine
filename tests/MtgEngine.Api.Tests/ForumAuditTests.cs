@@ -16,6 +16,19 @@ public sealed class ForumAuditTests
             Task.FromResult<CardDefinition?>(new CardDefinition { OracleId = oracleId, Name = oracleId });
     }
 
+    private static string AddAuthor(MtgEngineDbContext db)
+    {
+        var author = new User
+        {
+            Username = "Author",
+            Email = "author@example.test",
+            EmailVerifiedAt = DateTime.UtcNow,
+            PasswordHash = "x",
+        };
+        db.Users.Add(author);
+        return author.Id.ToString();
+    }
+
     [Theory]
     [InlineData("https://cards.scryfall.io/a.jpg", "https://cards.scryfall.io/a.jpg")]
     [InlineData("https://old.example.test/a.jpg", null)]
@@ -26,7 +39,7 @@ public sealed class ForumAuditTests
         await connection.OpenAsync();
         await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
         await db.Database.EnsureCreatedAsync();
-        var owner = Guid.NewGuid().ToString();
+        var owner = AddAuthor(db);
         var deck = new Collection(owner, "Deck", isDeck: true, coverUri: stored);
         db.Collections.Add(deck);
         await db.SaveChangesAsync();
@@ -46,7 +59,7 @@ public sealed class ForumAuditTests
         await connection.OpenAsync();
         await using var db = new MtgEngineDbContext(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(connection).Options);
         await db.Database.EnsureCreatedAsync();
-        var owner = Guid.NewGuid().ToString();
+        var owner = AddAuthor(db);
         var decks = Enumerable.Range(0, 4).Select(i => new Collection(owner, $"Deck {i}", isDeck: true)).ToArray();
         decks[0].CommanderOracleId = "primary";
         decks[0].SecondaryCommanderOracleId = "partner";
