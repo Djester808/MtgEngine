@@ -265,6 +265,11 @@ public sealed class DeckImportBoundsTests : IDisposable
 
         Assert.Equal(["unmatched", "unmatched"], Reasons(result));
         Assert.Equal(2, network.Calls);
+
+        // The remembered miss is a miss too, not a failure.
+        var again = await importer.ImportAsync(UserId, Paste(Junk(2)), CancellationToken.None);
+        Assert.Equal(["unmatched", "unmatched"], Reasons(again));
+        Assert.Equal(2, network.Calls);
     }
 
     [Fact]
