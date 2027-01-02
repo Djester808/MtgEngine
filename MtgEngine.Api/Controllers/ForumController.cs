@@ -41,6 +41,13 @@ public sealed class ForumController : ControllerBase
     [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [HttpGet("search")]
+    public async Task<ActionResult<ForumPostPageDto>> SearchPosts([FromQuery] ForumSearchQuery query, CancellationToken ct) =>
+        Ok(await _forum.SearchPostsAsync(query, ViewerId, ct));
+
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("{postId:guid}")]
     public async Task<ActionResult<ForumPostDetailDto>> GetPost(Guid postId, [FromQuery] int commentOffset = 0, [FromQuery] int commentLimit = 50, CancellationToken ct = default)
     {

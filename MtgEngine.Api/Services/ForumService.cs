@@ -15,6 +15,9 @@ public interface IForumService
     /// </summary>
     Task<ForumPostSummaryDto[]> GetAllPostsAsync(int offset = 0, int limit = 50, string? viewerId = null, CancellationToken ct = default);
 
+    /// <summary>A page of the posts that match, under the same visibility rules as the list.</summary>
+    Task<ForumPostPageDto> SearchPostsAsync(ForumSearchQuery query, string? viewerId = null, CancellationToken ct = default);
+
     /// <summary>The author's posts visible to the viewer, newest first. Backs their profile.</summary>
     Task<ForumPostSummaryDto[]> GetPostsByAuthorAsync(string authorId, string? viewerId = null, CancellationToken ct = default);
 
@@ -56,6 +59,51 @@ public sealed class ForumService : IForumService
             .ToListAsync(ct);
 
         return await SummariseAsync(posts, viewerId, ct);
+    }
+
+    public async Task<ForumPostPageDto> SearchPostsAsync(ForumSearchQuery query, string? viewerId = null, CancellationToken ct = default)
+    {
+        var window = new PageWindow(query.Page, query.PageSize);
+        var posts = _context.ForumPosts.AsNoTracking().VisibleTo(_context, viewerId);
+
+        // Contains is a plain substring test in SQL, so % and _ are ordinary characters.
+        if (SearchTerm.From(query.Q) is var (lower, upper))
+            posts = posts.Where(p =>
+                p.AuthorUsername.ToLower().Contains(lower)
+                || _context.Collections.Any(c => c.Id == p.DeckId
+                    && (c.Name.ToLower().Contains(lower) || c.Name.ToLower().Contains(upper))));
+
+        if (query.Formats is { Length: > 0 })
+        {
+            string[] formats = [.. query.Formats.Select(f => f?.ToLowerInvariant() ?? "")];
+            posts = posts.Where(p => _context.Collections.Any(c => c.Id == p.DeckId
+                && c.Format != null && formats.Contains(c.Format.ToLower())));
+        }
+
+        // Ranked by the numbers the reader sees: their visible comments and the main board.
+        var comments = _context.ForumComments.VisibleTo(_context, viewerId);
+        var ranked = query.Sort switch
+        {
+            ForumSort.Comments => posts.OrderByDescending(p => comments.Count(c => c.ForumPostId == p.Id))
+                .ThenByDescending(p => p.PublishedAt),
+            ForumSort.Cards => posts.OrderByDescending(p => _context.CollectionCards
+                    .Where(c => c.CollectionId == p.DeckId)
+                    .Where(DeckTallies.Played)
+                    .Sum(c => c.Quantity + c.QuantityFoil + c.QuantityEtched))
+                .ThenByDescending(p => p.PublishedAt),
+            _ => posts.OrderByDescending(p => p.PublishedAt),
+        };
+
+        var total = await posts.CountAsync(ct);
+        var page = await ranked.ThenBy(p => p.Id).Skip(window.Offset).Take(window.Size).ToListAsync(ct);
+
+        return new ForumPostPageDto
+        {
+            Total = total,
+            Page = window.Page,
+            PageSize = window.Size,
+            Items = await SummariseAsync(page, viewerId, ct),
+        };
     }
 
     public async Task<ForumPostSummaryDto[]> GetPostsByAuthorAsync(string authorId, string? viewerId = null, CancellationToken ct = default)

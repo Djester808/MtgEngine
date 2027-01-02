@@ -46,12 +46,39 @@ Every endpoint here, and `GET /api/public-collections/{username}/summary`, is ra
 | Endpoint | Returns |
 |---|---|
 | `GET /api/users?limit=100` | `PlayerSummaryDto[]` — the community directory, most active first. Capped at `MaxPlayerLimit` (200). |
+| `GET /api/players?q=&sort=decks&page=1&pageSize=20` | `PlayerPageDto` — the same directory, searched and paged (see "Community search"). |
 | `GET /api/users/{username}` | `UserProfileDto` — the whole public profile. 404 via `ResourceNotFoundException` when no such user. |
 | `GET /api/users/{username}/comments?page=1&pageSize=20` | `UserCommentPageDto` — comment history, newest first. `pageSize` clamped to `MaxCommentPageSize` (50). |
 | `GET /api/users/{username}/avatar` | The image bytes, or 404. |
 
 `UserProfileDto` embeds the first `EmbeddedCommentCount` (10) comments, so a profile load
 is one request; the paged endpoint serves the rest.
+
+### Community search (#143)
+
+`GET /api/forum/search` and `GET /api/players` answer `{ total, page, pageSize, items }`. The
+older `GET /api/forum` and `GET /api/users` keep their plain arrays. The player search sits
+outside `/api/users`, where the next segment is always a username.
+
+| Parameter | Forum | Players |
+|---|---|---|
+| `q`, up to 100 characters | deck name, author username | username, display name, tagline; never the email |
+| `sort` | `newest` (default), `comments`, `cards` (main board) | `decks` (default), `comments`, `name` |
+| `formats`, repeated, up to 10 | decks of any of these formats | not available |
+| `page`, `pageSize` | default 1 and 20 | default 1 and 20 |
+
+- `page` is pulled into 1–20,000 and `pageSize` into 1–50, and the answer says what was served.
+  A longer `q`, an unknown `sort` or too many formats is a 400.
+- `q` is plain text, matched in SQL as a substring. `%`, `_` and regex characters mean
+  themselves. ASCII letters match in any case. Other letters match when they are all capitals
+  or all small in the stored text, because SQLite's `lower()` only knows ASCII.
+- Order is total, so a post or player does not repeat across pages: posts end on the newest
+  and then the post id, players on the username.
+- Forum search applies the visibility of the forum list, before counting and paging.
+  `sort=comments` ranks by the comments this reader can see.
+- The player search leaves out members the signed-in reader blocked. Its counts are the
+  directory's public counts, so a member with `HideProfileDecks` shows and ranks with 0 decks.
+- There is no colour filter: a deck's colours come from the card catalogue, not the database.
 
 ### Owner — `ProfileController`, `[Authorize]`
 
@@ -266,7 +293,8 @@ works in one direction, so the blocked member can still read the blocker's conte
   and `total` at `GET /api/users/{username}/comments` use that same query. The owner
   projection at `/api/profile/me` also respects the owner's choices for forum content.
   Private deck and collection reads are unchanged.
-- The player directory still lists accounts with public activity counts. Explore uses
+- The player directory (`GET /api/users`) still lists accounts with public activity counts;
+  `GET /api/players` leaves out the members the viewer blocked. Explore uses
   external card and EDHREC data. Safety lists and moderator tools retain their own
   access rules so members can undo a hide or block and moderators can review reports.
 
