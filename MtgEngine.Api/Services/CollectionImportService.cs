@@ -325,17 +325,25 @@ public sealed class CollectionImportService(
         if (exact.Length == 1)
             return Matched(card, exact[0], exact[0].ScryfallId, exact[0].Finishes);
         var options = exact.Length > 1 ? exact : inSet.Length > 0 ? inSet : printings;
+        var setNamed = cells.SetCode is not null || cells.SetName is not null;
+        var there = setNamed ? " in that set" : "";
         // Without a collector number exact is inSet, so more than one in the set lands here too.
         var reason = exact.Length > 1 ? "Choose which printing."
-            : inSet.Length > 0 ? "No printing in that set has this collector number. Choose one."
-            : cells.SetCode is not null || cells.SetName is not null ? "No printing in that set. Choose one."
+            : inSet.Length > 0 ? $"No printing{there} has this collector number. Choose one."
+            : setNamed ? "No printing in that set. Choose one."
             : "Choose which printing.";
         // Offer only printings the commit accepts with the row's finish, and filter before the cap so
         // a fitting printing past it is still offered.
         var offeredFinish = ImportFile.FinishAmong(cells, finishGiven, [.. options.Select(p => p.Finishes)]);
         var fitting = options.Where(p => CollectionService.PrintingFinishError(p.Finishes, offeredFinish) is null).ToArray();
         if (fitting.Length == 0 && options.Length > 0)
-            return Invalid(line, CollectionService.PrintingFinishError(options[0].Finishes, offeredFinish)!, cells.Name);
+        {
+            // Several printings were looked at, so say which, and keep a wrong set or number in the answer.
+            var tried = inSet.Length == 0 ? "No printing in that set, and no other printing"
+                : exact.Length == 0 ? $"No printing{there} has this collector number, and none{there}"
+                : "No matching printing";
+            return Invalid(line, $"{tried} comes in {offeredFinish}.", cells.Name);
+        }
         var candidates = UsualPrinting.Order(fitting).Take(CollectionImportLimits.MaxCandidates).Select(p => Printing(card, p, p.ScryfallId));
         return Row("ambiguous", reason, offeredFinish, card.OracleId, null, [.. candidates]);
     }

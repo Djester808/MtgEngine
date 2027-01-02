@@ -21,7 +21,7 @@
 //
 // This advisory check uses up to three Windows jobs, targeting 85 lines per job.
 // Each job starts Stryker once for one project. Build, initial tests, compilation and
-// coverage took 15.0–15.4 of its 35 minutes in the trial. CI uses coverage selection throughout.
+// coverage took 20–25 of its 55 minutes at 4,158 tests. CI uses coverage selection throughout.
 // For a full-suite check of survivors, run the printed command locally.
 //
 // Stryker.NET is scoped with `mutate` spans. A span is in characters, not lines:
@@ -36,7 +36,7 @@
 // Settings (environment, so the workflow states them where a reviewer sees them):
 //   MUTATION_THRESHOLD    lowest passing score of the changed code, in percent (80)
 //   MUTATION_MAX_LINES    suggest splitting a larger change (400)
-//   MUTATION_TIMEOUT_MIN  budget per shard in minutes (35)
+//   MUTATION_TIMEOUT_MIN  budget per shard in minutes (55)
 //   MUTATION_CONCURRENCY  Stryker workers (2)
 
 const { spawnSync } = require('node:child_process');
@@ -60,7 +60,7 @@ const env = (name, fallback) => Number(process.env[name] || fallback);
 
 const threshold = env('MUTATION_THRESHOLD', 80);
 const maxLines = env('MUTATION_MAX_LINES', 400);
-const timeoutMinutes = env('MUTATION_TIMEOUT_MIN', 35);
+const timeoutMinutes = env('MUTATION_TIMEOUT_MIN', 55);
 const concurrency = env('MUTATION_CONCURRENCY', 2);
 const out = path.resolve(ROOT, opt('out', '.mutation-gate'));
 const BOM = 0xfeff;
@@ -390,11 +390,20 @@ function scoped(report, files, alive) {
     for (const file of Object.keys(files)) {
       if (!Object.hasOwn(result, file)) throw new Error(`Missing from Stryker report: ${file}`);
     }
+    // Stryker can give up on a mutant ("failed to test N mutant(s)") and still exit 0.
+    const mutants = Object.values(result).flatMap((file) => file.mutants);
+    const untested = mutants.filter((m) => m.status === 'Pending').length;
+    if (untested) throw new Error(`Stryker left ${untested} changed mutant(s) untested.`);
   }
   return { files: result };
 }
 
-/** Start Stryker once. Keep a complete report even if the process times out during shutdown. */
+/**
+ * Start Stryker once, then read its report whatever the exit code says (MtgEngine#330). It writes
+ * the JSON once, after the last mutant, so a report that parses, lists every planned file and
+ * leaves no changed mutant untested is a finished run, and the score decides. Without such a
+ * report the shard is not measured and fails.
+ */
 function runShard(files, changed, id) {
   const [project] = Object.keys(byProject(files));
   const part = { base: changed.base, files, runner: 'ok' };
@@ -420,10 +429,18 @@ function runShard(files, changed, id) {
     // spawnSync has waited for exit or killed the child. The fresh output folder
     // may already hold the final JSON. A truncated write must still fail.
     if (run.error?.code === 'ETIMEDOUT') part.runner = 'timeout';
-    else if (run.status !== 0) return part;
-    if (fs.existsSync(reportOf(output))) {
-      part.report = scoped(readJson(reportOf(output)), files);
-      part.runner = 'ok';
+    const exit = `Stryker ended with ${run.error?.code ?? run.status ?? run.signal}`;
+    // The merge repeats this on the pull request.
+    if (run.status !== 0) part.exit = `${label}: ${exit}.`;
+    if (!fs.existsSync(reportOf(output))) {
+      console.error(`${exit} and wrote no report.`);
+      return part;
+    }
+    part.report = scoped(readJson(reportOf(output)), files);
+    part.runner = 'ok';
+    if (part.exit) {
+      const note = `${label}: ${exit} after it wrote a complete report. The score comes from it.`;
+      console.log(process.env.GITHUB_ACTIONS ? `::warning title=Stryker did not end cleanly::${note}` : note);
     }
   } catch (error) {
     console.error(error);
@@ -453,9 +470,10 @@ function readPart(folder, id) {
 function measure(part, files, changed) {
   if (part?.base !== changed.base || JSON.stringify(part.files) !== JSON.stringify(files))
     part = null;
+  const exit = part?.exit;
   if (part?.runner === 'ok' && part.report)
-    return { files, reports: [scoped(part.report, files)], runner: 'ok' };
-  return { files, reports: [], runner: part?.runner === 'timeout' ? 'timeout' : 'failed' };
+    return { files, reports: [scoped(part.report, files)], runner: 'ok', exit };
+  return { files, reports: [], runner: part?.runner === 'timeout' ? 'timeout' : 'failed', exit };
 }
 
 function verdict(changed, parts) {
@@ -504,6 +522,12 @@ function gate() {
     }
   });
   const result = verdict(changed, parts);
+  const exits = parts.filter((p) => p.exit).map((p) => `- ${p.exit}\n`);
+  if (exits.length) {
+    const section = `\n### Stryker exits with an error\n\n${exits.join('')}`;
+    result.markdown += section;
+    result.fullMarkdown += section;
+  }
   if (result.undetected.length) {
     // The merge runs in a temporary directory. Print paths for an extracted artifact.
     if (folder) console.log('Extract mutation-report into .mutation-gate at the repository root.');

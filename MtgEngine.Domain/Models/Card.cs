@@ -19,6 +19,8 @@ public sealed class CardDefinition
     public string Name { get; init; } = string.Empty;
     /// <summary>A token, emblem, art card or other entry that is no card for a deck.</summary>
     public bool IsNonCard { get; init; }
+    /// <summary>Scryfall's layout of the card: "normal", "split", "adventure", "transform" and so on. Null when unknown.</summary>
+    public string? Layout { get; init; }
     public ManaCost ManaCost { get; init; } = ManaCost.Zero;
     /// <summary>Raw Scryfall mana cost string e.g. "{2}{W}{B}". Used for display only.</summary>
     public string ManaCostRaw { get; init; } = string.Empty;
