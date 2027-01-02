@@ -42,10 +42,15 @@ public interface ICardLookup
     bool NamesSeveralCards(string name) => false;
     Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default);
     Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default);
+    /// <summary><c>Failed</c>: no card came back because the live lookup could not answer, which is not a miss.</summary>
+    async Task<(CardDefinition? Card, bool Failed)> LookUpNameAsync(string name, CancellationToken ct = default) =>
+        (await GetByNameAsync(name, ct).ConfigureAwait(false), false);
     Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default);
     /// <summary>Usual printing first, as in the bulk catalogue. A confirmed miss returns an empty array.</summary>
     /// <exception cref="PrintingLookupException">The live fallback could not answer.</exception>
     Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default);
+    /// <summary>The loaded printings, or null when the catalogue holds none: never a wait or a network lookup.</summary>
+    Task<PrintingDto[]?> GetLocalPrintingsAsync(string oracleId, CancellationToken ct = default) => Task.FromResult<PrintingDto[]?>(null);
     Task<RulingDto[]> GetRulingsAsync(string oracleId, CancellationToken ct = default);
 }
 
@@ -66,24 +71,24 @@ public static class CardLookupExtensions
 
     /// <summary>
     /// The catalogue's own spelling rules first; else a potentially fuzzy live answer, where only an
-    /// unambiguous whole name or face identifies a card.
+    /// unambiguous whole name or face identifies a card. <c>Failed</c> means the name could not be checked.
     /// </summary>
-    public static async Task<(CardDefinition? Card, string? Suggestion)> ResolveNameAsync(
+    public static async Task<(CardDefinition? Card, string? Suggestion, bool Failed)> ResolveNameAsync(
         this ICardLookup lookup, string name, CancellationToken ct)
     {
         var local = await lookup.GetLocalByNameAsync(name, ct);
-        var card = local ?? await lookup.GetByNameAsync(name, ct);
+        var (card, failed) = local is null ? await lookup.LookUpNameAsync(name, ct) : (local, false);
         if (card is null or { IsNonCard: true })
-            return default;
+            return (null, null, failed);
 
         // Wasteland and Waste Land each have an exact catalogue entry. A third
         // spelling such as Waste-Land cannot choose between them, even on a live hit.
         if (local is not null
             || (!lookup.NamesSeveralCards(name) && CardQuery.MatchesWholeNameOrFace(card.Name, name)))
-            return (card, null);
+            return (card, null, false);
 
         // Never offer a card with a printed blank to someone who did not type one.
-        return (null, card.Name.Contains('_') && !name.Contains('_') ? null : card.Name);
+        return (null, card.Name.Contains('_') && !name.Contains('_') ? null : card.Name, false);
     }
 
     /// <summary>For callers that cannot ask the player to confirm a guess.</summary>
@@ -278,10 +283,13 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     }
 
 
-    public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default)
+    public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default) =>
+        (await LookUpNameAsync(name, ct)).Card;
+
+    public async Task<(CardDefinition? Card, bool Failed)> LookUpNameAsync(string name, CancellationToken ct = default)
     {
         if (TryGetFresh(_byName, name, out var mem))
-            return mem;
+            return (mem, false);
 
         var encoded = Uri.EscapeDataString(name);
         MakeRoomForName();
@@ -297,7 +305,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
                 _byName.Clear();
             _byName[name] = new CachedDef(def, DateTime.UtcNow);
         }
-        return def;
+        // An old stored copy still answers the question.
+        return (def, transient && def is null);
     }
 
 

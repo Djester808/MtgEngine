@@ -62,6 +62,7 @@ public sealed class DeckImportService(
             throw new InvalidRequestException("The list has no card lines.");
         if (list.Lines.Where(l => l.Error is null).Sum(l => l.Cells!.Quantity) > MaxCopies)
             throw new InvalidRequestException("A deck import is limited to 1,000 cards.");
+        await cards.RequireReadyAsync(ct);
 
         var deckFormat = format ?? list.DetectedFormat;
         var issues = new List<DeckImportIssue>();
@@ -69,7 +70,7 @@ public sealed class DeckImportService(
         var commanders = new List<string>(2);
         var adds = new List<PreparedCardAdd>();
         var display = new Dictionary<(string Oracle, string? Printing), CardDefinition?>();
-        var names = new Dictionary<string, (CardDefinition? Card, string? Suggestion)>(StringComparer.OrdinalIgnoreCase);
+        var names = new Dictionary<string, (CardDefinition? Card, string? Suggestion, bool Failed)>(StringComparer.OrdinalIgnoreCase);
         // One live search per card per import, even when it fails: null is a failed search.
         var editions = new ImportFile.PrintingSearch(cards);
         var remaining = liveLookups.PerImport;
@@ -80,7 +81,7 @@ public sealed class DeckImportService(
             void Skip(string reason, string? suggestion = null)
             {
                 Report(reason, suggestion);
-                unresolved.Add(reason == "unmatched" && line.Cells is { } c
+                unresolved.Add(reason is "unmatched" or "nameUnchecked" && line.Cells is { } c
                     ? DeckHistory.Label($"{c.Quantity}x {c.Name}")! : line.Text);
             }
 
@@ -114,19 +115,21 @@ public sealed class DeckImportService(
                 {
                     card = await cards.GetLocalByNameAsync(cells.Name, ct);
                     ct.ThrowIfCancellationRequested();
-                    string? suggestion = null;
-                    if (card is null && CardQuery.HasLetterOrDigit(cells.Name) && remaining > 0 && liveLookups.TryTake())
+                    match = (card, null, false);
+                    // After a failed call the name counts as unchecked, without another call or shared permit.
+                    if (card is null && CardQuery.HasLetterOrDigit(cells.Name) && remaining > 0
+                        && (editions.Failed || liveLookups.TryTake()))
                     {
                         remaining--;
-                        (card, suggestion) = await cards.ResolveNameAsync(cells.Name, ct);
+                        match = editions.Failed ? (null, null, true) : await cards.ResolveNameAsync(cells.Name, ct);
+                        editions.Failed |= match.Failed;
                     }
-                    match = (card, suggestion);
                     names.Add(cells.Name, match);
                 }
                 card = match.Card;
                 if (card is null)
                 {
-                    Skip("unmatched", match.Suggestion);
+                    Skip(match.Failed ? "nameUnchecked" : "unmatched", match.Suggestion);
                     continue;
                 }
 

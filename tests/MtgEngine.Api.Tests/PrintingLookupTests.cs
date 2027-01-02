@@ -52,7 +52,7 @@ public sealed class PrintingLookupTests : IDisposable
     {
         id = Id(n),
         oracle_id = Oracle(n),
-        name = n == 1 ? "Sol Ring" : "Mind Stone",
+        name = n == 1 ? "Sol Ring" : n == 2 ? "Mind Stone" : $"Bare Rock {n}",
         type_line = "Artifact",
         set = "tst",
         collector_number = "1",
@@ -81,10 +81,11 @@ public sealed class PrintingLookupTests : IDisposable
         }
     }
 
-    private async Task LoadAsync()
+    private async Task LoadAsync(params int[] withoutPrintings)
     {
         var local = JsonSerializer.Serialize(Card(2));
-        await File.WriteAllLinesAsync(Path.Combine(_dir, "oracle_cards.json"), [JsonSerializer.Serialize(Card(1)), local]);
+        await File.WriteAllLinesAsync(Path.Combine(_dir, "oracle_cards.json"),
+            [JsonSerializer.Serialize(Card(1)), local, .. withoutPrintings.Select(n => JsonSerializer.Serialize(Card(n)))]);
         await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), local);
         await _host.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
     }
@@ -92,6 +93,11 @@ public sealed class PrintingLookupTests : IDisposable
     private async Task SignInAsync()
     {
         await LoadAsync();
+        await SignInWithoutCardsAsync();
+    }
+
+    private async Task SignInWithoutCardsAsync()
+    {
         await _api.AddUserAsync("jace");
         using var login = await _http.PostAsJsonAsync("/api/auth/login", new { username = "jace", password = ApiFactory.Password });
         var body = await login.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
@@ -476,6 +482,46 @@ public sealed class PrintingLookupTests : IDisposable
         Assert.Equal((3, "matched", Id(1), "foil", 3), (retried.Line, retried.Status, retried.Match!.ScryfallId, retried.Finish, retried.Quantity));
         Assert.Null(retried.ReasonCode);
         Assert.Equal([Search, Search], _site.Requests);
+    }
+
+    [Fact]
+    public async Task Collection_preview_makes_one_call_for_three_cards_without_printings_in_an_outage()
+    {
+        var path = await PreviewPathAsync();
+        await LoadAsync(3, 4);
+        var preview = await PreviewAsync(path, "1 Sol Ring\n1 Bare Rock 3\n1 Bare Rock 4");
+        Assert.All(preview.Rows, row => Assert.Equal(("unmatched", "printingUnavailable"), (row.Status, row.ReasonCode)));
+        Assert.Equal([Search], _site.Requests);
+    }
+
+    [Fact]
+    public async Task Both_imports_wait_for_the_catalogue_but_refuse_a_bad_list_first()
+    {
+        await _host.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync(); // no files, so no cards
+        await SignInWithoutCardsAsync();
+        using var created = await _http.PostAsJsonAsync("/api/collections", new { name = "Binder", kind = "collection" });
+        var binder = (await created.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        async Task<(HttpStatusCode, string?)> SendAsync(string path, HttpContent content)
+        {
+            using var response = await _http.PostAsync(path, content);
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            return (response.StatusCode, body.TryGetProperty("detail", out var detail) ? detail.GetString() : null);
+        }
+        Task<(HttpStatusCode, string?)> DeckAsync(string text) => SendAsync("/api/decks/import", JsonContent.Create(new { text }));
+        Task<(HttpStatusCode, string?)> BinderAsync(Guid id, string text) => SendAsync(
+            $"/api/collections/{id}/import/preview", new MultipartFormDataContent { { new StringContent(text), "file", "cards.txt" } });
+
+        var loading = (HttpStatusCode.ServiceUnavailable, "Card data is still loading. Try again in a minute.");
+        Assert.Equal(loading, await DeckAsync("1 Sol Ring"));
+        Assert.Equal(loading, await BinderAsync(binder, "1 Sol Ring"));
+        Assert.Equal((HttpStatusCode.BadRequest, "A deck import is limited to 1,000 cards."),
+            await DeckAsync(string.Join('\n', Enumerable.Repeat("99 Sol Ring", 11))));
+        Assert.Equal((HttpStatusCode.BadRequest, "A file can have at most 5,000 card rows. Split it and import each part."),
+            await BinderAsync(binder, string.Join('\n', Enumerable.Repeat("1 Sol Ring", 5_001))));
+        Assert.Equal(HttpStatusCode.NotFound, (await BinderAsync(Guid.NewGuid(), "1 Sol Ring")).Item1);
+        Assert.Equal(0, await _api.WithDbAsync(db => db.Collections.CountAsync(c => c.IsDeck)));
+        Assert.Empty(_site.Requests);
     }
 
     [Fact]

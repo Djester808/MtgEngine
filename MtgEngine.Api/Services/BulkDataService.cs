@@ -222,14 +222,17 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             .Select(owners => owners.Key).ToHashSet(NameComparer);
     }
 
-    public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default)
+    public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default) =>
+        (await LookUpNameAsync(name, ct)).Card;
+
+    public async Task<(CardDefinition? Card, bool Failed)> LookUpNameAsync(string name, CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byName.TryGetValue(name, out var oracleId) && catalog._byOracleId.TryGetValue(oracleId, out var def))
-            return def;
+            return (def, false);
         _logger.LogDebug("Name miss, falling back to API: {Name}", name);
-        return await _api.GetByNameAsync(name, ct);
+        return await _api.LookUpNameAsync(name, ct);
     }
 
     public async Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default)
@@ -266,6 +269,11 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         ct.IsCancellationRequested
             ? Task.FromCanceled<PrintingDto?>(ct)
             : Task.FromResult(Volatile.Read(ref _catalog)._byScryfallId.GetValueOrDefault(CardId.Normalize(scryfallId))?.Printing);
+
+    public Task<PrintingDto[]?> GetLocalPrintingsAsync(string oracleId, CancellationToken ct = default) =>
+        ct.IsCancellationRequested
+            ? Task.FromCanceled<PrintingDto[]?>(ct)
+            : Task.FromResult(Volatile.Read(ref _catalog)._printingsByOracleId.GetValueOrDefault(CardId.Normalize(oracleId)));
 
     public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default)
     {

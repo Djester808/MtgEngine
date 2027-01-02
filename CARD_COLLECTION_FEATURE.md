@@ -1073,8 +1073,10 @@ CSV reads the deck export or the collection header layouts below, including a bo
 | File | 2 MB plus 16 KB for the multipart envelope, 5,000 card rows | 413 for file or body size, 400 for excess rows or malformed multipart, 408 for stalled uploads |
 | Copies summed over eligible lines before lookup | 1,000 (`DeckImportService.MaxCopies`), checked before the deck is created | 400 ProblemDetails, `A deck import is limited to 1,000 cards.` |
 | Imports per user | 5 a minute (`import` policy, #65) | 429 with `Retry-After` |
-| Live Scryfall lookups per import | `DeckImport:LiveLookupsPerImport`, default 10 (0 = bulk catalogue only) | name reported in `unresolvedCards` |
-| Live Scryfall lookups, all imports together | `DeckImport:LiveLookupsPerMinute`, default 60 (`DeckImportLookupBudget`) | name reported in `unresolvedCards` |
+| Live Scryfall lookups per import | `DeckImport:LiveLookupsPerImport`, default 10 (0 = bulk catalogue only) | name reported as `unmatched` and in `unresolvedCards` |
+| Live Scryfall lookups, all imports together | `DeckImport:LiveLookupsPerMinute`, default 60 (`DeckImportLookupBudget`) | name reported as `unmatched` and in `unresolvedCards` |
+| Failed live calls per import, names and printings together (#1233) | 1 | no more live calls: a name reads `nameUnchecked`, a printing counts as not checked |
+| Card catalogue not loaded (#1233) | waits up to 30 seconds once, after the list is validated | 503 ProblemDetails, `Card data is still loading. Try again in a minute.`; no deck is created |
 
 The 200 answer keeps `deck`, `cardsResolved` (added lines), `cardsTotal` (including skips)
 and `unresolvedCards` (skipped lines). Comments, headings and blanks do not count.
@@ -1096,7 +1098,8 @@ listed in `unresolvedCards`. No copies of the suggestion are added (#1120).
 | `board` | Skipped an unknown CSV board. |
 | `sideboardGuess` | Added to the sideboard by the two-group guess; not in `unresolvedCards`. |
 | `commanderNotAllowed` | Added to the main board; the given format has no commander. |
-| `unmatched` | Not added. No matching name within the lookup budget. |
+| `unmatched` | Not added. No card has this name, the live answer is another card (`suggestion`), or the name is past a lookup allowance. |
+| `nameUnchecked` | Not added. The live lookup failed (Scryfall slow, down or rate limiting), so nobody knows whether the name is a card. `suggestion` is null. Import the line again later. |
 | `invalid` | Unreadable row, missing name without a usable pin, name over 200 characters or invalid CSV data. |
 
 The local Scryfall id takes precedence. Otherwise set and collector number select the printing
@@ -1131,6 +1134,16 @@ sixty lookups a minute is at most 120 calls, about 13 seconds of that slot's min
 users import at once. The request's `CancellationToken` reaches the loop, the catalogue and live
 lookups and every database write: a client that disconnects stops the import at the next line,
 before it takes another lookup from the shared allowance.
+
+**A live lookup that fails (#1233).** A timeout, a network fault, a 429 or a 5xx is not a miss. The first
+failed call, for a name or for printings, ends the live calls of that import, so it does not wait
+up to 15 seconds for each further card. Later names are looked up in the catalogue only. A miss that would
+have gone live is `nameUnchecked`; it counts against the import's own allowance, so names past that stay
+`unmatched`, and it takes nothing from the shared one. Later cards use the printings the
+catalogue holds (`GetLocalPrintingsAsync`); a card with none is treated as a failed search:
+`printingUnavailable`, `finishUnchecked` or added without a printing. An old stored copy of a name still
+counts as an answer. A failure is never cached and the state lasts for one import: the next one asks again.
+
 Name and printing resolution finishes before the write transaction begins. Lines of the same card,
 printing, language and board merge into one row in memory. The deck, its rows, one card event per
 line and one Import history entry are written in a single save with no reads, so the SQLite write
@@ -1172,6 +1185,12 @@ The server reads the uploaded file only. It never calls those services. There ar
 2. `POST .../import` with `{ lines: [{ scryfallId, language, finish, quantity, condition?, board?, purchasePrice?, currency?, tags?, notes?, location?, seen? }] }` is the
    rows the user kept, each pinned to a printing (the client fills in its choices for ambiguous
    and unmatched rows). Lines for one printing and language are summed per finish.
+
+Preview reads names from the catalogue only, never live. While the catalogue is not loaded it answers 503
+`Card data is still loading. Try again in a minute.`, after the ownership and file checks, instead of
+calling every name unknown. The first printing search that fails ends the live calls of that
+preview: later cards use the printings the catalogue holds, and one with none is `unmatched` with
+`reasonCode` `printingUnavailable` (#1233).
 
 To retry rows whose printings did not load (#1140), the client sends the same file to preview
 again and keeps the reader's choices; each retry counts against the `import` rate limit below.

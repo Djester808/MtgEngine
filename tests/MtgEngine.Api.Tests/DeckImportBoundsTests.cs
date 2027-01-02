@@ -49,9 +49,14 @@ public sealed class DeckImportBoundsTests : IDisposable
         /// </summary>
         public Action? WhileReadingBody { get; init; }
 
+        /// <summary>An answer in place of the 404, or a thrown failure.</summary>
+        public Func<HttpRequestMessage, CancellationToken, HttpResponseMessage>? Answer { get; set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
+            if (Answer is { } answer)
+                return Task.FromResult(answer(request, ct));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new BodyCallback(WhileReadingBody) });
         }
     }
@@ -76,7 +81,7 @@ public sealed class DeckImportBoundsTests : IDisposable
         public HttpClient CreateClient(string name) => new(handler, false) { BaseAddress = new Uri("https://scryfall.invalid/") };
     }
 
-    private async Task<DeckImportService> ImporterAsync(Network network, int perImport = 10, int perMinute = 60)
+    private async Task<DeckImportService> ImporterAsync(Network network, int perImport = 10, int perMinute = 60, int bare = 0)
     {
         Directory.CreateDirectory(_dir);
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -88,8 +93,11 @@ public sealed class DeckImportBoundsTests : IDisposable
         var catalog = new BulkDataService(
             new ScryfallService(factory, NullLogger<ScryfallService>.Instance, config), factory,
             NullLogger<BulkDataService>.Instance, config);
-        await File.WriteAllTextAsync(Path.Combine(_dir, "oracle_cards.json"),
-            $$"""{"oracle_id":"{{OracleId}}","name":"Sol Ring","type_line":"Artifact","cmc":1,"mana_cost":"{1}"}""");
+        // A bare rock is a card the catalogue holds without printings.
+        await File.WriteAllLinesAsync(Path.Combine(_dir, "oracle_cards.json"),
+            Enumerable.Range(1, bare)
+                .Select(i => $$"""{"oracle_id":"{{ImportCatalog.Oracle(i)}}","name":"Bare Rock {{i}}","type_line":"Artifact"}""")
+                .Prepend($$"""{"oracle_id":"{{OracleId}}","name":"Sol Ring","type_line":"Artifact","cmc":1,"mana_cost":"{1}"}"""));
         await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"),
             $$$"""{"id":"{{{PrintingId}}}","oracle_id":"{{{OracleId}}}","name":"Sol Ring","type_line":"Artifact","set":"lea","collector_number":"270","finishes":["nonfoil","foil"],"lang":"en","image_uris":{"normal":"https://img.invalid/n.jpg"}}""");
         await catalog.RebuildIndexesAsync();
@@ -207,6 +215,168 @@ public sealed class DeckImportBoundsTests : IDisposable
         Assert.Equal(0, network.Calls);
         Assert.Equal(["1x Not A Card"], result.UnresolvedCards);
         Assert.Equal(1, result.CardsResolved);
+    }
+
+    // ---- A live search outage (#1233) ---------------------------------------------
+
+    private static HttpResponseMessage Down(HttpRequestMessage request, CancellationToken ct) => new(HttpStatusCode.ServiceUnavailable);
+
+    private static HttpResponseMessage Found(HttpRequestMessage request, CancellationToken ct) =>
+        request.RequestUri!.AbsolutePath == "/cards/named"
+            ? new(HttpStatusCode.OK)
+            {
+                Content = new StringContent($$"""{"id":"{{ImportCatalog.Id(9)}}","oracle_id":"{{ImportCatalog.Oracle(9)}}","name":"Brand New","type_line":"Artifact"}"""),
+            }
+            : new(HttpStatusCode.NotFound);
+
+    private static IEnumerable<string> Reasons(ImportDeckResult result) => result.Issues.Select(i => i.Reason);
+
+    [Theory]
+    [InlineData("503")]
+    [InlineData("time-out")]
+    [InlineData("offline")]
+    public async Task A_name_that_could_not_be_checked_is_not_called_unknown(string failure)
+    {
+        var network = new Network
+        {
+            Answer = (_, _) => failure switch
+            {
+                "time-out" => throw new TaskCanceledException(),
+                "offline" => throw new HttpRequestException(),
+                _ => new(HttpStatusCode.ServiceUnavailable),
+            },
+        };
+        var importer = await ImporterAsync(network);
+
+        var result = await importer.ImportAsync(UserId, Paste(["1 Brand New"]), CancellationToken.None);
+
+        Assert.Equal([new DeckImportIssue(1, "1 Brand New", "nameUnchecked")], result.Issues);
+        Assert.Equal(["1x Brand New"], result.UnresolvedCards);
+        Assert.Empty(result.Deck.Cards);
+    }
+
+    [Fact]
+    public async Task A_confirmed_miss_stays_unmatched_and_the_next_name_is_still_looked_up()
+    {
+        var network = new Network();
+        var importer = await ImporterAsync(network);
+
+        var result = await importer.ImportAsync(UserId, Paste(Junk(2)), CancellationToken.None);
+
+        Assert.Equal(["unmatched", "unmatched"], Reasons(result));
+        Assert.Equal(2, network.Calls);
+    }
+
+    [Fact]
+    public async Task One_failed_name_ends_the_live_calls_and_only_names_within_the_allowance_count_as_unchecked()
+    {
+        var network = new Network { Answer = Down };
+        var importer = await ImporterAsync(network);
+
+        // A name without a letter or digit is never looked up live, and the eleventh is past the allowance.
+        var result = await importer.ImportAsync(UserId, Paste([.. Junk(1), "1 !!!", .. Junk(10, "Other")]), CancellationToken.None);
+
+        Assert.Equal(1, network.Calls);
+        Assert.Equal(
+            ["nameUnchecked", "unmatched", .. Enumerable.Repeat("nameUnchecked", 9), "unmatched"],
+            Reasons(result));
+    }
+
+    [Theory]
+    [InlineData(0, 60, 0)]
+    [InlineData(10, 1, 1)]
+    public async Task A_name_past_either_allowance_stays_unmatched_during_an_outage(int perImport, int perMinute, int calls)
+    {
+        var network = new Network();
+        var importer = await ImporterAsync(network, perImport, perMinute);
+        await importer.ImportAsync(UserId, Paste(Junk(1, "First")), CancellationToken.None);
+
+        network.Answer = Down;
+        var result = await importer.ImportAsync(UserId, Paste(Junk(2)), CancellationToken.None);
+
+        Assert.Equal(["unmatched", "unmatched"], Reasons(result));
+        Assert.Equal(calls, network.Calls);
+    }
+
+    [Fact]
+    public async Task After_a_failed_name_printings_come_from_the_catalogue_only()
+    {
+        var network = new Network { Answer = Down };
+        var importer = await ImporterAsync(network, bare: 1);
+
+        var result = await importer.ImportAsync(UserId,
+            Paste(["1 Not A Card", "1 Sol Ring (LEA) 270", "1 Bare Rock 1"]), CancellationToken.None);
+
+        Assert.Equal(1, network.Calls);
+        Assert.Equal(["nameUnchecked"], Reasons(result));
+        Assert.Equal([(OracleId, PrintingId), (ImportCatalog.Oracle(1), null)],
+            result.Deck.Cards.Select(c => (c.OracleId, c.ScryfallId)).Order());
+    }
+
+    [Fact]
+    public async Task One_failed_printing_search_ends_the_live_calls_for_printings_and_names()
+    {
+        var network = new Network { Answer = Down };
+        var importer = await ImporterAsync(network, bare: 3);
+
+        var result = await importer.ImportAsync(UserId,
+            Paste(["1 Bare Rock 1", "1 Bare Rock 2 (TST) 2", "1 Bare Rock 3", "1 Not A Card"]), CancellationToken.None);
+
+        Assert.Equal(1, network.Calls);
+        Assert.Equal(["printingUnavailable", "nameUnchecked"], Reasons(result));
+        Assert.Equal(3, result.CardsResolved);
+    }
+
+    [Fact]
+    public async Task An_outage_spends_one_shared_lookup_and_the_next_import_asks_again()
+    {
+        var network = new Network { Answer = Down };
+        var importer = await ImporterAsync(network, perMinute: 2);
+        await importer.ImportAsync(UserId, Paste(Junk(5)), CancellationToken.None);
+
+        network.Answer = Found;
+        var next = await importer.ImportAsync(UserId, Paste(["1 Brand New"]), CancellationToken.None);
+
+        Assert.Equal(ImportCatalog.Oracle(9), Assert.Single(next.Deck.Cards).OracleId);
+        Assert.Empty(next.Issues);
+    }
+
+    [Fact]
+    public async Task An_old_stored_copy_still_adds_the_card_during_an_outage()
+    {
+        var network = new Network { Answer = Found };
+        await (await ImporterAsync(network)).ImportAsync(UserId, Paste(["1 Brand New"]), CancellationToken.None);
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(_dir, "cache"), "*", SearchOption.AllDirectories))
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-2));
+
+        // A new process: only the files are left.
+        network.Answer = Down;
+        var result = await (await ImporterAsync(network)).ImportAsync(UserId, Paste(["1 Brand New"]), CancellationToken.None);
+
+        Assert.Equal(ImportCatalog.Oracle(9), Assert.Single(result.Deck.Cards).OracleId);
+        Assert.Empty(result.Issues);
+    }
+
+    [Fact]
+    public async Task A_caller_that_leaves_during_the_live_call_cancels_the_import()
+    {
+        using var abort = new CancellationTokenSource();
+        var network = new Network
+        {
+            Answer = (_, ct) =>
+            {
+                abort.Cancel();
+                ct.ThrowIfCancellationRequested();
+                return new(HttpStatusCode.ServiceUnavailable);
+            },
+        };
+        var importer = await ImporterAsync(network);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => importer.ImportAsync(UserId, Paste(["1 Not A Card"]), abort.Token));
+
+        Assert.Equal(1, network.Calls);
+        Assert.False(await _db.Collections.AnyAsync());
     }
 
     [Fact]

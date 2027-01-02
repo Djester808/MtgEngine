@@ -146,6 +146,7 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
         await cancelled.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ((ICardLookup)_catalog).GetLocalPrintingAsync(MineSecurity, cancelled.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ((ICardLookup)_catalog).GetLocalPrintingsAsync(MineSecurity, cancelled.Token));
     }
 
     [Fact]

@@ -8,16 +8,25 @@ internal static class ImportFile
 {
     internal const string PrintingUnavailable = "printingUnavailable";
 
-    /// <summary>One search per card per import. Null remembers a failure only until this request ends.</summary>
+    /// <summary>
+    /// One search per card per import. The first failed live call, for a name or for printings, ends the
+    /// live calls of that import. The state ends with the request, so the next import asks again.
+    /// </summary>
     internal sealed class PrintingSearch(ICardLookup cards)
     {
         private readonly Dictionary<string, PrintingDto[]?> _editions = [];
+
+        /// <summary>A live call of this import failed. The importer sets it for a name.</summary>
+        internal bool Failed { get; set; }
 
         internal async Task<PrintingDto[]?> GetAsync(string oracleId, CancellationToken ct)
         {
             if (!_editions.TryGetValue(oracleId, out var printings))
             {
-                printings = await cards.TryGetPrintingsAsync(oracleId, ct).ConfigureAwait(false);
+                printings = Failed
+                    ? await cards.GetLocalPrintingsAsync(oracleId, ct).ConfigureAwait(false)
+                    : await cards.TryGetPrintingsAsync(oracleId, ct).ConfigureAwait(false);
+                Failed |= printings is null;
                 _editions.Add(oracleId, printings);
             }
             return printings;
