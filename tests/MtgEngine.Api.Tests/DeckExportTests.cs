@@ -14,7 +14,7 @@ public sealed class DeckExportTests
     private const string AtraxaId = "d0d33d52-3d28-4635-b985-51e126289259";
 
     private static CollectionCardDto Row(string name, int quantity, string board = "main", int foil = 0, int etched = 0,
-        string? oracleId = null, string? scryfallId = null, string? set = null, string? number = null, int? mtgoId = null, string? back = null) => new()
+        string? oracleId = null, string? scryfallId = null, string? set = null, string? number = null, int? mtgoId = null, string? back = null, string? layout = null) => new()
         {
             Id = Guid.NewGuid(),
             OracleId = oracleId ?? Guid.NewGuid().ToString(),
@@ -26,6 +26,7 @@ public sealed class DeckExportTests
             CardDetails = new CardDto
             {
                 Name = name,
+                Layout = layout,
                 SetCode = set,
                 CollectorNumber = number,
                 ImageUriNormalBack = back,
@@ -47,7 +48,7 @@ public sealed class DeckExportTests
         [
             Row("Sol Ring", 1, foil: 1, scryfallId: "p-sol", set: "c21", number: "263", mtgoId: 91234),
             Row("Atraxa, Praetors' Voice", 2, oracleId: AtraxaId, scryfallId: "p-atraxa", set: "2x2", number: "190"),
-            Row("Refuse // Cooperate", 1),
+            Row("Refuse // Cooperate", 1, layout: "split"),
             Row("Delver of Secrets // Insectile Aberration", 3, back: "https://example.test/back.jpg"),
             Row("Negate", 2, board: "side", etched: 1, scryfallId: "p-negate", set: "m21", number: "A-59"),
             // Unpinned: the catalog shows a default printing, but the deck never chose one.
@@ -190,16 +191,19 @@ public sealed class DeckExportTests
 
     // Spellings from real MTGO exports (magefree/mage Mage.Tests/src/test/data/importer/testdeck.dek):
     // "Murderous Rider" (adventure), "Nezumi Shortfang" (flip), "Refuse/Cooperate" and "Dead/Gone" (split).
+    // The card types are the ones a guess from types would get wrong, or none at all.
     [Theory]
-    [InlineData("Murderous Rider // Swift End", new[] { CardTypeDto.Creature }, new[] { "Human", "Knight" }, "Murderous Rider")]
-    [InlineData("Nezumi Shortfang // Stabwhisker the Odious", new[] { CardTypeDto.Creature }, new[] { "Rat", "Rogue" }, "Nezumi Shortfang")]
-    [InlineData("Dead // Gone", new[] { CardTypeDto.Instant }, new string[0], "Dead/Gone")]
-    [InlineData("Bottomless Pool // Locker Room", new[] { CardTypeDto.Enchantment }, new[] { "Room" }, "Bottomless Pool/Locker Room")]
-    public void Mtgo_dek_names_an_adventure_or_flip_card_by_its_front_and_joins_split_halves(
-        string name, CardTypeDto[] types, string[] subtypes, string expected)
+    [InlineData("split", "Dead // Gone", CardTypeDto.Creature, "Dead/Gone")]
+    [InlineData("split", "Bottomless Pool // Locker Room", CardTypeDto.Enchantment, "Bottomless Pool/Locker Room")]
+    [InlineData("adventure", "Murderous Rider // Swift End", CardTypeDto.Instant, "Murderous Rider")]
+    [InlineData("flip", "Nezumi Shortfang // Stabwhisker the Odious", CardTypeDto.Instant, "Nezumi Shortfang")]
+    [InlineData("transform", "Kessig Prowler // Sinuous Predator", CardTypeDto.Instant, "Kessig Prowler")]
+    [InlineData("modal_dfc", "Valakut Awakening // Valakut Stoneforge", CardTypeDto.Instant, "Valakut Awakening")]
+    [InlineData("prepare", "Front Half // Spell Half", CardTypeDto.Instant, "Front Half")]
+    public void Mtgo_dek_names_a_card_by_its_layout_and_not_its_types(string layout, string name, CardTypeDto type, string expected)
     {
         var row = Row(name, 1);
-        row = row with { CardDetails = row.CardDetails! with { CardTypes = types, Subtypes = subtypes } };
+        row = row with { CardDetails = row.CardDetails! with { Layout = layout, CardTypes = [type] } };
 
         var card = XDocument.Parse(Export(new DeckDetailDto { Cards = [row] }, "mtgo")).Root!.Element("Cards")!;
 

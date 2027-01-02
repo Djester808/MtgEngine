@@ -206,21 +206,14 @@ public sealed class DeckExportService(ICollectionService decks, ICardLookup card
     }
 
     /// <summary>
-    /// MTGO names a double-faced, adventure or flip card by its front face ("Kessig Prowler",
-    /// "Murderous Rider", "Nezumi Shortfang") and joins a split card's halves with a bare slash
-    /// ("Refuse/Cooperate"). The catalog keeps no layout, so a card is split when it has one
-    /// face image and its first half is not a permanent, or is a Room (Duskmourn's split
-    /// enchantments); an adventure's or flip card's first half is a permanent.
+    /// MTGO joins a split card's halves with a bare slash ("Refuse/Cooperate") and names every other
+    /// multi-face card by its front face ("Kessig Prowler", "Murderous Rider", "Nezumi Shortfang").
+    /// Scryfall gives Duskmourn's Rooms the split layout too; no real MTGO file with one confirms that name.
     /// </summary>
     private static string MtgoName(CollectionCardDto card) =>
-        card.CardDetails is { } details && (details.ImageUriNormalBack is not null || IsPermanentHalf(details))
-            ? FrontFace(Name(card))
-            : Name(card).Replace(" // ", "/", StringComparison.Ordinal);
-
-    private static bool IsPermanentHalf(CardDto details) =>
-        details.CardTypes.Any(t => t is CardTypeDto.Creature or CardTypeDto.Artifact or CardTypeDto.Enchantment
-            or CardTypeDto.Land or CardTypeDto.Planeswalker or CardTypeDto.Battle)
-        && !details.Subtypes.Contains("Room", StringComparer.OrdinalIgnoreCase);
+        card.CardDetails?.Layout == "split"
+            ? Name(card).Replace(" // ", "/", StringComparison.Ordinal)
+            : FrontFace(Name(card));
 
     private static string OneLine(string value) => value.Replace('\r', ' ').Replace('\n', ' ');
 
