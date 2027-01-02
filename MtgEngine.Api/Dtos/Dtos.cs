@@ -1012,6 +1012,7 @@ public sealed record UserPreferencesDto
 }
 
 public sealed record PublishDeckRequest(Guid DeckId, [StringLength(2000)] string? Description = null);
+public sealed record CopyDeckRequest([Required(ErrorMessage = "Send a copy id.")] Guid? CopyId);
 public sealed record CreateCommentRequest([Required, StringLength(4000)] string Content);
 public sealed record UpdateCommentRequest([Required, StringLength(4000)] string Content);
 

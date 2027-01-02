@@ -195,7 +195,7 @@ public sealed class DeckImportService(
         ct.ThrowIfCancellationRequested();
         using var action = new DeckHistory(DeckChange.Import);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var deckId = await decks.CreateDeckWithCardsAsync(userId, create, adds, ct);
+        var deckId = await decks.CreateDeckWithCardsAsync(userId, create, adds, null, ct);
         var full = await CollectionService.ReadDeckAsync(
             db,
             deckId,
