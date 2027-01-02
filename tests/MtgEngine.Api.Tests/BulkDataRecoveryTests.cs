@@ -1110,6 +1110,8 @@ public sealed class BulkDataRecoveryTests : IDisposable
 
         _files.Network.Stamp = NewStamp;
         _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        _files.Network.DefaultDown = true;
+        var loaded = _files.Service.CatalogVersion;
         var path = _files.PathOf("oracle_cards.json.tmp");
         using (var hold = new DownloadHold(path, FileShare.None))
         {
@@ -1123,12 +1125,29 @@ public sealed class BulkDataRecoveryTests : IDisposable
                 _files.Network.OnOracleClosed = hold.Open;
             await ExpectCheckAfterAsync(clock, TimeSpan.FromHours(24), checks: 1);
         }
+        // Nothing new was taken, so the files in place are not read again.
+        Assert.Equal(loaded, _files.Service.CatalogVersion);
         _files.Network.OnOracleClosed = null;
         await ExpectCheckAfterAsync(clock, TimeSpan.FromMinutes(1), checks: 2);
 
         Assert.Equal(TimeSpan.FromHours(24), clock.NextDueIn);
         Assert.Equal("Wolf", (await _files.Service.GetLocalByOracleIdAsync(Wolf))?.Name);
         await worker.StopAsync(default);
+    }
+
+    [Fact]
+    public async Task A_cut_download_is_deleted_and_the_files_in_place_are_not_read_again()
+    {
+        await _files.Service.RefreshAsync();
+        var loaded = _files.Service.CatalogVersion;
+        _files.Network.Stamp = NewStamp;
+        _files.Network.DefaultDown = true;
+        Cut("oracle_cards.json");
+
+        await _files.Service.RefreshAsync();
+
+        Assert.False(File.Exists(_files.PathOf("oracle_cards.json.tmp")));
+        Assert.Equal(loaded, _files.Service.CatalogVersion);
     }
 
     [Fact]
