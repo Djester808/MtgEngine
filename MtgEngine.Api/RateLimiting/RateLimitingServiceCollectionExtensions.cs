@@ -17,9 +17,9 @@ namespace MtgEngine.Api.RateLimiting;
 /// expensive authenticated work, falling back to the IP for a caller with no account.
 /// </para>
 /// <para>
-/// The client IP is <c>Connection.RemoteIpAddress</c>, the socket peer. Behind a reverse
-/// proxy that is the proxy, so every caller would share one partition; honouring
-/// <c>X-Forwarded-For</c> from a trusted proxy is API-02 (#61), not done here.
+/// The client IP is <c>Connection.RemoteIpAddress</c>: the socket peer, or the address in
+/// <c>X-Forwarded-For</c> when the peer is a proxy listed in <c>ReverseProxy</c>
+/// (Security/TrustedProxies.cs). Behind a proxy that is not listed every caller shares one partition.
 /// </para>
 /// <para>
 /// <c>app.UseRateLimiter()</c> must run after authentication so the per-user partitions

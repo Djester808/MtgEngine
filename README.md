@@ -93,9 +93,14 @@ stops the start with one sentence that says what to change.
 | `BulkData__Directory` | `bulk-data` in `Data__Directory`, or else beside the app | Scryfall's card files |
 | `ScryfallCache__Directory` | `card-cache` in `Data__Directory`, or else beside the app | Answers of the live card API |
 | `PriceBackfill__Directory` | `price-history` in `Data__Directory`, or else beside the app | MTGJSON's price files |
+| `Cors__AllowedOrigins__0`, `__1`, ... | `http://localhost:4200` in Development, nobody elsewhere | Browser origins that may call the API. Each exactly `scheme://host[:port]`, `http` only for this machine. Once set, only the list counts, in Development too |
+| `ReverseProxy__KnownProxies__0`, `__1`, ... | none | Addresses of proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed |
+| `ReverseProxy__KnownNetworks__0`, `__1`, ... | none | The same for whole networks, e.g. `10.0.0.0/24` |
+| `ReverseProxy__ForwardLimit` | `1` | How many proxies a request passes, 1 to 10 |
+| `AllowedHosts` | `*` (any) | The host names the API answers to, with `;` between them; any other gets a 400 |
 | `--urls` or `ASPNETCORE_URLS` | `https://localhost:7001;http://localhost:5001` | The addresses to listen on. `ASPNETCORE_HTTP_PORTS`, `ASPNETCORE_HTTPS_PORTS` and `Kestrel__Endpoints__...` work too |
 
-So a place is the setting of its own first, then `Data__Directory`, then the default. The API logs
+So a folder or database is the setting of its own first, then `Data__Directory`, then the default. The API logs
 the four full paths at every start.
 
 To move existing data, stop the API and move `mtgengine.db` together with its `-wal` and `-shm`
@@ -106,6 +111,23 @@ files and the three folders. Otherwise the API starts with a new, empty database
 ```bash
 dotnet run --project MtgEngine.Api -- --urls http://localhost:8080
 ```
+
+### Behind a proxy
+
+Name the proxy, or every visitor has its address and they all share one rate limit. For a client at
+`https://app.example.com`, the API at `https://api.example.com` and one proxy at `10.0.0.5`:
+
+```
+AllowedHosts=api.example.com
+Cors__AllowedOrigins__0=https://app.example.com
+ReverseProxy__KnownProxies__0=10.0.0.5
+```
+
+List only proxies you run. Whoever is listed can claim any client address, and so a new rate limit
+with every request. `ASPNETCORE_FORWARDEDHEADERS_ENABLED` believes every sender and stops the start.
+
+Outside Development the API sends `Strict-Transport-Security: max-age=2592000` (30 days) over https,
+never for `localhost`.
 
 ## Rate limits
 
@@ -128,8 +150,8 @@ whose `detail` reads "Too many requests. Try again in N seconds."
 | `forum-write` | user | 10 / min | forum publish, delete, comment, edit, delete comment; `/api/safety` report, block, unblock, hide, unhide; `POST /api/moderation/actions` |
 | `collection-query` | user | 60 burst, +30 / 10 s | `POST /api/collections/{id}/query`, `GET /api/collections/{id}/export` |
 
-"Client IP" is the socket peer (`Connection.RemoteIpAddress`); behind a reverse proxy every
-caller shares the proxy's address until forwarded headers are honoured (API-02, #61). A
+"Client IP" is the socket peer, or behind a proxy listed in `ReverseProxy` the address that proxy
+names (see "Behind a proxy"); behind any other proxy every caller shares the proxy's address. A
 "user" partition falls back to the client IP for a caller with no account.
 `RateLimitCoverageTests` fails when an anonymous endpoint has no policy or an AI-backed one
 is not under `ai` or `candidate-browse` (the policies that meter model calls).

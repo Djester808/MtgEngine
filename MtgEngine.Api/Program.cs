@@ -292,11 +292,14 @@ builder.Services.AddAuthorization(o =>
 builder.Services.AddApiRateLimiting(builder.Configuration);
 
 // ---- CORS ------------------------------------------------
+// Both settings are read before the host is built, so a bad one stops startup (#61).
+var corsOrigins = CorsOrigins.Read(builder.Configuration, builder.Environment.IsDevelopment());
+var trustedProxies = TrustedProxies.Read(builder.Configuration);
 builder.Services.AddCors(opts =>
 {
-    opts.AddPolicy("AngularDev", policy =>
+    opts.AddPolicy(CorsOrigins.Policy, policy =>
         policy
-            .WithOrigins("http://localhost:4200")
+            .WithOrigins(corsOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod()
             .AllowCredentials());
@@ -318,7 +321,12 @@ app.Logger.LogInformation(
     Path.GetFullPath(DataLocations.CardCache(app.Configuration)),
     Path.GetFullPath(DataLocations.PriceHistory(app.Configuration)));
 
-// Outermost, so every response carries the headers, the exception handler's included.
+// First of all, so everything after it sees the client's address and scheme. Never without a
+// configured proxy: the middleware would then believe every sender.
+if (trustedProxies is not null)
+    app.UseForwardedHeaders(trustedProxies);
+
+// Ahead of the rest, so every response carries the headers, the exception handler's included.
 app.UseSecurityHeaders(swaggerExempt: app.Environment.IsDevelopment());
 
 // Must precede the endpoints it protects.
@@ -332,8 +340,10 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+if (!app.Environment.IsDevelopment())
+    app.UseHsts();
 app.UseHttpsRedirection();
-app.UseCors("AngularDev");
+app.UseCors(CorsOrigins.Policy);
 app.UseAuthentication();
 app.UseAuthorization();
 // After authentication so the per-user partitions see the caller's claims.
