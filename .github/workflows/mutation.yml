@@ -27,8 +27,9 @@ env:
   MUTATION_MAX_LINES: '400'
   # Up to three parallel jobs targeting 85 changed lines each, one Stryker start
   # per job. Build, initial tests, compilation and coverage on windows-latest took
-  # 20–25 minutes at 4,158 tests. The slowest jobs then need about 0.18 minutes a mutant,
-  # and the fullest job so far had 169: 25 + 30 (MtgEngine#379).
+  # 20–25 minutes at 4,158 tests. The mutant tests of a finished job took up to 17.2 minutes
+  # (172 mutants; the fullest job had 254 and took 14.5). Two jobs needed more than the 12 to
+  # 14 minutes that 35 left them, so 25 + 17 and 13 to spare (MtgEngine#379).
   MUTATION_TIMEOUT_MIN: '55'
   DOTNET_NOLOGO: '1'
   DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: '1'
