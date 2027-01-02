@@ -38,7 +38,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Get-Items($Object, [string] $Name) {
+function Get-ReportArray($Object, [string] $Name) {
     # The JSON report leaves a key out when it has nothing to say, and strict mode
     # throws on a missing property.
     $property = $Object.PSObject.Properties[$Name]
@@ -52,38 +52,36 @@ function Get-Text($Object, [string] $Name) {
     return "$($property.Value)"
 }
 
-function Get-ExpectedProjectCount([string] $Path) {
-    if ($Path -notmatch '\.slnx?$') { return 1 }
-    $listed = dotnet sln $Path list
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "::error::dotnet sln list failed with exit code $LASTEXITCODE."
-        exit 1
-    }
-    return @($listed | Where-Object { $_ -match 'proj$' }).Count
-}
-
 dotnet restore $Solution -p:NuGetAudit=false
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "::error::dotnet restore failed with exit code $LASTEXITCODE; the package graph could not be checked."
+    Write-Output "::error::dotnet restore failed with exit code $LASTEXITCODE; the package graph could not be checked."
     exit 1
 }
 
 $json = dotnet list $Solution package --vulnerable --include-transitive --no-restore --format json
 if ($LASTEXITCODE -ne 0) {
-    $json | ForEach-Object { Write-Host $_ }
-    Write-Host "::error::dotnet list package failed with exit code $LASTEXITCODE."
+    $json | Write-Output
+    Write-Output "::error::dotnet list package failed with exit code $LASTEXITCODE."
     exit 1
 }
 $report = ($json -join "`n") | ConvertFrom-Json
 
 $problems = @(
-    foreach ($problem in Get-Items $report 'problems') {
+    foreach ($problem in Get-ReportArray $report 'problems') {
         "$(Get-Text $problem 'level'): $(Get-Text $problem 'text')"
     }
 )
 
-$expectedProjects = Get-ExpectedProjectCount $Solution
-$reportedProjects = @(Get-Items $report 'projects').Count
+$expectedProjects = 1
+if ($Solution -match '\.slnx?$') {
+    $listed = dotnet sln $Solution list
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "::error::dotnet sln list failed with exit code $LASTEXITCODE."
+        exit 1
+    }
+    $expectedProjects = @($listed | Where-Object { $_ -match 'proj$' }).Count
+}
+$reportedProjects = @(Get-ReportArray $report 'projects').Count
 if ((Get-Text $report 'version') -ne '1') {
     $problems += "error: unexpected report version '$(Get-Text $report 'version')'; this script reads version 1."
 }
@@ -92,13 +90,13 @@ if ($reportedProjects -ne $expectedProjects) {
 }
 
 $findings = @()
-foreach ($project in Get-Items $report 'projects') {
-    foreach ($framework in Get-Items $project 'frameworks') {
+foreach ($project in Get-ReportArray $report 'projects') {
+    foreach ($framework in Get-ReportArray $project 'frameworks') {
         foreach ($kind in 'topLevelPackages', 'transitivePackages') {
-            foreach ($package in Get-Items $framework $kind) {
+            foreach ($package in Get-ReportArray $framework $kind) {
                 # The report lists only vulnerable packages, so a listed package with
                 # no readable advisory is still a finding.
-                $vulnerabilities = @(Get-Items $package 'vulnerabilities')
+                $vulnerabilities = @(Get-ReportArray $package 'vulnerabilities')
                 if ($vulnerabilities.Count -eq 0) { $vulnerabilities = @([pscustomobject]@{}) }
                 foreach ($vulnerability in $vulnerabilities) {
                     $findings += [pscustomobject]@{
@@ -133,12 +131,12 @@ if ($problems.Count -gt 0) {
     foreach ($problem in $problems) { $lines += "- $problem" }
 }
 
-$lines | ForEach-Object { Write-Host $_ }
+$lines | Write-Output
 if ($env:GITHUB_STEP_SUMMARY) {
     $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 }
 
 if ($findings.Count -gt 0 -or $problems.Count -gt 0) {
-    Write-Host "::error::$($findings.Count) vulnerable package reference(s) and $($problems.Count) problem(s) found."
+    Write-Output "::error::$($findings.Count) vulnerable package reference(s) and $($problems.Count) problem(s) found."
     exit 1
 }
