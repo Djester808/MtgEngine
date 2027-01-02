@@ -63,7 +63,7 @@ internal static class DeckList
         CancellationToken ct)
     {
         // Avoid repeating deck notes for every joined card or fetching large finish metadata blobs.
-        var decks = await DeckLibraryService.Ordered(db.Collections.AsNoTracking().AsSingleQuery()
+        var decks = await DeckLibraryService.Ordered(db.Collections.AsNoTracking().AsSingleQuery().WithOwnCards()
                 .Where(d => d.IsDeck && d.UserId == owner))
             .Select(d => new
             {

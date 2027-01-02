@@ -155,7 +155,8 @@ public sealed class CollectionService : ICollectionService
         var collection = await _context.Collections
             .AsNoTracking()
             .Where(c => c.Id == collectionId && c.UserId == userId)
-            .Include(c => c.Cards)
+            .WithOwnCards()
+            .Include(c => c.Cards.OrderBy(card => card.Id))
             .FirstOrDefaultAsync(ct);
 
         if (collection == null)
@@ -1419,7 +1420,8 @@ public sealed class CollectionService : ICollectionService
         var deck = await _context.Collections
             .AsNoTracking()
             .Where(c => c.Id == deckId && c.UserId == userId && c.IsDeck)
-            .Include(c => c.Cards.Where(card => card.Board != "maybe"))
+            .WithOwnCards()
+            .Include(c => c.Cards.Where(card => card.Board != "maybe").OrderBy(card => card.Id))
             .FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException("Deck not found");
         var rules = DeckLegality.ForFormat(deck.Format);
