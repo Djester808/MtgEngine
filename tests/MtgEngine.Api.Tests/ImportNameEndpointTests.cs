@@ -112,6 +112,7 @@ public sealed class ImportNameEndpointTests : IDisposable
             Card(22, "Start // Fire"),
             Card(26, "Royal // Virtuous", "flip", "Token Enchantment — Aura Role // Token Enchantment — Aura Role"),
             Card(27, "Finish Line // Start"),
+            Card(28, "Séance"),
         };
         var lines = cards.Select(c => JsonSerializer.Serialize(c)).ToArray();
         await File.WriteAllLinesAsync(Path.Combine(_dir, "oracle_cards.json"), lines);
@@ -171,12 +172,13 @@ public sealed class ImportNameEndpointTests : IDisposable
             6 Fire // Ice
             7 _____
             8 “Ach! Hans, Run!”
+            9 Seance
             """);
 
         Assert.Empty(result.Issues);
-        Assert.Equal(8, result.CardsResolved);
+        Assert.Equal(9, result.CardsResolved);
         Assert.Equal(
-            [(Oracle(1), 11), (Oracle(2), 5), (Oracle(3), 7), (Oracle(4), 4), (Oracle(5), 1), (Oracle(9), 8)],
+            [(Oracle(1), 11), (Oracle(2), 5), (Oracle(3), 7), (Oracle(4), 4), (Oracle(5), 1), (Oracle(9), 8), (Oracle(28), 9)],
             result.Deck.Cards.OrderBy(c => c.OracleId).Select(c => (c.OracleId, c.Quantity)));
         Assert.Empty(_site.Requests);
     }
