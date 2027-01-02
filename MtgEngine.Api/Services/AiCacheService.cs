@@ -15,9 +15,10 @@ public interface IAiCacheService
     /// and caches the result. A cache write failure never fails the request.
     /// </summary>
     /// <remarks>
-    /// <paramref name="ct"/> cancels the reads, wait and write. The factory closes over its
-    /// own token. A request cancelled before its write stores nothing. Concurrent misses share
-    /// the same answer object, which callers must treat as read-only.
+    /// <paramref name="ct"/> cancels the reads, wait and write. The factory must use the same
+    /// token: cancelled by any other, it would pass its cancellation to every waiting caller.
+    /// A request cancelled before its write stores nothing. Concurrent misses share the same
+    /// answer object, which callers must treat as read-only.
     /// </remarks>
     Task<T> GetOrCreateAsync<T>(
         string kind,

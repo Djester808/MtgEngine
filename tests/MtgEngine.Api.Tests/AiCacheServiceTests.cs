@@ -68,10 +68,10 @@ public sealed class AiCacheServiceTests : IDisposable
 
     // A broken implementation may finish the second call independently. Let the assertions
     // below report its extra call or wrong result instead of timing out in that case.
-    private static async Task WaitForWaiterAsync(AiCacheFlights flights, Task second)
+    private static async Task WaitForWaiterAsync(AiCacheFlights flights, Task newest, int waiting = 1)
     {
         using var limit = new CancellationTokenSource(Timeout);
-        while (flights.WaitingCount == 0 && !second.IsCompleted)
+        while (flights.WaitingCount < waiting && !newest.IsCompleted)
         {
             limit.Token.ThrowIfCancellationRequested();
             await Task.Yield();
@@ -203,6 +203,36 @@ public sealed class AiCacheServiceTests : IDisposable
         Assert.Equal(("Pick", 80, "Draws."), (pick.Name, pick.Score, pick.Reason));
         Assert.Equal("suggestions", await _db.AiResponseCache.Select(r => r.Kind).SingleAsync());
         Assert.Equal(0, _flights.Count);
+    }
+
+    [Theory]
+    [InlineData("stage")]
+    [InlineData("cards")]
+    public async Task Streaming_owner_whose_writes_fail_still_gives_the_waiter_a_good_list(string failing)
+    {
+        var hold = new Hold();
+        var client = new AiFakes.Recorder();
+        int failedWrites = 0;
+        async Task EmitAsync(string name, object payload)
+        {
+            if (name != failing)
+                return;
+            if (++failedWrites == 1)
+                await hold.PauseAsync();
+            throw new IOException("The client is gone.");
+        }
+
+        var request = new DeckSuggestionsRequest { CommanderOracleId = "cmd" };
+        var owner = AiFakes.Suggestions(client, _sut, TestModels.Options).GetSuggestionsStreamAsync(request, EmitAsync);
+        await hold.Started;
+        var waiter = AiFakes.Suggestions(client, _other, TestModels.Options).GetSuggestionsAsync(request);
+        await WaitForWaiterAsync(_flights, waiter);
+        hold.Release();
+
+        var list = await waiter.WaitAsync(Timeout);
+        Assert.Equal("Pick", Assert.Single(list.TopSynergy).Name);
+        Assert.Same(list, await owner.WaitAsync(Timeout));
+        Assert.Equal(["suggestions", "suggestions (doctrine)"], client.Requests.Select(r => r.Operation));
     }
 
     [Theory]
@@ -425,6 +455,84 @@ public sealed class AiCacheServiceTests : IDisposable
         var retry = await _other.GetOrCreateAsync("kind", "v1", ["a"], () =>
             Task.FromResult(new Payload("recovered", ++calls))).WaitAsync(Timeout);
         Assert.Equal(new Payload("recovered", 2), retry);
+        Assert.Equal(0, _flights.Count);
+    }
+
+    private MtgEngineDbContext NewDb() =>
+        new(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_conn).Options);
+
+    [Fact]
+    public async Task One_provider_failure_reaches_every_waiter_and_is_not_kept()
+    {
+        await using var thirdDb = NewDb();
+        var third = new AiCacheService(thirdDb, NullLogger<AiCacheService>.Instance, _flights);
+        var hold = new Hold();
+        int calls = 0;
+        async Task<Payload> FailAsync()
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+                await hold.PauseAsync();
+            throw new HttpRequestException("upstream 500");
+        }
+
+        var owner = _sut.GetOrCreateAsync("kind", "v1", ["a"], FailAsync);
+        await hold.Started;
+        var waiterOne = _other.GetOrCreateAsync("kind", "v1", ["a"], FailAsync);
+        await WaitForWaiterAsync(_flights, waiterOne);
+        var waiterTwo = third.GetOrCreateAsync("kind", "v1", ["a"], FailAsync);
+        await WaitForWaiterAsync(_flights, waiterTwo, waiting: 2);
+        hold.Release();
+
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => owner).WaitAsync(Timeout);
+        Assert.Same(failure, await Assert.ThrowsAsync<HttpRequestException>(() => waiterOne).WaitAsync(Timeout));
+        Assert.Same(failure, await Assert.ThrowsAsync<HttpRequestException>(() => waiterTwo).WaitAsync(Timeout));
+        Assert.Equal(1, calls);
+        Assert.Equal(0, _flights.Count);
+
+        var retry = await third.GetOrCreateAsync(
+            "kind", "v1", ["a"], () => Task.FromResult(new Payload("recovered", 2))).WaitAsync(Timeout);
+        Assert.Equal(new Payload("recovered", 2), retry);
+    }
+
+    [Fact]
+    public async Task After_the_owner_leaves_the_third_caller_shares_the_second_callers_build()
+    {
+        await using var thirdDb = NewDb();
+        var third = new AiCacheService(thirdDb, NullLogger<AiCacheService>.Instance, _flights);
+        using var leave = new CancellationTokenSource();
+        var ownerHold = new Hold();
+        var nextHold = new Hold();
+        int calls = 0;
+        async Task<Payload> NextAsync()
+        {
+            int call = Interlocked.Increment(ref calls);
+            if (call == 2)
+                await nextHold.PauseAsync();
+            return new Payload("next", call);
+        }
+
+        var owner = _sut.GetOrCreateAsync("kind", "v1", ["a"], async () =>
+        {
+            Interlocked.Increment(ref calls);
+            await ownerHold.PauseAsync(leave.Token);
+            return new Payload("abandoned", 1);
+        }, ct: leave.Token);
+        await ownerHold.Started;
+        var waiterOne = _other.GetOrCreateAsync("kind", "v1", ["a"], NextAsync);
+        await WaitForWaiterAsync(_flights, waiterOne);
+        var waiterTwo = third.GetOrCreateAsync("kind", "v1", ["a"], NextAsync);
+        await WaitForWaiterAsync(_flights, waiterTwo, waiting: 2);
+
+        await leave.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => owner).WaitAsync(Timeout);
+        await nextHold.Started;
+        Assert.False(waiterTwo.IsCompleted);
+        nextHold.Release();
+
+        var answers = await Task.WhenAll(waiterOne, waiterTwo).WaitAsync(Timeout);
+        Assert.Equal(new Payload("next", 2), answers[0]);
+        Assert.Same(answers[0], answers[1]);
+        Assert.Equal(2, calls);
         Assert.Equal(0, _flights.Count);
     }
 
