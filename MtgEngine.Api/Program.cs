@@ -110,9 +110,6 @@ builder.Services.AddScoped<IPreferencesService, PreferencesService>();
 builder.Services.AddScoped<ILifeMatchService, LifeMatchService>();
 
 // ---- Anthropic API ---------------------------------------
-// The AI services are scoped, so their key guard would not fire until the first
-// AI request. Validate eagerly here so a misconfigured deployment fails at boot.
-SecretConfig.AnthropicApiKey(builder.Configuration);
 // The key goes wherever Anthropic:BaseUrl points, so the address is checked at boot too.
 var anthropicBaseUrl = AnthropicEndpoint.BaseUrl(builder.Configuration);
 
@@ -145,8 +142,9 @@ builder.Services.AddSingleton<IComprehensiveRules, ComprehensiveRules>();
 
 // The one path to the Messages API. Owns the auth header, the API version, the
 // error-to-exception mapping and the prompt-cache logging, so the services above it
-// hold a prompt and a model id rather than an HttpClient.
-builder.Services.AddSingleton<IAnthropicClient, AnthropicClient>();
+// hold a prompt and a model id rather than an HttpClient. Checks the key at boot;
+// with Anthropic:Enabled=false it registers a client that cannot send (#228).
+builder.Services.AddAnthropicClient(builder.Configuration);
 
 // Which model each AI role runs on. Validated at boot, like the key above: a missing id
 // would otherwise first appear as a 400 from the provider on whichever request needed it.

@@ -33,6 +33,12 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
     // Freeze only mutation offers. Authentication and other services keep their normal clocks.
     public ManualClock UndoClock { get; } = new();
 
+    /// <summary>
+    /// Keep the Anthropic client Program registered, for a test of that choice. Its requests are
+    /// still refused before they open a socket, like those of every other HttpClient.
+    /// </summary>
+    public bool KeepAnthropicClient { get; init; }
+
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private readonly (string Key, string Value)[] _settings;
 
@@ -59,8 +65,12 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
             services.RemoveAll<IDbContextOptionsConfiguration<MtgEngineDbContext>>();
             services.AddDbContext<MtgEngineDbContext>(o => o.UseSqlite(_connection));
             // No test reaches a real model: an AI call answers ReachedService's fixed 404.
-            services.RemoveAll<IAnthropicClient>();
-            services.AddSingleton(_ => AiRequestLimitsEndpointTests.ReachedService.Create<IAnthropicClient>());
+            if (!KeepAnthropicClient)
+            {
+                services.RemoveAll<IAnthropicClient>();
+                services.AddSingleton(_ => AiRequestLimitsEndpointTests.ReachedService.Create<IAnthropicClient>());
+            }
+
             // Nor any other host: every named HttpClient (Scryfall, EDHREC) is
             // refused before it opens a socket. A test that fakes a site sets its own handler
             // afterwards, which wins.

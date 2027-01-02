@@ -771,7 +771,7 @@ public sealed class ScoringBatchEndpointTests : IDisposable
     }
 
     /// <summary>A commander and twenty cards, all in the one candidate pool.</summary>
-    private sealed class Pool(IReadOnlyDictionary<int, string> renamed) : StubScryfallService, ICardLookup
+    internal sealed class Pool(IReadOnlyDictionary<int, string> renamed) : StubScryfallService, ICardLookup
     {
         // A build plan reads the local catalogue only.
         Task<CardDefinition?> ICardLookup.GetLocalByOracleIdAsync(string oracleId, CancellationToken ct) =>

@@ -6,6 +6,15 @@
         "ASPNETCORE_ENVIRONMENT": "Development"
       },
       "applicationUrl": "https://localhost:7001;http://localhost:5001"
+    },
+    "no-ai": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "Anthropic__Enabled": "false",
+        "Anthropic__ApiKey": "dummy"
+      },
+      "applicationUrl": "https://localhost:7001;http://localhost:5001"
     }
   }
 }
