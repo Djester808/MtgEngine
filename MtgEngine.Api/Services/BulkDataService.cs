@@ -326,13 +326,6 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var (cmcOp, cmcVal) = ParseCmc(q);
             var (colorFilter, multicolor, colorless, colorSet) = ParseColors(q);
 
-            var matchingCards = catalog._byOracleId.Values
-                .Where(d => MatchesFormats(d, formats))
-                .WhereTypes(types)
-                .Without(exclusions)
-                .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
-                .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
-
             // A bare word is far more likely to name the set than a card inside it.
             // Matching only card text meant "hobbit" listed the Lord of the Rings sets
             // (they contain cards with Hobbit in the name) and not The Hobbit itself.
@@ -343,15 +336,29 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var relevantSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (!requirePrinting)
                 relevantSets.UnionWith(namedSets);
+
+            // Text before exclusions, as search reads them: a pattern has one time budget, and the
+            // picker must not spend it on cards the name already drops. The scan is lazy, so
+            // matchesText always belongs to the card the loop below holds.
+            var matchesText = false;
+            var matchingCards = catalog._byOracleId.Values
+                .Where(d =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!MatchesFormats(d, formats))
+                        return false;
+                    matchesText = MatchesText(
+                        nameFilter is null ? null : NameHit(d, nameFilter, subtype, matchCase, matchWord, useRegex, nameRegex),
+                        oracleFilter is null ? null : MatchesOracleText(d, oracleFilter, matchCase),
+                        either);
+                    return matchesText || requirePrinting && namedSets.Count != 0;
+                })
+                .WhereTypes(types)
+                .Without(exclusions)
+                .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
+                .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
             foreach (var card in matchingCards)
             {
-                ct.ThrowIfCancellationRequested();
-                var matchesText = MatchesText(
-                    nameFilter is null ? null : NameHit(card, nameFilter, subtype, matchCase, matchWord, useRegex, nameRegex),
-                    oracleFilter is null ? null : MatchesOracleText(card, oracleFilter, matchCase),
-                    either);
-                if (!matchesText && (!requirePrinting || namedSets.Count == 0))
-                    continue;
                 if (!catalog._byOracleAndSet.TryGetValue(card.OracleId, out var bySet))
                     continue;
                 // Each picker entry answers the search for that set alone.

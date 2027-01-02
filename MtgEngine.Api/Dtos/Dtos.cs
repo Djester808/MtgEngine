@@ -273,7 +273,7 @@ public sealed record MoveCardRequest(
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityFoil = null,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null,
     SeenCollectionCard? Seen = null,
-    // Bound only to be refused: rows move whole (#1077).
+    // Bound only to be refused: the quantities choose which finishes move (#1235).
     [StringLength(8, ErrorMessage = "Choose nonfoil, foil or etched.")] string? Finish = null
 );
 

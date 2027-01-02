@@ -398,6 +398,9 @@ and all three counts again under the write lock. Without it, each omitted finish
 all copies of that finish held at write time, including any added since the last read.
 Explicit quantities are subtracted from current counts.
 
+A `finish` in the body is refused with 400 before anything is read (see “Remove one finish”).
+To move one finish, send all three quantities, with zero for each finish to keep.
+
 #### POST /api/collections/{collectionId}/cards/move
 Move several whole rows at once (multi-select in the UI). **All-or-nothing**: if any id is
 no longer in the collection the whole batch is rejected, rather than moving some and
@@ -425,6 +428,9 @@ Content-Type: application/json
 sourceDeleted, target }`. `target` is the collection header with an empty `cards` array;
 the client refetches its page. Rename (`PUT /api/collections/{id}`) answers the same way,
 so neither resolves every card.
+
+A `finish` in the body is refused with 400 before anything is read (see “Remove one finish”):
+a merge always folds whole rows.
 
 A merge returns the Undo headers (`X-Compleat-Undo-Kind: merge`, five seconds, both
 collection ids). Undo puts every row back where it was and, when `deleteSource` was

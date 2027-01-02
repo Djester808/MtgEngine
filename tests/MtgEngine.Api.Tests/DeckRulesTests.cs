@@ -476,13 +476,21 @@ public sealed class DeckRulesTests : IAsyncDisposable
     [InlineData(false, "banned", "Banned")]
     [InlineData(true, "not_legal", "NotLegal")]
     [InlineData(false, "not_legal", "NotLegal")]
-    public async Task Commander_reports_pool_violations_only_on_the_card_when_partners_match(bool first, string status, string issue)
+    [InlineData(false, "banned", "Banned", true)]
+    public async Task Commander_reports_pool_violations_only_on_the_card_when_partners_match(
+        bool first,
+        string status,
+        string issue,
+        bool background = false)
     {
         _deck.Format = "commander";
         _deck.CommanderOracleId = "leader";
         _deck.SecondaryCommanderOracleId = "other";
-        Add("leader", status: first ? status : "legal", supertypes: ["Legendary"], text: "Partner");
-        Add("other", status: first ? "legal" : status, supertypes: ["Legendary"], text: "Partner");
+        Add("leader", status: first ? status : "legal", supertypes: ["Legendary"], text: background ? "Choose a Background" : "Partner");
+        Add("other", status: first ? "legal" : status, supertypes: ["Legendary"],
+            type: background ? CardType.Enchantment : CardType.Creature,
+            subtypes: background ? ["Background"] : [],
+            text: background ? "" : "Partner");
         Lands(98);
         await CheckAsync(100, cards: [Problem(first ? "leader" : "other", 1, issue)]);
     }

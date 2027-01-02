@@ -659,6 +659,20 @@ public sealed class CatalogSnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task TheSetPickerSpendsNoMoreOfThePatternBudgetThanSearch()
+    {
+        await LoadRegexCardsAsync([.. Enumerable.Range(0, 20).Select(i => $"Alpha {i}")]);
+        _clock.Timestamp = read => read * 50L;
+        const string query = "^Alpha 1$ -name:\"^Z\"";
+
+        // Twenty names and one exclusion fit in two seconds. Twenty exclusions more would not.
+        Assert.Equal("Alpha 1", Assert.Single(await _catalog.SearchAsync(query, useRegex: true)).Name);
+        var searchReads = _clock.Reads;
+        Assert.Equal("DEF", Assert.Single(await _catalog.GetSetsAsync(query, useRegex: true)).Code);
+        Assert.Equal(searchReads, _clock.Reads - searchReads);
+    }
+
+    [Fact]
     public async Task ALongPauseAroundOneMatchIsChargedAsOneMatchOnly()
     {
         await LoadRegexCardsAsync("aa", "aaaa");
