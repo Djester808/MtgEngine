@@ -44,6 +44,7 @@ public sealed class PublicSurfacePrivacyTests : IDisposable
         _connection.Open();
         _db = new(new DbContextOptionsBuilder<MtgEngineDbContext>().UseSqlite(_connection).Options);
         _db.Database.EnsureCreated();
+        _author.EmailVerifiedAt = _reader.EmailVerifiedAt = DateTime.UtcNow;
         _db.Users.AddRange(_author, _reader);
         var deck = new Collection(_author.Id.ToString(), "Public deck", isDeck: true) { CommanderOracleId = CommanderId, Format = "commander" };
         _db.Collections.Add(deck);
