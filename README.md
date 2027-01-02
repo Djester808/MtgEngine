@@ -91,7 +91,8 @@ served. Card suggestions whose scores are all stored come back without the reaso
 `Anthropic__Enabled` counts as on; any other value but true or false stops startup.
 
 On a branch without the `no-ai` profile the command only warns "The launch profile "no-ai" could
-not be applied" and starts anyway, with your key. Merge master first if the profile is missing.
+not be applied". It starts anyway without the switch, and uses your key if the shell sets
+`ASPNETCORE_ENVIRONMENT=Development`. Merge master first if the profile is missing.
 
 Set both variables yourself when you start the built dll, which reads no launch profile. To run
 beside another API, move the ports first with `Kestrel__Endpoints__Https__Url` and
