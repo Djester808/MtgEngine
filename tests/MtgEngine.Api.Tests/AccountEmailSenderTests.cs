@@ -61,7 +61,7 @@ public sealed class AccountEmailSenderTests : IDisposable
         var failure = await Assert.ThrowsAsync<MailDeliveryException>(() =>
             Sender(_server.Port, timeout: "1").SendAsync(Address, "Subject", "Body", default).WaitAsync(TimeSpan.FromSeconds(20)));
 
-        Assert.InRange(watch.Elapsed.TotalSeconds, 0.9, 15);
+        Assert.InRange(watch.Elapsed.TotalSeconds, 0.9, 8); // below the 10 s that apply without the setting
         Assert.Contains("CanceledException", failure.Message, StringComparison.Ordinal);
     }
 
@@ -106,7 +106,9 @@ public sealed class AccountEmailSenderTests : IDisposable
         var refused = await http.SendAsync(ApiFactory.Post("/api/account/verify-email/resend", new { }, token));
 
         Assert.Equal(HttpStatusCode.BadGateway, refused.StatusCode);
-        Assert.Equal("We could not send the email. Please try again.", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+        var problem = await refused.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Email not sent", problem.GetProperty("title").GetString());
+        Assert.Equal("We could not send the email. Please try again.", problem.GetProperty("detail").GetString());
         var code = Regex.Match(_server.Refusal, "code is ([0-9]{6})", RegexOptions.None, TimeSpan.FromSeconds(1)).Groups[1].Value;
         Assert.Equal(6, code.Length);
         Assert.Contains(_log.Entries, e => e.Message.Contains("SmtpException TransactionFailed", StringComparison.Ordinal));

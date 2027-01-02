@@ -188,6 +188,31 @@ public sealed class AccountMailFailureTests : IDisposable
     }
 
     [Fact]
+    public async Task An_email_change_mails_the_new_address_a_code_that_confirms_it()
+    {
+        var id = await RegisterAsync();
+
+        await Request().ChangeEmailAsync(id, new(Password, "new@example.test"), default);
+
+        Assert.Equal("new@example.test", _mail.Address);
+        await Request().VerifyAsync(id, _mail.Code, default);
+        Assert.True((await Request().GetAsync(id, default)).EmailVerified);
+    }
+
+    /// <summary>One code in ten starts with a zero, so a hundred show a lost one.</summary>
+    [Fact]
+    public async Task Every_code_has_six_digits()
+    {
+        var id = await RegisterAsync();
+        for (var i = 0; i < 100; i++)
+        {
+            _clock.Advance(TimeSpan.FromMinutes(2));
+            await Request().ResendAsync(id, default);
+            Assert.Matches("^[0-9]{6}$", _mail.Code);
+        }
+    }
+
+    [Fact]
     public async Task Password_recovery_keeps_quiet_about_a_failed_mail_and_the_next_request_sends()
     {
         await RegisterAsync();
@@ -229,7 +254,7 @@ public sealed class AccountMailFailureTests : IDisposable
             if (Fails)
                 throw new MailDeliveryException("test");
             Address = address;
-            Code = Regex.Match(body, "[0-9]{6}", RegexOptions.None, TimeSpan.FromSeconds(1)).Value;
+            Code = Regex.Match(body, "code is ([0-9]+)", RegexOptions.None, TimeSpan.FromSeconds(1)).Groups[1].Value;
         }
     }
 }
