@@ -40,7 +40,7 @@ $Base = $BaseUrl.TrimEnd('/')
 $script:pass = 0; $script:fail = 0; $script:skip = 0
 
 function Skip($name, $why) {
-    Write-Host ("  SKIP  {0,-34} {1,6}    {2}" -f $name, "", $why) -ForegroundColor DarkGray
+    Write-Output ("  SKIP  {0,-34} {1,6}    {2}" -f $name, "", $why)
     $script:skip++
 }
 
@@ -49,18 +49,18 @@ function Check($name, $block) {
     try {
         $result = & $block
         $sw.Stop()
-        Write-Host ("  PASS  {0,-34} {1,6}ms  {2}" -f $name, $sw.ElapsedMilliseconds, $result) -ForegroundColor Green
+        Write-Output ("  PASS  {0,-34} {1,6}ms  {2}" -f $name, $sw.ElapsedMilliseconds, $result)
         $script:pass++
     } catch {
         $sw.Stop()
         $detail = $_.Exception.Message
         if ($_.ErrorDetails) { $detail = $_.ErrorDetails.Message }
-        Write-Host ("  FAIL  {0,-34} {1,6}ms  {2}" -f $name, $sw.ElapsedMilliseconds, $detail) -ForegroundColor Red
+        Write-Output ("  FAIL  {0,-34} {1,6}ms  {2}" -f $name, $sw.ElapsedMilliseconds, $detail)
         $script:fail++
     }
 }
 
-Write-Host "`n=== AUTH / NON-AI REGRESSION ===" -ForegroundColor Cyan
+Write-Output "`n=== AUTH / NON-AI REGRESSION ==="
 
 $script:tok = $null
 Check "auth/register (JWT new secret)" {
@@ -111,7 +111,7 @@ Check "decks POST (create)" {
     "deckId=$($script:deckId)"
 }
 
-Write-Host "`n=== AI ENDPOINTS ===" -ForegroundColor Cyan
+Write-Output "`n=== AI ENDPOINTS ==="
 
 Check "POST decks/synergy" {
     $b = @{ commanderOracleId="smoke-$(Get-Random)"; commanderName="Atraxa, Praetors' Voice";
@@ -202,8 +202,6 @@ Check "POST decks/suggestions (rejections are reported)" {
 
     $reasons = @()
     if ($d.rejected) { $reasons = @($d.rejected.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) }
-    $sum = 0
-    if ($d.rejected) { $d.rejected.PSObject.Properties | ForEach-Object { $sum += $_.Value } }
 
     "proposed=$($d.proposed) accepted=$($d.accepted) rejected[$($reasons -join ' ')]"
 }
@@ -329,7 +327,7 @@ if ($SkipExpensive) {
         $cards = @($r.cards)
         if ($cards.Count -eq 0) { throw "no cards scored" }
         if ($r.averageScore -le 0 -or $r.averageScore -gt 100) { throw "average out of range: $($r.averageScore)" }
-        # A score without a reason is useless to the user — that's the whole point.
+        # A score without a reason is useless to the user -- that's the whole point.
         $noReason = @($cards | Where-Object { -not $_.reason })
         if ($noReason.Count -gt 0) { throw "$($noReason.Count) cards scored with no reason" }
         $bad = @($cards | Where-Object { $_.score -lt 0 -or $_.score -gt 100 })
@@ -342,7 +340,7 @@ if ($SkipExpensive) {
     Check "ai-score warms the single-card synergy cache" {
         # Batch scoring persists into the same table the per-card endpoint reads.
         # This silently failed once (EF could not translate string[].Contains on .NET 10)
-        # and only a DB inspection caught it — so assert it through the API.
+        # and only a DB inspection caught it -- so assert it through the API.
         if (-not $script:scoredSample) { throw "no scored card captured" }
         $b = @{ commanderOracleId=$script:cmd.oracleId; commanderName=$script:cmd.name;
                 commanderText=$script:cmdText;
@@ -387,14 +385,13 @@ if ($SkipExpensive) {
     }
 }
 
-Write-Host "`n=== CLEANUP ===" -ForegroundColor Cyan
+Write-Output "`n=== CLEANUP ==="
 Check "decks DELETE (cleanup)" {
     Invoke-RestMethod "$Base/api/decks/$($script:deckId)" -Method Delete -Headers $H | Out-Null
     "deleted"
 }
 
-Write-Host ""
-Write-Host ("RESULT: {0} passed, {1} failed, {2} skipped" -f $script:pass, $script:fail, $script:skip) `
-    -ForegroundColor $(if ($script:fail -eq 0) { "Green" } else { "Red" })
-Write-Host "Note: leaves a smoke_* user and synergy cache rows in the local dev DB." -ForegroundColor DarkGray
+Write-Output ""
+Write-Output ("RESULT: {0} passed, {1} failed, {2} skipped" -f $script:pass, $script:fail, $script:skip)
+Write-Output "Note: leaves a smoke_* user and synergy cache rows in the local dev DB."
 if ($script:fail -gt 0) { exit 1 }

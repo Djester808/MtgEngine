@@ -83,6 +83,16 @@ Describe 'write-test-summary.ps1' {
         $result.Log | Should -Match '::error::No test results under'
     }
 
+    It 'fails on a cut-off TRX file, even next to a complete one' {
+        Write-Trx $folder $passed
+        Set-Content -LiteralPath "$folder/cut.trx" -Value '<?xml version="1.0"?><TestRun><Results><UnitTestResult testName="Pas'
+
+        $result = Invoke-Summary $folder
+
+        $result.ExitCode | Should -Be 1
+        $result.Log | Should -Match '(?s)Cannot convert value .* to type "System\.Xml\.XmlDocument"'
+    }
+
     It 'fails on a missing folder without searching its parent' {
         # Get-ChildItem -Recurse on a missing path looks for that name below the parent.
         Write-Trx "$folder/elsewhere/TestResults" $passed
