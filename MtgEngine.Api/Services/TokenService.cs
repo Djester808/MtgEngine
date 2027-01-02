@@ -60,6 +60,37 @@ public sealed class TokenService
 
     internal SymmetricSecurityKey SigningKey => _key;
 
+    /// <summary>
+    /// For logout alone, identify a session even after access expired. Never return a
+    /// principal that could authorize a request. Unreadable tokens give no session.
+    /// </summary>
+    internal async Task<(Guid UserId, Guid FamilyId)?> ReadForLogoutAsync(string? bearer)
+    {
+        if (string.IsNullOrWhiteSpace(bearer))
+            return null;
+
+        var parameters = new TokenValidationParameters
+        {
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = _key,
+            ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
+            // Generate omits iss. A token naming any other issuer is not one we minted.
+            IssuerValidator = (issuer, _, _) => string.IsNullOrEmpty(issuer)
+                ? ClaimsIdentity.DefaultIssuer
+                : throw new SecurityTokenInvalidIssuerException(),
+            ValidAudience = AccessAudience,
+            IgnoreTrailingSlashWhenValidatingAudience = false,
+            LifetimeValidator = (start, end, _, _) =>
+                end.HasValue && (!start.HasValue || (start <= DateTime.UtcNow && start < end)),
+        };
+        var result = await new JwtSecurityTokenHandler().ValidateTokenAsync(bearer, parameters).ConfigureAwait(false);
+        if (!result.IsValid
+            || !Guid.TryParse(result.ClaimsIdentity.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var userId)
+            || !Guid.TryParse(result.ClaimsIdentity.FindFirst("session")?.Value, out var family))
+            return null;
+        return (userId, family);
+    }
+
     /// <summary>An access token for one refresh family. Fifteen minutes (see <see cref="ReadAccessMinutes"/>); the cookie renews it.</summary>
     public string Generate(User user, Guid sessionFamily)
     {

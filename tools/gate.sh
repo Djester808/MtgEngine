@@ -1,7 +1,6 @@
 #!/usr/bin/env sh
-# The full gate, run by the merge queue and by the coordinator after a merge round — never
-# by a builder. Three steps, each printed with its own exit code, stopping at the first
-# failure. They are separate commands on purpose: a chained format/build/test hides a stall
+# The full gate, run by the coordinator after a merge round — never by a builder. Three
+# steps, each printed with its own exit code, stopping at the first failure. They are separate commands on purpose: a chained format/build/test hides a stall
 # behind buffering, and then nobody knows which step is wedged.
 #
 # Stop the API first (it holds the SQLite db and the built dll) and kill stale test hosts:
