@@ -591,6 +591,115 @@ public sealed class BulkDataRecoveryTests : IDisposable
         Assert.NotNull(await _files.Service.GetLocalByOracleIdAsync(Filler(99)));
     }
 
+    [Fact]
+    public async Task An_unreadable_card_version_at_start_still_loads_cards_and_new_printings()
+    {
+        await ServeCardsAsync(100);
+        _files.Network.Stamp = NewStamp;
+        _files.Network.Default = Encoding.UTF8.GetBytes(BothPrintings);
+        using var log = new LogCapture();
+        using var restarted = _files.Restart(log.For<BulkDataService>());
+        await using var held = File.Open(_files.PathOf("oracle_cards.json.meta"), FileMode.Open, FileAccess.Read, FileShare.None);
+
+        await restarted.RefreshAsync();
+
+        Assert.True(await restarted.WaitReadyAsync(default).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.NotNull(await restarted.GetLocalByOracleIdAsync(Filler(99)));
+        Assert.NotNull(await restarted.GetLocalPrintingAsync(WolfPrint));
+        Assert.Equal(NewStamp, File.ReadAllText(_files.PathOf("default_cards.json.meta")));
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning && e.Message == "Could not read oracle_cards.json.meta");
+    }
+
+    [Fact]
+    public async Task An_unreadable_version_costs_only_one_more_download_while_held()
+    {
+        await ServeCardsAsync(100);
+        var downloads = _files.Network.Downloads;
+        using var restarted = _files.Restart();
+        await using var held = File.Open(_files.PathOf("oracle_cards.json.meta"), FileMode.Open, FileAccess.Read, FileShare.None);
+
+        await restarted.RefreshAsync();
+        Assert.Equal(downloads + 1, _files.Network.Downloads);
+        await restarted.RefreshAsync();
+
+        Assert.Equal(downloads + 1, _files.Network.Downloads);
+        Assert.Equal(1, _files.Network.DefaultDownloads);
+        Assert.False(restarted.NeedsRetry);
+    }
+
+    [Fact]
+    public async Task A_held_damaged_download_does_not_hold_back_new_printings()
+    {
+        var logger = new CardsDownloadedLogger();
+        using var service = _files.Restart(logger);
+
+        await RefuseHeldCardsAsync(service, logger);
+
+        Assert.NotNull(await service.GetLocalPrintingAsync(WolfPrint));
+        Assert.Equal(NewStamp, File.ReadAllText(_files.PathOf("default_cards.json.meta")));
+        Assert.Equal("Bear", (await service.GetLocalByOracleIdAsync(Bear))?.Name);
+    }
+
+    [Fact]
+    public async Task A_held_damaged_download_gets_a_fresh_copy_when_repaired_under_the_same_version()
+    {
+        var logger = new CardsDownloadedLogger();
+        using var service = _files.Restart(logger);
+        await RefuseHeldCardsAsync(service, logger);
+        var downloads = _files.Network.Downloads;
+        Assert.Null(await service.GetLocalByOracleIdAsync(Wolf));
+
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        await service.RefreshAsync();
+
+        Assert.Equal(downloads + 1, _files.Network.Downloads);
+        Assert.Equal("Wolf", (await service.GetLocalByOracleIdAsync(Wolf))?.Name);
+        Assert.False(File.Exists(_files.PathOf("oracle_cards.json.refused")));
+        Assert.False(service.NeedsRetry);
+    }
+
+    private async Task RefuseHeldCardsAsync(BulkDataService service, CardsDownloadedLogger logger)
+    {
+        await service.RefreshAsync();
+        _files.Network.Stamp = NewStamp;
+        // The last line is whole, so the damage is found only when loading the waiting files.
+        _files.Network.Oracle = Encoding.UTF8.GetBytes("not a card\n" + BulkFiles.OracleLine);
+        _files.Network.Default = Encoding.UTF8.GetBytes(BothPrintings);
+        var path = _files.PathOf("oracle_cards.json.tmp");
+        using var hold = new DownloadHold(path);
+        logger.OnCardsDownloaded = hold.Open;
+
+        await service.RefreshAsync();
+
+        logger.OnCardsDownloaded = null;
+        Assert.True(File.Exists(path));
+        Assert.Equal(NewStamp, File.ReadAllText(_files.PathOf("oracle_cards.json.refetched")));
+    }
+
+    [Fact]
+    public async Task A_held_cut_download_still_gets_a_quick_retry()
+    {
+        using var log = new LogCapture();
+        using var service = _files.Restart(log.For<BulkDataService>());
+        _files.Network.Oracle = Encoding.UTF8.GetBytes(BothCards);
+        await service.RefreshAsync();
+        Assert.False(service.NeedsRetry);
+        _files.Network.Stamp = NewStamp;
+        Cut("oracle_cards.json");
+        var path = _files.PathOf("oracle_cards.json.tmp");
+        using var hold = new DownloadHold(path);
+        // The destination closes before the response stream, then the last line is checked.
+        _files.Network.OnOracleClosed = hold.Open;
+
+        await service.RefreshAsync();
+
+        Assert.True(File.Exists(path));
+        Assert.True(service.NeedsRetry);
+        Assert.Equal(NewStamp, File.ReadAllText(_files.PathOf("oracle_cards.json.refetched")));
+        Assert.Equal("Wolf", (await service.GetLocalByOracleIdAsync(Wolf))?.Name);
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning && e.Message == "Could not delete oracle_cards.json.tmp");
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData(".meta")]
@@ -1014,6 +1123,15 @@ public sealed class BulkDataRecoveryTests : IDisposable
             await Task.Delay(10, patience.Token);
     }
 
+    private sealed class DownloadHold(string path) : IDisposable
+    {
+        private FileStream? _stream;
+
+        public void Open() => _stream ??= File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        public void Dispose() => _stream?.Dispose();
+    }
+
     private sealed class FailingLogger : ILogger<BulkDataService>
     {
         public string? FailOn { get; set; }
@@ -1027,6 +1145,24 @@ public sealed class BulkDataRecoveryTests : IDisposable
         {
             if (FailOn is not null && formatter(state, exception).StartsWith(FailOn, StringComparison.Ordinal))
                 throw new OutOfMemoryException();
+        }
+    }
+
+    /// <summary>Runs an action at the line logged once the card download is closed.</summary>
+    private sealed class CardsDownloadedLogger : ILogger<BulkDataService>
+    {
+        public Action? OnCardsDownloaded { get; set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (OnCardsDownloaded is not null
+                && formatter(state, exception).StartsWith("Downloaded oracle_cards.json ", StringComparison.Ordinal))
+                OnCardsDownloaded();
         }
     }
 
@@ -1097,6 +1233,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
         public byte[] Oracle { get; set; } = Encoding.UTF8.GetBytes(BulkFiles.OracleLine);
         public byte[] Default { get; set; } = Encoding.UTF8.GetBytes(BulkFiles.PrintingLine);
         public bool OracleBreaks { get; set; }
+        public Action? OnOracleClosed { get; set; }
         public int Checks { get; private set; }
         public int Downloads { get; private set; }
         public int DefaultDownloads { get; private set; }
@@ -1123,8 +1260,23 @@ public sealed class BulkDataRecoveryTests : IDisposable
                 Downloads++;
             if (path == "/default")
                 DefaultDownloads++;
-            HttpContent content = OracleBreaks && path == "/oracle" ? new StreamContent(new BrokenStream(body)) : new ByteArrayContent(body);
+            HttpContent content = path switch
+            {
+                "/oracle" when OracleBreaks => new StreamContent(new BrokenStream(body)),
+                "/oracle" when OnOracleClosed is not null => new StreamContent(new OracleStream(body, OnOracleClosed)),
+                _ => new ByteArrayContent(body),
+            };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
+    }
+
+    private sealed class OracleStream(byte[] bytes, Action closed) : MemoryStream(bytes)
+    {
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+                closed();
         }
     }
 

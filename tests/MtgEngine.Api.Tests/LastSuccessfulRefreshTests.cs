@@ -125,6 +125,18 @@ public sealed class LastSuccessfulRefreshTests : IDisposable
         Assert.Equal(at, _service.LastSuccessfulRefresh);
     }
 
+    [Fact]
+    public async Task A_version_record_in_use_by_another_program_does_not_count_and_does_not_throw()
+    {
+        var at = await RefreshedAsync();
+        using var held = new FileStream(_files.PathOf("default_cards.json.meta"), FileMode.Open, FileAccess.Read, FileShare.None);
+        _files.Network.DefaultDown = true;
+
+        await _service.RefreshAsync();
+
+        Assert.Equal(at, _service.LastSuccessfulRefresh);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("yesterday")]

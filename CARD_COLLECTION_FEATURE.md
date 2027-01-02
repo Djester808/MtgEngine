@@ -1460,6 +1460,9 @@ A plan holds only what applying it accepts, so both read the local catalogue.
 - When a file is in use and the download cannot take its place, the files in place are read and the
   waiting `.tmp` is tried again at the next checks without a new download. The other file's
   download is still taken.
+- A record or refused download held by another program does not stop the refresh. A refused `.tmp`
+  that cannot be deleted stays until the next download overwrites it. An unreadable version record
+  means one more download for each start of the API.
 - A download that is cut or damaged never replaces the file already on disk. The same
   `updated_at` is fetched once more for either fault (kept in `<file>.refetched` and, for a
   refused download, `<file>.refused`, so across a restart too), then a newer version is waited

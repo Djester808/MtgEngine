@@ -370,6 +370,4 @@ app.MapHealthChecks("/health/live", new() { Predicate = _ => false, ResponseWrit
 app.MapHealthChecks("/health/ready", new() { ResponseWriter = HealthAnswer.WriteAsync })
     .AllowAnonymous().DisableRateLimiting();
 
-// Play. Authorised by the hub itself; the seat comes from the token, never from a message.
-
 app.Run();
