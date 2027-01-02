@@ -21,7 +21,7 @@
 //
 // This advisory check uses up to three Windows jobs, targeting 85 lines per job.
 // Each job starts Stryker once for one project. Build, initial tests, compilation and
-// coverage took 15.0–15.4 of its 35 minutes in the trial. CI uses coverage selection throughout.
+// coverage took 20–25 of its 55 minutes at 4,158 tests. CI uses coverage selection throughout.
 // For a full-suite check of survivors, run the printed command locally.
 //
 // Stryker.NET is scoped with `mutate` spans. A span is in characters, not lines:
@@ -36,7 +36,7 @@
 // Settings (environment, so the workflow states them where a reviewer sees them):
 //   MUTATION_THRESHOLD    lowest passing score of the changed code, in percent (80)
 //   MUTATION_MAX_LINES    suggest splitting a larger change (400)
-//   MUTATION_TIMEOUT_MIN  budget per shard in minutes (35)
+//   MUTATION_TIMEOUT_MIN  budget per shard in minutes (55)
 //   MUTATION_CONCURRENCY  Stryker workers (2)
 
 const { spawnSync } = require('node:child_process');
@@ -60,7 +60,7 @@ const env = (name, fallback) => Number(process.env[name] || fallback);
 
 const threshold = env('MUTATION_THRESHOLD', 80);
 const maxLines = env('MUTATION_MAX_LINES', 400);
-const timeoutMinutes = env('MUTATION_TIMEOUT_MIN', 35);
+const timeoutMinutes = env('MUTATION_TIMEOUT_MIN', 55);
 const concurrency = env('MUTATION_CONCURRENCY', 2);
 const out = path.resolve(ROOT, opt('out', '.mutation-gate'));
 const BOM = 0xfeff;

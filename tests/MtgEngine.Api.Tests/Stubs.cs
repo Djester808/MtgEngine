@@ -206,7 +206,7 @@ public abstract class StubCollectionService : ICollectionService
     public virtual Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
         NotStubbed<Task<DeckDetailDto?>>(nameof(GetDeckAsync));
 
-    public virtual Task<Guid> CreateDeckWithCardsAsync(string userId, CreateDeckRequest request, IReadOnlyList<PreparedCardAdd> adds, CancellationToken ct = default) =>
+    public virtual Task<Guid> CreateDeckWithCardsAsync(string userId, CreateDeckRequest request, IReadOnlyList<PreparedCardAdd> adds, DeckCopySeed? copy, CancellationToken ct = default) =>
         NotStubbed<Task<Guid>>(nameof(CreateDeckWithCardsAsync));
 
     public virtual Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default) =>

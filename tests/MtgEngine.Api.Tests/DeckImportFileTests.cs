@@ -28,7 +28,7 @@ public sealed class DeckImportFileTests : IDisposable
         _db.Database.EnsureCreated();
         _catalog = Samples()
             .Add("Hazmat Suit (Used)", Oracle(20), P(Id(201), "ust", "Unstable", "1"))
-            .Add(
+            .AddSplit(
                 "Refuse // Cooperate",
                 Oracle(17),
                 P(Id(171), "akh", "Amonkhet", "1"),
@@ -350,7 +350,7 @@ public sealed class DeckImportFileTests : IDisposable
         _db.ChangeTracker.Clear();
         Guid batch;
         using (new DeckHistory(DeckChange.Import))
-            batch = await service.CreateDeckWithCardsAsync("owner", new("Same"), adds, default);
+            batch = await service.CreateDeckWithCardsAsync("owner", new("Same"), adds, null, default);
         _db.ChangeTracker.Clear();
 
         Assert.Equal(await StoredAsync(single), await StoredAsync(batch));
