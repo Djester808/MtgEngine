@@ -1195,7 +1195,8 @@ before the 12-candidate cap. A finish that was not given is the first of `nonfoi
 `etched` that any of those printings has. A finish none of them has makes the row `invalid`,
 and the reason says what was looked for: `No matching printing comes in etched.`,
 `No printing in that set has this collector number, and none in that set comes in etched.` or
-`No printing in that set, and no other printing comes in etched.` A card with no listed
+`No printing in that set, and no other printing comes in etched.` A row that names no set gets
+`No printing has this collector number, and none comes in etched.` A card with no listed
 printings stays `ambiguous` with no candidates. An unmatched row keeps `nonfoil`. As on add, null `Finishes`
 is not checked (such a candidate is kept, and the default stays `nonfoil`). An empty list
 allows no finish. The Scryfall reader supplies `["nonfoil"]` when the source lists no known

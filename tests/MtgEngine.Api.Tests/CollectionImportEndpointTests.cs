@@ -413,7 +413,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
     }
 
     [Fact]
-    public async Task A_finish_no_printing_has_does_not_hide_a_set_or_number_that_matches_nothing()
+    public async Task A_set_or_number_that_matches_nothing_is_reported_and_only_a_named_set_is_mentioned()
     {
         AddFinishFixtures();
         var token = await SignInAsync("finishwrongset");
@@ -423,12 +423,16 @@ public sealed class CollectionImportEndpointTests : IDisposable
             Count,Name,Edition,Collector Number,Foil
             2,Sol Ring,PFDN,999,etched
             3,Sol Ring,ZZZ,1,etched
+            4,Sol Ring,,999,etched
+            5,Sol Ring,,999,foil
             """);
 
         Assert.Equal(
         [
             "invalid Sol Ring No printing in that set has this collector number, and none in that set comes in etched.",
             "invalid Sol Ring No printing in that set, and no other printing comes in etched.",
+            "invalid Sol Ring No printing has this collector number, and none comes in etched.",
+            "ambiguous Sol Ring No printing has this collector number. Choose one.",
         ], rows.Select(r => $"{r.Status} {r.Name} {r.Reason}"));
     }
 
