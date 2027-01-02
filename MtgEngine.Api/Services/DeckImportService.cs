@@ -142,7 +142,11 @@ public sealed class DeckImportService(
                 var printing = line.CatId is { } catId
                     ? printings.FirstOrDefault(p => p.Prices?.MtgoId == catId)
                     : cells.ScryfallId is not null && !requested ? null : Choose(choices, cells.Finish);
-                if (!searchFailed && printing is null && namesPrinting)
+                // MTGO sells some cards only in a digital set, and our own export writes that id (#1273). No
+                // printing list offers a digital printing, so the line gets the paper default and no report. A printing
+                // picked in the exported deck is lost without a word: the file cannot show which printing it had.
+                var digital = line.CatId is { } mtgoId && cards.IsDigitalMtgoId(card.OracleId, mtgoId);
+                if (!searchFailed && printing is null && namesPrinting && !digital)
                     Report("printingFallback");
                 printing ??= Choose(printings, cells.Finish);
                 pin = printing?.ScryfallId;

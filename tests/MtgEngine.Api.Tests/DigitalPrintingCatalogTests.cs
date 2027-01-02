@@ -5,6 +5,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
@@ -230,6 +231,45 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
         Assert.Equal(expected, _catalog.GetLocalMtgoId(oracleId));
         Assert.Equal(expected, _catalog.GetLocalMtgoId(oracleId.ToUpperInvariant()));
         Assert.Equal(0, _network.Calls);
+    }
+
+    private async Task<ImportDeckResult> ImportAsync(string text, string file)
+    {
+        using var budget = new DeckImportLookupBudget(Options.Create(new DeckImportOptions { LiveLookupsPerImport = 0 }));
+        var import = new DeckImportService(_catalog, new CollectionService(_db, _catalog, new CardHistoryService(_db)), _db, budget);
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(text));
+        return await import.ImportFileAsync(Owner, stream, stream.Length, file, null, null, default);
+    }
+
+    // The export gives the Mox the id of its newest digital printing. Reading that back as an unknown
+    // printing warns about a file the app wrote itself (#1273).
+    [Fact]
+    public async Task Our_own_dek_comes_back_without_a_warning_for_a_card_mtgo_sells_only_in_a_digital_set()
+    {
+        var source = await ImportAsync("1 Test Mox", "deck.txt");
+        var export = new DeckExportService(new CollectionService(_db, _catalog, new CardHistoryService(_db)), _catalog);
+
+        var file = await export.ExportAsync(source.Deck.Id, Owner, "mtgo", default);
+        var result = await ImportAsync(file.Content, file.FileName);
+
+        Assert.Contains("CatID=\"402\"", file.Content, StringComparison.Ordinal);
+        Assert.Empty(result.Issues);
+        Assert.Equal("22222222-0000-4000-8000-000000000009", Assert.Single(result.Deck.Cards).ScryfallId);
+    }
+
+    // Asking only for the id an export would write warns about 401 and 304. Asking whether any card has
+    // the id says nothing about 304 on the Mox, whose digital printing it is not.
+    [Theory]
+    [InlineData("Test Mox", 401, 9, null)]
+    [InlineData("Test Forest", 304, 3, null)]
+    [InlineData("Test Mox", 304, 9, "printingFallback")]
+    [InlineData("Test Mox", 999, 9, "printingFallback")]
+    public async Task A_dek_line_warns_only_when_its_catid_is_no_printing_of_that_card(string name, int catId, int printing, string? reason)
+    {
+        var result = await ImportAsync($"""<Deck><Cards CatID="{catId}" Quantity="1" Sideboard="false" Name="{name}" /></Deck>""", "deck.dek");
+
+        Assert.Equal(reason, result.Issues.SingleOrDefault()?.Reason);
+        Assert.Equal($"22222222-0000-4000-8000-{printing:D12}", Assert.Single(result.Deck.Cards).ScryfallId);
     }
 
     // Card search reads the catalogue's paper index with no other guard, so it is the reader that
