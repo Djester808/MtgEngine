@@ -28,9 +28,13 @@ internal sealed class ImportCatalog : ICardLookup
 
     public static Printing P(string scryfallId, string setCode, string setName, string collectorNumber) => new(scryfallId, setCode, setName, collectorNumber);
 
-    public ImportCatalog Add(string name, string oracleId, params Printing[] printings)
+    public ImportCatalog Add(string name, string oracleId, params Printing[] printings) => Add(name, oracleId, null, printings);
+
+    public ImportCatalog AddSplit(string name, string oracleId, params Printing[] printings) => Add(name, oracleId, "split", printings);
+
+    private ImportCatalog Add(string name, string oracleId, string? layout, Printing[] printings)
     {
-        _byOracle[oracleId] = new CardDefinition { OracleId = oracleId, Name = name, Prices = new CardPrices { Usd = 1.5m, UsdFoil = 3m, UsdEtched = 4m } };
+        _byOracle[oracleId] = new CardDefinition { OracleId = oracleId, Name = name, Layout = layout, Prices = new CardPrices { Usd = 1.5m, UsdFoil = 3m, UsdEtched = 4m } };
         _printings[oracleId] = [.. printings.Select(p => new PrintingDto
         {
             ScryfallId = p.ScryfallId,
