@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Services;
 
@@ -32,13 +33,15 @@ public sealed class ScryfallNameCacheTests : IDisposable
         public HttpClient CreateClient(string name) => new(handler, false) { BaseAddress = new Uri("https://scryfall.invalid/") };
     }
 
-    private ScryfallService Service(Network network, string? maxNames) =>
-        new(new Factory(network), NullLogger<ScryfallService>.Instance, new ConfigurationBuilder()
+    private ScryfallService Service(
+        Network network, string? maxNames, Action<string>? delete = null, ILogger<ScryfallService>? logger = null) =>
+        new(new Factory(network), logger ?? NullLogger<ScryfallService>.Instance, new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ScryfallCache:Directory"] = _dir,
                 ["ScryfallCache:MaxNameEntries"] = maxNames,
-            }).Build());
+            }).Build())
+        { DeleteFile = delete ?? File.Delete };
 
     private string[] NameFiles() =>
         [.. Directory.GetFiles(Path.Combine(_dir, "by-name")).Select(Path.GetFileNameWithoutExtension).Order()!];
@@ -99,6 +102,81 @@ public sealed class ScryfallNameCacheTests : IDisposable
 
         Assert.Null(await service.GetByNameAsync("Alpha", CancellationToken.None));
         Assert.Equal(["Alpha"], network.Names);
+    }
+
+    [Fact]
+    public async Task One_file_that_cannot_be_deleted_does_not_let_the_folder_pass_its_bound()
+    {
+        PlantNameFiles("Old1", "Old2");
+        // The first file the trim reaches is the held one, whatever order the folder lists in.
+        string? held = null;
+        var network = new Network(HttpStatusCode.OK);
+        using var service = Service(network, "2", file =>
+        {
+            held ??= file;
+            if (file == held)
+                throw new IOException("in use");
+            File.Delete(file);
+        });
+
+        // Each of these finds the folder full: the held file and the one name before it.
+        foreach (var name in new[] { "Alpha", "Beta", "Gamma" })
+        {
+            await service.GetByNameAsync(name, CancellationToken.None);
+            Assert.Equal([name, Path.GetFileNameWithoutExtension(held!)], NameFiles());
+        }
+    }
+
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    public async Task A_folder_still_full_after_a_trim_is_trimmed_again_on_the_next_lookup(Type refusal)
+    {
+        PlantNameFiles("Held");
+        var tries = 0;
+        using var logs = new LogCapture();
+        var network = new Network(HttpStatusCode.NotFound);
+        using var service = Service(network, "1", file =>
+        {
+            if (++tries <= 2)
+                throw (Exception)Activator.CreateInstance(refusal)!;
+            File.Delete(file);
+        }, logs.For<ScryfallService>());
+
+        await service.GetByNameAsync("Alpha", CancellationToken.None);
+        await service.GetByNameAsync("Beta", CancellationToken.None);
+        Assert.Equal(["Held"], NameFiles());
+        Assert.Equal(2, tries);
+
+        // Once the file is free, the next lookup removes it, and only the failures were logged.
+        await service.GetByNameAsync("Gamma", CancellationToken.None);
+        Assert.Empty(NameFiles());
+        Assert.Equal([refusal, refusal], logs.Entries.Select(entry => entry.Exception?.GetType()));
+    }
+
+    [Fact]
+    public async Task A_name_filed_while_a_trim_runs_stays_counted()
+    {
+        PlantNameFiles("Old1", "Old2");
+        var network = new Network(HttpStatusCode.OK);
+        ScryfallService? service = null;
+        var during = false;
+        using (service = Service(network, "2", file =>
+        {
+            File.Delete(file);
+            if (during)
+                return;
+            during = true;
+            service!.GetByNameAsync("During", CancellationToken.None).GetAwaiter().GetResult();
+        }))
+        {
+            await service.GetByNameAsync("Alpha", CancellationToken.None);
+            Assert.Equal(["Alpha", "During"], NameFiles());
+
+            // Two files fill the bound, so the next name empties the folder first.
+            await service.GetByNameAsync("Beta", CancellationToken.None);
+            Assert.Equal(["Beta"], NameFiles());
+        }
     }
 
     [Fact]
