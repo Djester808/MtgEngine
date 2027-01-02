@@ -78,6 +78,19 @@ dotnet run --project MtgEngine.Api
 
 The API listens on `https://localhost:7001`; the dev client runs on `http://localhost:4200`.
 
+That run uses the Anthropic key from your user-secrets, and every AI call is billed. For a run
+that checks something else, from a worktree or by an agent, use the `no-ai` profile:
+
+```bash
+dotnet run --project MtgEngine.Api --launch-profile no-ai
+```
+
+It sets `Anthropic__Enabled=false`, so no request goes to Anthropic, and a dummy key in place of
+yours. A route that needs the model answers **503**; AI answers already cached are still served.
+Set both variables yourself when you start the built dll, which reads no launch profile. To run
+beside another API, move the ports first with `Kestrel__Endpoints__Https__Url` and
+`Kestrel__Endpoints__Http__Url`.
+
 `CARD_COLLECTION_QUICKSTART.md` walks through exercising the API by hand.
 
 ## Rate limits

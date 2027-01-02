@@ -61,6 +61,11 @@ reflow-vs-pan rule, and the capture harness that any phone-layout claim has to c
 - **Stop the API before building or testing.** `MtgEngine.Api` holds file locks
   (the SQLite db, the built dll); `dotnet build`/`test` fail with locked-file
   errors while it runs. `Stop-Process -Name MtgEngine.Api -Force` first.
+- **Start the API for a check with `dotnet run --project MtgEngine.Api --launch-profile no-ai`.**
+  A plain `dotnet run` uses the owner's key from user-secrets, and a page can call the model
+  without a click (the scanner does). The profile sets `Anthropic__Enabled=false` and a dummy
+  key: AI routes answer 503 and nothing is billed. Starting the dll directly reads no profile,
+  so set both variables. Use the plain command only when the owner asked for live AI.
 - API listens on `https://localhost:7001`. Dev client on `http://localhost:4200`.
 - Tests are xUnit in `tests/MtgEngine.Api.Tests`. Run `dotnet test` from the
   solution root (after stopping the API).
