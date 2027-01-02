@@ -26,9 +26,10 @@ env:
   # Suggest splitting larger changes, but measure them too.
   MUTATION_MAX_LINES: '400'
   # Up to three parallel jobs targeting 85 changed lines each, one Stryker start
-  # per job. Build, initial tests, compilation and coverage on windows-latest
-  # took 15.0–15.4 minutes in the trial, leaving about 20 for mutant tests.
-  MUTATION_TIMEOUT_MIN: '35'
+  # per job. Build, initial tests, compilation and coverage on windows-latest took
+  # 20–25 minutes at 4,158 tests. The slowest jobs then need about 0.18 minutes a mutant,
+  # and the fullest job so far had 169: 25 + 30 (MtgEngine#379).
+  MUTATION_TIMEOUT_MIN: '55'
   DOTNET_NOLOGO: '1'
   DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: '1'
 
@@ -55,7 +56,7 @@ jobs:
     # Windows throughout so the spans count the same CRLFs in every checkout.
     runs-on: windows-latest
     # Leave five minutes for setup and artifact upload outside the Stryker budget.
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
