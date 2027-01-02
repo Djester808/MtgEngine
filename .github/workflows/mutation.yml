@@ -40,10 +40,10 @@ jobs:
       empty: ${{ steps.matrix.outputs.empty }}
       shards: ${{ steps.matrix.outputs.shards }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '20'
       - id: matrix
@@ -61,13 +61,13 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '20'
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         if: needs.plan.outputs.empty != 'true'
         with:
           global-json-file: global.json
@@ -80,7 +80,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: node tools/mutation/gate.js --base HEAD^1 --shard "$SHARD" --out "$RUNNER_TEMP/part"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: mutation-shard-${{ matrix.shard }}
@@ -95,13 +95,13 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '20'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           pattern: mutation-shard-*
@@ -116,7 +116,7 @@ jobs:
 
       - name: Keep the report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mutation-report
           path: ${{ runner.temp }}/mutation-gate/
@@ -133,7 +133,7 @@ jobs:
     permissions:
       pull-requests: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: mutation-report
