@@ -36,14 +36,20 @@ internal static class CommanderRules
         TimeSpan.FromMilliseconds(50));
 
     /// <summary>
-    /// CR 903.3, 903.3a and 903.12c, judged on the front face. Only Spacecraft require power and
-    /// toughness boxes. Brawl reports its pool violations on the card, independently of
-    /// designation. A Background that is not a creature needs a chooser (CR 702.124k).
+    /// Checks designation and the Commander pool. Brawl checks its pool separately on the card.
     /// </summary>
-    public static bool IsCommanderEligible(CardDefinition card, bool brawl = false, bool paired = false)
+    public static bool IsCommanderEligible(CardDefinition card, bool brawl = false, bool paired = false) =>
+        (brawl || IsLegalInCommander(card)) && CanBeDesignated(card, brawl, paired);
+
+    /// <summary>
+    /// CR 903.3, 903.3a and 903.12c, judged on the front face independently of the card pool.
+    /// Only Spacecraft require power and toughness boxes. A Background that is not a creature
+    /// needs a chooser (CR 702.124k).
+    /// </summary>
+    internal static bool CanBeDesignated(CardDefinition card, bool brawl, bool paired)
     {
         // CR 903.3 asks for a card; a meld result is two cards' combined face (CR 712.4b).
-        if (card.IsMeldResult || card.CardTypes.HasFlag(CardType.Token) || !brawl && !IsLegalInCommander(card))
+        if (card.IsMeldResult || card.CardTypes.HasFlag(CardType.Token))
             return false;
         var legendary = card.Supertypes.Contains("Legendary");
         if (IsBackground(card) && !card.IsCreature)

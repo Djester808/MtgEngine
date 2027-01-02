@@ -274,7 +274,9 @@ public sealed record MoveCardRequest(
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? Quantity = null,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityFoil = null,
     [System.ComponentModel.DataAnnotations.Range(0, 9999)] int? QuantityEtched = null,
-    SeenCollectionCard? Seen = null
+    SeenCollectionCard? Seen = null,
+    // Bound only to be refused: the quantities choose which finishes move (#1235).
+    [StringLength(8, ErrorMessage = "Choose nonfoil, foil or etched.")] string? Finish = null
 );
 
 /// <summary>Result of a move: the row as it now stands in each collection.</summary>
@@ -313,7 +315,9 @@ public sealed record MoveCardsResultDto
 public sealed record MergeCollectionsRequest(
     [Required] Guid SourceCollectionId,
     /// <summary>Delete the emptied source collection afterwards. Off by default — merging is destructive enough.</summary>
-    bool DeleteSource = false
+    bool DeleteSource = false,
+    // Bound only to be refused: rows move whole (#1077).
+    [StringLength(8, ErrorMessage = "Choose nonfoil, foil or etched.")] string? Finish = null
 );
 
 public sealed record MergeCollectionsResultDto

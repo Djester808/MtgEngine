@@ -67,7 +67,7 @@ public static class CommanderDeckLegality
             return commanders; // metadata missing: nothing to judge the designation by
         if (commanders.Count == 1 && !CommanderRules.IsCommanderEligible(commanders[0], brawl))
             issues.Add(DeckLegalityIssue.IneligibleCommander);
-        if (commanders.Count == 2 && !CommanderPairPolicy.CanPair(commanders[0], commanders[1], brawl))
+        if (commanders.Count == 2 && !CommanderPairPolicy.AbilitiesMatch(commanders[0], commanders[1], brawl))
             issues.Add(DeckLegalityIssue.IncompatiblePair);
         return commanders;
     }
