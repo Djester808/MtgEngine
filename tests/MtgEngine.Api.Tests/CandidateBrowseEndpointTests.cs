@@ -255,14 +255,17 @@ public sealed class CandidateBrowseEndpointTests : IDisposable
         Assert.Empty(model.Requests);
     }
 
-    [Fact]
-    public async Task Focus_lists_naming_the_same_themes_share_one_scoring()
+    [Theory]
+    [InlineData("Tokens,Wolves", " wolves , TOKENS,tokens")]
+    [InlineData("wolf tribal", "wolf  tribal")]
+    [InlineData("wolf tribal", "wolf\ttribal")]
+    public async Task Focus_lists_naming_the_same_themes_share_one_scoring(string first, string second)
     {
         var model = new Recorder();
         var (http, token) = await StartAsync(model);
 
-        Assert.Equal(70, await OnlyScoreAsync(await http.SendAsync(Browse(token, "synergy", "Tokens,Wolves"))));
-        Assert.Equal(70, await OnlyScoreAsync(await http.SendAsync(Browse(token, "synergy", " wolves , TOKENS,tokens"))));
+        Assert.Equal(70, await OnlyScoreAsync(await http.SendAsync(Browse(token, "synergy", first))));
+        Assert.Equal(70, await OnlyScoreAsync(await http.SendAsync(Browse(token, "synergy", second))));
 
         Assert.Equal(1, ScoringCalls(model));
     }

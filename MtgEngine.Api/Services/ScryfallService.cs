@@ -238,10 +238,16 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
     /// <summary>
     /// Files in the by-name folder: counted once at start, then kept by each lookup that adds
-    /// one. A count may run high (a file another process removed), which only empties the
-    /// folder early; it never lets the folder grow past the bound through this service.
+    /// one, and set to what is left after each trim. A count may run high (a file another
+    /// process removed), which only empties the folder early. It may run low by a few: when a
+    /// lookup refreshes a stored file older than <see cref="CacheTtl"/> while another lookup's
+    /// trim deletes that file, the file is saved again but not counted. The next trim corrects
+    /// it, and the cost until then is a few small files past the bound.
     /// </summary>
     private int _nameFiles;
+
+    /// <summary>Deletes one cache file. A test replaces it to hold a file the way a lock would.</summary>
+    internal Action<string> DeleteFile { get; init; } = File.Delete;
 
     private readonly SemaphoreSlim _rateLimiter = new(1, 1);
     private DateTime _lastRequest = DateTime.MinValue;
@@ -504,18 +510,35 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         if (Volatile.Read(ref _nameFiles) < _maxNameEntries)
             return;
         var folder = Path.Combine(_cacheDir, "by-name");
+        Exception? failure = null;
         try
         {
             foreach (var file in Directory.GetFiles(folder))
-                File.Delete(file);
+            {
+                try
+                {
+                    DeleteFile(file);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    failure = ex; // one locked file must not keep the others
+                }
+            }
+
+            // Count what is left rather than assume nothing is. A lookup that counted its own
+            // file since the read below keeps its count: the swap then does nothing, and a
+            // count that is still full only means another trim on the next miss.
+            var counted = Volatile.Read(ref _nameFiles);
+            Interlocked.CompareExchange(ref _nameFiles, Directory.EnumerateFiles(folder).Count(), counted);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // A cache that cannot be trimmed is still a cache; the lookup goes on, and the
-            // trim is tried again once the folder has filled up once more.
-            _logger.LogWarning(ex, "Could not trim the by-name cache: {Folder}", folder);
+            failure = ex; // the folder could not be listed, so the count stays as it was
         }
-        Interlocked.Exchange(ref _nameFiles, 0);
+
+        // A cache that cannot be trimmed is still a cache, so the lookup goes on.
+        if (failure is not null)
+            _logger.LogWarning(failure, "Could not trim the by-name cache: {Folder}", folder);
     }
 
     // ---- Disk helpers --------------------------------------------
