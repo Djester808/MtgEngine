@@ -288,14 +288,56 @@ public sealed class AccountCookieEndpointTests : IDisposable
     {
         var ann = await RegisterAsync("ann");
         await RegisterAsync("bob");
-        const string currentPassword = ApiFactory.Password;
-        using var request = action switch
+        using var request = AccountChange(action, ann.Token);
+
+        var response = await _browser.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Null(ApiFactory.RefreshCookie(response));
+        await AssertRefreshAsync("bob", new { });
+        await AssertEndedAsync(ann);
+    }
+
+    // The client follows each of these with a logout that still carries the old access token.
+    [Theory]
+    [InlineData("username", true)]
+    [InlineData("password", true)]
+    [InlineData("email", true)]
+    [InlineData("sign-out-all", true)]
+    [InlineData("username", false)]
+    [InlineData("password", false)]
+    [InlineData("email", false)]
+    [InlineData("sign-out-all", false)]
+    public async Task Logout_after_an_account_change_deletes_only_that_accounts_dead_cookie(string action, bool ownCookie)
+    {
+        var ann = await RegisterAsync("ann");
+        if (!ownCookie)
+            await RegisterAsync("bob");
+        using var request = AccountChange(action, ann.Token);
+        Assert.Equal(HttpStatusCode.NoContent, (await _browser.SendAsync(request)).StatusCode);
+
+        var logout = await _browser.SendAsync(ApiFactory.Post("/api/auth/logout", new { }, ann.Token));
+
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        if (ownCookie)
+            AssertDeleted(logout);
+        else
         {
-            "username" => ApiFactory.Post("/api/account/username", new { username = "annie", currentPassword }, ann.Token),
-            "password" => ApiFactory.Post("/api/account/password", new { currentPassword, newPassword = "NewPassword!123" }, ann.Token),
-            "email" => ApiFactory.Post("/api/account/email", new { currentPassword, email = "new@example.test" }, ann.Token),
-            "sign-out-all" => ApiFactory.Post("/api/account/sign-out-all", new { }, ann.Token),
-            "delete" => ApiFactory.Post("/api/account", new { password = currentPassword }, ann.Token),
+            Assert.Null(ApiFactory.RefreshCookie(logout));
+            await AssertRefreshAsync("bob", new { });
+        }
+    }
+
+    private static HttpRequestMessage AccountChange(string action, string token)
+    {
+        const string currentPassword = ApiFactory.Password;
+        var request = action switch
+        {
+            "username" => ApiFactory.Post("/api/account/username", new { username = "annie", currentPassword }, token),
+            "password" => ApiFactory.Post("/api/account/password", new { currentPassword, newPassword = "NewPassword!123" }, token),
+            "email" => ApiFactory.Post("/api/account/email", new { currentPassword, email = "new@example.test" }, token),
+            "sign-out-all" => ApiFactory.Post("/api/account/sign-out-all", new { }, token),
+            "delete" => ApiFactory.Post("/api/account", new { password = currentPassword }, token),
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
         };
         request.Method = action switch
@@ -304,13 +346,7 @@ public sealed class AccountCookieEndpointTests : IDisposable
             "sign-out-all" => HttpMethod.Post,
             _ => HttpMethod.Put,
         };
-
-        var response = await _browser.SendAsync(request);
-
-        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
-        Assert.Null(ApiFactory.RefreshCookie(response));
-        await AssertRefreshAsync("bob", new { });
-        await AssertEndedAsync(ann);
+        return request;
     }
 
     [Fact]

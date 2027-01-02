@@ -89,6 +89,7 @@ public sealed partial class AccountManagementService
             throw new InvalidRequestException("That code is incorrect or expired. Request a new code.");
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         var valid = await RedeemCodeAsync(user.Id, "reset", request.Code, ct).ConfigureAwait(false);
+        // mutation-gate equivalent `true`: a valid code assigns it again, an invalid one throws before the return.
         var clearCookie = false;
         if (valid)
         {
