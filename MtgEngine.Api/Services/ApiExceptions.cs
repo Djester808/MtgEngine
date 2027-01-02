@@ -100,6 +100,16 @@ public sealed class RefusedImportLinesException(string message, IReadOnlyList<Dt
     public int Total { get; } = total;
 }
 
+/// <summary>
+/// An account mail did not go out: the mail server refused it, could not be reached or did not
+/// answer in time. Maps to 502 with a fixed sentence.
+/// </summary>
+/// <remarks>
+/// <paramref name="cause"/> goes to the log, so it names kinds of error only. Never pass the original
+/// exception or its message: a mail server quotes the address in its refusal.
+/// </remarks>
+public sealed class MailDeliveryException(string cause) : Exception($"Account email was not sent: {cause}.");
+
 /// <summary>The live printing search failed. A confirmed miss returns an empty list instead.</summary>
 public sealed class PrintingLookupException() : Exception(PrintingLookupException.Detail)
 {

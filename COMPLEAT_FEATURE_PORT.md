@@ -6,7 +6,7 @@ The Angular app retains the Compleat name, original palette, logo, wordmark, sig
 
 Account & security is at /account/security; password recovery is at /recover-account. Email verification and reset codes expire after ten minutes and allow five attempts. Changing credentials and deleting an account revoke active sessions. Session management supports individual-device revocation and sign out everywhere. Refresh tokens rotate in a Secure, HttpOnly cookie; replay revokes the session family. Existing PBKDF2 password hashes remain valid.
 
-Production email requires Email:Smtp:Host, Port, User, Password, UseStartTls, and Email:From configuration. Development without SMTP writes mail to the local development log. Production without SMTP reports that email is unavailable. Account deletion anonymizes the account and removes private collections and contributions; shared match history can remain.
+Production email requires Email:Smtp:Host, Port, User, Password, UseStartTls, and Email:From configuration; Email:Smtp:TimeoutSeconds is optional (10). Development without SMTP writes mail to the local development log. Production without SMTP reports that email is unavailable. Account deletion anonymizes the account and removes private collections and contributions; shared match history can remain.
 
 ## Settings and owned cards
 
