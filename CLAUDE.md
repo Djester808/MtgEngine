@@ -322,12 +322,14 @@ above; if one fails, the design drifted — fix the code, not the test.
 
 CI (`.github/workflows/ci.yml`) runs each gate as its own step: the .NET runtime
 floor, the CI script tests and lint, the vulnerable-package check, restore, format,
-build, test, and a test summary that lists every skipped test. The checks are scripts in `tools/ci/`, so
-the vulnerable-package check runs the same way locally:
+build, test, and a test summary that lists every skipped test. The checks are scripts in
+`tools/ci/`, so the vulnerable-package check runs the same way locally:
 `powershell -File tools/ci/check-vulnerable-packages.ps1 -Solution MtgEngine.sln`.
 Do not gate on `dotnet list package --vulnerable` alone — it exits 0 when it
 finds vulnerabilities.
 
-A change to a script in `tools/ci/` needs a Pester test in `tools/ci/tests/` that fails
-without it, and no PSScriptAnalyzer Warning or Error. With PowerShell 7:
-`pwsh -File tools/ci/tests/run-tests.ps1` and `pwsh -File tools/ci/lint-scripts.ps1`.
+A change to a PowerShell script needs no PSScriptAnalyzer Warning or Error, and one in
+`tools/ci/` needs a Pester test in `tools/ci/tests/` that fails without it. Both need
+PowerShell 7.4 or later: `pwsh -File tools/ci/tests/run-tests.ps1` and
+`pwsh -File tools/ci/lint-scripts.ps1`. The first run installs the pinned Pester and
+PSScriptAnalyzer for the current user from PowerShell Gallery.
