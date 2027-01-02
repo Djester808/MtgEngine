@@ -68,6 +68,7 @@ public sealed class RulebreakerPoolTests : IDisposable
     [InlineData(Tolabow, "R", "Own Bird")]
     [InlineData(Tolabow, null, "Own Bird")]
     [InlineData("Flying", "B", "Own Bird")]
+    [InlineData("Rulebreaker — A deck with this commander can have Angel cards of any color identity. Your opponents choose which.", null, "Own Bird")] // Half read allows nothing.
     public async Task The_build_pools_hold_what_the_deck_may_play(string text, string? color, string expected)
     {
         var catalog = await CatalogAsync();
@@ -141,7 +142,7 @@ public sealed class RulebreakerPoolTests : IDisposable
     }
 
     [Theory]
-    [InlineData(Seluma, "Creature — Angel", "B", "colour identity Black is outside the commander's White, but the commander's own text allows it")]
+    [InlineData(Seluma, "Creature — Angel", "BR", "colour identity BlackRed is outside the commander's White, but the commander's own text allows it")]
     [InlineData(Seluma, "Basic Land — Swamp", "B", "colour identity Black is outside the commander's White, but the commander's own text allows it")]
     [InlineData(Tolabow, "Instant", "B", "colour identity Black is outside the commander's White, but the commander's own text allows it when it has the one colour chosen for the deck")]
     [InlineData(Tolabow, "Instant", "BR", "ILLEGAL")]
@@ -158,6 +159,50 @@ public sealed class RulebreakerPoolTests : IDisposable
         Assert.Equal(expected == "ILLEGAL", facts.Contains("ILLEGAL", StringComparison.Ordinal));
         Assert.Equal(expected.EndsWith("for the deck", StringComparison.Ordinal), facts.Contains("chosen for the deck", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task The_scorer_is_told_a_changeling_has_the_type()
+    {
+        var analysis = new CommanderAnalysis(new PassThroughCache(), new Recorder(), TestModels.Options, NullLogger<CommanderAnalysis>.Instance);
+        var requirements = await analysis.AnalyseAsync(Card("Leader", "Legendary Creature — Otter", "W", Seluma), default);
+
+        var facts = CardFactSheet.For(CardFactSheet.From("card", Card("Mauler", "Creature — Shapeshifter", "R", "Changeling")), requirements, null);
+
+        Assert.Contains("but the commander's own text allows it", facts, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("artifact", "Artifact")]
+    [InlineData("creature", "Creature — Bird")]
+    [InlineData("enchantment", "Enchantment — Saga")]
+    [InlineData("instant", "Instant")]
+    [InlineData("planeswalker", "Legendary Planeswalker — Jace")]
+    [InlineData("sorcery", "Sorcery")]
+    public void Each_card_type_in_the_sentence_lets_in_that_type_only(string word, string type)
+    {
+        var exceptions = CommanderExceptions.For([Card("Leader", "Legendary Creature — Otter", "W",
+            $"Rulebreaker — A deck with this commander can have {word} cards of any color identity.")]);
+
+        Assert.True(exceptions.Allows(Card("Card", type, "B")));
+        Assert.False(exceptions.Allows(Card("Land", "Land", "B")));
+    }
+
+    [Theory]
+    [InlineData("W")]
+    [InlineData("U")]
+    [InlineData("B")]
+    [InlineData("R")]
+    [InlineData("G")]
+    public void Each_colour_can_be_the_chosen_one(string color)
+    {
+        var exceptions = CommanderExceptions.For([Card("Leader", "Legendary Creature — Otter", "", Tolabow)], color);
+
+        Assert.Equal([color], "WUBRG".Select(c => c.ToString()).Where(c => exceptions.Allows(Card("Card", "Instant", c))));
+    }
+
+    [Fact]
+    public void A_prompt_says_nothing_about_an_ordinary_commander() =>
+        Assert.Empty(CommanderExceptions.For([Card("Leader", "Legendary Creature — Otter", "W", "Flying")], "B").Describe());
 
     /// <summary>CR 702.73a with 205.3: a changeling has every creature type and no other subtype.</summary>
     [Fact]
