@@ -630,7 +630,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
     [Fact]
     public async Task A_held_damaged_download_does_not_hold_back_new_printings()
     {
-        var logger = new FailingLogger();
+        var logger = new CardsDownloadedLogger();
         using var service = _files.Restart(logger);
 
         await RefuseHeldCardsAsync(service, logger);
@@ -643,7 +643,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
     [Fact]
     public async Task A_held_damaged_download_gets_a_fresh_copy_when_repaired_under_the_same_version()
     {
-        var logger = new FailingLogger();
+        var logger = new CardsDownloadedLogger();
         using var service = _files.Restart(logger);
         await RefuseHeldCardsAsync(service, logger);
         var downloads = _files.Network.Downloads;
@@ -658,7 +658,7 @@ public sealed class BulkDataRecoveryTests : IDisposable
         Assert.False(service.NeedsRetry);
     }
 
-    private async Task RefuseHeldCardsAsync(BulkDataService service, FailingLogger logger)
+    private async Task RefuseHeldCardsAsync(BulkDataService service, CardsDownloadedLogger logger)
     {
         await service.RefreshAsync();
         _files.Network.Stamp = NewStamp;
@@ -1135,7 +1135,6 @@ public sealed class BulkDataRecoveryTests : IDisposable
     private sealed class FailingLogger : ILogger<BulkDataService>
     {
         public string? FailOn { get; set; }
-        public Action? OnCardsDownloaded { get; set; }
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
@@ -1146,6 +1145,21 @@ public sealed class BulkDataRecoveryTests : IDisposable
         {
             if (FailOn is not null && formatter(state, exception).StartsWith(FailOn, StringComparison.Ordinal))
                 throw new OutOfMemoryException();
+        }
+    }
+
+    /// <summary>Runs an action at the line logged once the card download is closed.</summary>
+    private sealed class CardsDownloadedLogger : ILogger<BulkDataService>
+    {
+        public Action? OnCardsDownloaded { get; set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
             if (OnCardsDownloaded is not null
                 && formatter(state, exception).StartsWith("Downloaded oracle_cards.json ", StringComparison.Ordinal))
                 OnCardsDownloaded();

@@ -1567,7 +1567,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning("Could not delete {File}", Path.GetFileName(path));
+            _logger.LogWarning(ex, "Could not delete {File}", Path.GetFileName(path));
         }
     }
 
@@ -2288,7 +2288,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning("Could not read {File}", Path.GetFileName(metaPath));
+            _logger.LogWarning(ex, "Could not read {File}", Path.GetFileName(metaPath));
             return false;
         }
     }
