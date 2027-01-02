@@ -910,18 +910,22 @@ Content-Type: application/json
 - A field **absent** from the body keeps its stored value. Renaming a deck leaves its
   cover, format, commanders, tags and notes alone.
 - A field **present as `null`** clears it: `coverUri`, `format`, `commanderOracleId`,
-  `secondaryCommanderOracleId`, `folderId`, `notes`. `tags: null` clears the tags, the same as `tags: []`.
+  `secondaryCommanderOracleId`, `commanderColor`, `folderId`, `notes`. `tags: null` clears the tags, the same as `tags: []`.
 - `name` cannot be cleared. Absent keeps it; present as null or blank is a 400 ProblemDetails
   (`Deck name is required`).
 - Commanders only exist where the format has them (#129). When the body carries `format`
   (any value, `null` included), a deck whose resulting format is not `commander` (CR 903.3)
   or `brawl` (CR 903.12c, which keeps the Commander partner rules: CR 903.12a, 702.124a)
-  loses **both** `commanderOracleId` and `secondaryCommanderOracleId`, whatever else the
+  loses `commanderOracleId`, `secondaryCommanderOracleId` **and** `commanderColor`, whatever else the
   body said. A body without `format` (a rename, a tag or cover edit) never touches the
   commanders, so a deck saved before this rule keeps its stored commander until its format
   is next set. `POST /api/decks` always applies the rule. This is the one rule for every
   screen: the deck list's format modal and the deck detail's format menu both send only the
   format. Oathbreaker is not in the Comprehensive Rules, so it has no commander here.
+- `commanderColor` is `W`, `U`, `B`, `R` or `G`: the one colour the owner chose for a commander whose
+  text asks for it (see "Commanders that change the rules"). Any other value is a 400
+  (`Choose one color: W, U, B, R or G.`). It stays when the commander changes and is ignored by a
+  commander that asks for none.
 - The response carries `legality` (below).
 - Tags are trimmed, blank tags dropped, each capped at 60 characters and the list at 50.
 - Unknown or unowned deck → 404.
@@ -963,12 +967,46 @@ skips loading Maybe and skips card resolution entirely for an unsupported format
 | `ColorIdentity` | Compare identity and land types with the combined commander identity (CR 903.5c–d, 702.124c). With no commander, identity is undefined (CR 903.4f). Colourless Brawl commanders allow basic lands of one basic land type (CR 903.12e). The most copies win, with ties broken in WUBRG order. `outsideColors` lists offending colours once each in WUBRG order and is otherwise empty. |
 | `Restricted` | A constructed card marked `restricted` has more than one copy across Main and Side. This replaces `TooManyCopies` even when text allows more. |
 
+##### Commanders that change the rules (#240)
+
+A card's text comes before the rules (CR 101.1), and a deck-building ability works outside the game
+(CR 113.6n). `CommanderExceptions` reads the "A deck with this commander ..." and "Rulebreaker — ..." sentences from the front
+face of each commander. No card is named in the code. It understands these, alone or joined by "and":
+
+| Sentence | Effect |
+|---|---|
+| `has no maximum deck size` | `maxCards` is null. `minCards` stays 100, or 60 in Brawl. |
+| `can have <kinds> cards [with mana value N or greater] of any color identity` | Those cards are never off colour. |
+| `can have any basic land cards`, `can have any land cards` | The same for basic lands, or for all lands. |
+| `If <name> is your commander, the color identity of <kinds> cards in your deck can include one color of your choice not in your commander's color identity, and your deck can have any basic land cards` | The same for cards with one colour outside the identity, chosen with `commanderColor`, and for basic lands. |
+
+A kind is card types and subtypes that must all be on the front face: "artifact creature",
+"Equipment". A changeling has every creature type (CR 702.73a), read from CR 205.3m, and no other
+subtype. Singleton, the card pool and bans do not change (CR 113.6n).
+
+`commanderRules` has one entry per commander with such a sentence and is empty otherwise:
+
+| Field | Meaning |
+|---|---|
+| `text` | The sentences as printed, without the ability word and reminder text. |
+| `isRead` | False when any part was not understood. `DeckSize` and `ColorIdentity` are then missing from `checked`, `minCards` and `maxCards` are null and `isComplete` is false. |
+| `choosesColor` | The owner has to choose one colour. |
+| `colorMissing` | No colour was chosen, or only one the commanders already have. A card that one choice could let in is then not reported. While the deck holds one, `ColorIdentity` is missing from `checked` and `isComplete` is false. A card with two colours outside the identity is reported at once. |
+
+The AI build and refine, their card pools, the suggestions, browse and the scorer's facts ask the same
+class. They know a chosen colour only where they know the deck: suggestions and browse do not, so
+they leave out the cards that need it. A sentence that was not read allows nothing there. A known
+colourless commander gets only colourless cards and what its text allows; the pools are unfiltered
+only when no commander is known. Synergy scores saved before this change keep their old answer until
+they are scored again, and saved suggestions for up to 14 days. Tests:
+`RulebreakerDeckTests`, `RulebreakerPoolTests`.
+
 `checked` lists every rule applied, including those passed, in enum order with deck codes
 first. `isLegal` means both violation lists are empty for those checks.
 
 `unreadCopies` counts the copies on the judged boards (Main, plus Side in constructed and
-Oathbreaker; never Maybe) that the catalog could not read. `isComplete` is false for Oathbreaker
-and whenever `unreadCopies` is above 0. An unread card never makes `isLegal` false, so show a
+Oathbreaker; never Maybe) that the catalog could not read. `isComplete` is false for Oathbreaker,
+whenever `unreadCopies` is above 0, and when a commander's own rule is unread or waits for a colour. An unread card never makes `isLegal` false, so show a
 verdict with `isComplete: false` as partly checked, not as legal. A card's `limit` is null unless it exceeds a copy limit. In constructed and
 Oathbreaker, `copies` includes both boards. For example, three copies in Main and two in
 Side give one constructed violation.
@@ -988,7 +1026,8 @@ Side give one constructed violation.
   "cards": [
     { "oracleId": "...", "name": "Lightning Bolt", "copies": 5,
       "issues": ["TooManyCopies"], "outsideColors": [], "limit": 4 }
-  ]
+  ],
+  "commanderRules": []
 }
 ```
 
@@ -1034,7 +1073,8 @@ MTGO writes commanders as sideboard cards with no distinguishing flag. They retu
 A positive CatID selects a printing by its MTGO id, which can be another printing than the deck's.
 An id only a digital printing has gives the usual printing with a `printingFallback` report. Zero
 carries no printing information.
-MTGO combines finishes. The deck importer does not rebuild categories from CSV.
+MTGO combines finishes. The deck importer does not rebuild categories from CSV. No format has a
+place for `commanderColor`, so the imported deck reports `colorMissing: true` until it is chosen again.
 
 #### Deck import — POST /api/decks/import and /api/decks/import/file (#28, #128)
 

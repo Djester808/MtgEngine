@@ -42,6 +42,12 @@ public sealed class Collection
     public string? Format { get; set; }
     public string? CommanderOracleId { get; set; }
     public string? SecondaryCommanderOracleId { get; set; }
+
+    /// <summary>
+    /// The one colour the owner chose because a commander's text asks for it: W, U, B, R or G.
+    /// A commander that asks for none ignores it.
+    /// </summary>
+    public string? CommanderColor { get; set; }
     public bool IsDeck { get; set; }
     public Guid? FolderId { get; set; }
     public DeckFolder? Folder { get; set; }

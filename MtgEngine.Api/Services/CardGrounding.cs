@@ -47,12 +47,14 @@ public static class CardGrounding
     /// when the card passes, else the <see cref="Rejection"/> constant naming the first
     /// failed rule. An empty identity represents a colorless commander.
     /// </summary>
+    /// <param name="exceptions">What the commanders' own text lets in beyond their colours.</param>
     public static string? ValidateForCommanderDeck(
         CardDefinition def,
         IReadOnlySet<ManaColor> commanderColors,
-        int bracket)
+        int bracket,
+        CommanderExceptions? exceptions = null)
     {
-        if (!def.ColorIdentity.All(c => c == ManaColor.Colorless || commanderColors.Contains(c)))
+        if (!FitsIdentity(def, commanderColors, exceptions))
             return Rejection.ColorIdentity;
 
         if (!CommanderRules.IsLegalInCommander(def))
@@ -64,4 +66,8 @@ public static class CardGrounding
 
         return null;
     }
+
+    /// <summary>CR 903.5c, or the commander's own text instead (CR 101.1, 113.6n).</summary>
+    internal static bool FitsIdentity(CardDefinition def, IReadOnlySet<ManaColor> commanderColors, CommanderExceptions? exceptions) =>
+        def.ColorIdentity.All(c => c == ManaColor.Colorless || commanderColors.Contains(c)) || exceptions?.Allows(def) == true;
 }

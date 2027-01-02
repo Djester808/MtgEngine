@@ -146,6 +146,7 @@ public sealed class DeckRulesTests : IAsyncDisposable
             @checked = rules.Checks,
             isComplete = _deck.Format != "oathbreaker" && unread == 0,
             unreadCopies = unread,
+            commanderRules = Array.Empty<object>(),
         };
         var detail = await _service.GetDeckAsync(_deck.Id, "owner", default);
         AssertJson(expected, JsonSerializer.SerializeToElement(detail, Json).GetProperty("legality"));

@@ -71,8 +71,9 @@ public sealed record DeckLegalityCardDto(
 /// <param name="SideboardLimit">Maximum Side count, or null when unchecked.</param>
 /// <param name="Checked">All applicable issue names in declaration order, deck first, including rules passed.</param>
 /// <param name="IsComplete">
-/// False when part of the deck was not judged: Oathbreaker checks format legality alone, and a card the
-/// catalog cannot read is not checked in any format.
+/// False when part of the deck was not judged: Oathbreaker checks format legality alone, a card the
+/// catalog cannot read is not checked in any format, and a commander's own rule can be unread or
+/// wait for a chosen colour (see <see cref="CommanderRules"/>).
 /// </param>
 /// <param name="UnreadCopies">
 /// Copies on the judged boards that the catalog could not read. They never make <paramref name="IsLegal"/> false.
@@ -88,4 +89,22 @@ public sealed record DeckLegalityDto(
     int? SideboardLimit,
     string[] Checked,
     bool IsComplete,
-    int UnreadCopies);
+    int UnreadCopies)
+{
+    /// <summary>What the deck's commanders say about deck construction (CR 101.1, 113.6n). Empty for most.</summary>
+    public CommanderRuleDto[] CommanderRules { get; init; } = [];
+}
+
+/// <summary>One commander's own deck-construction rule, such as "A deck with this commander has no maximum deck size."</summary>
+/// <param name="Text">The sentences as printed, without the ability word and reminder text.</param>
+/// <param name="IsRead">
+/// False when the server does not understand the wording. Deck size and colour identity are then
+/// absent from <see cref="DeckLegalityDto.Checked"/>, and the verdict is not complete.
+/// </param>
+/// <param name="ChoosesColor">The owner picks one colour for the deck: <c>commanderColor</c> on create and update.</param>
+/// <param name="ColorMissing">
+/// A colour is asked for, and the deck has none or one the commanders already have. Cards that need
+/// the choice are then not reported. While the deck holds one, colour identity is absent from
+/// <see cref="DeckLegalityDto.Checked"/> and the verdict is not complete.
+/// </param>
+public sealed record CommanderRuleDto(string Text, bool IsRead, bool ChoosesColor, bool ColorMissing);

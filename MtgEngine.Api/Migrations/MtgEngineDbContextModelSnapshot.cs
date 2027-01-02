@@ -226,6 +226,9 @@ namespace MtgEngine.Api.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("CommanderColor")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("CommanderOracleId")
                         .HasColumnType("TEXT");
 

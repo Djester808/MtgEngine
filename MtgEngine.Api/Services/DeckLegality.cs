@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Mapping;
-using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Services;
@@ -72,34 +71,54 @@ internal sealed partial record DeckLegality(string Key, int? MinCards, int? MaxC
             var board = row.Board == "side" ? side : main;
             board.Add(new(row.OracleId, card, row.Quantity + row.QuantityFoil + row.QuantityEtched));
         }
-        return Evaluate(main, side, deck.CommanderOracleId, deck.SecondaryCommanderOracleId);
+        return Evaluate(main, side, deck.CommanderOracleId, deck.SecondaryCommanderOracleId, deck.CommanderColor);
     }
 
     internal DeckLegalityDto Evaluate(IReadOnlyList<DeckLegalityEntry> main, IReadOnlyList<DeckLegalityEntry> side,
-        string? commanderOracleId, string? partnerOracleId)
+        string? commanderOracleId, string? partnerOracleId, string? commanderColor = null)
     {
+        // CR 903.5e: Side contributes only its count in Commander and Brawl.
+        var commanderIssues = new List<DeckLegalityIssue>();
+        var commanders = UsesCommanders
+            ? CommanderDeckLegality.CheckCommanders(main, commanderOracleId, partnerOracleId, commanderColor, commanderIssues, Key == StandardBrawl)
+            : null;
+        // CR 101.1, 113.6n: a commander's own sentence comes before the format's size and colours.
+        // One that could not be read leaves both unjudged, never broken.
+        var exceptions = commanders?.Exceptions;
+        var rulesRead = exceptions?.AllRead ?? true;
+        var minCards = rulesRead ? MinCards : null;
+        var maxCards = rulesRead && exceptions?.NoMaximumSize != true ? MaxCards : null;
+
         var issues = new List<DeckLegalityIssue>();
         var cardCount = main.Sum(entry => entry.Copies);
         var sideCount = side.Sum(entry => entry.Copies);
-        if (cardCount < MinCards || cardCount > MaxCards)
+        if (cardCount < minCards || cardCount > maxCards)
             issues.Add(DeckLegalityIssue.DeckSize);
         if (sideCount > SideboardLimit)
             issues.Add(DeckLegalityIssue.SideboardSize);
+        issues.AddRange(commanderIssues);
 
-        // CR 903.5e: Side contributes only its count in Commander and Brawl.
-        var outsideIdentity = UsesCommanders
-            ? CommanderDeckLegality.CheckCommanders(main, commanderOracleId, partnerOracleId, issues, Key == StandardBrawl)
-            : null;
         var judged = (UsesCommanders ? main : main.Concat(side)).ToList();
-        var cards = CheckCards(judged, outsideIdentity);
+        var (cards, waiting) = CheckCards(judged, commanders);
+        // A rule that is not settled is not one the deck was checked for.
+        var unsettled = !rulesRead ? ChangedByCommanders : waiting ? [nameof(CardLegalityIssue.ColorIdentity)] : [];
         var unread = judged.Where(entry => entry.Card is null).Sum(entry => entry.Copies);
         return new DeckLegalityDto(issues.Count == 0 && cards.Length == 0, cardCount, [.. issues], cards,
-            MinCards, MaxCards, sideCount, SideboardLimit, CheckedRules(), JudgesConstruction && unread == 0, unread);
+            minCards, maxCards, sideCount, SideboardLimit, [.. CheckedRules().Except(unsettled)],
+            JudgesConstruction && unread == 0 && rulesRead && !waiting, unread)
+        {
+            CommanderRules = [.. (exceptions?.Rules ?? []).Select(rule =>
+                new CommanderRuleDto(rule.Text, rule.IsRead, rule.ChoosesColor, exceptions!.ColorMissing(rule)))],
+        };
     }
 
-    private DeckLegalityCardDto[] CheckCards(IEnumerable<DeckLegalityEntry> entries,
-        Func<CardDefinition, ManaColor[]>? outsideIdentity)
+    private static readonly string[] ChangedByCommanders = [nameof(DeckLegalityIssue.DeckSize), nameof(CardLegalityIssue.ColorIdentity)];
+
+    /// <returns>The cards with a violation, and whether one waits for the deck's chosen colour.</returns>
+    private (DeckLegalityCardDto[] Cards, bool Waiting) CheckCards(IEnumerable<DeckLegalityEntry> entries,
+        CommanderDeckLegality.CommanderCheck? commanders)
     {
+        var waiting = false;
         var resolved = entries.Where(entry => entry.Card is not null).ToList();
         // Commander reports each oracle id separately but shares the singleton limit by English name.
         // Constructed groups by name already, so there the two counts are the same.
@@ -117,14 +136,20 @@ internal sealed partial record DeckLegality(string Key, int? MinCards, int? MaxC
             var copies = group.Sum(entry => entry.Copies);
             var cardIssues = new List<CardLegalityIssue>();
             var limit = CheckPoolAndCopies(card, copiesByName[card.Name], cardIssues);
-            var outside = outsideIdentity?.Invoke(card) ?? [];
+            var outside = commanders?.OutsideIdentity?.Invoke(card) ?? [];
+            if (commanders?.Exceptions.WaitsForColor(card, outside) == true)
+            {
+                // The right choice could still let this card in, so it is not checked yet.
+                waiting = true;
+                outside = [];
+            }
             if (outside.Length > 0)
                 cardIssues.Add(CardLegalityIssue.ColorIdentity);
             if (cardIssues.Count > 0)
                 cards.Add(new DeckLegalityCardDto(card.OracleId, card.Name, copies, [.. cardIssues],
                     [.. outside.Select(color => DomainMapper.ToDto(color))], limit));
         }
-        return [.. cards];
+        return ([.. cards], waiting);
     }
 
     private static bool IsLegal(string? status) => string.Equals(status, "legal", StringComparison.OrdinalIgnoreCase);

@@ -436,6 +436,8 @@ public sealed record DeckDetailDto
     public string? Format { get; init; }
     public string? CommanderOracleId { get; init; }
     public string? SecondaryCommanderOracleId { get; init; }
+    /// <summary>The colour chosen for a commander that asks for one: W, U, B, R or G. Null when none was chosen.</summary>
+    public string? CommanderColor { get; init; }
     public string[] Tags { get; init; } = [];
     public string? Notes { get; init; }
     public bool IsPublished { get; init; }
@@ -456,7 +458,9 @@ public sealed record CreateDeckRequest(
     [StringLength(40)] string? Format = null,
     [CardId] string? CommanderOracleId = null,
     [CardId] string? SecondaryCommanderOracleId = null,
-    Guid? FolderId = null);
+    Guid? FolderId = null,
+    [CommanderColor] string? CommanderColor = null);
+
 /// <summary>
 /// Body of PUT /api/decks/{id}, applied as a merge patch: a property absent from the JSON
 /// leaves the deck's value alone, a property present as null clears it. System.Text.Json
@@ -484,6 +488,9 @@ public sealed class UpdateDeckRequest
     [CardId]
     public string? SecondaryCommanderOracleId { get; init { field = value; HasSecondaryCommanderOracleId = true; } }
 
+    [CommanderColor]
+    public string? CommanderColor { get; init { field = value; HasCommanderColor = true; } }
+
     // Each entry is kept to its first 60 characters by the service; the client does not cap
     // the tag box, so this bound only stops a giant entry and never refuses a typed tag.
     [MaxLength(50), EachStringLength(200)]
@@ -497,6 +504,7 @@ public sealed class UpdateDeckRequest
     [JsonIgnore] public bool HasFormat { get; private set; }
     [JsonIgnore] public bool HasCommanderOracleId { get; private set; }
     [JsonIgnore] public bool HasSecondaryCommanderOracleId { get; private set; }
+    [JsonIgnore] public bool HasCommanderColor { get; private set; }
     [JsonIgnore] public bool HasTags { get; private set; }
     [JsonIgnore] public bool HasNotes { get; private set; }
 }

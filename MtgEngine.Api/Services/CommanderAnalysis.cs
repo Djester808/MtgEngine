@@ -26,6 +26,9 @@ public sealed record CommanderRequirements(
     public bool IsEmpty =>
         Thresholds.Count == 0 && Tribes.Count == 0 && NamedKeywords.Count == 0 && Colours.Count == 0;
 
+    /// <summary>What the commander's own text lets in beyond its colours.</summary>
+    public CommanderExceptions? Exceptions { get; init; }
+
     public static readonly CommanderRequirements None = new([], [], [], []);
 }
 
@@ -153,7 +156,10 @@ public sealed class CommanderAnalysis : ICommanderAnalysis
             extractedKeywords.Length > 0 ? string.Join("/", extractedKeywords) : "none");
 
         return new CommanderRequirements(
-            thresholds, tribes, extractedKeywords, commander.ColorIdentity);
+            thresholds, tribes, extractedKeywords, commander.ColorIdentity)
+        {
+            Exceptions = CommanderExceptions.For([commander]),
+        };
     }
 
     /// <summary>Attributes a card actually has a field for, and can therefore be checked against.</summary>

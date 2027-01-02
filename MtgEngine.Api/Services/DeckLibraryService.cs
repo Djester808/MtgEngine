@@ -123,6 +123,7 @@ public sealed class DeckLibraryService(MtgEngineDbContext db, ICardHistoryServic
             FolderId = source.FolderId,
             CommanderOracleId = source.CommanderOracleId,
             SecondaryCommanderOracleId = source.SecondaryCommanderOracleId,
+            CommanderColor = source.CommanderColor,
             Notes = source.Notes,
             Tags = [.. source.Tags],
         };

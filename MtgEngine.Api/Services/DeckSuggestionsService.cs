@@ -395,7 +395,7 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
         if (raw.Count == 0)
             return [];
 
-        var cmdColors = commander.ColorIdentity.ToHashSet();
+        var exceptions = CommanderExceptions.For([commander]);
         var resolved = new List<CardDefinition>(raw.Count);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -408,8 +408,8 @@ public sealed class DeckSuggestionsService : IDeckSuggestionsService
             // them too (BulkDataService.GetCandidatePoolAsync), so the EDHREC path must match.
             if (def.Supertypes.Contains("Basic"))
                 continue;
-            // Colour-identity legal: every colour in the card must be in the commander's identity.
-            if (!def.ColorIdentity.All(cmdColors.Contains))
+            // Colour-identity legal: inside the commander's identity, or let in by its own text.
+            if (!exceptions.Allows(def))
                 continue;
             if (!seen.Add(def.OracleId))
                 continue;

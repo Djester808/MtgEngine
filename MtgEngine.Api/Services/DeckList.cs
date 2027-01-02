@@ -77,6 +77,7 @@ internal static class DeckList
                     FolderId = d.FolderId,
                     CommanderOracleId = d.CommanderOracleId,
                     SecondaryCommanderOracleId = d.SecondaryCommanderOracleId,
+                    CommanderColor = d.CommanderColor,
                     CreatedAt = d.CreatedAt,
                     UpdatedAt = d.UpdatedAt,
                     Cards = d.Cards.Select(c => new CollectionCard(c.CollectionId, c.OracleId, c.ScryfallId,
