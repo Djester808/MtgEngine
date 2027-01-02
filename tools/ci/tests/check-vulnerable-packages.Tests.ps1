@@ -90,13 +90,13 @@ Describe 'check-vulnerable-packages.ps1' {
     }
 
     It 'fails on <Case> instead of a report' -ForEach @(
-        @{ Case = 'text'; Report = 'Something went wrong' }
-        @{ Case = 'nothing'; Report = '' }
+        @{ Case = 'text'; Report = 'Something went wrong'; Reason = 'Conversion from JSON failed' }
+        @{ Case = 'nothing'; Report = ''; Reason = '::error::dotnet list package printed no report\.' }
     ) {
         $result = Invoke-PackageCheck $Report
 
         $result.ExitCode | Should -Be 1
-        $result.Log | Should -Not -Match 'dotnet .* failed'
+        $result.Log | Should -Match $Reason
         $result.Summary | Should -Not -Match 'No known vulnerabilities'
     }
 

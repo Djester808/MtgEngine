@@ -33,7 +33,15 @@ if ($Path) {
 else {
     # Tracked files only: build output and restored packages hold scripts of others.
     $root = Join-Path $PSScriptRoot '../..'
-    $tracked = git -C $root ls-files
+    # -z: git quotes a name outside ASCII otherwise, and the quote hides its extension.
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $tracked = (git -C $root ls-files -z) -split "`0"
+    }
+    finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
     if ($LASTEXITCODE -ne 0) {
         Write-Output "::error::git ls-files failed with exit code $LASTEXITCODE."
         exit 1
@@ -54,7 +62,8 @@ foreach ($file in $files) {
     # Everything above Information fails. A script that does not parse is reported with
     # its own severity, ParseError, which a filter on Warning and Error would hide.
     $findings = @(
-        Invoke-ScriptAnalyzer -Path $file.FullName -Settings "$PSScriptRoot/PSScriptAnalyzerSettings.psd1" |
+        # -Path reads brackets in a file name as a wildcard and then finds no file.
+        Invoke-ScriptAnalyzer -Path ([WildcardPattern]::Escape($file.FullName)) -Settings "$PSScriptRoot/PSScriptAnalyzerSettings.psd1" |
             Where-Object { "$($_.Severity)" -ne 'Information' }
     )
     foreach ($finding in $findings) {
@@ -70,7 +79,10 @@ foreach ($file in $files) {
         }, $true)
     foreach ($suppression in $suppressions) {
         $justification = $suppression.NamedArguments | Where-Object { $_.ArgumentName -eq 'Justification' }
-        $reason = if ($justification) { $justification.Argument.Extent.Text.Trim('"', "'", ' ') } else { '' }
+        # Only text is a reason: $null or a bare Justification is not.
+        $reason = if ($justification -and $justification.Argument -is [Management.Automation.Language.StringConstantExpressionAst]) {
+            $justification.Argument.Value.Trim()
+        }
         $place = "$($file.FullName):$($suppression.Extent.StartLineNumber)"
         if ($reason) {
             Write-Output "$place suppresses $($suppression.PositionalArguments[0]): $reason"
