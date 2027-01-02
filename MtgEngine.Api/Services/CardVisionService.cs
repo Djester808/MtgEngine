@@ -56,14 +56,14 @@ public sealed class CardVisionService
     }
 
     /// <summary>
-    /// Retries one scan may spend on a transient provider failure, so a scan is at most
-    /// <c>MaxRetries + 1</c> billed calls.
+    /// One retry for a transient failure limits a scan to two requests, but on refusal
+    /// Anthropic can run a second model once within each request and bill for both models.
     /// </summary>
     /// <remarks>
     /// Below the pipeline's default of three on purpose. A player is holding a card up to the
     /// camera and can simply scan again; the deck build behind the default is minutes of work
     /// that would be lost. One retry rides out a single 429 or 529 without letting a struggling
-    /// provider turn one scan into four bills.
+    /// provider turn one scan into four requests.
     /// </remarks>
     public const int MaxRetries = 1;
 

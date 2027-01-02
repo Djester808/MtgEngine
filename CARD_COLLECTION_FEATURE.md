@@ -2766,7 +2766,7 @@ For a verified card, the scanner checks a collector number within the matching s
 all printings when the set is unknown. An image-only fallback uses the usual printing id and
 omits the set and number. The raw number can still be shown when there is no printing id.
 
-One scan is a billed vision call, and the bill grows with the frame's pixels and with every retry.
+The cost of a scan grows with the frame's pixels and with every retry.
 
 - **Model.** `Anthropic:Models:CardVision` (`AnthropicModels`, validated at start, #72).
 - **Frame.** `CardScanImage` decodes the base64 and sniffs the bytes with `ImageSniffer` (the
@@ -2775,9 +2775,10 @@ One scan is a billed vision call, and the bill grows with the frame's pixels and
   1568 pixels or smaller on its longest edge."; not base64 or not a readable image: 400. The
   model is told the sniffed type, so the request carries no `mediaType` (an old client's is
   ignored).
-- **Retries.** `CardVisionService.MaxRetries` is 1, so a scan is at most two model calls. It rides
-  on `AnthropicRequest.MaxRetries`, which `AnthropicResilience` reads per request; every other
-  caller keeps the pipeline's three. Only transient answers (429, 529, 5xx, a timeout, a
+- **Retries.** `CardVisionService.MaxRetries` is 1, so a scan makes at most two requests, but on
+  refusal Anthropic can run a second model once within each request and bill for both models.
+  `AnthropicResilience` reads `AnthropicRequest.MaxRetries` per request. Every other caller
+  keeps the pipeline's three retries. Only transient answers (429, 529, 5xx, a timeout, a
   dropped connection) are retried; any other 4xx is one call and a 502.
 - **Client.** The scanner shrinks the camera frame to 1,568 px and JPEG under 1 MB before upload
   (mtg-client `ScanFrameService`, through `utils/avatar-image.ts` `encodeWithin`).
