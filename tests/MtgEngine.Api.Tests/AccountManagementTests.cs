@@ -49,12 +49,12 @@ public sealed class AccountManagementTests : IDisposable
     public async Task Account_retention_preserves_live_revoked_tokens_for_reuse_detection()
     {
         var first = await Register();
-        await _accounts.RefreshAsync(first.RefreshToken, default);
+        await _accounts.RefreshAsync(first.RefreshToken, null, default);
         var now = _clock.GetUtcNow().UtcDateTime;
         await CacheCleanupWorker.PruneAccountsAsync(_db, now.AddMinutes(11), default);
         Assert.Equal(2, await _db.AccountSessions.CountAsync());
         Assert.Empty(await _db.AccountCodes.ToListAsync());
-        await Assert.ThrowsAsync<AccountAuthenticationException>(() => _accounts.RefreshAsync(first.RefreshToken, default));
+        await Assert.ThrowsAsync<AccountAuthenticationException>(() => _accounts.RefreshAsync(first.RefreshToken, null, default));
         await CacheCleanupWorker.PruneAccountsAsync(_db, now.AddDays(31), default);
         Assert.Empty(await _db.AccountSessions.ToListAsync());
     }
@@ -131,12 +131,12 @@ public sealed class AccountManagementTests : IDisposable
     public async Task Refresh_is_single_use_and_replay_revokes_the_family()
     {
         var first = await Register();
-        var second = await _accounts.RefreshAsync(first.RefreshToken, default);
+        var second = await _accounts.RefreshAsync(first.RefreshToken, null, default);
         Assert.NotEqual(first.RefreshToken, second.RefreshToken);
         var session = await _db.AccountSessions.AsNoTracking().FirstAsync();
-        await Assert.ThrowsAsync<AccountAuthenticationException>(() => _accounts.RefreshAsync(first.RefreshToken, default));
+        await Assert.ThrowsAsync<AccountAuthenticationException>(() => _accounts.RefreshAsync(first.RefreshToken, null, default));
         Assert.False(await _accounts.ValidateAsync(Principal(session.UserId, session.FamilyId), default));
-        await Assert.ThrowsAsync<AccountAuthenticationException>(() => _accounts.RefreshAsync(second.RefreshToken, default));
+        await Assert.ThrowsAsync<AccountAuthenticationException>(() => _accounts.RefreshAsync(second.RefreshToken, null, default));
     }
 
     [Fact]
@@ -267,9 +267,9 @@ public sealed class AccountManagementTests : IDisposable
         await _accounts.ForgotAsync(user.Email, default);
         Assert.Equal("Reset your Compleat password", _mail.Subject);
         var request = new ResetAccountPasswordRequest(user.Email, _mail.Code, "ReplacementPassword!123");
-        await _accounts.ResetAsync(request, default);
+        await _accounts.ResetAsync(request, null, default);
         Assert.False(await _accounts.ValidateAsync(Principal(user.Id, family), default));
-        await Assert.ThrowsAsync<InvalidRequestException>(() => _accounts.ResetAsync(request, default));
+        await Assert.ThrowsAsync<InvalidRequestException>(() => _accounts.ResetAsync(request, null, default));
         var signedIn = await _accounts.LoginAsync(new("nissa@example.test", request.NewPassword), "New browser", default);
         Assert.Equal(user.Username, signedIn.Response.Username);
     }
