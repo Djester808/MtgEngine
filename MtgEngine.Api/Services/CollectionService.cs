@@ -8,8 +8,11 @@ using MtgEngine.Domain.ValueObjects;
 
 namespace MtgEngine.Api.Services;
 
-/// <summary>Only catalogue data crosses the write boundary. A fallback supplies display details, never a missing pin's price.</summary>
-public sealed record PreparedCardAdd(AddCardToCollectionRequest Request, CardDefinition? Pinned, CardDefinition? Display);
+/// <summary>A fallback supplies display details, never a missing pin's price. Category ids belong to the new deck.</summary>
+public sealed record PreparedCardAdd(AddCardToCollectionRequest Request, CardDefinition? Pinned, CardDefinition? Display, Guid[]? CategoryIds = null);
+
+/// <summary>Server-generated identity and categories for a public copy. Never bound from a request.</summary>
+public sealed record DeckCopySeed(Guid Id, IReadOnlyCollection<DeckCategory> Categories);
 
 // The token is required on these interfaces, not optional: CA2016 cannot see a call inside a
 // lambda that has no token of its own (the undo runner's), so only the compiler catches an omission.
@@ -70,7 +73,7 @@ public interface ICollectionService : ICollectionReader
     Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct);
     Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct);
     /// <summary>A new deck and its rows, events and one history entry, written in one save (#128).</summary>
-    Task<Guid> CreateDeckWithCardsAsync(string userId, CreateDeckRequest request, IReadOnlyList<PreparedCardAdd> adds, CancellationToken ct);
+    Task<Guid> CreateDeckWithCardsAsync(string userId, CreateDeckRequest request, IReadOnlyList<PreparedCardAdd> adds, DeckCopySeed? copy, CancellationToken ct);
     Task<DeckDetailDto> UpdateDeckAsync(Guid deckId, string userId, UpdateDeckRequest request, CancellationToken ct);
     Task<bool> DeleteDeckAsync(Guid deckId, string userId, CancellationToken ct);
 
@@ -361,7 +364,7 @@ public sealed class CollectionService : ICollectionService
     public async Task<(CollectionCardDto Card, bool Created)> AddPreparedCardAsync(
         Guid collectionId, string userId, PreparedCardAdd add, CancellationToken ct)
     {
-        var (request, pinned, cardDef) = add;
+        var (request, pinned, cardDef, _) = add;
         // Query under the writer lock even if an import still tracks the deck it created.
         var collection = await _context.Collections
             .Where(c => c.Id == collectionId && c.UserId == userId)
@@ -1495,14 +1498,19 @@ public sealed class CollectionService : ICollectionService
     // alone. The history entry is what adding card by card leaves: the empty deck before, and
     // every copy counted.
     public async Task<Guid> CreateDeckWithCardsAsync(
-        string userId, CreateDeckRequest request, IReadOnlyList<PreparedCardAdd> adds, CancellationToken ct)
+        string userId, CreateDeckRequest request, IReadOnlyList<PreparedCardAdd> adds, DeckCopySeed? copy, CancellationToken ct)
     {
         await DeckLibraryService.EnsureFolderAsync(_context, userId, request.FolderId, ct);
         var deck = NewDeck(userId, request);
+        if (copy is not null)
+        {
+            deck.Id = copy.Id;
+            deck.Categories = [.. copy.Categories];
+        }
         _context.Collections.Add(deck);
         var now = DateTime.UtcNow;
         var rows = new Dictionary<(string, string?, string, string), CollectionCard>();
-        foreach (var (add, pinned, display) in adds)
+        foreach (var (add, pinned, display, categoryIds) in adds)
         {
             ct.ThrowIfCancellationRequested();
             var board = NormalizeBoard(add.Board);
@@ -1525,6 +1533,8 @@ public sealed class CollectionService : ICollectionService
             row!.Quantity += add.Quantity;
             row.QuantityFoil += add.QuantityFoil;
             row.QuantityEtched += add.QuantityEtched ?? 0;
+            if (copy is not null && categoryIds is { Length: > 0 })
+                row.CategoryIds = [.. row.CategoryIds.Union(categoryIds).Take(DeckCategory.MaxPerCard)];
             CollectionFinishData.Initialize(row, add.Quantity, add.QuantityFoil, add.QuantityEtched ?? 0, display, now, keepAll: true);
             _history.RecordFinishes(deck, row,
                 created ? CollectionCardEventType.Added : CollectionCardEventType.QuantityChanged,

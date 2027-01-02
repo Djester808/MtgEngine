@@ -97,6 +97,26 @@ public sealed class DeckLibraryLockTests : IDisposable
     }
 
     [Fact]
+    public async Task Concurrent_copies_of_one_post_with_the_same_id_share_one_deck()
+    {
+        await LoginAsync();
+        using var scope = _host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
+        var deck = new Collection("author", "Storm", isDeck: true);
+        var post = new ForumPost { AuthorId = deck.UserId, AuthorUsername = "author", DeckId = deck.Id };
+        db.AddRange(deck, post);
+        await db.SaveChangesAsync();
+        var copyId = Guid.NewGuid();
+        Task<HttpResponseMessage> Copy() => _http.PostAsJsonAsync($"/api/forum/{post.Id}/copy", new { copyId });
+        var responses = await _overlap.RaceAsync(Copy, Copy);
+        Assert.Equal(HttpStatusCode.Created, responses[0].StatusCode);
+        Assert.Equal(HttpStatusCode.OK, responses[1].StatusCode);
+        var id = await db.Collections.Where(d => d.Id != deck.Id).Select(d => d.Id).SingleAsync();
+        foreach (var response in responses)
+            Assert.Equal(id, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
+    }
+
+    [Fact]
     public async Task Concurrent_creates_of_the_same_name_return_created_and_conflict_and_leave_one_folder()
     {
         await LoginAsync();
