@@ -1489,8 +1489,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     /// <summary>
     /// Puts each waiting download that read whole, with about as many entries as before or more, in
-    /// its file's place; the others are deleted and the file stays. False when any was not taken.
-    /// With <paramref name="read"/> false the files in place have not been read, so none is deleted.
+    /// its file's place. Refused downloads are discarded and the file stays. False when any was not taken.
+    /// With <paramref name="read"/> false the files in place have not been read, so none is discarded.
     /// </summary>
     private bool TakeDownloads(CatalogSnapshot catalog, FileLoad cards, FileLoad printings, bool read)
     {
@@ -1523,7 +1523,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                         + "and restart the API", file, count, held, MinCardsKeptPercent, file, _bulkDir);
                     RecordRefused(path, version);
                 }
-                File.Delete(path + ".tmp");
+                DeleteDownload(path + ".tmp");
                 _pending.Remove(file);
             }
             else
@@ -1561,6 +1561,19 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             }
         }
         return passed;
+    }
+
+    /// <summary>A held temporary file can stay until the next download overwrites it.</summary>
+    private void DeleteDownload(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not delete {File}", Path.GetFileName(path));
+        }
     }
 
     /// <summary>
@@ -2285,6 +2298,22 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    /// <summary>A missing or unreadable version record leaves the local version unknown.</summary>
+    private async Task<bool> IsVersionCurrentAsync(string metaPath, DateTimeOffset updatedAt, CancellationToken ct)
+    {
+        try
+        {
+            return File.Exists(metaPath)
+                && DateTimeOffset.TryParse(await File.ReadAllTextAsync(metaPath, ct), out var saved)
+                && saved >= updatedAt;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not read {File}", Path.GetFileName(metaPath));
+            return false;
+        }
+    }
+
     private async Task<bool> DownloadIfStaleAsync(BulkEntry entry, string fileName, CancellationToken ct)
     {
         var localPath = Path.Combine(_bulkDir, fileName);
@@ -2302,14 +2331,10 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         if (_pending.GetValueOrDefault(fileName) == version && File.Exists(localPath + ".tmp"))
             return false;
 
-        if (File.Exists(localPath) && File.Exists(metaPath))
+        if (File.Exists(localPath) && await IsVersionCurrentAsync(metaPath, entry.UpdatedAt, ct))
         {
-            if (DateTimeOffset.TryParse(await File.ReadAllTextAsync(metaPath, ct), out var saved)
-                && saved >= entry.UpdatedAt)
-            {
-                _logger.LogInformation("Bulk file {File} is current (Scryfall: {At})", fileName, entry.UpdatedAt);
-                return false;
-            }
+            _logger.LogInformation("Bulk file {File} is current (Scryfall: {At})", fileName, entry.UpdatedAt);
+            return false;
         }
 
         _logger.LogInformation("Downloading {Name} → {File}…", entry.Name, fileName);
@@ -2356,7 +2381,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             }
             else if (await IsCutAsync(tmpPath, ct))
             {
-                File.Delete(tmpPath);
+                DeleteDownload(tmpPath);
                 Refuse(localPath, version);
                 return false;
             }

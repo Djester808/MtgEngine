@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "parameters": "--vulnerable --include-transitive",
+  "sources": [
+    "https://api.nuget.org/v3/index.json"
+  ],
+  "projects": [
+    {
+      "path": "C:/src/Alpha/Alpha.csproj",
+      "frameworks": [
+        {
+          "framework": "net10.0",
+          "topLevelPackages": [
+            {
+              "id": "NuGet.Packaging",
+              "requestedVersion": "6.0.0",
+              "resolvedVersion": "6.0.0",
+              "vulnerabilities": [
+                {
+                  "severity": "Critical",
+                  "advisoryurl": "https://github.com/advisories/GHSA-68w7-72jg-6qpp"
+                }
+              ]
+            }
+          ],
+          "transitivePackages": [
+            {
+              "id": "NuGet.Common",
+              "resolvedVersion": "6.0.0",
+              "vulnerabilities": [
+                {
+                  "severity": "High",
+                  "advisoryurl": "https://github.com/advisories/GHSA-6qmf-mmc7-6c2p"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": "C:/src/Beta/Beta.csproj"
+    }
+  ]
+}

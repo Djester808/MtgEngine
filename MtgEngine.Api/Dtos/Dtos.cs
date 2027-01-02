@@ -564,7 +564,8 @@ public sealed record RegisterRequest(
     [Required, EmailAddress, StringLength(254)] string Email,
     [Required, StringLength(128, MinimumLength = 8)] string Password, bool AcceptedTerms = false);
 public sealed record LoginRequest([Required, StringLength(254)] string Username, [Required, StringLength(200)] string Password, bool RememberMe = true);
-public sealed record RefreshSessionRequest(bool RememberMe = true);
+/// <param name="ExpectedAccountId">Optional account for this tab. MVC rejects malformed GUIDs before rotation.</param>
+public sealed record RefreshSessionRequest(bool RememberMe = true, Guid? ExpectedAccountId = null);
 public sealed record AuthTokenResponse(string Token, string Username);
 
 public sealed record RulingDto(string Source, string PublishedAt, string Comment);

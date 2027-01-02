@@ -53,7 +53,7 @@ foreach ($file in $files) {
 }
 
 if ($results.Count -eq 0) {
-    Write-Host "::error::No test results under '$ResultsDirectory': no TRX file, or TRX files that hold no tests."
+    Write-Output "::error::No test results under '$ResultsDirectory': no TRX file, or TRX files that hold no tests."
     exit 1
 }
 
@@ -82,7 +82,7 @@ else {
     }
 }
 
-$lines | ForEach-Object { Write-Host $_ }
+$lines | Write-Output
 if ($env:GITHUB_STEP_SUMMARY) {
     $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 }

@@ -305,9 +305,37 @@ updating that document too.
 
 ## Compleat account management port (2026-10-20)
 
-Existing users and PBKDF2 password hashes are preserved. Auth login/register still return token and username. New sessions use 15-minute access tokens (a Development run may lengthen them with the env var `Jwt__AccessTokenMinutes`, clamped to 1..480, for long capture runs; every other environment ignores it, and sign-out or a credential change still revokes a long token on its next request) and 30-day rotating HttpOnly, Secure, SameSite=Strict refresh cookies. Refresh replay revokes its device family. The API checks account version and session revocation on each authenticated request, including life-counter seat attribution. Older tokens remain compatible until sign-out-everywhere or a credential change invalidates them.
+Existing users and PBKDF2 password hashes are preserved. Auth login/register still return token and username. New sessions use 15-minute access tokens (a Development run may lengthen them with the env var `Jwt__AccessTokenMinutes`, clamped to 1..480, for long capture runs; every other environment ignores it, and sign-out or a credential change still revokes a long token on its next request) and 30-day rotating HttpOnly, Secure, SameSite=Strict refresh cookies. Refresh replay revokes its device family. The API checks account version and session revocation on each authenticated request, including life-counter seat attribution. An access token without a session claim, as minted before this, is refused; sign in again.
 
 Account routes under /api/account provide email verification/resend, password/email changes, device listing/revocation, sign-out-everywhere and password-confirmed deletion. Recovery is /api/auth/password/forgot and /password/reset. Six-digit codes expire after 10 minutes, allow five attempts and are rate-limited; unknown recovery addresses get the same response. Email SMTP configuration is Email:Smtp:Host/Port/User/Password/UseStartTls and Email:From. Development without SMTP logs messages; production requires delivery configuration.
+
+### Sharing a browser across accounts (#1209)
+
+Tabs share one `compleat_refresh` cookie at `Path=/api/auth`. The last login or registration
+sets it. Each tab can still have an access token for a different account.
+
+- `POST /api/auth/refresh` accepts an optional `expectedAccountId` (the GUID from
+  `GET /api/account`) alongside `rememberMe`. Omit it to refresh the cookie's account.
+  A malformed ID returns 400. An unexpired cookie of another account returns 409 with
+  `Detail` “Another account is signed in in this browser.” Both leave the cookie and
+  session unchanged. The account is compared before the replay check, so a tab that
+  sends a cookie another account has just renewed does not end that sign-in. It gets
+  409 for a revoked cookie of another account too. An invalid, expired or revoked
+  cookie otherwise returns 401. Replaying a spent cookie without an ID, or with its
+  owner's ID, still revokes the family.
+- A refused refresh never deletes the cookie. Its answer can arrive after another
+  account has signed in, and would delete that account's new cookie.
+- `POST /api/auth/logout` returns 204. It ends the bearer token's session.
+  If the cookie belongs to the same account, logout also ends its session and clears it.
+  Only logout accepts an expired, otherwise valid access token to identify the sign-in.
+  Without a readable token (including a bad signature), the cookie determines which
+  session to end.
+- `POST /api/auth/password/reset` revokes the reset account's sessions and clears the
+  cookie only if it belongs to that account.
+- The browser omits this cookie on `/api/account`. Changing a username, password or
+  email and signing out everywhere revoke all of the caller's sessions. Deletion removes
+  them. These actions leave the browser cookie alone. A revoked cookie fails on the next
+  refresh. Submitting the current username unchanged keeps the session.
 
 ### Email verification (SHELL-04, #108)
 
@@ -331,19 +359,11 @@ Deletion removes collections, storage locations (including empty ones), decks, f
 
 ## Username changes and profile deck privacy
 
-GET /api/account/username-available?username=... checks availability for the authenticated owner. PUT /api/account/username takes username and currentPassword. Names use the existing 3–32 ASCII letters/digits/underscore vocabulary, with reserved system names excluded and case-insensitive conflict checks. Changes have a 30-day cooldown. User IDs and owned data remain stable; forum post/comment author names update in the same transaction. All sessions are revoked and the refresh cookie is cleared. Old profile URLs stop resolving. New login tokens carry the new name.
+GET /api/account/username-available?username=... checks availability for the authenticated owner. PUT /api/account/username takes username and currentPassword. Names use the existing 3–32 ASCII letters/digits/underscore vocabulary, with reserved system names excluded and case-insensitive conflict checks. Changes have a 30-day cooldown. User IDs and owned data remain stable; forum post/comment author names update in the same transaction. A rename revokes all sessions. The next refresh with an old cookie is refused. Old profile URLs stop resolving. New login tokens carry the new name.
 
 GET/PUT /api/account/deck-privacy reads/writes {hideProfileDecks:boolean}. When true, public profiles omit published/recent/top deck rails, commander and most-played-card rails, deck counts, format/color statistics and deck activity timestamps. The player directory omits the deck count too. Owner projections still include their data. Already-published forum posts remain public until separately unpublished; this setting controls profile discovery, not forum publication. Public profile/directory responses use no-store.
 
 Migration ProfileParity adds HideProfileDecks (false for existing rows, preserving previous visibility) and nullable UsernameChangedAt. Controls are on Account & security and reuse the shared account panel styles.
-
-### Authenticated table player search
-
-`GET /api/games/lobbies/players?search=...` returns only account ID and username for
-invitation selection. It requires an active authenticated account, excludes the caller
-and deleted accounts, matches username prefixes, and caps results at 20 in stable name/ID
-order. Trimmed prefixes shorter than two characters return no matches; more than 64 are
-rejected. No email, deck, collection or other private profile fields are included.
 
 ## Audit hardening (2026-10-25)
 
