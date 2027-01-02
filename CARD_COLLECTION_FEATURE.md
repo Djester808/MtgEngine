@@ -1711,8 +1711,11 @@ retention, windows, owner guard, purge cascade), `CollectionValueHistoryEndpoint
     only days with at least one Scryfall price row. It replays `CollectionCardEvent`s (`CopyHistory`)
     to value the copies held at the end of each UTC day at that day's prices. It skips a day when
     - the events do not add up to the cards held now (only days since the last change are known),
-    - a card's printing changed before #772, while the board held several others (that event names
-      only the new one; a later one also names the old one, so exactly that row's copies move),
+    - a card's printing changed while the board held several others, and the event does not name the
+      old one: re-pins recorded before #772, and re-pins of a row without a fixed printing. An event
+      that names it moves exactly that row's copies. A re-pin right after the old printing was
+      removed from one row and the new one changed on another looks like a merge, so its copies do
+      not move, the events stop adding up and days go missing. The line never shows a wrong value,
     - a card is older than the card history itself (the days before the first event), or
     - copies without a price that day were worth over 2% of the rest. Estimate that gap for each
       finish at its latest earlier price, looking back a week before the first day being filled.
@@ -1786,7 +1789,9 @@ GET /api/cards/{oracleId}/history?limit=100
   the loss and gain on the two rows (`Removed` or `Added` for a row that disappears or
   appears, otherwise `QuantityChanged`). A re-pin records `PrintingChanged` on the survivor.
 - **Printing changes (#772).** `previousScryfallId` is null on every other event, on re-pins
-  recorded before #772, and when the row had no fixed printing. An edit that changes printing and
+  recorded before #772, and when the row had no fixed printing. A merging re-pin's
+  `quantityAfter` is the merged row's whole count. Adding a fixed printing to a row without one
+  pins the copies it had, and records `PrintingChanged` before the new copies. An edit that changes printing and
   count records `PrintingChanged` with the copies that changed printing, then `QuantityChanged`
   with the new count. Undo records the same two in reverse printings, in its own transaction.
   A re-pin that merged into another row, or split one, is undone with `Added`/`Removed` and

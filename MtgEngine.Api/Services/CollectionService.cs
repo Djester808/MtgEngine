@@ -421,7 +421,8 @@ public sealed class CollectionService : ICollectionService
             To = board,
         }, ct) : null;
         var created = false;
-        if (!await TryIncrementAsync() && !await TryAdoptUnpinnedAsync())
+        var adopted = false;
+        if (!await TryIncrementAsync() && !(adopted = await TryAdoptUnpinnedAsync()))
         {
             var fresh = new CollectionCard(
                 collectionId,
@@ -501,6 +502,12 @@ public sealed class CollectionService : ICollectionService
             await DeckHistory.JoinAsync(_context, entry, ct);
             await DeckHistory.TrimAsync(_context, entry, ct);
         }
+        // The copies the row had before changed printing too, and Undo takes that back.
+        if (adopted)
+            _history.RecordFinishes(
+                collection, cardRecord, CollectionCardEventType.PrintingChanged,
+                0, 0, cardRecord.Quantity - request.Quantity, cardRecord.QuantityFoil - request.QuantityFoil,
+                quantityEtchedAfter: cardRecord.QuantityEtched - (request.QuantityEtched ?? 0));
         _history.RecordFinishes(
             collection,
             cardRecord,

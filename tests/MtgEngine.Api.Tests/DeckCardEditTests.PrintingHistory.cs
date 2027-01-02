@@ -58,6 +58,28 @@ public sealed partial class DeckCardEditTests
         ], await EntriesAsync());
     }
 
+    /// <summary>Adding a fixed printing to a row without one pins the copies it had. Both directions are recorded.</summary>
+    [Fact]
+    public async Task An_add_that_pins_an_unpinned_row_and_its_undo_both_record_the_printing_change()
+    {
+        var binder = await BinderAsync();
+        await AddAsync(binder, 1, 2, 3, printing: null);
+        var add = await _http.PostAsJsonAsync($"{binder}/cards",
+            new { oracleId = Bolt, scryfallId = AllFinishesA, quantity = 4, quantityFoil = 5, quantityEtched = 6 });
+        add.EnsureSuccessStatusCode();
+
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await _http.PostAsync("/api/collections/undo/" + Assert.Single(add.Headers.GetValues("X-Compleat-Undo")), null)).StatusCode);
+
+        Assert.Equal([
+            new("Added", null, null, (1, 2, 3), (1, 2, 3)),
+            new("PrintingChanged", AllFinishesA, null, (0, 0, 0), (1, 2, 3)),
+            new("QuantityChanged", AllFinishesA, null, (4, 5, 6), (5, 7, 9)),
+            new("PrintingChanged", null, AllFinishesA, (0, 0, 0), (5, 7, 9)),
+            new("QuantityChanged", null, null, (-4, -5, -6), (1, 2, 3)),
+        ], await EntriesAsync());
+    }
+
     /// <summary>A re-pin onto a printing already held ends with the merged row's copies, whatever count was edited.</summary>
     [Fact]
     public async Task A_merging_printing_change_names_the_old_printing_and_its_undo_changes_no_printing()
