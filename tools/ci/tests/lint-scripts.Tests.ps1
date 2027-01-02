@@ -15,7 +15,7 @@ Describe 'lint-scripts.ps1' {
         $result = Invoke-Lint "Write-Output 'fine'"
 
         $result.ExitCode | Should -Be 0 -Because $result.Log
-        $result.Log | Should -Match 'found no problems in 1 script\(s\)'
+        $result.Log | Should -Match 'found no problems in 1 file\(s\)'
     }
 
     It 'fails on <Severity>' -ForEach @(
@@ -27,13 +27,38 @@ Describe 'lint-scripts.ps1' {
 
         $result.ExitCode | Should -Be 1
         $result.Log | Should -Match "sample\.ps1:1 $Finding"
-        $result.Log | Should -Match '::error::PSScriptAnalyzer found \d+ problem\(s\)\.'
+        $result.Log | Should -Match '::error::The PowerShell lint found \d+ problem\(s\)\.'
     }
 
     It 'fails when there is nothing to lint' {
         $result = Invoke-Lint ''
 
         $result.ExitCode | Should -Be 1
-        $result.Log | Should -Match '::error::No PowerShell scripts under'
+        $result.Log | Should -Match '::error::No PowerShell files to lint\.'
+    }
+
+    It 'fails on a suppression <Case>' -ForEach @(
+        @{ Case = 'without a reason'; Reason = '' }
+        @{ Case = 'with an empty reason'; Reason = ", Justification = ' '" }
+    ) {
+        $result = Invoke-Lint "[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', ''$Reason)]`nparam()`nWrite-Output 'fine'"
+
+        $result.ExitCode | Should -Be 1
+        $result.Log | Should -Match 'sample\.ps1:1 suppresses a rule without a Justification\.'
+    }
+
+    It 'lists a suppression that has a reason' {
+        $result = Invoke-Lint "[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'colour for a person')]`nparam()`nWrite-Host 'seen'"
+
+        $result.ExitCode | Should -Be 0 -Because $result.Log
+        $result.Log | Should -Match "sample\.ps1:1 suppresses 'PSAvoidUsingWriteHost': colour for a person"
+    }
+
+    It 'lints the scripts outside tools/ci when it gets no path' {
+        $result = Invoke-CiScript 'lint-scripts.ps1' @{}
+
+        $result.Log | Should -Match 'Linting .*[\\/]tests[\\/]smoke\.ps1'
+        $result.Log | Should -Match 'Linting .*[\\/]Inspect-CardMetadata\.ps1'
+        $result.Log | Should -Match 'Linting .*[\\/]tools[\\/]ci[\\/]lint-scripts\.ps1'
     }
 }
