@@ -1192,8 +1192,11 @@ applies to the whole quantity. The match's `owned` still shows all three counts 
 
 On an ambiguous row the candidates are only printings that have the row's finish, filtered
 before the 12-candidate cap. A finish that was not given is the first of `nonfoil`, `foil`,
-`etched` that any of those printings has. A named finish none of them has makes the row
-`invalid` with the reason above. An unmatched row keeps `nonfoil`. As on add, null `Finishes`
+`etched` that any of those printings has. A finish none of them has makes the row `invalid`,
+and the reason says what was looked for: `No matching printing comes in etched.`,
+`No printing in that set has this collector number, and none in that set comes in etched.` or
+`No printing in that set, and no other printing comes in etched.` A card with no listed
+printings stays `ambiguous` with no candidates. An unmatched row keeps `nonfoil`. As on add, null `Finishes`
 is not checked (such a candidate is kept, and the default stays `nonfoil`). An empty list
 allows no finish. The Scryfall reader supplies `["nonfoil"]` when the source lists no known
 finish.

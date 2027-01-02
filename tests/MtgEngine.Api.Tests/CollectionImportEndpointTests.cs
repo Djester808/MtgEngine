@@ -377,7 +377,7 @@ public sealed class CollectionImportEndpointTests : IDisposable
         Assert.Equal(["ambiguous", "invalid", "ambiguous"], rows.Select(r => r.Status));
         Assert.Equal([ImportCatalog.Id(212)], rows[0].Candidates.Select(p => p.ScryfallId));
         Assert.Equal(("foil", "Choose which printing.", 2), (rows[0].Finish, rows[0].Reason, rows[0].Quantity));
-        Assert.Equal("This printing doesn't come in etched.", rows[1].Reason);
+        Assert.Equal("No matching printing comes in etched.", rows[1].Reason);
         Assert.Empty(rows[1].Candidates);
         Assert.Equal([ImportCatalog.Id(221)], rows[2].Candidates.Select(p => p.ScryfallId));
     }
@@ -405,11 +405,57 @@ public sealed class CollectionImportEndpointTests : IDisposable
             "ambiguous foil Choose which printing. Finish not given; counted as foil.",
             "ambiguous etched Choose which printing. Finish not given; counted as etched.",
             "ambiguous nonfoil Choose which printing. Finish not given; counted as regular.",
-            "invalid nonfoil This printing doesn't come in nonfoil.",
+            "invalid nonfoil No matching printing comes in nonfoil.",
         ], rows.Select(r => $"{r.Status} {r.Finish} {r.Reason}"));
         Assert.Equal([ImportCatalog.Id(231)], rows[0].Candidates.Select(p => p.ScryfallId));
         Assert.Equal([ImportCatalog.Id(232), ImportCatalog.Id(233)], rows[1].Candidates.Select(p => p.ScryfallId));
         Assert.Equal([ImportCatalog.Id(235)], rows[2].Candidates.Select(p => p.ScryfallId));
+    }
+
+    [Fact]
+    public async Task A_finish_no_printing_has_does_not_hide_a_set_or_number_that_matches_nothing()
+    {
+        AddFinishFixtures();
+        var token = await SignInAsync("finishwrongset");
+        var collection = await CreateCollectionAsync(token);
+
+        var rows = await PreviewRowsAsync(token, collection, """
+            Count,Name,Edition,Collector Number,Foil
+            2,Sol Ring,PFDN,999,etched
+            3,Sol Ring,ZZZ,1,etched
+            """);
+
+        Assert.Equal(
+        [
+            "invalid Sol Ring No printing in that set has this collector number, and none in that set comes in etched.",
+            "invalid Sol Ring No printing in that set, and no other printing comes in etched.",
+        ], rows.Select(r => $"{r.Status} {r.Name} {r.Reason}"));
+    }
+
+    [Fact]
+    public async Task A_card_with_no_listed_printings_is_ambiguous_with_nothing_to_choose()
+    {
+        _catalog.Add("Unlisted", ImportCatalog.Oracle(26));
+        var token = await SignInAsync("finishunlisted");
+        var collection = await CreateCollectionAsync(token);
+
+        var row = Assert.Single(await PreviewRowsAsync(token, collection, "2 Unlisted *F*"));
+
+        Assert.Equal(("ambiguous", "foil", ImportCatalog.Oracle(26)), (row.Status, row.Finish, row.OracleId));
+        Assert.Empty(row.Candidates);
+    }
+
+    [Fact]
+    public async Task A_foil_only_set_with_a_wrong_number_counts_as_foil_and_offers_that_set_only()
+    {
+        AddFinishFixtures();
+        var token = await SignInAsync("finishfoilset");
+        var collection = await CreateCollectionAsync(token);
+
+        var row = Assert.Single(await PreviewRowsAsync(token, collection, "Count,Name,Edition,Collector Number\n2,Sol Ring,PFDN,999"));
+
+        Assert.Equal(("ambiguous", "foil", true), (row.Status, row.Finish, row.FinishAssumed));
+        Assert.Equal([SolRingPfdn], row.Candidates.Select(p => p.ScryfallId));
     }
 
     [Theory]

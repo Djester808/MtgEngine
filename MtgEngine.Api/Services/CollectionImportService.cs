@@ -335,7 +335,13 @@ public sealed class CollectionImportService(
         var offeredFinish = ImportFile.FinishAmong(cells, finishGiven, [.. options.Select(p => p.Finishes)]);
         var fitting = options.Where(p => CollectionService.PrintingFinishError(p.Finishes, offeredFinish) is null).ToArray();
         if (fitting.Length == 0 && options.Length > 0)
-            return Invalid(line, CollectionService.PrintingFinishError(options[0].Finishes, offeredFinish)!, cells.Name);
+        {
+            // Several printings were looked at, so say which, and keep a wrong set or number in the answer.
+            var tried = inSet.Length == 0 ? "No printing in that set, and no other printing"
+                : exact.Length == 0 ? "No printing in that set has this collector number, and none in that set"
+                : "No matching printing";
+            return Invalid(line, $"{tried} comes in {offeredFinish}.", cells.Name);
+        }
         var candidates = UsualPrinting.Order(fitting).Take(CollectionImportLimits.MaxCandidates).Select(p => Printing(card, p, p.ScryfallId));
         return Row("ambiguous", reason, offeredFinish, card.OracleId, null, [.. candidates]);
     }
