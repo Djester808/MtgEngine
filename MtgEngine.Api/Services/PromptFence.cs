@@ -25,7 +25,8 @@ internal static class PromptFence
     public static string Wrap(string tag, IEnumerable<string> entries) =>
         Wrap(tag, string.Join('\n', entries.Select(OneLine)));
 
-    private static string OneLine(string entry) =>
+    /// <summary>The entry with each run of whitespace as one space, as the prompt shows it.</summary>
+    internal static string OneLine(string entry) =>
         string.Join(' ', entry.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     private static string Escape(string text) => text
