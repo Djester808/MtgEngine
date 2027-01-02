@@ -453,7 +453,7 @@ for (const [n, starts] of [
       assert.equal(config.project, 'MtgEngine.Api.csproj');
       assert.equal('test-case-filter' in config, false);
       assert.notEqual(config['coverage-analysis'], 'off');
-      assert.equal(timeout, 35 * 60_000);
+      assert.equal(timeout, 55 * 60_000);
     }
     const score = merge();
     assert.equal(score.status, 1);
@@ -520,7 +520,7 @@ test('a timed out job fails and names its lines without losing completed neighbo
   assert.equal(shard(3, report(row(250, 'Timeout'))).status, 0);
   const result = merge({ SHARD_RESULT: 'failure' });
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /Stryker timeout after 35 minutes/);
+  assert.match(result.stdout, /Stryker timeout after 55 minutes/);
   assert.match(result.stdout, /167 of 250 changed lines tested, 2 of 2 known mutants tested/);
   assert.match(result.stdout, /Mutation score: 100%/);
   assert.deepEqual(result.stdout.match(/Foo\.cs:\d+-\d+/g), ['Foo.cs:85-167']);
@@ -535,7 +535,7 @@ test('a report completed as the timeout fires counts even after the deadline', (
   assert.equal(score.status, 0, score.stdout);
   assert.match(score.stdout, /1 of 1 changed lines tested, 1 of 1 known mutants tested/);
   assert.match(score.stdout, /Mutation score: 100%/);
-  assert.match(run.stdout, /finished.*35\.0 min/);
+  assert.match(run.stdout, /finished.*55\.0 min/);
   assert.match(run.stdout, /ended with ETIMEDOUT after it wrote a complete report/);
 });
 
@@ -544,7 +544,7 @@ test('a partial JSON file at timeout is unmeasured and cannot pass', (t) => {
   assert.equal(shard(1, { late: 'partial' }).status, 1);
   const result = merge();
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /timeout after 35 minutes[\s\S]*Foo.cs:1-2/);
+  assert.match(result.stdout, /timeout after 55 minutes[\s\S]*Foo.cs:1-2/);
 });
 
 for (const [end, shown] of [
@@ -648,14 +648,14 @@ test('a timeout that leaves a changed mutant untested is not measured', (t) => {
   assert.match(run.stdout, /finished.*timeout/);
   const score = merge({ SHARD_RESULT: 'failure' });
   assert.equal(score.status, 1);
-  assert.match(score.stdout, /0 of 2 changed lines tested[\s\S]*Stryker timeout after 35 minutes/);
+  assert.match(score.stdout, /0 of 2 changed lines tested[\s\S]*Stryker timeout after 55 minutes/);
 });
 
 test('logs the project, budget and elapsed minutes around the run', (t) => {
   const { shard, report } = splitFixture(t, 1);
   const run = shard(1, report());
   assert.equal(run.status, 0);
-  assert.match(run.stdout, /Stryker.*MtgEngine\.Api.*starting.*35 min\n.*finished.*1\.5 min.*ok/);
+  assert.match(run.stdout, /Stryker.*MtgEngine\.Api.*starting.*55 min\n.*finished.*1\.5 min.*ok/);
 });
 
 test('empty reports pass, but a stale base, wrong scope or broken file loses only its shard', (t) => {
@@ -718,10 +718,10 @@ test('workflow merges failed shards, keeps the time budget and isolates comment 
   const [readOnly, comment] = yaml.split('\n  comment:');
   assert.match(readOnly, /permissions:\n  contents: read/);
   assert.doesNotMatch(readOnly, /: write/);
-  assert.match(readOnly, /MUTATION_THRESHOLD: '80'[\s\S]*MUTATION_MAX_LINES: '400'[\s\S]*MUTATION_TIMEOUT_MIN: '35'/);
+  assert.match(readOnly, /MUTATION_THRESHOLD: '80'[\s\S]*MUTATION_MAX_LINES: '400'[\s\S]*MUTATION_TIMEOUT_MIN: '55'/);
   const limits = [...yaml.matchAll(/^  (\w+):\n(?:    .*\n)*?    timeout-minutes: (\d+)$/gm)];
   assert.deepEqual(limits.map(([, job, minutes]) => [job, Number(minutes)]), [
-    ['plan', 5], ['shard', 40], ['mutation', 10], ['comment', 5],
+    ['plan', 5], ['shard', 60], ['mutation', 10], ['comment', 5],
   ]);
   assert.match(comment, /compgen -G '\*-rerun\.config\.json'[\s\S]*only the tests that cover it/);
   assert.match(readOnly, /--matrix[\s\S]*fail-fast: false[\s\S]*fromJSON\(needs.plan.outputs.shards\)/);
