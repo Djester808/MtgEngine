@@ -71,7 +71,6 @@ public sealed class AiCacheService : IAiCacheService
         TimeSpan? ttl = null,
         CancellationToken ct = default)
     {
-        ct.ThrowIfCancellationRequested();
         var key = ComputeKey(keyParts);
         var fullTtl = ttl ?? DefaultTtl;
         var query = _db.AiResponseCache.Where(c =>
@@ -91,9 +90,9 @@ public sealed class AiCacheService : IAiCacheService
             if (TryRead<T>(hit, fullTtl, out var winner, logUnreadable: true))
                 return winner;
 
+            // The factory is the paid step: a caller that has just left must not start it.
             ct.ThrowIfCancellationRequested();
             var fresh = await factory();
-            ct.ThrowIfCancellationRequested();
             if (fresh is not IConditionalCacheEntry { Cacheable: false })
                 await StoreAsync(hit, kind, modelVersion, key, fullTtl, fresh, ct);
             return fresh;

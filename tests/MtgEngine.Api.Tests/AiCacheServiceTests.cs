@@ -4,7 +4,9 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
@@ -303,6 +305,66 @@ public sealed class AiCacheServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Owner_that_leaves_as_its_answer_arrives_hands_the_waiter_no_outcome()
+    {
+        using var leave = new CancellationTokenSource();
+        var hold = new Hold();
+        int calls = 0;
+        var first = _sut.GetOrCreateAsync("kind", "v1", ["a"], async () =>
+        {
+            Interlocked.Increment(ref calls);
+            await hold.PauseAsync();
+            await leave.CancelAsync();
+            return new Fallback("abandoned");
+        }, ct: leave.Token);
+        await hold.Started;
+        var second = _other.GetOrCreateAsync("kind", "v1", ["a"], () =>
+            Task.FromResult(new Fallback($"waiter-{Interlocked.Increment(ref calls)}")));
+        await WaitForWaiterAsync(_flights, second);
+        Assert.Equal(1, calls);
+        hold.Release();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first).WaitAsync(Timeout);
+        Assert.Equal("waiter-2", (await second.WaitAsync(Timeout)).Value);
+        Assert.Equal(0, _flights.Count);
+    }
+
+    // The caller leaves once the last read before the paid call has finished.
+    private sealed class LeaveAfterRecheck(CancellationTokenSource leave) : DbCommandInterceptor
+    {
+        private int _reads;
+
+        public override InterceptionResult DataReaderDisposing(
+            DbCommand command,
+            DataReaderDisposingEventData eventData,
+            InterceptionResult result)
+        {
+            if (++_reads == 2)
+                leave.Cancel();
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task Caller_that_leaves_after_the_last_read_never_starts_the_paid_call()
+    {
+        using var leave = new CancellationTokenSource();
+        var options = new DbContextOptionsBuilder<MtgEngineDbContext>()
+            .UseSqlite(_conn)
+            .AddInterceptors(new LeaveAfterRecheck(leave))
+            .Options;
+        await using var reader = new MtgEngineDbContext(options);
+        var cache = new AiCacheService(reader, NullLogger<AiCacheService>.Instance, _flights);
+        int calls = 0;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cache.GetOrCreateAsync(
+            "kind", "v1", ["a"], () => Task.FromResult(new Payload("paid", ++calls)), ct: leave.Token));
+
+        Assert.Equal(0, calls);
+        Assert.Equal(0, _flights.Count);
+    }
+
+    [Fact]
     public async Task Cancelling_a_waiter_stops_only_its_wait_and_the_owner_stores_the_answer()
     {
         using var leave = new CancellationTokenSource();
@@ -363,6 +425,52 @@ public sealed class AiCacheServiceTests : IDisposable
         var retry = await _other.GetOrCreateAsync("kind", "v1", ["a"], () =>
             Task.FromResult(new Payload("recovered", ++calls))).WaitAsync(Timeout);
         Assert.Equal(new Payload("recovered", 2), retry);
+        Assert.Equal(0, _flights.Count);
+    }
+
+    private sealed class WarningCounter : ILogger<AiCacheService>
+    {
+        private int _count;
+
+        public int Count => _count;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning)
+                Interlocked.Increment(ref _count);
+        }
+    }
+
+    [Fact]
+    public async Task Unreadable_row_is_reported_once_however_many_callers_met_it()
+    {
+        await _sut.GetOrCreateAsync("kind", "v1", ["a"], () => Task.FromResult(new Payload("good", 1)));
+        var row = await _db.AiResponseCache.SingleAsync();
+        row.PayloadJson = "{ this is not valid json";
+        await _db.SaveChangesAsync();
+        var warnings = new WarningCounter();
+        var owner = new AiCacheService(_db, warnings, _flights);
+        var waiter = new AiCacheService(_otherDb, warnings, _flights);
+        var hold = new Hold();
+        int calls = 0;
+        async Task<Payload> BuildAsync()
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+                await hold.PauseAsync();
+            return new Payload("recovered", 2);
+        }
+
+        var first = owner.GetOrCreateAsync("kind", "v1", ["a"], BuildAsync);
+        await hold.Started;
+        var second = waiter.GetOrCreateAsync("kind", "v1", ["a"], BuildAsync);
+        await WaitForWaiterAsync(_flights, second);
+        hold.Release();
+
+        await Task.WhenAll(first, second).WaitAsync(Timeout);
+        Assert.Equal(1, warnings.Count);
         Assert.Equal(0, _flights.Count);
     }
 
@@ -574,6 +682,21 @@ public sealed class AiCacheServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Entry_exactly_as_old_as_its_ttl_is_still_served()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 14, 0, 0, 0, TimeSpan.Zero));
+        var cache = new AiCacheService(_db, NullLogger<AiCacheService>.Instance, _flights, clock);
+        var stored = await cache.GetOrCreateAsync(
+            "kind", "v1", ["a"], () => Task.FromResult(new Payload("stored", 1)), ttl: TimeSpan.FromHours(1));
+        clock.Advance(TimeSpan.FromHours(1));
+
+        var hit = await cache.GetOrCreateAsync<Payload>(
+            "kind", "v1", ["a"], () => throw new InvalidOperationException("Not expired yet."), ttl: TimeSpan.FromHours(1));
+
+        Assert.Equal(stored, hit);
+    }
+
+    [Fact]
     public async Task RefreshingExpiredEntry_UpdatesInPlace_WithoutViolatingUniqueIndex()
     {
         Task<Payload> Factory() => Task.FromResult(new Payload("x", 1));
@@ -599,14 +722,16 @@ public sealed class AiCacheServiceTests : IDisposable
         Assert.Equal(0, await _db.AiResponseCache.CountAsync());
     }
 
-    [Fact]
-    public async Task UnreadablePayload_IsTreatedAsMiss_AndOverwritten()
+    [Theory]
+    [InlineData("{ this is not valid json")]
+    [InlineData("null")]
+    public async Task UnreadablePayload_IsTreatedAsMiss_AndOverwritten(string stored)
     {
         await _sut.GetOrCreateAsync("kind", "v1", ["a"],
             () => Task.FromResult(new Payload("good", 1)));
 
         var row = await _db.AiResponseCache.SingleAsync();
-        row.PayloadJson = "{ this is not valid json";
+        row.PayloadJson = stored;
         await _db.SaveChangesAsync();
 
         var result = await _sut.GetOrCreateAsync("kind", "v1", ["a"],

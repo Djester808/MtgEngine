@@ -55,6 +55,7 @@ public sealed class AiCacheFlights
             if (--flight.Callers == 0)
             {
                 _flights.TryRemove(key, out _);
+                // mutation-gate equivalent `;`: a SemaphoreSlim whose AvailableWaitHandle is never read holds nothing to free
                 flight.Dispose();
             }
         }
@@ -74,7 +75,6 @@ public sealed class AiCacheFlights
         {
             await flight.Gate.WaitAsync(ct);
             entered = true;
-            ct.ThrowIfCancellationRequested();
 
             if (flight.Outcome is Answer<T> answer)
                 return answer.Value;
@@ -84,6 +84,7 @@ public sealed class AiCacheFlights
             try
             {
                 var value = await build();
+                // An owner that left leaves no outcome, even when its answer came in as it went.
                 ct.ThrowIfCancellationRequested();
                 flight.Outcome = new Answer<T>(value);
                 return value;
