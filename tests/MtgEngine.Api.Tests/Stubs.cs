@@ -34,7 +34,7 @@ public abstract class StubScryfallService : IScryfallService
     public virtual Task<RulingDto[]> GetRulingsAsync(string oracleId) =>
         NotStubbed<Task<RulingDto[]>>(nameof(GetRulingsAsync));
 
-    public virtual Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null) =>
+    public virtual Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, bool matchCase = false, bool matchWord = false, bool useRegex = false) =>
         NotStubbed<Task<SetSummaryDto[]>>(nameof(GetSetsAsync));
 
     public virtual Task<CardDefinition[]> SearchAsync(
@@ -89,8 +89,8 @@ public abstract class StubScryfallService : IScryfallService
     Task<RulingDto[]> ICardLookup.GetRulingsAsync(string oracleId, CancellationToken ct) =>
         Honour(() => GetRulingsAsync(oracleId), ct);
 
-    Task<SetSummaryDto[]> IScryfallService.GetSetsAsync(string? filterQuery, string? colorMode, CancellationToken ct) =>
-        Honour(() => GetSetsAsync(filterQuery), ct);
+    Task<SetSummaryDto[]> IScryfallService.GetSetsAsync(string? filterQuery, string? colorMode, bool matchCase, bool matchWord, bool useRegex, CancellationToken ct) =>
+        Honour(() => GetSetsAsync(filterQuery, colorMode, matchCase, matchWord, useRegex), ct);
 
     Task<CardDefinition[]> IScryfallService.SearchAsync(string query, int limit, int offset, string sortBy,
         string sortDir, bool matchCase, bool matchWord, bool useRegex, string? colorMode, bool literalName, CancellationToken ct) =>

@@ -472,17 +472,31 @@ public sealed class DeckRulesTests : IAsyncDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Commander_still_requires_both_partners_to_be_legal(bool first)
+    [InlineData(true, "banned", "Banned")]
+    [InlineData(false, "banned", "Banned")]
+    [InlineData(true, "not_legal", "NotLegal")]
+    [InlineData(false, "not_legal", "NotLegal")]
+    public async Task Commander_reports_pool_violations_only_on_the_card_when_partners_match(bool first, string status, string issue)
     {
         _deck.Format = "commander";
         _deck.CommanderOracleId = "leader";
         _deck.SecondaryCommanderOracleId = "other";
-        Add("leader", status: first ? "banned" : "legal", supertypes: ["Legendary"], text: "Partner");
-        Add("other", status: first ? "legal" : "banned", supertypes: ["Legendary"], text: "Partner");
+        Add("leader", status: first ? status : "legal", supertypes: ["Legendary"], text: "Partner");
+        Add("other", status: first ? "legal" : status, supertypes: ["Legendary"], text: "Partner");
         Lands(98);
-        await CheckAsync(100, issues: ["IncompatiblePair"], cards: [Problem(first ? "leader" : "other", 1, "Banned")]);
+        await CheckAsync(100, cards: [Problem(first ? "leader" : "other", 1, issue)]);
+    }
+
+    [Fact]
+    public async Task Commander_reports_both_a_missing_partner_ability_and_a_ban()
+    {
+        _deck.Format = "commander";
+        _deck.CommanderOracleId = "leader";
+        _deck.SecondaryCommanderOracleId = "other";
+        Add("leader", supertypes: ["Legendary"], text: "Partner");
+        Add("other", status: "banned", supertypes: ["Legendary"]);
+        Lands(98);
+        await CheckAsync(100, issues: ["IncompatiblePair"], cards: [Problem("other", 1, "Banned")]);
     }
 
     [Theory]
@@ -504,17 +518,19 @@ public sealed class DeckRulesTests : IAsyncDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Brawl_partners_must_both_be_legendary(bool first)
+    [InlineData("commander", 100, true)]
+    [InlineData("commander", 100, false)]
+    [InlineData("brawl", 60, true)]
+    [InlineData("brawl", 60, false)]
+    public async Task Partners_must_both_be_legendary(string format, int size, bool first)
     {
-        _deck.Format = "brawl";
+        _deck.Format = format;
         _deck.CommanderOracleId = "leader";
         _deck.SecondaryCommanderOracleId = "other";
         Add("leader", supertypes: first ? ["Legendary"] : [], text: "Partner");
         Add("other", supertypes: first ? [] : ["Legendary"], text: "Partner");
-        Lands(58);
-        await CheckAsync(60, issues: ["IncompatiblePair"]);
+        Lands(size - 2);
+        await CheckAsync(size, issues: ["IncompatiblePair"]);
     }
 
     [Theory]

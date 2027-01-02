@@ -297,7 +297,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return (catalog._setNames.GetValueOrDefault(code), catalog._setReleaseDates.TryGetValue(code, out var date) ? date : null);
     }
 
-    public async Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, CancellationToken ct = default)
+    public async Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, bool matchCase = false, bool matchWord = false, bool useRegex = false, CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
@@ -307,20 +307,22 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         if (!string.IsNullOrWhiteSpace(filterQuery))
         {
-            var q = PrepareQuery(filterQuery.Trim());
-            var nameFilter = ParseName(q);
+            var q = PrepareQuery(filterQuery.Trim(), useRegex);
+            var nameFilter = ParseName(q, useRegex);
             var oracleFilter = ParseOracleText(q);
             var either = EitherText(q);
             var formats = ParseFormats(q);
-            var (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode, sets: true);
+            var search = useRegex ? new RegexSearch(_clock, ct) : null;
+            var (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode, sets: true, matchCase, matchWord, search);
             // A rarity count promises what a search of the set keeps, so text is read as search reads it:
             // by subtype too, which a set list without counts leaves out.
             if (rarity.Active)
             {
                 matchingCounts = new(StringComparer.OrdinalIgnoreCase);
-                (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode);
+                (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode, sets: false, matchCase, matchWord, search);
             }
-            var subtype = rarity.Active ? ResolveSubtype(catalog, nameFilter) : null;
+            var nameRegex = nameFilter is null ? null : search?.CompileForCardSearch(nameFilter, matchCase);
+            var subtype = rarity.Active && !useRegex && !matchWord ? ResolveSubtype(catalog, nameFilter) : null;
             var (cmcOp, cmcVal) = ParseCmc(q);
             var (colorFilter, multicolor, colorless, colorSet) = ParseColors(q);
 
@@ -345,8 +347,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 var matchesText = MatchesText(
-                    nameFilter is null ? null : NameHit(card, nameFilter, subtype, matchCase: false, matchWord: false, useRegex: false, compiled: null),
-                    oracleFilter is null ? null : MatchesOracleText(card, oracleFilter, matchCase: false),
+                    nameFilter is null ? null : NameHit(card, nameFilter, subtype, matchCase, matchWord, useRegex, nameRegex),
+                    oracleFilter is null ? null : MatchesOracleText(card, oracleFilter, matchCase),
                     either);
                 if (!matchesText && (!requirePrinting || namedSets.Count == 0))
                     continue;

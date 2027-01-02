@@ -633,11 +633,13 @@ edit to those rows or that pair returns 409.
 
 **Remove one finish (#1077).** `POST /api/collections/{collectionId}/cards/bulk` with `remove`
 also takes an optional `finish`: `nonfoil`, `foil` or `etched`, the names the row metadata uses.
-It is for a view filtered to one finish. Where rows change or move whole, a `finish` that is not
-null is a 400 and nothing is read or written: the other bulk actions, the deck bulk route and
-`POST .../cards/move`. The `detail` is `A finish can be chosen only for a collection bulk remove.`,
+It is for a view filtered to one finish. The other bulk actions, the deck bulk route,
+`POST .../cards/move`, `POST .../cards/{cardId}/move` and `POST .../merge` refuse a non-null
+`finish` with 400 before reading or writing collections. To move just one finish of one row,
+set `quantity`, `quantityFoil` and `quantityEtched` explicitly, with zero for each finish to keep.
+The `detail` is `A finish can be chosen only for a collection bulk remove.`,
 or `Choose nonfoil, foil or etched.` for a value that is not a finish. A value over 8 characters
-fails binding on every bulk route, with that second text under `errors`.
+fails binding on all these routes, with that second text under `errors`.
 
 ```json
 {"action":"remove","cardIds":["550e8400-e29b-41d4-a716-446655440000"],"finish":"etched"}
@@ -957,7 +959,7 @@ skips loading Maybe and skips card resolution entirely for an unsupported format
 | `DeckSize`, `SideboardSize` | Main falls outside `minCards` or `maxCards`, or Side exceeds `sideboardLimit`. A null bound means no check for that bound. |
 | `NoCommander`, `CommanderNotInDeck` | No designation, or a designated commander is absent from Main (CR 903.3, 903.5a, 903.12d, 702.124b). |
 | `IneligibleCommander` | The single commander fails the front-face rule under “Commander pairs and legality” (CR 903.3, 903.3a, 903.12c). |
-| `IncompatiblePair` | A designated card is ineligible for its role or the partner abilities do not match (CR 702.124). Both cards must be legal in Commander. Brawl reports pool violations separately on each card. |
+| `IncompatiblePair` | The same card was designated twice, a card is ineligible for its role or the partner abilities do not match (CR 702.124). Commander and Brawl report pool violations separately on each card. |
 | `NotLegal`, `Banned` | Scryfall's `banned` gives `Banned`. Missing and other nonlegal values give `NotLegal`, except constructed restrictions. Format lists take precedence over card text (CR 100.6, 113.6n). |
 | `TooManyCopies` | Singleton in Commander and Brawl (CR 903.5b), four in constructed. Basic lands are exempt. “A deck can have any number of” and “up to N cards named X” modify the limit for that name (CR 101.1, 113.6n). |
 | `ColorIdentity` | Compare identity and land types with the combined commander identity (CR 903.5c–d, 702.124c). With no commander, identity is undefined (CR 903.4f). Colourless Brawl commanders allow basic lands of one basic land type (CR 903.12e). The most copies win, with ties broken in WUBRG order. `outsideColors` lists offending colours once each in WUBRG order and is otherwise empty. |
@@ -2295,8 +2297,13 @@ the name part of `(name:"Forest" or o:"Forest")` sets the order, including along
 filters such as `t:land`. The search ranks matches before applying `offset` and `limit`.
 Plain name matching ignores accents unless Match case is on. A bare word beside `o:`
 requires both to match. `name:"x"` beside `o:"x"` keeps either. An empty or unreadable
-text filter cannot match on its own. `GET /api/cards/sets` uses these text rules for
-cards and can also find a set by its own name or code.
+text filter cannot match on its own.
+
+`GET /api/cards/sets` accepts the same `matchCase`, `matchWord` and `useRegex` switches as
+card search, all false by default. They apply to cards, including exclusions and the counts
+under a rarity filter. Match case also applies to rules text. Whole words and patterns apply
+only to card names and skip subtype expansion. A set can still match its own name or code
+as literal text ignoring case, even in pattern mode.
 
 Search and sets accept up to 1,024 characters in `q`. Add Cards sends the text twice,
 in `name:` and `o:`, before appending filters. Quotes inside that pair, or inside the cover
@@ -2550,11 +2557,11 @@ In plain text, phone double quotes match straight quotes in a name and vice vers
 The field does not interpret catalogue filters. In regex mode all quotes in the
 pattern keep their original spelling.
 
-Two paths run a person's pattern, both through `RegexSearch`: `GET /api/cards/search` with
-`useRegex=true` (card names and excluded name terms; rules text stays literal) and
-`POST /api/collections/{id}/query` with `regex: true` (owned card names, query capped at 200
-characters, #29). The set list takes no patterns. Regex takes precedence over whole-word matching.
-An invalid name pattern refuses the whole card search, even when excluded or paired
+All three routes run patterns through `RegexSearch`. `GET /api/cards/search` and
+`GET /api/cards/sets` take `useRegex=true` for card names and excluded name terms.
+Rules text stays literal. `POST /api/collections/{id}/query` takes `regex: true` for owned
+card names (query capped at 200 characters, #29). Regex takes precedence over whole-word matching.
+An invalid name pattern refuses the whole card search or set list, even when excluded or paired
 with a matching rules text clause. Both `name:"(abc"` and `-name:"(abc"` return
 HTTP 400 with ProblemDetails detail “This pattern is not valid. Check its brackets and symbols.”
 The collection query returns HTTP 200, no rows and `pageData.queryError`
@@ -2565,7 +2572,7 @@ counts, at most 50 ms (the match timeout) for one try. A name that reaches the t
 once more: a second timeout means the pattern is slow, an answer means the computer paused and the
 scan goes on. No name is ever skipped. A slow name or a spent budget refuses the whole search:
 
-- card search: HTTP 400, ProblemDetails detail “This pattern is too slow. Try a simpler one.”
+- Card search and the set list return HTTP 400 with ProblemDetails detail “This pattern is too slow. Try a simpler one.”
 - collection query: HTTP 200, no rows, and `pageData.queryError` “This expression took too long to
   run. Refine your expression.”
 
@@ -2761,8 +2768,9 @@ Collections carry nullable SecondaryCommanderOracleId (migration
 20261022224115_AddSecondaryCommander). Deck list/detail responses and create/update requests
 carry the field; null in an update clears it and an update that omits it keeps it (see
 `PUT /api/decks/{deckId}`). The pair is judged by `CommanderPairPolicy` (Partner variants,
-reciprocal named partners, Backgrounds, Doctor's companion) and an invalid pair is reported as
-`IncompatiblePair`, not refused, so a deck can be saved while it is being built.
+reciprocal named partners, Backgrounds, Doctor's companion). A deck with an incompatible pair
+can still be saved. The verdict checks `IncompatiblePair` independently of the format's pool.
+A matching pair with a banned partner still makes the deck illegal through that card's `Banned`.
 
 ### Choosing commanders (#239, #250, #858)
 
@@ -2784,8 +2792,8 @@ There is no search filter for the mark. A Find Commander search must send the fo
 with its type filter (`t:legendary f:commander`, or `t:legendary f:brawl`) and then keep the
 cards marked for that format; without the format filter its totals are wrong.
 The mark and the partner search require `legal` in the format's pool (`commander` or
-`standardbrawl`). The deck verdict differs for Brawl only: it reports a pool violation on
-the card and judges the designation apart from it.
+`standardbrawl`). For a single commander, the deck verdict includes the Commander pool in
+eligibility. Brawl judges the designation separately from the card's pool status.
 
 **GET `/api/commanders/{oracleId}/partners?format=commander&q=tym&limit=20&offset=0`**
 requires authentication. Supply the first card's Oracle ID (GUID) and `format`
