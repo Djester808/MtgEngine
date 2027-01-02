@@ -35,6 +35,7 @@ public static class RateLimitingServiceCollectionExtensions
             .Validate(o => o.IsValid(), "Every RateLimiting limit needs a PermitLimit, Window and TokensPerWindow above zero.")
             .ValidateOnStart();
 
+        services.AddSingleton<SeatUsernameLimiter>();
         services.AddRateLimiter(_ => { });
         services.AddOptions<RateLimiterOptions>()
             .Configure<IOptions<RateLimitingOptions>>((o, limits) => Configure(o, limits.Value));
@@ -87,7 +88,7 @@ public static class RateLimitingServiceCollectionExtensions
     private static string Caller(HttpContext ctx) =>
         ctx.User.FindFirstValue(ClaimTypes.NameIdentifier) is { } id ? "user:" + id : "ip:" + ClientIp(ctx);
 
-    private static RateLimitPartition<string> FixedWindow(string key, RateLimit limit) =>
+    internal static RateLimitPartition<string> FixedWindow(string key, RateLimit limit) =>
         RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = limit.PermitLimit,
