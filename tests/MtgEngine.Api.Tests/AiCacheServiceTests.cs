@@ -519,7 +519,8 @@ public sealed class AiCacheServiceTests : IDisposable
         }, ct: leave.Token);
         await ownerHold.Started;
         var waiterOne = _other.GetOrCreateAsync("kind", "v1", ["a"], NextAsync);
-        await WaitForWaiterAsync(_flights, waiterOne);
+        await WaitForWaiterAsync(_flights, Task.WhenAny(waiterOne, nextHold.Started));
+        Assert.Equal(1, calls);
         var waiterTwo = third.GetOrCreateAsync("kind", "v1", ["a"], NextAsync);
         await WaitForWaiterAsync(_flights, waiterTwo, waiting: 2);
 
