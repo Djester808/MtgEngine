@@ -89,6 +89,17 @@ Describe 'check-vulnerable-packages.ps1' {
         $result.ExitCode | Should -Be 0 -Because $result.Log
     }
 
+    It 'fails on <Case> instead of a report' -ForEach @(
+        @{ Case = 'text'; Report = 'Something went wrong'; Reason = 'Conversion from JSON failed' }
+        @{ Case = 'nothing'; Report = ''; Reason = '::error::dotnet list package printed no report\.' }
+    ) {
+        $result = Invoke-PackageCheck $Report
+
+        $result.ExitCode | Should -Be 1
+        $result.Log | Should -Match $Reason
+        $result.Summary | Should -Not -Match 'No known vulnerabilities'
+    }
+
     It 'fails on a report version it does not know' {
         $result = Invoke-PackageCheck (Get-Report $cleanProjects -Version 2)
 

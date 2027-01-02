@@ -210,6 +210,7 @@ Trust the code for those specifics; fix the doc when you touch the area.
 
 ## Caching & correctness
 
+- Equal AI cache misses at the same moment share one call through `AiCacheFlights`. The factory must never ask for its own key.
 - Versioned caches carry a `ModelVersion`/`CacheVersion` in the lookup key, so a
   bumped version invalidates stale rows instead of serving them.
 - Model ids come from `Anthropic:Models` (`AnthropicModels`, one property per AI role,
@@ -265,14 +266,16 @@ the base because deny-by-default returned the same 401).
     Each of up to three parallel Windows jobs starts Stryker once for one project. The 253-line
     trial gave each job 65–79 mutants, so aim for 85 lines per job. Add jobs above 85 and 170
     lines. If both projects change, reserve one job each and split the larger above 85 lines.
-    Build, initial tests, mutant compilation and coverage took 15.0–15.4 minutes per start in
-    the trial, leaving about 20 of the 35 minutes (`MUTATION_TIMEOUT_MIN`) for mutant tests.
-    The workflow allows 40 minutes per shard including setup and upload.
+    Build, initial tests, mutant compilation and coverage took 20–25 minutes per start at
+    4,158 tests, leaving about 30 of the 55 minutes (`MUTATION_TIMEOUT_MIN`) for mutant tests.
+    The workflow allows 60 minutes per shard including setup and upload.
     CI runs only the tests Stryker identifies as covering each mutant. A missed association can
     leave a false survivor or a false `NoCoverage`. For a full-suite check, extract the
     `mutation-report` artifact into `.mutation-gate` at the same revision with Windows line endings
     and run the survivor command from the merge log. This manual check does not change CI's verdict.
-    Each shard must report every planned file, even those with no mutants. The merge scores
+    Each shard must report every planned file, even those with no mutants. A complete report
+    counts even when Stryker then exits with an error: the job log warns and the score decides.
+    Without one, or with a changed mutant left untested, the shard fails. The merge scores
     completed reports together. A kill or mutant timeout counts as detected. If Stryker filters
     a mutant that starts on a changed line and extends beyond the hunk, the summary lists its
     span and counts it as known but not run. It stays out of the score.
@@ -319,12 +322,14 @@ above; if one fails, the design drifted — fix the code, not the test.
 
 CI (`.github/workflows/ci.yml`) runs each gate as its own step: the .NET runtime
 floor, the CI script tests and lint, the vulnerable-package check, restore, format,
-build, test, and a test summary that lists every skipped test. The checks are scripts in `tools/ci/`, so
-the vulnerable-package check runs the same way locally:
+build, test, and a test summary that lists every skipped test. The checks are scripts in
+`tools/ci/`, so the vulnerable-package check runs the same way locally:
 `powershell -File tools/ci/check-vulnerable-packages.ps1 -Solution MtgEngine.sln`.
 Do not gate on `dotnet list package --vulnerable` alone — it exits 0 when it
 finds vulnerabilities.
 
-A change to a script in `tools/ci/` needs a Pester test in `tools/ci/tests/` that fails
-without it, and no PSScriptAnalyzer Warning or Error. With PowerShell 7:
-`pwsh -File tools/ci/tests/run-tests.ps1` and `pwsh -File tools/ci/lint-scripts.ps1`.
+A change to a PowerShell script needs no PSScriptAnalyzer Warning or Error, and one in
+`tools/ci/` needs a Pester test in `tools/ci/tests/` that fails without it. Both need
+PowerShell 7.4 or later: `pwsh -File tools/ci/tests/run-tests.ps1` and
+`pwsh -File tools/ci/lint-scripts.ps1`. The first run installs the pinned Pester and
+PSScriptAnalyzer for the current user from PowerShell Gallery.

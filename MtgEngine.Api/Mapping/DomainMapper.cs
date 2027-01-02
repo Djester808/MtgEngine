@@ -36,6 +36,7 @@ public static class DomainMapper
         OracleId = def.OracleId,
         ScryfallId = def.ScryfallId,
         Name = def.Name,
+        Layout = def.Layout,
         ManaCost = string.IsNullOrEmpty(def.ManaCostRaw) ? def.ManaCost.ToString() : def.ManaCostRaw,
         // Scryfall's cmc, not ManaCost.ManaValue: the parsed cost sums generic + coloured
         // pips, which reads X as 0 and counts hybrid pips twice. Cmc is authoritative --

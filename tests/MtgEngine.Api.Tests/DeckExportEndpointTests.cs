@@ -2,6 +2,12 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Xml.Linq;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Services;
+using MtgEngine.Domain.Models;
 
 namespace MtgEngine.Api.Tests;
 
@@ -72,6 +78,38 @@ public sealed class DeckExportEndpointTests : IDisposable
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(file, response.Content.Headers.ContentDisposition!.FileName);
+    }
+
+    private const string SolRing = "0f000000-0000-4000-8000-000000000009";
+
+    /// <summary>A catalogue with one card, whose default printing is not on MTGO although another one is.</summary>
+    private sealed class PaperOnlySolRing : StubScryfallService, ICardLookup
+    {
+        private static readonly CardDefinition Card = new() { OracleId = SolRing, Name = "Sol Ring" };
+
+        public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) => Task.FromResult<CardDefinition?>(Card);
+
+        public override Task<PrintingDto[]> GetPrintingsAsync(string oracleId) => Task.FromResult<PrintingDto[]>([]);
+
+        int? ICardLookup.GetLocalMtgoId(string oracleId) => oracleId == SolRing ? 64801 : null;
+    }
+
+    // An export that does not hand the catalogue to the formatter writes CatID 0.
+    [Fact]
+    public async Task A_dek_file_takes_the_catid_of_another_printing_from_the_catalogue()
+    {
+        using var host = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+            services.AddSingleton<ICardLookup>(new PaperOnlySolRing())));
+        using var http = host.CreateClient(new() { BaseAddress = new Uri("https://localhost"), HandleCookies = false });
+        var token = await TokenAsync("Builder");
+        var id = await CreateDeckAsync(token);
+        var added = await http.SendAsync(ApiFactory.Post($"/api/decks/{id}/cards", new { oracleId = SolRing, quantity = 1 }, token));
+        Assert.True(added.IsSuccessStatusCode, await added.Content.ReadAsStringAsync());
+
+        var response = await http.SendAsync(ApiFactory.Get($"/api/decks/{id}/export?format=mtgo", token));
+
+        var card = XDocument.Parse(await response.Content.ReadAsStringAsync()).Root!.Element("Cards")!;
+        Assert.Equal(("Sol Ring", "64801"), (card.Attribute("Name")!.Value, card.Attribute("CatID")!.Value));
     }
 
     [Fact]

@@ -32,6 +32,8 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
     private const string BoltPrm = "07883c5d-1732-4322-8c67-b6dcc74bb629";
     private const string TundraOracle = "02418479-9455-417f-a6a1-004356faff37";
     private const string WindseekerOracle = "b3d40cf7-a529-4bd0-8df7-231630a49bb8";
+    private const string ForestOracle = "22222222-0000-4000-8000-0000000000f0";
+    private const string MoxOracle = "22222222-0000-4000-8000-0000000000f1";
     private const string Owner = "owner";
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "mtg-digital-printings", Guid.NewGuid().ToString("N"));
@@ -59,8 +61,8 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
     private static string Oracle(string oracleId, string name, string set, bool digital) =>
         $$"""{"oracle_id":"{{oracleId}}","name":"{{name}}","lang":"en","set":"{{set}}","digital":{{(digital ? "true" : "false")}},"type_line":"Creature","cmc":3,"mana_cost":"{1}{U}{U}","rarity":"rare"}""";
 
-    private static string Printing(string id, string oracleId, string name, string set, string setName, string number, bool digital, string released, string usd) =>
-        $$$"""{"id":"{{{id}}}","oracle_id":"{{{oracleId}}}","name":"{{{name}}}","lang":"en","set":"{{{set}}}","set_name":"{{{setName}}}","set_type":"expansion","collector_number":"{{{number}}}","released_at":"{{{released}}}","digital":{{{(digital ? "true" : "false")}}},"prices":{"usd":{{{usd}}}},"image_uris":{"small":"https://img.invalid/{{{id}}}/s.jpg","normal":"https://img.invalid/{{{id}}}/n.jpg"}}""";
+    private static string Printing(string id, string oracleId, string name, string set, string setName, string number, bool digital, string released, string usd, string mtgoId = "null") =>
+        $$$"""{"id":"{{{id}}}","oracle_id":"{{{oracleId}}}","name":"{{{name}}}","lang":"en","set":"{{{set}}}","set_name":"{{{setName}}}","set_type":"expansion","collector_number":"{{{number}}}","released_at":"{{{released}}}","digital":{{{(digital ? "true" : "false")}}},"mtgo_id":{{{mtgoId}}},"prices":{"usd":{{{usd}}}},"image_uris":{"small":"https://img.invalid/{{{id}}}/s.jpg","normal":"https://img.invalid/{{{id}}}/n.jpg"}}""";
 
     public async Task InitializeAsync()
     {
@@ -76,6 +78,8 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
             // printing is a promo.
             Oracle(TundraOracle, "Tundra", "vma", digital: true),
             Oracle(WindseekerOracle, "Windseeker Centaur", "prm", digital: true),
+            Oracle(ForestOracle, "Test Forest", "fa1", digital: false),
+            Oracle(MoxOracle, "Test Mox", "ma1", digital: false),
         ]);
         await File.WriteAllLinesAsync(Path.Combine(_dir, "default_cards.json"),
         [
@@ -93,6 +97,17 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
             Printing("11111111-0000-4000-8000-000000000005", TundraOracle, "Tundra", "30a", "30th Anniversary Edition", "280", digital: false, "2022-11-28", "null"),
             Printing("11111111-0000-4000-8000-000000000006", TundraOracle, "Tundra", "30a", "30th Anniversary Edition", "99", digital: false, "2022-11-28", "null"),
             Printing("11111111-0000-4000-8000-000000000007", WindseekerOracle, "Windseeker Centaur", "prm", "Magic Online Promos", "35966", digital: true, "2012-04-29", "null"),
+            // Made-up cards for the MTGO id. The Forest's newest printing is paper-only, two older paper ones
+            // are on MTGO, and so is a newer digital one. The Mox is on MTGO in digital printings only.
+            Printing("22222222-0000-4000-8000-000000000001", ForestOracle, "Test Forest", "fa3", "fa3", "3", digital: false, "2010-01-01", "null", mtgoId: "301"),
+            Printing("22222222-0000-4000-8000-000000000002", ForestOracle, "Test Forest", "fa2", "fa2", "2", digital: false, "2015-01-01", "null", mtgoId: "302"),
+            Printing("22222222-0000-4000-8000-000000000003", ForestOracle, "Test Forest", "fa1", "fa1", "1", digital: false, "2024-01-01", "null", mtgoId: "null"),
+            Printing("22222222-0000-4000-8000-000000000004", ForestOracle, "Test Forest", "fd1", "fd1", "4", digital: true, "2025-01-01", "null", mtgoId: "304"),
+            Printing("22222222-0000-4000-8000-000000000005", MoxOracle, "Test Mox", "md1", "md1", "1", digital: true, "2014-01-01", "null", mtgoId: "401"),
+            Printing("22222222-0000-4000-8000-000000000006", MoxOracle, "Test Mox", "md2", "md2", "2", digital: true, "2019-01-01", "null", mtgoId: "402"),
+            Printing("22222222-0000-4000-8000-000000000007", MoxOracle, "Test Mox", "md3", "md3", "3", digital: true, "2011-01-01", "null", mtgoId: "403"),
+            Printing("22222222-0000-4000-8000-000000000008", MoxOracle, "Test Mox", "md4", "md4", "4", digital: true, "2024-01-01", "null", mtgoId: "null"),
+            Printing("22222222-0000-4000-8000-000000000009", MoxOracle, "Test Mox", "ma1", "ma1", "5", digital: false, "1993-01-01", "null", mtgoId: "null"),
             Printing("11111111-0000-4000-8000-000000000008", WindseekerOracle, "Windseeker Centaur", "phpr", "HarperPrism Book Promos", "3", digital: false, "1995-01-01", "null"),
         ]);
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -201,7 +216,19 @@ public sealed class DigitalPrintingCatalogTests : IAsyncLifetime, IDisposable
         Assert.Null(await _catalog.GetLocalByNameAsync("Mine Security"));
         Assert.Equal(["ulg"], (await _catalog.GetPrintingsAsync(PalinchronOracle)).Select(p => p.SetCode));
         Assert.Equal(["m11"], (await _catalog.GetPrintingsAsync(BoltOracle)).Select(p => p.SetCode));
-        Assert.Equal(["30A", "LEA", "M11", "P30A", "PHPR", "ULG"], (await _catalog.GetSetsAsync()).Select(s => s.Code).Order());
+        Assert.Equal(["30A", "FA1", "FA2", "FA3", "LEA", "M11", "MA1", "P30A", "PHPR", "ULG"], (await _catalog.GetSetsAsync()).Select(s => s.Code).Order());
+        Assert.Equal(0, _network.Calls);
+    }
+
+    // Taking the file's first printing gives 301 and 401; letting a digital printing win gives 304.
+    [Theory]
+    [InlineData(ForestOracle, 302)]
+    [InlineData(MoxOracle, 402)]
+    [InlineData(BoltOracle, null)]
+    public void The_mtgo_id_of_a_card_is_its_usual_paper_printings_then_its_newest_digital_ones(string oracleId, int? expected)
+    {
+        Assert.Equal(expected, _catalog.GetLocalMtgoId(oracleId));
+        Assert.Equal(expected, _catalog.GetLocalMtgoId(oracleId.ToUpperInvariant()));
         Assert.Equal(0, _network.Calls);
     }
 
