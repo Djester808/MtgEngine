@@ -61,13 +61,13 @@ public sealed class CommanderPairPolicyTests
         CardType type = CardType.Creature,
         string[]? subtypes = null,
         string status = "legal") => new()
-    {
-        Name = name,
-        OracleId = name,
-        OracleText = text,
-        CardTypes = type,
-        Subtypes = subtypes ?? [],
-        Supertypes = ["Legendary"],
-        Legalities = new Dictionary<string, string> { ["commander"] = status },
-    };
+        {
+            Name = name,
+            OracleId = name,
+            OracleText = text,
+            CardTypes = type,
+            Subtypes = subtypes ?? [],
+            Supertypes = ["Legendary"],
+            Legalities = new Dictionary<string, string> { ["commander"] = status },
+        };
 }

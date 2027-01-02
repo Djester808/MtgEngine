@@ -2557,7 +2557,7 @@ In plain text, phone double quotes match straight quotes in a name and vice vers
 The field does not interpret catalogue filters. In regex mode all quotes in the
 pattern keep their original spelling.
 
-All three routes run patterns through `RegexSearch`. `GET /api/cards/search` and
+Three routes run patterns through `RegexSearch`. `GET /api/cards/search` and
 `GET /api/cards/sets` take `useRegex=true` for card names and excluded name terms.
 Rules text stays literal. `POST /api/collections/{id}/query` takes `regex: true` for owned
 card names (query capped at 200 characters, #29). Regex takes precedence over whole-word matching.
