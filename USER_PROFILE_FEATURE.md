@@ -320,6 +320,17 @@ address. A new code marks every earlier unused one spent. `GET /api/account` car
 `emailVerified`, read from `User.EmailVerifiedAt` on the server; the client never asserts it.
 `MyProfileDto` deliberately does not repeat it: one account read is the single source.
 
+Publishing or republishing a deck and adding or editing a forum comment require a verified
+email address, including for moderators (#32). Anyone can still read the forum. Signed-in
+authors can still delete their own posts and comments without verifying. The server checks
+`User.EmailVerifiedAt` on each write that needs verification. Verifying works immediately
+with the same token. Changing the address requires verifying the new one.
+
+After authentication, rate limiting and input validation, an unverified caller gets 403
+before the server looks up the deck, post or comment. The ProblemDetails title is
+“Email not verified” and the detail is “Verify your email before you post. You can do it in
+Account & security.” Clients identify this response by `emailVerificationRequired: true`.
+
 The client keeps that status in `EmailVerificationService`, loaded whenever a session exists.
 Three places read it: the shell's `app-email-verification-banner` (signed in, unverified,
 not on `/account/security`, until dismissed for the session), the Settings "Account &
