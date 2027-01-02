@@ -118,7 +118,8 @@ public sealed class AccountMailFailureTests : IDisposable
         _mail.BeforeDelivery = () => goOn.Task;
         var hanging = Request().ResendAsync(id, default);
 
-        await Assert.ThrowsAsync<MailDeliveryException>(() => Request().ResendAsync(id, default).WaitAsync(TimeSpan.FromSeconds(8)));
+        var gaveUp = await Assert.ThrowsAsync<MailDeliveryException>(() => Request().ResendAsync(id, default).WaitAsync(TimeSpan.FromSeconds(8)));
+        Assert.Equal("Account email was not sent: another send is still running.", gaveUp.Message);
 
         // Giving up must not open the lock for a third press: one mail is still on its way.
         await Assert.ThrowsAsync<MailDeliveryException>(() => Request().ResendAsync(id, default).WaitAsync(TimeSpan.FromSeconds(8)));

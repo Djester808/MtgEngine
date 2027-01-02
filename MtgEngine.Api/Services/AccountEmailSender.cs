@@ -37,6 +37,7 @@ public sealed class AccountEmailSender(IConfiguration config, IHostEnvironment e
         catch (Exception ex) when (ex is SmtpException or IOException or SocketException or AuthenticationException or FormatException)
         {
             // SmtpClient reports its time limit as a plain failure. Its timer may run a little early.
+            // mutation-gate equivalent `Stopwatch.GetElapsedTime(started) >= limit - TimeSpan.FromMilliseconds(100)`: differs only on one exact tick
             var timedOut = Stopwatch.GetElapsedTime(started) > limit - TimeSpan.FromMilliseconds(100);
             var failure = new MailDeliveryException(timedOut ? "timed out" : Cause(ex));
             logger.LogError("{Failure}", failure.Message);
