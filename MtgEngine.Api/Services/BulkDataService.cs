@@ -47,6 +47,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public HashSet<string> _sharedLetterKeys = new(NameComparer);
         // oracle_id → ordered array of all printings
         public Dictionary<string, PrintingDto[]> _printingsByOracleId = new(32_000);
+        // oracle_id → the MTGO catalog id of its first paper printing that has one, else of its newest digital one
+        public Dictionary<string, int> _mtgoIdByOracleId = [];
         // scryfall_id → printed name, for reversible printings: preserve their aliases
         public Dictionary<string, string> _reversibleNames = [];
         // oracle_id → cheapest positive USD price across playable printings
@@ -266,6 +268,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         ct.IsCancellationRequested
             ? Task.FromCanceled<PrintingDto?>(ct)
             : Task.FromResult(Volatile.Read(ref _catalog)._byScryfallId.GetValueOrDefault(CardId.Normalize(scryfallId))?.Printing);
+
+    public int? GetLocalMtgoId(string oracleId) =>
+        Volatile.Read(ref _catalog)._mtgoIdByOracleId.TryGetValue(CardId.Normalize(oracleId), out var id) ? id : null;
 
     public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default)
     {
@@ -2046,6 +2051,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     private void LoadDefaultCards(string path, CatalogSnapshot catalog, ParseStats stats)
     {
         var printings = new Dictionary<string, List<PrintingDto>>(32_000);
+        // Digital printings with an MTGO id: many older cards are on MTGO only in those (#272).
+        var digitalOnMtgo = new Dictionary<string, List<PrintingDto>>();
         var scryfallIdx = new Dictionary<string, PrintingEntry>(250_000);
         // Published with scryfallIdx: a read that throws part-way must leave neither.
         var reversibleNames = new Dictionary<string, string>();
@@ -2087,6 +2094,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 if (dto.SetRelease != default && (date is null || dto.SetRelease < date))
                     date = dto.SetRelease;
                 catalog._digitalSets[setCode] = (name ?? setName, date);
+                if (dto.DomainPrices.MtgoId is not null)
+                {
+                    if (!digitalOnMtgo.TryGetValue(oid, out var online))
+                        digitalOnMtgo[oid] = online = [];
+                    online.Add(dto);
+                }
                 return;
             }
 
@@ -2135,6 +2148,14 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                     printing.SetRelease = setReleaseDates.GetValueOrDefault(printing.SetCode);
                 return UsualPrinting.Order([.. kv.Value]);
             });
+        // Among digital printings the newest, whatever the file's order. A paper id below replaces it, by the usual order.
+        var mtgoIds = digitalOnMtgo.ToDictionary(kv => kv.Key, kv => UsualPrinting.Newest([.. kv.Value]).DomainPrices.MtgoId!.Value);
+        foreach (var (oracleId, ordered) in catalog._printingsByOracleId)
+        {
+            if (ordered.Select(p => p.DomainPrices.MtgoId).FirstOrDefault(id => id is not null) is { } id)
+                mtgoIds[oracleId] = id;
+        }
+        catalog._mtgoIdByOracleId = mtgoIds;
         // Reset the price window within each set, as UsualPrinting.InSet does.
         // Only sets with variants need sorting. Keep references to the original DTOs.
         catalog._byOracleAndSet = catalog._printingsByOracleId.ToDictionary(
