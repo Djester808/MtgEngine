@@ -90,7 +90,7 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
         AllowAutoRedirect = false,
     });
 
-    public async Task<User> AddUserAsync(string username)
+    public async Task<User> AddUserAsync(string username, bool verified = true)
     {
         using var scope = Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
@@ -98,6 +98,7 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
         {
             Username = username.ToLowerInvariant(),
             Email = $"{username.ToLowerInvariant()}@example.test",
+            EmailVerifiedAt = verified ? DateTime.UtcNow : null,
             PasswordHash = PasswordHasher.Hash(Password),
         };
         db.Users.Add(user);

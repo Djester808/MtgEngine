@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 
@@ -175,6 +176,12 @@ public sealed partial class DeckCardEditTests
     public async Task Published_rows_and_csv_show_ordered_categories_without_owner_notes()
     {
         var deck = await DeckAsync();
+        await _api.WithDbAsync(async db =>
+        {
+            var editor = await db.Users.SingleAsync(u => u.Username == "editor");
+            editor.EmailVerifiedAt = DateTime.UtcNow;
+            return await db.SaveChangesAsync();
+        });
         var row = Id(await AddAsync(deck, foil: 1, notes: "private"));
         var a = await Category(deck, "A");
         var b = await Category(deck, "=B, 2 | more");
