@@ -47,7 +47,7 @@ public interface ICardLookup
     /// With <paramref name="storedOnly"/> nothing is asked live: what is not stored, or is old, counts as failed.
     /// </summary>
     async Task<(CardDefinition? Card, bool Failed)> LookUpNameAsync(string name, bool storedOnly, CancellationToken ct) =>
-        (await GetByNameAsync(name, ct).ConfigureAwait(false), false);
+        storedOnly ? (null, true) : (await GetByNameAsync(name, ct).ConfigureAwait(false), false);
     Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default);
     /// <summary>Usual printing first, as in the bulk catalogue. A confirmed miss returns an empty array.</summary>
     /// <exception cref="PrintingLookupException">The live fallback could not answer.</exception>

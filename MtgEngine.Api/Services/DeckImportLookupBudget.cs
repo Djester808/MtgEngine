@@ -11,7 +11,7 @@ public sealed class DeckImportOptions
 {
     public const string SectionName = "DeckImport";
 
-    /// <summary>Live lookups one import may make. Zero resolves against the bulk catalogue only.</summary>
+    /// <summary>Live lookups one import may make. Zero uses the bulk catalogue and the answers already stored.</summary>
     public int LiveLookupsPerImport { get; set; } = 10;
 
     /// <summary>Live lookups all imports together may make in one minute.</summary>

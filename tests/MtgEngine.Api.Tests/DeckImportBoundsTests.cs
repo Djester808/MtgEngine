@@ -332,6 +332,21 @@ public sealed class DeckImportBoundsTests : IDisposable
     }
 
     [Fact]
+    public async Task A_stored_card_past_the_allowance_is_added_without_a_call()
+    {
+        var network = new Network { Answer = Found };
+        var importer = await ImporterAsync(network, perMinute: 1);
+        await importer.ImportAsync(UserId, Paste(["1 Brand New"]), CancellationToken.None);
+        network.Calls = 0;
+
+        var result = await importer.ImportAsync(UserId, Paste(["1 Brand New"]), CancellationToken.None);
+
+        Assert.Equal(ImportCatalog.Oracle(9), Assert.Single(result.Deck.Cards).OracleId);
+        Assert.Empty(result.Issues);
+        Assert.Equal(1, network.Calls); // its printings, not its name
+    }
+
+    [Fact]
     public async Task Old_stored_answers_for_two_typing_errors_keep_their_suggestions_after_one_call()
     {
         var (importer, network) = await WithOldCopiesAsync("Brand Nwe", "Brnad New");

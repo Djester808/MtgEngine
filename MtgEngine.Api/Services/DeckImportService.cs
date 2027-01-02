@@ -118,11 +118,7 @@ public sealed class DeckImportService(
                     match = (card, null, false);
                     if (card is null && CardQuery.HasLetterOrDigit(cells.Name))
                     {
-                        if (editions.Failed)
-                        {
-                            match = await cards.ResolveNameAsync(cells.Name, ct, storedOnly: true);
-                        }
-                        else if (remaining > 0 && liveLookups.TryTake())
+                        if (!editions.Failed && remaining > 0 && liveLookups.TryTake())
                         {
                             remaining--;
                             match = await cards.ResolveNameAsync(cells.Name, ct);
@@ -130,8 +126,8 @@ public sealed class DeckImportService(
                         }
                         else
                         {
-                            // Past an allowance nobody asked, so it is no miss. It is no failure either.
-                            match = (null, null, true);
+                            // Past an allowance this is no failed call, so printings are still searched.
+                            match = await cards.ResolveNameAsync(cells.Name, ct, storedOnly: true);
                         }
                     }
                     names.Add(cells.Name, match);

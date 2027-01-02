@@ -1073,8 +1073,8 @@ CSV reads the deck export or the collection header layouts below, including a bo
 | File | 2 MB plus 16 KB for the multipart envelope, 5,000 card rows | 413 for file or body size, 400 for excess rows or malformed multipart, 408 for stalled uploads |
 | Copies summed over eligible lines before lookup | 1,000 (`DeckImportService.MaxCopies`), checked before the deck is created | 400 ProblemDetails, `A deck import is limited to 1,000 cards.` |
 | Imports per user | 5 a minute (`import` policy, #65) | 429 with `Retry-After` |
-| Live Scryfall lookups per import | `DeckImport:LiveLookupsPerImport`, default 10 (0 = bulk catalogue only) | name reported as `nameUnchecked` and in `unresolvedCards` |
-| Live Scryfall lookups, all imports together | `DeckImport:LiveLookupsPerMinute`, default 60 (`DeckImportLookupBudget`) | name reported as `nameUnchecked` and in `unresolvedCards` |
+| Live Scryfall lookups per import | `DeckImport:LiveLookupsPerImport`, default 10 (0 = no live lookup) | stored answers only; a name without one is reported as `nameUnchecked` and in `unresolvedCards` |
+| Live Scryfall lookups, all imports together | `DeckImport:LiveLookupsPerMinute`, default 60 (`DeckImportLookupBudget`) | stored answers only; a name without one is reported as `nameUnchecked` and in `unresolvedCards` |
 | Failed live calls per import, names and printings together (#1233) | 1 | no more live calls: names use the catalogue and stored answers, printings the catalogue |
 | Card catalogue not loaded (#1233) | waits up to 30 seconds once, after the list is validated | 503 ProblemDetails, `Card data is still loading. Try again in a minute.`; no deck is created |
 
@@ -1099,7 +1099,7 @@ listed in `unresolvedCards`. No copies of the suggestion are added (#1120).
 | `sideboardGuess` | Added to the sideboard by the two-group guess; not in `unresolvedCards`. |
 | `commanderNotAllowed` | Added to the main board; the given format has no commander. |
 | `unmatched` | Not added. No card has this name, or the live or stored answer is another card (`suggestion`). |
-| `nameUnchecked` | Not added. The name was not checked: a live lookup failed in this import, or the name is past a lookup allowance. `suggestion` is null. Add the card in the deck, or import the list again later (that makes a second deck). |
+| `nameUnchecked` | Not added. The name was not checked: a live lookup failed in this import, or the name is past a lookup allowance, and no answer is stored. `suggestion` is null. The client says: "The name couldn't be checked. Check the spelling, or try this card again later." |
 | `invalid` | Unreadable row, missing name without a usable pin, name over 200 characters or invalid CSV data. |
 
 The local Scryfall id takes precedence. Otherwise set and collector number select the printing
