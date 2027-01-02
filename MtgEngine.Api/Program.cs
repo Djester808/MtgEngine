@@ -94,6 +94,7 @@ builder.Services.AddDbContext<MtgEngineDbContext>(options =>
 
 builder.Services.AddScoped<ICollectionService, CollectionService>();
 builder.Services.AddScoped<DeckLibraryService>();
+builder.Services.AddScoped<PublishedDeckCopyService>();
 builder.Services.AddScoped<DeckCategoryService>();
 builder.Services.AddScoped<DeckHistoryService>();
 builder.Services.AddScoped<IForumService, ForumService>();

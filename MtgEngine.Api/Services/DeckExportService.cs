@@ -11,7 +11,7 @@ namespace MtgEngine.Api.Services;
 /// every board it can express and puts the commander where that format expects it. The syntax
 /// and its sources are in CARD_COLLECTION_FEATURE.md, "Deck export".
 /// </summary>
-public sealed class DeckExportService(ICollectionService decks)
+public sealed class DeckExportService(ICollectionService decks, ICardLookup cards)
 {
     private static readonly string[] Formats = ["text", "arena", "mtgo", "moxfield", "csv"];
 
@@ -36,17 +36,18 @@ public sealed class DeckExportService(ICollectionService decks)
         // GetDeckAsync reads only the caller's own decks, and the query filter hides deleted ones.
         var deck = await decks.GetDeckAsync(deckId, owner, ct)
             ?? throw new ResourceNotFoundException("Deck not found");
-        return Format(deck, format);
+        return Format(deck, format, cards.GetLocalMtgoId);
     }
 
-    public static CollectionExport Format(DeckDetailDto deck, string format)
+    /// <param name="mtgoId">An MTGO catalog id for an oracle id, for a printing that has none of its own.</param>
+    public static CollectionExport Format(DeckDetailDto deck, string format, Func<string, int?>? mtgoId = null)
     {
         var entries = Entries(deck);
         var stem = FileStem(deck.Name);
         return format switch
         {
             "arena" => new(Arena(deck.Name, entries), "text/plain; charset=utf-8", stem + "-arena.txt"),
-            "mtgo" => new(Mtgo(entries), "application/xml; charset=utf-8", stem + ".dek"),
+            "mtgo" => new(Mtgo(entries, mtgoId), "application/xml; charset=utf-8", stem + ".dek"),
             "moxfield" => new(Moxfield(entries), "text/plain; charset=utf-8", stem + "-moxfield.txt"),
             "csv" => new(Csv(entries, deck.Categories), "text/csv; charset=utf-8", stem + ".csv"),
             _ => new(PlainText(entries), "text/plain; charset=utf-8", stem + ".txt"),
@@ -114,9 +115,10 @@ public sealed class DeckExportService(ICollectionService decks)
 
     /// <summary>
     /// MTGO's .dek XML. The commander goes in the sideboard, where MTGO keeps it; MTGO has no
-    /// maybeboard. CatID is the printing's MTGO catalog id (Scryfall's mtgo_id), 0 when it has none.
+    /// maybeboard. CatID is the printing's MTGO catalog id (Scryfall's mtgo_id), another printing's
+    /// when it has none (most paper-only printings, #272), and 0 when the card is not on MTGO.
     /// </summary>
-    private static string Mtgo(List<Entry> entries)
+    private static string Mtgo(List<Entry> entries, Func<string, int?>? mtgoId)
     {
         var xml = new StringBuilder()
             .Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n")
@@ -125,7 +127,7 @@ public sealed class DeckExportService(ICollectionService decks)
             .Append("  <PreconstructedDeckID>0</PreconstructedDeckID>\r\n");
         foreach (var entry in entries.Where(e => e.Section != Section.Maybeboard))
         {
-            var catId = (entry.Card.CardDetails?.Prices?.MtgoId ?? 0).ToString(CultureInfo.InvariantCulture);
+            var catId = (entry.Card.CardDetails?.Prices?.MtgoId ?? mtgoId?.Invoke(entry.Card.OracleId) ?? 0).ToString(CultureInfo.InvariantCulture);
             var sideboard = entry.Section is Section.Sideboard or Section.Commander ? "true" : "false";
             xml.Append("  <Cards CatID=\"").Append(catId)
                 .Append("\" Quantity=\"").Append(entry.Total.ToString(CultureInfo.InvariantCulture))
@@ -204,21 +206,19 @@ public sealed class DeckExportService(ICollectionService decks)
     }
 
     /// <summary>
-    /// MTGO names a double-faced, adventure or flip card by its front face ("Kessig Prowler",
-    /// "Murderous Rider", "Nezumi Shortfang") and joins a split card's halves with a bare slash
-    /// ("Refuse/Cooperate"). The catalog keeps no layout, so a card is split when it has one
-    /// face image and its first half is not a permanent, or is a Room (Duskmourn's split
-    /// enchantments); an adventure's or flip card's first half is a permanent.
+    /// MTGO joins a split card's halves with a bare slash ("Refuse/Cooperate") and names every other
+    /// multi-face card by its front face ("Kessig Prowler", "Murderous Rider", "Nezumi Shortfang").
+    /// A Room has the split layout too, but MTGO's published deck lists keep its spaces
+    /// ("Unholy Annex // Ritual Chamber").
     /// </summary>
-    private static string MtgoName(CollectionCardDto card) =>
-        card.CardDetails is { } details && (details.ImageUriNormalBack is not null || IsPermanentHalf(details))
-            ? FrontFace(Name(card))
+    private static string MtgoName(CollectionCardDto card)
+    {
+        if (card.CardDetails is not { Layout: "split" } details)
+            return FrontFace(Name(card));
+        return details.Subtypes.Contains("Room")
+            ? Name(card)
             : Name(card).Replace(" // ", "/", StringComparison.Ordinal);
-
-    private static bool IsPermanentHalf(CardDto details) =>
-        details.CardTypes.Any(t => t is CardTypeDto.Creature or CardTypeDto.Artifact or CardTypeDto.Enchantment
-            or CardTypeDto.Land or CardTypeDto.Planeswalker or CardTypeDto.Battle)
-        && !details.Subtypes.Contains("Room", StringComparer.OrdinalIgnoreCase);
+    }
 
     private static string OneLine(string value) => value.Replace('\r', ' ').Replace('\n', ' ');
 

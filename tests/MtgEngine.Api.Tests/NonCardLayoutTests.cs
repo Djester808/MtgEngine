@@ -1,4 +1,5 @@
 using System.Text.Json;
+using MtgEngine.Api.Mapping;
 using MtgEngine.Api.Services;
 
 namespace MtgEngine.Api.Tests;
@@ -79,5 +80,20 @@ public sealed class NonCardLayoutTests
     public void Layout_matching_ignores_case()
     {
         Assert.True(IsNonCard("""{"layout":"Art_Series","name":"X // X"}"""));
+    }
+
+    // The .dek export names a card by this (#262). A reversible printing is the same card as its regular
+    // one, so reading the printing's own layout would lose the "adventure" its faces carry.
+    [Theory]
+    [InlineData("""{"oracle_id":"id","name":"Dead // Gone","layout":"split","type_line":"Instant // Instant","card_faces":[{"name":"Dead","type_line":"Instant"},{"name":"Gone","type_line":"Instant"}]}""", "split")]
+    [InlineData("""{"name":"A // B","layout":"reversible_card","card_faces":[{"oracle_id":"id","name":"A","layout":"adventure","type_line":"Creature"},{"oracle_id":"id","name":"B","layout":"adventure","type_line":"Creature"}]}""", "adventure")]
+    [InlineData("""{"oracle_id":"id","name":"A Card","type_line":"Creature"}""", null)]
+    public void A_card_and_its_printings_and_deck_rows_carry_its_layout(string json, string? expected)
+    {
+        using var parsed = JsonDocument.Parse(json);
+        var card = CardParser.Parse(parsed.RootElement)!;
+
+        Assert.Equal(expected, card.Layout);
+        Assert.Equal(expected, DomainMapper.ToDeckCard(CardParser.WithPrinting(card, null, null, null, null, "tst")).Layout);
     }
 }

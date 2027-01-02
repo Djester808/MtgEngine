@@ -499,7 +499,8 @@ Writer inventory on origin/master, under `MtgEngine.Api/Services`. Method names 
 | UndoableCollectionChanges.cs, CollectionMutationUndoService.cs | Add, Update, Remove, DeckBulk, Move, MoveMany, Merge, DeleteDeck and DeleteCollection wrap the writers above via Record. TryUndo restores rows, visibility and commanders. |
 | DeckCategoryService.cs | Save (create or rename), Order, Delete and Assign. Delete and Assign write row choices directly in SQL. |
 | StorageLocationService.cs | Delete clears locations across decks, including hidden decks, in SQL. |
-| DeckImportService.cs, Community/ExploreDeckCopyService.cs | Import and Copy create a deck and add its cards. Import sets both commanders on creation when supplied. |
+| DeckImportService.cs, PublishedDeckCopyService.cs | CreateDeckWithCards writes one Import or Copy entry counting all copies. Both commanders are set on creation when supplied. |
+| Community/ExploreDeckCopyService.cs | Copy creates a deck and adds its cards. |
 | DeckLibraryService.cs, CommanderDeckSeeder.cs | Duplicate copies rows and categories. Seed calls CreateDeck and saves several decks together. |
 | AiBuildService.cs | BuildDeckCore and ApplyPlanCore call EnsureCommanderCards, EnsureCommanderCard and WritePlan. RefineDeckCore and ApplySwapsCore use ApplyProposedSwaps and ReplaceCardCopies. |
 
@@ -771,6 +772,7 @@ clears the cache. Prices are calculated on every read. These fields are private 
 | POST `/api/decks` or PUT `/api/decks/{deckId}` | Optional `folderId` assigns a folder. Null unfiles. Omission keeps the current folder on PUT. Changing folders clears the deck's old rank. |
 | PUT `/api/decks/order` | `{ folderId, seen, deckIds }` saves the complete order of one folder. Omit `folderId` or use null for unfiled decks. Returns 204. |
 | POST `/api/decks/{deckId}/duplicate` | No body. Returns `{ id, name, folderId }` with 201 and a Location for the new deck. |
+| POST `/api/forum/{postId}/copy` | Signed in. Send `{ copyId }` (1 KiB body limit). Returns `{ id, name, folderId }` with 201, a null `folderId` and a Location for the new deck, or 200 with the copy's current name and folder on retry. |
 
 Names are trimmed, 1–60 UTF-16 units, unique per owner ignoring case (invariant uppercase).
 The limit is 100 folders per account. The 409 details are `A folder already has that name.`
@@ -794,8 +796,27 @@ The new deck and rows have fresh ids. The copy starts unpublished, with its own 
 events and no discussion. A failed insert rolls back the entire transaction and returns
 409 `The deck could not be copied.`
 
+Any signed-in reader, including the author, can copy a visible post. Generate a nonzero
+GUID once per press and reuse it for retries. The account, post and copy id identify one
+deck, even on concurrent requests or after unpublishing. A new id makes another copy.
+A soft-deleted copy returns 409. A missing or invisible post returns 404 for a new copy.
+A deck with more than 1,000 rows returns 409. While the card data loads, a new copy waits up
+to 30 seconds, then returns 503 `Card data is still loading. Try again in a minute.` and
+stores nothing, because a price at add is never filled in later. The whole copy succeeds or rolls back together.
+
+The unfiled, unpublished deck gets the same name suffix, format, commanders (where the
+format has commanders), a cover
+allowed by the configured image host and ordered categories (including empty ones)
+with fresh ids. It keeps cards, printings, boards, all three finish counts and ordered
+category choices. Empty rows are skipped. Language starts at `en`. Boards outside
+`main`, `side` and `maybe` map to main. Matching rows merge counts and keep the first ten distinct categories
+in source row id order. Prices at add come from the local catalogue now (unknown
+printings stay unpriced). No post text, description, notes, tags, condition, purchase
+price or currency, original prices, finish metadata, dates or storage locations carry over.
+
 Tests in `DeckLibraryTests` cover the HTTP and OpenAPI contracts and rollback.
-`DeckLibraryLockTests` covers concurrent folder creation and moves during deletion.
+`PublishedDeckCopyTests` covers forum copies. `DeckLibraryLockTests` covers simultaneous
+copy requests, concurrent folder creation and moves during deletion.
 `DeckListTests` covers local prices, query count and legality reuse and invalidation.
 `DeckOwnershipEndpointTests` compares the two price totals for a Main-only deck with an unavailable pin.
 
@@ -1019,13 +1040,21 @@ no Commander line.
 | `text` | `<name>.txt` | `N Name` under `Commander`, `Deck`, `Sideboard`, `Maybeboard` headers, a blank line between sections | `Commander` section | The headers `DeckListParser` reads and DECK-01 (#128) names |
 | `arena` | `<name>-arena.txt` | `About` / `Name <deck name>`, then `Commander`, `Deck` (always written), `Sideboard`; `N Name`, front face only for a multi-face card | `Commander` section | Wizards, [MTG Arena announcements, 19 Feb 2024](https://magic.wizards.com/en/news/mtg-arena/mtg-arena-announcements-february-19-2024) (About/Name, Deck); [Arena companion article](https://mtgarena-support.wizards.com/hc/en-us/articles/360042359531-MTG-Arena-Mechanic-Spotlight-Companion) (sideboard); real Arena exports name DFCs, adventures and split cards by their front face (`Fable of the Mirror-Breaker (NEO) 141`, `Bonecrusher Giant (ELD) 115`, `Discovery (GRN) 223`) |
 | `moxfield` | `<name>-moxfield.txt` | `N Name (SET) number`, one line per finish, `*F*` foil, `*E*` etched; an unpinned row by name only; the same section headers as `text` | `Commander` section | Printing text (`N Name (SET) number`, e.g. ManaBox's import guide) with the `*F*`/`*E*` finish markers deck importers document |
-| `mtgo` | `<name>.dek` | MTGO's XML: `<Deck>` with `NetDeckID`/`PreconstructedDeckID` 0 and one `<Cards CatID Quantity Sideboard Name />` per row, CRLF; a split card (and a Room) as `Refuse/Cooperate`, a double-faced, adventure or flip card by its front face; the catalog keeps no layout, so a one-image card whose first half is a permanent other than a Room counts as adventure or flip | `Sideboard="true"` | Real MTGO `.dek` files (CatID, Quantity, Sideboard, Name; `Refuse/Cooperate`, `Dead/Gone`, `Murderous Rider`, `Nezumi Shortfang`, `Kessig Prowler` in magefree/mage `testdeck.dek`); no real export with a Room was found, so its spelling follows the split rule; CatID is Scryfall's `mtgo_id`, "also known as the Catalog ID", 0 when the printing has none; MTGO keeps a Commander deck's commander in the sideboard |
+| `mtgo` | `<name>.dek` | MTGO's XML: `<Deck>` with `NetDeckID`/`PreconstructedDeckID` 0 and one `<Cards CatID Quantity Sideboard Name />` per row, CRLF; named from Scryfall's `layout` (#262; `CardDefinition.Layout`, a reversible printing's from its face): `split` as `Refuse/Cooperate`, except a Room, which keeps its spaces (`Unholy Annex // Ritual Chamber`); every other layout (`transform`, `modal_dfc`, `adventure`, `flip`, …) by its front face | `Sideboard="true"` | Real MTGO `.dek` files (CatID, Quantity, Sideboard, Name; `Refuse/Cooperate`, `Dead/Gone`, `Murderous Rider`, `Nezumi Shortfang`, `Kessig Prowler`, `Riverglide Pathway` in magefree/mage `testdeck.dek`); a Room has the layout `split`, and its spelling comes from MTGO's published deck lists (`Unholy Annex // Ritual Chamber` beside `Wear/Tear`), not from a saved `.dek`; no source was found for `prepare`, which follows the front-face rule; CatID is Scryfall's `mtgo_id`, "also known as the Catalog ID"; see "MTGO CatID" below; MTGO keeps a Commander deck's commander in the sideboard |
 | `csv` | `<name>.csv` | `quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId,categories`, one row per row and finish, board `commander`/`main`/`side`/`maybe`, set and number blank when unpinned. Category names are separated by ` \| ` with the main one first, blank for none. | `board` = `commander` | RFC 4180. Every field goes through `CsvCell`, the same quoting and formula guard (`=`, `+`, `-`, `@`, and a leading `'` so the guard reverses) as the collection export |
+
+**MTGO CatID (#272).** A row takes the `mtgo_id` of its own printing. Most paper-only printings have
+none, so the row then takes the id of another printing of the same oracle card, from the local
+`default_cards.json`: the first paper printing in the usual order (`UsualPrinting.Order`) that has
+one, else the newest digital printing that has one (`ICardLookup.GetLocalMtgoId`). 0 is left for a
+card with no MTGO printing. What MTGO does with a 0 row is unknown: nobody has tried the import.
 
 **Re-import.** All five exports can be uploaded. Text and Arena preserve names and counts.
 Printing text and CSV also retain printings and finishes. Arena and MTGO omit Maybeboard.
 MTGO writes commanders as sideboard cards with no distinguishing flag. They return on Sideboard.
-A positive CatID selects a printing by its MTGO id. Zero carries no printing information.
+A positive CatID selects a printing by its MTGO id, which can be another printing than the deck's.
+An id only a digital printing has gives the usual printing with a `printingFallback` report. Zero
+carries no printing information.
 MTGO combines finishes. The deck importer does not rebuild categories from CSV.
 
 #### Deck import — POST /api/decks/import and /api/decks/import/file (#28, #128)
@@ -1193,8 +1222,12 @@ applies to the whole quantity. The match's `owned` still shows all three counts 
 
 On an ambiguous row the candidates are only printings that have the row's finish, filtered
 before the 12-candidate cap. A finish that was not given is the first of `nonfoil`, `foil`,
-`etched` that any of those printings has. A named finish none of them has makes the row
-`invalid` with the reason above. An unmatched row keeps `nonfoil`. As on add, null `Finishes`
+`etched` that any of those printings has. A finish none of them has makes the row `invalid`,
+and the reason says what was looked for: `No matching printing comes in etched.`,
+`No printing in that set has this collector number, and none in that set comes in etched.` or
+`No printing in that set, and no other printing comes in etched.` A row that names no set gets
+`No printing has this collector number, and none comes in etched.` A card with no listed
+printings stays `ambiguous` with no candidates. An unmatched row keeps `nonfoil`. As on add, null `Finishes`
 is not checked (such a candidate is kept, and the default stays `nonfoil`). An empty list
 allows no finish. The Scryfall reader supplies `["nonfoil"]` when the source lists no known
 finish.
@@ -1463,7 +1496,8 @@ A plan holds only what applying it accepts, so both read the local catalogue.
   download is still taken.
 - A record or refused download held by another program does not stop the refresh. A refused `.tmp`
   that cannot be deleted stays until the next download overwrites it. An unreadable version record
-  means one more download for each start of the API.
+  means one more download for each start of the API. A `.tmp` that is held when a download needs it
+  gets the quick checks below, and does not use up the extra fetch of a cut download (#1247).
 - A download that is cut or damaged never replaces the file already on disk. The same
   `updated_at` is fetched once more for either fault (kept in `<file>.refetched` and, for a
   refused download, `<file>.refused`, so across a restart too), then a newer version is waited
@@ -2482,8 +2516,9 @@ card's color identity with the picked W/U/B/R/G colors.
 
 C adds colorless cards independently. M restricts colored results to two or more
 colors. M alone finds all multicolor cards. With no pips there is no color filter.
-The Filters panel says "Showing 5 of 5 cards" from `pageData.matchingCopies` and
-`valuation.copies`, the same copies the header counts, foils and etched included.
+The Filters panel's header says "5 cards", or "3 of 5 cards" while a filter is active, from
+`pageData.matchingCopies` and `valuation.copies`, the same copies the collection header counts,
+foils and etched included.
 
 Send `colorMode` beside `colors` in the collection query body or alongside the existing
 `q=c:bg` on GET /api/cards/search and GET /api/cards/sets. An omitted mode preserves
@@ -2737,7 +2772,7 @@ For a verified card, the scanner checks a collector number within the matching s
 all printings when the set is unknown. An image-only fallback uses the usual printing id and
 omits the set and number. The raw number can still be shown when there is no printing id.
 
-One scan is a billed vision call, and the bill grows with the frame's pixels and with every retry.
+The cost of a scan grows with the frame's pixels and with every retry.
 
 - **Model.** `Anthropic:Models:CardVision` (`AnthropicModels`, validated at start, #72).
 - **Frame.** `CardScanImage` decodes the base64 and sniffs the bytes with `ImageSniffer` (the
@@ -2746,9 +2781,10 @@ One scan is a billed vision call, and the bill grows with the frame's pixels and
   1568 pixels or smaller on its longest edge."; not base64 or not a readable image: 400. The
   model is told the sniffed type, so the request carries no `mediaType` (an old client's is
   ignored).
-- **Retries.** `CardVisionService.MaxRetries` is 1, so a scan is at most two model calls. It rides
-  on `AnthropicRequest.MaxRetries`, which `AnthropicResilience` reads per request; every other
-  caller keeps the pipeline's three. Only transient answers (429, 529, 5xx, a timeout, a
+- **Retries.** `CardVisionService.MaxRetries` is 1, so a scan makes at most two requests, but on
+  refusal Anthropic can run a second model once within each request and bill for both models.
+  `AnthropicResilience` reads `AnthropicRequest.MaxRetries` per request. Every other caller
+  keeps the pipeline's three retries. Only transient answers (429, 529, 5xx, a timeout, a
   dropped connection) are retried; any other 4xx is one call and a 502.
 - **Client.** The scanner shrinks the camera frame to 1,568 px and JPEG under 1 MB before upload
   (mtg-client `ScanFrameService`, through `utils/avatar-image.ts` `encodeWithin`).

@@ -148,14 +148,23 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     }
 
     [Theory]
-    [InlineData("analysis")]
-    [InlineData("mana")]
-    [InlineData("single")]
-    [InlineData("missing-score")]
-    [InlineData("batch")]
-    public async Task An_unreadable_required_answer_fails_before_any_cache_write(string pass)
+    [InlineData("analysis", "end_turn", "{broken")]
+    [InlineData("mana", "end_turn", "{broken")]
+    [InlineData("single", "end_turn", "{broken")]
+    [InlineData("single", "end_turn", "{}")]
+    [InlineData("batch", "end_turn", "{broken")]
+    // These bodies would be stored if the client ignored the stop reason.
+    [InlineData("analysis", "refusal", "{}")]
+    [InlineData("analysis", "max_tokens", "{}")]
+    [InlineData("mana", "refusal", "{}")]
+    [InlineData("mana", "max_tokens", "{}")]
+    [InlineData("single", "refusal", """{"score":70,"reason":"Draws."}""")]
+    [InlineData("single", "max_tokens", """{"score":70,"reason":"Draws."}""")]
+    [InlineData("batch", "refusal", """{"scores":[{"name":"card","score":70,"reason":"Draws."}]}""")]
+    [InlineData("batch", "max_tokens", """{"scores":[{"name":"card","score":70,"reason":"Draws."}]}""")]
+    public async Task An_unusable_required_answer_fails_before_any_cache_write(string pass, string stop, string text)
     {
-        var client = AnthropicStopReasonTests.Answer(Reply(pass == "missing-score" ? "{}" : "{broken"));
+        var client = AnthropicStopReasonTests.Answer(Reply(text, stop));
         using var db = Db();
         var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance, new AiCacheFlights());
         var options = TestModels.Options;
@@ -170,12 +179,14 @@ public sealed class AnthropicModelRoutingTests : IDisposable
                 cache,
                 new Cards(),
                 NullLogger<ManaFineTuneService>.Instance).GetFineTuneAsync(new ManaFineTuneRequest()),
-            "single" or "missing-score" => Synergy(client, options, db)
+            "single" => Synergy(client, options, db)
                 .GetSynergyAsync(new SynergyRequest { CommanderOracleId = "cmd", CardOracleId = "card" }),
             _ => Synergy(client, options, db).ScoreCardsAsync("cmd", ["card"]),
         };
 
         var failure = await Assert.ThrowsAsync<AiUpstreamException>(Call);
+        if (stop != "end_turn")
+            Assert.Equal(stop, failure.UpstreamBody);
         Assert.Equal(502, AiExceptionHandler.Describe(failure).Status);
         Assert.Empty(await db.AiResponseCache.ToListAsync());
         Assert.Empty(await db.CardSynergyScores.ToListAsync());
