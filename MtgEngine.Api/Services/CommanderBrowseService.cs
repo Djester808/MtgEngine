@@ -9,7 +9,7 @@ public sealed class CommanderBrowseService(IScryfallService cards, ICommanderSta
     {
         limit = Math.Clamp(limit, 1, 200);
 
-        var matches = await cards.SearchCommandersAsync(q, limit, set, ct);
+        var matches = await cards.BrowseCommandersAsync(q, limit, set, ct);
         if (matches.Length == 0)
             return [];
 

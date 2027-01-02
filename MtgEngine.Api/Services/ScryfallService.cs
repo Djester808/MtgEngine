@@ -103,6 +103,27 @@ public static class CardLookupExtensions
             throw new CardDataNotReadyException();
     }
 
+    /// <summary>Wait before the live lookup so a miss cannot start a second wait for the literal search.</summary>
+    internal static async Task<CardDefinition?> SearchByNameAsync(this IScryfallService cards, string name, CancellationToken ct)
+    {
+        await cards.RequireReadyAsync(ct);
+        var card = await cards.GetByNameAsync(name, ct);
+        if (card is not null)
+            return card;
+
+        // After a fuzzy lookup miss, rank literal name matches only.
+        var results = await cards.SearchAsync(name, 1, literalName: true, ct: ct);
+        return results.FirstOrDefault();
+    }
+
+    /// <summary>Public commander lists need the whole catalogue before ranking or fetching community counts.</summary>
+    internal static async Task<CardDefinition[]> BrowseCommandersAsync(
+        this IScryfallService cards, string? query, int limit, string? set, CancellationToken ct)
+    {
+        await cards.RequireReadyAsync(ct);
+        return await cards.SearchCommandersAsync(query, limit, set, ct);
+    }
+
     /// <summary>For work that chooses or checks printings: 503 until cards and printings are both loaded.</summary>
     public static async Task RequireCompleteAsync(this ICardLookup lookup, CancellationToken ct)
     {

@@ -479,6 +479,60 @@ public sealed class CatalogSnapshotTests : IDisposable
     }
 
     [Theory]
+    [InlineData("/api/cards/search?q=Krenko", "Krenko, Mob Boss")]
+    [InlineData("/api/cards/search?q=Lightning", null)]
+    [InlineData("/api/cards/by-name?name=Krenko", "Krenko, Mob Boss")]
+    [InlineData("/api/cards/sets", "Test Set")]
+    [InlineData("/api/commanders/search?q=Krenko", "Krenko, Mob Boss")]
+    [InlineData("/api/explore/search?kind=card&q=Krenko", "Krenko, Mob Boss")]
+    [InlineData("/api/explore/search?kind=commander&q=Krenko", "Krenko, Mob Boss")]
+    [InlineData("/api/explore/directory?q=Krenko", "Krenko, Mob Boss")]
+    public async Task SearchReportsLoadingThenAnswersTheSameQueryFromTheLoadedCatalogue(string path, string? expectedName)
+    {
+        // Finish the first build without files. WaitReadyAsync now answers false immediately.
+        await _catalog.RebuildIndexesAsync();
+        using var rankings = new Handler();
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var host = api.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.AddSingleton<IScryfallService>(_catalog);
+            // A missing EDHREC ranking page still lets the directory list local commanders.
+            services.AddHttpClient("CommunityEdhrec").ConfigurePrimaryHttpMessageHandler(() => rankings);
+        }));
+        using var client = host.CreateClient(new() { BaseAddress = new Uri("https://localhost") });
+        var token = await SignInAsync(api, client);
+
+        using var loading = await client.SendAsync(ApiFactory.Get(path, token));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, loading.StatusCode);
+        var problem = await loading.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Card data is still loading. Try again in a minute.", problem.GetProperty("detail").GetString());
+        Assert.True(loading.Headers.CacheControl?.NoStore);
+        Assert.Equal(0, _handler.Calls);
+        Assert.Equal(0, rankings.Calls);
+
+        // The partial name also exercises the literal fallback after the live site's 404.
+        const string card = """
+            {"id":"0e000000-0000-4000-8000-000000000001","oracle_id":"0f000000-0000-4000-8000-000000000001","name":"Krenko, Mob Boss","type_line":"Legendary Creature — Goblin","legalities":{"commander":"legal"},"set":"tst","set_name":"Test Set","lang":"en","collector_number":"1","image_uris":{"normal":"https://img.invalid/1"}}
+            """;
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), card);
+        await LoadSearchCardsAsync(card);
+
+        using var retry = await client.SendAsync(ApiFactory.Get(path, token));
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        var body = await retry.Content.ReadFromJsonAsync<JsonElement>();
+        if (expectedName is null)
+        {
+            Assert.Empty(body.EnumerateArray());
+            return;
+        }
+        if (path.StartsWith("/api/explore/directory", StringComparison.Ordinal))
+            body = body.GetProperty("commanders");
+        var result = path.StartsWith("/api/cards/by-name", StringComparison.Ordinal)
+            ? body : Assert.Single(body.EnumerateArray());
+        Assert.Equal(expectedName, result.GetProperty("name").GetString());
+    }
+
+    [Theory]
     // Rank 1 is the most played. Equal ranks go by name, and a card without a rank is last in both directions.
     [InlineData("popular", "asc", "Zed Ring,Arcane Signet,Mind Stone,Aardvark,Beta")]
     [InlineData("Popular", "desc", "Arcane Signet,Mind Stone,Zed Ring,Aardvark,Beta")]
@@ -1682,6 +1736,7 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("sets")]
     public async Task CatalogueAcceptsTheFullClientQueryAndRejectsOnlyPastTheLimit(string route)
     {
+        await LoadAsync("Lightning");
         using var api = new ApiFactory(("BulkData:Directory", _dir));
         using var client = api.Client();
         await api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();

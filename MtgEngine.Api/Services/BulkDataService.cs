@@ -304,7 +304,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     public async Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, CancellationToken ct = default)
     {
-        await WaitReadyAsync(ct);
+        await this.RequireReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
 
         IEnumerable<KeyValuePair<string, List<string>>> source = catalog._bySetCode;
@@ -1188,7 +1188,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     public async Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, string? colorMode = null, bool literalName = false, CancellationToken ct = default)
     {
-        await WaitReadyAsync(ct);
+        await this.RequireReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         query = query.Trim();
 

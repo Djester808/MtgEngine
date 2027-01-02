@@ -15,7 +15,7 @@ public sealed class ExploreService(IScryfallService cards, IHttpClientFactory cl
         if (query.Length > 200 || kind is not ("card" or "commander"))
             throw new InvalidRequestException("Choose a valid card search.");
         var matches = kind == "commander"
-            ? await cards.SearchCommandersAsync(query, 60, ct: ct)
+            ? await cards.BrowseCommandersAsync(query, 60, null, ct)
             : await cards.SearchAsync(query, 60, ct: ct);
         return [.. matches.Select(c => new ExploreEntry(c.Name, DomainMapper.ToDto(c), Kind: kind))];
     }

@@ -2317,6 +2317,16 @@ ends selection. On phones the View sheet has Reset in the header and Done at the
 
 ## Card catalogue search order (#954)
 
+For a nonblank query, `GET /api/cards/search` waits up to 30 seconds for the first
+catalogue load. If the catalogue is still unavailable, it returns 503 with ProblemDetails
+`detail` set to `Card data is still loading. Try again in a minute.` Retry the same
+query after loading. A loaded catalogue with no matches returns 200 and `[]`.
+
+The same readiness check applies to `GET /api/cards/sets`, `GET /api/cards/by-name`
+(before the live fuzzy lookup), `GET /api/commanders/search`, both kinds of
+`GET /api/explore/search` and `GET /api/explore/directory`. A failed first load
+answers immediately until a later load succeeds.
+
 `GET /api/cards/search` returns `CardDto[]`. Each card's `scryfallId` is the public printing
 id for its set, collector number, pictures, prices and finishes (#1180). Use it when adding
 the shown printing. A set or rarity filter can select a different printing from the first

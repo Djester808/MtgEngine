@@ -56,6 +56,7 @@ public sealed class CardsController : ControllerBase
     [HttpGet("search")]
     [ProducesResponseType<CardDto[]>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<CardDto[]>> Search(
         [FromQuery] string q,
         [FromQuery] int limit = 60,
@@ -132,17 +133,10 @@ public sealed class CardsController : ControllerBase
         if (string.IsNullOrWhiteSpace(name))
             return Problem(detail: "name is required", statusCode: StatusCodes.Status400BadRequest);
 
-        var trimmed = name.Trim();
-        var card = await _scryfall.GetByNameAsync(trimmed, ct);
-        if (card is not null)
-            return Ok(MapToDto(card));
-
-        // After a fuzzy lookup miss, rank literal name matches only.
-        var results = await _scryfall.SearchAsync(trimmed, 1, literalName: true, ct: ct);
-        if (results.Length > 0)
-            return Ok(MapToDto(results[0]));
-
-        return NotFound();
+        var card = await _scryfall.SearchByNameAsync(name.Trim(), ct);
+        if (card is null)
+            return NotFound();
+        return Ok(MapToDto(card));
     }
 
     [HttpGet("sets")]
