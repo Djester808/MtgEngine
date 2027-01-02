@@ -61,7 +61,7 @@ const RULES = [
     why: 'Which numbers the counter keeps, the rule behind each, and why the backdrops are stored apart from the table.',
   },
   {
-    test: /(profileservice|profilecontroller|userscontroller|avatarimage|profiledtos)\.cs$/,
+    test: /(profileservice|profilecontroller|userscontroller|avatarimage|profiledtos|communitysearchdtos|searchterm)\.cs$/,
     docs: ['USER_PROFILE_FEATURE.md'],
     why: 'Which profile fields are public and which are owner-only is decided there, as is what the avatar gate does and does not protect against.',
   },
