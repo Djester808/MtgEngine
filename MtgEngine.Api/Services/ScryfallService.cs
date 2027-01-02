@@ -37,6 +37,12 @@ public interface ICardLookup
     /// </summary>
     Task<PrintingDto?> GetLocalPrintingAsync(string scryfallId, CancellationToken ct = default) => Task.FromResult<PrintingDto?>(null);
 
+    /// <summary>
+    /// The MTGO catalog id of one of the card's printings, for a printing that has none of its own (#272).
+    /// Null when no local printing is on MTGO.
+    /// </summary>
+    int? GetLocalMtgoId(string oracleId) => null;
+
     Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
     /// <summary>Whether the letters and digits of a name fit two or more catalogue cards.</summary>
     bool NamesSeveralCards(string name) => false;

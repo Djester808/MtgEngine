@@ -174,6 +174,20 @@ public sealed class DeckExportTests
         Assert.Equal("Ach! Hans, Run! <\"&\">", card.Attribute("Name")!.Value);
     }
 
+    // Dropping the fallback writes 0 for the paper-only printing; letting it win moves Sol Ring to another printing.
+    [Theory]
+    [InlineData(91234, 555, "91234")]
+    [InlineData(null, 555, "555")]
+    [InlineData(null, null, "0")]
+    public void Mtgo_catid_is_the_printings_own_then_another_printings_then_zero(int? own, int? another, string expected)
+    {
+        var row = Row("Sol Ring", 1, oracleId: "sol-ring", scryfallId: "p-sol", mtgoId: own);
+
+        var file = DeckExportService.Format(new DeckDetailDto { Cards = [row] }, "mtgo", id => id == "sol-ring" ? another : -1);
+
+        Assert.Equal(expected, XDocument.Parse(file.Content).Root!.Element("Cards")!.Attribute("CatID")!.Value);
+    }
+
     // Spellings from real MTGO exports (magefree/mage Mage.Tests/src/test/data/importer/testdeck.dek):
     // "Murderous Rider" (adventure), "Nezumi Shortfang" (flip), "Refuse/Cooperate" and "Dead/Gone" (split).
     [Theory]
