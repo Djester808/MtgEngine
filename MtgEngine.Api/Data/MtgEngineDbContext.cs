@@ -252,6 +252,8 @@ public sealed class MtgEngineDbContext : DbContext
             // Indexes
             entity.HasIndex(e => e.UserId);
             entity.HasIndex(e => new { e.UserId, e.Name });
+            // EF emits a bare IsDeck predicate, so SQLite cannot use it as a leading search key.
+            entity.HasIndex(e => e.CommanderOracleId).HasFilter("\"CommanderOracleId\" IS NOT NULL");
         });
 
         // CollectionCard

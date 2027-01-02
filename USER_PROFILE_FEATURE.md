@@ -365,14 +365,6 @@ GET/PUT /api/account/deck-privacy reads/writes {hideProfileDecks:boolean}. When 
 
 Migration ProfileParity adds HideProfileDecks (false for existing rows, preserving previous visibility) and nullable UsernameChangedAt. Controls are on Account & security and reuse the shared account panel styles.
 
-### Authenticated table player search
-
-`GET /api/games/lobbies/players?search=...` returns only account ID and username for
-invitation selection. It requires an active authenticated account, excludes the caller
-and deleted accounts, matches username prefixes, and caps results at 20 in stable name/ID
-order. Trimmed prefixes shorter than two characters return no matches; more than 64 are
-rejected. No email, deck, collection or other private profile fields are included.
-
 ## Audit hardening (2026-10-25)
 
 Registration and rename share the reserved-name policy. Username and email uniqueness

@@ -148,10 +148,13 @@ public sealed class SynergyService : ISynergyService
         return $"{ModelCacheVersion.For(CacheSuffix, models.Synergy, models.CommanderAnalysis)}-{shape}";
     }
 
-    /// <summary>Lower-cased, de-duplicated and sorted, so tag order cannot miss the cache.</summary>
+    /// <summary>
+    /// Spaced as the prompt spaces them, lower-cased, de-duplicated and sorted, so neither
+    /// spacing nor tag order can miss the cache.
+    /// </summary>
     private static List<string> NormaliseFocus(IReadOnlyList<string>? focus) =>
         [.. (focus ?? [])
-            .Select(f => f.Trim().ToLowerInvariant())
+            .Select(f => PromptFence.OneLine(f).ToLowerInvariant())
             .Where(f => f.Length > 0)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(f => f, StringComparer.Ordinal)];
