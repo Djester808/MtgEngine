@@ -1099,7 +1099,7 @@ listed in `unresolvedCards`. No copies of the suggestion are added (#1120).
 | `sideboardGuess` | Added to the sideboard by the two-group guess; not in `unresolvedCards`. |
 | `commanderNotAllowed` | Added to the main board; the given format has no commander. |
 | `unmatched` | Not added. No card has this name, or the live or stored answer is another card (`suggestion`). |
-| `nameUnchecked` | Not added. The name was not checked: a live lookup failed in this import, or the name is past a lookup allowance, and no answer is stored. `suggestion` is null. The client says: "The name couldn't be checked. Check the spelling, or try this card again later." |
+| `nameUnchecked` | Not added. The name was not checked: a live lookup failed in this import, or the name is past a lookup allowance, and no answer is stored. `suggestion` is null. The client says: "We couldn't check this name. Import this card again later." |
 | `invalid` | Unreadable row, missing name without a usable pin, name over 200 characters or invalid CSV data. |
 
 The local Scryfall id takes precedence. Otherwise set and collector number select the printing
