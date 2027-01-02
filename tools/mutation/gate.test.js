@@ -552,7 +552,7 @@ for (const [end, shown] of [
   [{ status: null, signal: 'SIGABRT' }, 'SIGABRT'],
 ]) {
   test(`a report written before Stryker ends with ${shown} is scored, and the crash is shown`, (t) => {
-    const { shard, invoke, report, merge, part } = splitFixture(t, 2);
+    const { shard, invoke, report, merge, part, read } = splitFixture(t, 2);
     const killed = ['a', 'b', 'c', 'd'].map((mutant) => row(1, 'Killed', 1, mutant));
     const crash = report(...killed, row(2, 'Survived'));
     const run = shard(1, { crash, end });
@@ -564,6 +564,9 @@ for (const [end, shown] of [
     assert.equal(score.status, 0, score.stdout);
     assert.match(score.stdout, /2 of 2 changed lines tested, 5 of 5 known mutants tested/);
     assert.match(score.stdout, /Mutation score: 80%/);
+    const comment = `### Stryker exits with an error\n\n- Stryker shard 1 (MtgEngine.Api, 2 lines): Stryker ended with ${shown}.\n`;
+    for (const file of ['summary.md', 'full.md'])
+      assert.ok(read('.mutation-gate/' + file).endsWith(comment), read('.mutation-gate/' + file));
     const onGitHub = invoke(['--shard', '1', '--out', part(1)], [{ crash, end }], {
       GITHUB_ACTIONS: 'true',
     });
@@ -583,7 +586,7 @@ test('a crash after the report never lifts a score below the threshold', (t) => 
 });
 
 for (const [name, crash, reason] of [
-  ['an untested mutant', (r) => r(row(1, 'Killed'), row(2, 'Pending')), /stopped with 1 changed mutant\(s\) untested/],
+  ['an untested mutant', (r) => r(row(1, 'Killed'), row(2, 'Pending')), /left 1 changed mutant\(s\) untested/],
   ['a cut-off report', (r) => JSON.stringify(r(row(1, 'Killed'))).slice(0, -2), /SyntaxError/],
   ['a planned file missing', () => ({ files: {} }), /Missing from Stryker report: MtgEngine\.Api\/Foo\.cs/],
 ]) {
@@ -607,6 +610,35 @@ test('a crash before the report names the exit code and fails', (t) => {
   const score = merge({ SHARD_RESULT: 'failure' });
   assert.equal(score.status, 1);
   assert.match(score.stdout, /A mutation job failed[\s\S]*Foo\.cs:1-2/);
+  assert.match(score.stdout, /### Stryker exits with an error\n\n- .*Stryker ended with 1\.\n/);
+});
+
+test('a clean exit that leaves a changed mutant untested is not measured', (t) => {
+  const { shard, report, merge } = splitFixture(t, 2);
+  const run = shard(1, report(row(1, 'Killed'), row(2, 'Pending')));
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stderr, /Stryker left 1 changed mutant\(s\) untested/);
+  const score = merge({ SHARD_RESULT: 'failure' });
+  assert.equal(score.status, 1);
+  assert.match(score.stdout, /0 of 2 changed lines tested[\s\S]*Foo\.cs:1-2/);
+  assert.doesNotMatch(score.stdout, /Stryker exits with an error/);
+});
+
+test('an untested mutant on a line the change did not touch does not count', (t) => {
+  const { gate, root } = fixtureRepo(t);
+  gate(['--plan', '--base', 'HEAD']);
+  const folder = path.join(root, '.mutation-gate', 'MtgEngine.Api', 'reports');
+  fs.mkdirSync(folder, { recursive: true });
+  const score = (...mutants) => {
+    const files = { [foo]: { source: '', mutants } };
+    fs.writeFileSync(path.join(folder, 'mutation-report.json'), JSON.stringify({ files }));
+    return gate(['--score']);
+  };
+  const untouched = score(row(3, 'Killed'), row(1, 'Pending'));
+  assert.equal(untouched.status, 0, untouched.stdout);
+  const changed = score(row(3, 'Killed'), row(3, 'Pending', 3, 'x'));
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /Stryker left 1 changed mutant\(s\) untested/);
 });
 
 test('a timeout that leaves a changed mutant untested is not measured', (t) => {

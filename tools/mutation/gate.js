@@ -390,15 +390,12 @@ function scoped(report, files, alive) {
     for (const file of Object.keys(files)) {
       if (!Object.hasOwn(result, file)) throw new Error(`Missing from Stryker report: ${file}`);
     }
+    // Stryker can give up on a mutant ("failed to test N mutant(s)") and still exit 0.
+    const mutants = Object.values(result).flatMap((file) => file.mutants);
+    const untested = mutants.filter((m) => m.status === 'Pending').length;
+    if (untested) throw new Error(`Stryker left ${untested} changed mutant(s) untested.`);
   }
   return { files: result };
-}
-
-/** A run that did not end cleanly must not hide a changed mutant it never got to. */
-function assertAllTested(report) {
-  const mutants = Object.values(report.files).flatMap((file) => file.mutants);
-  const untested = mutants.filter((m) => m.status === 'Pending').length;
-  if (untested) throw new Error(`Stryker stopped with ${untested} changed mutant(s) untested.`);
 }
 
 /**
@@ -432,17 +429,16 @@ function runShard(files, changed, id) {
     // spawnSync has waited for exit or killed the child. The fresh output folder
     // may already hold the final JSON. A truncated write must still fail.
     if (run.error?.code === 'ETIMEDOUT') part.runner = 'timeout';
-    const clean = run.status === 0;
     const exit = `Stryker ended with ${run.error?.code ?? run.status ?? run.signal}`;
+    // The merge repeats this on the pull request.
+    if (run.status !== 0) part.exit = `${label}: ${exit}.`;
     if (!fs.existsSync(reportOf(output))) {
       console.error(`${exit} and wrote no report.`);
       return part;
     }
-    const report = scoped(readJson(reportOf(output)), files);
-    if (!clean) assertAllTested(report);
-    part.report = report;
+    part.report = scoped(readJson(reportOf(output)), files);
     part.runner = 'ok';
-    if (!clean) {
+    if (part.exit) {
       const note = `${label}: ${exit} after it wrote a complete report. The score comes from it.`;
       console.log(process.env.GITHUB_ACTIONS ? `::warning title=Stryker did not end cleanly::${note}` : note);
     }
@@ -474,9 +470,10 @@ function readPart(folder, id) {
 function measure(part, files, changed) {
   if (part?.base !== changed.base || JSON.stringify(part.files) !== JSON.stringify(files))
     part = null;
+  const exit = part?.exit;
   if (part?.runner === 'ok' && part.report)
-    return { files, reports: [scoped(part.report, files)], runner: 'ok' };
-  return { files, reports: [], runner: part?.runner === 'timeout' ? 'timeout' : 'failed' };
+    return { files, reports: [scoped(part.report, files)], runner: 'ok', exit };
+  return { files, reports: [], runner: part?.runner === 'timeout' ? 'timeout' : 'failed', exit };
 }
 
 function verdict(changed, parts) {
@@ -525,6 +522,12 @@ function gate() {
     }
   });
   const result = verdict(changed, parts);
+  const exits = parts.filter((p) => p.exit).map((p) => `- ${p.exit}\n`);
+  if (exits.length) {
+    const section = `\n### Stryker exits with an error\n\n${exits.join('')}`;
+    result.markdown += section;
+    result.fullMarkdown += section;
+  }
   if (result.undetected.length) {
     // The merge runs in a temporary directory. Print paths for an extracted artifact.
     if (folder) console.log('Extract mutation-report into .mutation-gate at the repository root.');
