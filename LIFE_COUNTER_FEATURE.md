@@ -29,7 +29,10 @@ What this does and does not buy:
 The device belongs to whoever opened the app. A seat sign-in must leave that person's
 session exactly as it was, so a seat does **not** sign in through `POST /api/auth/login`
 (that sets the device's refresh cookie, and the owner's next silent refresh used to sign the
-app in as the seat's player). It calls `POST /api/auth/seat-token` and gets a **seat token**:
+app in as the seat's player). Tabs share one `compleat_refresh` cookie. A tab can pass
+`expectedAccountId` on refresh to refuse another account's cookie without changing it
+(see [Sharing a browser across accounts](USER_PROFILE_FEATURE.md#sharing-a-browser-across-accounts-1209)).
+A seat calls `POST /api/auth/seat-token` and gets a **seat token**:
 
 | | Access token | Seat token |
 |---|---|---|
