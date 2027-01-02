@@ -1073,9 +1073,9 @@ CSV reads the deck export or the collection header layouts below, including a bo
 | File | 2 MB plus 16 KB for the multipart envelope, 5,000 card rows | 413 for file or body size, 400 for excess rows or malformed multipart, 408 for stalled uploads |
 | Copies summed over eligible lines before lookup | 1,000 (`DeckImportService.MaxCopies`), checked before the deck is created | 400 ProblemDetails, `A deck import is limited to 1,000 cards.` |
 | Imports per user | 5 a minute (`import` policy, #65) | 429 with `Retry-After` |
-| Live Scryfall lookups per import | `DeckImport:LiveLookupsPerImport`, default 10 (0 = bulk catalogue only) | name reported as `unmatched` and in `unresolvedCards` |
-| Live Scryfall lookups, all imports together | `DeckImport:LiveLookupsPerMinute`, default 60 (`DeckImportLookupBudget`) | name reported as `unmatched` and in `unresolvedCards` |
-| Failed live calls per import, names and printings together (#1233) | 1 | no more live calls: a name reads `nameUnchecked`, a printing counts as not checked |
+| Live Scryfall lookups per import | `DeckImport:LiveLookupsPerImport`, default 10 (0 = bulk catalogue only) | name reported as `nameUnchecked` and in `unresolvedCards` |
+| Live Scryfall lookups, all imports together | `DeckImport:LiveLookupsPerMinute`, default 60 (`DeckImportLookupBudget`) | name reported as `nameUnchecked` and in `unresolvedCards` |
+| Failed live calls per import, names and printings together (#1233) | 1 | no more live calls: names use the catalogue and stored answers, printings the catalogue |
 | Card catalogue not loaded (#1233) | waits up to 30 seconds once, after the list is validated | 503 ProblemDetails, `Card data is still loading. Try again in a minute.`; no deck is created |
 
 The 200 answer keeps `deck`, `cardsResolved` (added lines), `cardsTotal` (including skips)
@@ -1098,8 +1098,8 @@ listed in `unresolvedCards`. No copies of the suggestion are added (#1120).
 | `board` | Skipped an unknown CSV board. |
 | `sideboardGuess` | Added to the sideboard by the two-group guess; not in `unresolvedCards`. |
 | `commanderNotAllowed` | Added to the main board; the given format has no commander. |
-| `unmatched` | Not added. No card has this name, the live answer is another card (`suggestion`), or the name is past a lookup allowance. |
-| `nameUnchecked` | Not added. The live lookup failed (Scryfall slow, down or rate limiting), so nobody knows whether the name is a card. `suggestion` is null. Import the line again later. |
+| `unmatched` | Not added. No card has this name, or the live or stored answer is another card (`suggestion`). |
+| `nameUnchecked` | Not added. The name was not checked: a live lookup failed in this import, or the name is past a lookup allowance. `suggestion` is null. Add the card in the deck, or import the list again later (that makes a second deck). |
 | `invalid` | Unreadable row, missing name without a usable pin, name over 200 characters or invalid CSV data. |
 
 The local Scryfall id takes precedence. Otherwise set and collector number select the printing
@@ -1135,14 +1135,14 @@ users import at once. The request's `CancellationToken` reaches the loop, the ca
 lookups and every database write: a client that disconnects stops the import at the next line,
 before it takes another lookup from the shared allowance.
 
-**A live lookup that fails (#1233).** A timeout, a network fault, a 429 or a 5xx is not a miss. The first
-failed call, for a name or for printings, ends the live calls of that import, so it does not wait
-up to 15 seconds for each further card. Later names are looked up in the catalogue only. A miss that would
-have gone live is `nameUnchecked`; it counts against the import's own allowance, so names past that stay
-`unmatched`, and it takes nothing from the shared one. Later cards use the printings the
+**A live lookup that fails (#1233).** Only a 404 is a miss. A timeout, a network fault, any answer
+but 200 and 404, and a 200 that cannot be read are failures. An import makes live calls until one fails,
+for a name or for printings, so it waits up to 15 seconds for one failed call only. Later names
+use the catalogue and then the answers already stored (`ICardLookup.LookUpNameAsync` with `storedOnly`), of any
+age, with no call and nothing taken from either allowance. A name with no stored answer is `nameUnchecked`. Later cards use the printings the
 catalogue holds (`GetLocalPrintingsAsync`); a card with none is treated as a failed search:
-`printingUnavailable`, `finishUnchecked` or added without a printing. An old stored copy of a name still
-counts as an answer. A failure is never cached and the state lasts for one import: the next one asks again.
+`printingUnavailable`, `finishUnchecked` or added without a printing. A failed call
+with an old stored copy uses that copy, for the card or the suggestion, and still ends the live calls. A failure is never cached and the state lasts for one import: the next one asks again.
 
 Name and printing resolution finishes before the write transaction begins. Lines of the same card,
 printing, language and board merge into one row in memory. The deck, its rows, one card event per
@@ -1341,12 +1341,12 @@ card and writes nothing. Tests: `CollectionExportPresetTests`
 import round trip of notes and tags that start with `'`).
 
 **Matching** uses local names and ids (#28). If a known card lacks a printing index entry,
-preview can request its printings live. Each import searches once per oracle id, including
-failed searches. A new request can retry. Failure leaves the row `unmatched` with its
+preview can request its printings live. Each import searches once per oracle id until one
+search fails; after that it uses only the printings the catalogue holds (#1233). A new request can retry. Failure leaves the row `unmatched` with its
 `oracleId`, `reasonCode: "printingUnavailable"` (the deck import issue code) and the reason
 "Printings didn't load. Try again." The usual assumed-finish note can follow. Every other
 row has `reasonCode: null`, including an unknown or shared name, a wrong set, a confirmed
-empty printing list and any invalid row. Other cards still match.
+empty printing list and any invalid row. Cards with printings in the catalogue still match.
 First the `Scryfall ID` column (ManaBox, Archidekt, and this app's full CSV and
 text exports), then the name with the set code (or set name) and collector number. The catalogue holds
 English printings, so a row in another language falls through to the name, set and number and keeps

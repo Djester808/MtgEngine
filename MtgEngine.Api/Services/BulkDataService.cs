@@ -223,16 +223,16 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     }
 
     public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default) =>
-        (await LookUpNameAsync(name, ct)).Card;
+        (await LookUpNameAsync(name, false, ct)).Card;
 
-    public async Task<(CardDefinition? Card, bool Failed)> LookUpNameAsync(string name, CancellationToken ct = default)
+    public async Task<(CardDefinition? Card, bool Failed)> LookUpNameAsync(string name, bool storedOnly, CancellationToken ct)
     {
         await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
         if (catalog._byName.TryGetValue(name, out var oracleId) && catalog._byOracleId.TryGetValue(oracleId, out var def))
             return (def, false);
         _logger.LogDebug("Name miss, falling back to API: {Name}", name);
-        return await _api.LookUpNameAsync(name, ct);
+        return await _api.LookUpNameAsync(name, storedOnly, ct);
     }
 
     public async Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default)

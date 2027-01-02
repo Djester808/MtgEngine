@@ -174,6 +174,8 @@ public sealed class DecksController : ControllerBase
     [HttpPost("import")]
     [ProducesResponseType<ImportDeckResult>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<ImportDeckResult>> ImportDeck(
         [FromBody] ImportDeckRequest request,
         [FromServices] DeckImportService importer,
@@ -190,6 +192,8 @@ public sealed class DecksController : ControllerBase
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status408RequestTimeout)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status413PayloadTooLarge)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<ImportDeckResult>> ImportFile(
         IFormFile? file,
         [FromQuery, StringLength(Collection.DeckNameLimit)] string? name,

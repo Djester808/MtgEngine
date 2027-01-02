@@ -71,7 +71,7 @@ public sealed class DeckImportService(
         var adds = new List<PreparedCardAdd>();
         var display = new Dictionary<(string Oracle, string? Printing), CardDefinition?>();
         var names = new Dictionary<string, (CardDefinition? Card, string? Suggestion, bool Failed)>(StringComparer.OrdinalIgnoreCase);
-        // One live search per card per import, even when it fails: null is a failed search.
+        // Also remembers that a live call failed.
         var editions = new ImportFile.PrintingSearch(cards);
         var remaining = liveLookups.PerImport;
         foreach (var line in list.Lines)
@@ -116,20 +116,30 @@ public sealed class DeckImportService(
                     card = await cards.GetLocalByNameAsync(cells.Name, ct);
                     ct.ThrowIfCancellationRequested();
                     match = (card, null, false);
-                    // After a failed call the name counts as unchecked, without another call or shared permit.
-                    if (card is null && CardQuery.HasLetterOrDigit(cells.Name) && remaining > 0
-                        && (editions.Failed || liveLookups.TryTake()))
+                    if (card is null && CardQuery.HasLetterOrDigit(cells.Name))
                     {
-                        remaining--;
-                        match = editions.Failed ? (null, null, true) : await cards.ResolveNameAsync(cells.Name, ct);
-                        editions.Failed |= match.Failed;
+                        if (editions.Failed)
+                        {
+                            match = await cards.ResolveNameAsync(cells.Name, ct, storedOnly: true);
+                        }
+                        else if (remaining > 0 && liveLookups.TryTake())
+                        {
+                            remaining--;
+                            match = await cards.ResolveNameAsync(cells.Name, ct);
+                            editions.Failed = match.Failed;
+                        }
+                        else
+                        {
+                            // Past an allowance nobody asked, so it is no miss. It is no failure either.
+                            match = (null, null, true);
+                        }
                     }
                     names.Add(cells.Name, match);
                 }
                 card = match.Card;
                 if (card is null)
                 {
-                    Skip(match.Failed ? "nameUnchecked" : "unmatched", match.Suggestion);
+                    Skip(match is { Failed: true, Suggestion: null } ? "nameUnchecked" : "unmatched", match.Suggestion);
                     continue;
                 }
 

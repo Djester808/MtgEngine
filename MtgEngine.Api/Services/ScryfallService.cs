@@ -42,8 +42,11 @@ public interface ICardLookup
     bool NamesSeveralCards(string name) => false;
     Task<CardDefinition?> GetByOracleIdAsync(string oracleId, CancellationToken ct = default);
     Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default);
-    /// <summary><c>Failed</c>: no card came back because the live lookup could not answer, which is not a miss.</summary>
-    async Task<(CardDefinition? Card, bool Failed)> LookUpNameAsync(string name, CancellationToken ct = default) =>
+    /// <summary>
+    /// <c>Failed</c>: the live lookup could not answer, which is not a miss; an old stored copy may still be the card.
+    /// With <paramref name="storedOnly"/> nothing is asked live: what is not stored, or is old, counts as failed.
+    /// </summary>
+    async Task<(CardDefinition? Card, bool Failed)> LookUpNameAsync(string name, bool storedOnly, CancellationToken ct) =>
         (await GetByNameAsync(name, ct).ConfigureAwait(false), false);
     Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId, CancellationToken ct = default);
     /// <summary>Usual printing first, as in the bulk catalogue. A confirmed miss returns an empty array.</summary>
@@ -71,13 +74,13 @@ public static class CardLookupExtensions
 
     /// <summary>
     /// The catalogue's own spelling rules first; else a potentially fuzzy live answer, where only an
-    /// unambiguous whole name or face identifies a card. <c>Failed</c> means the name could not be checked.
+    /// unambiguous whole name or face identifies a card. <c>Failed</c> is that of <see cref="ICardLookup.LookUpNameAsync"/>.
     /// </summary>
     public static async Task<(CardDefinition? Card, string? Suggestion, bool Failed)> ResolveNameAsync(
-        this ICardLookup lookup, string name, CancellationToken ct)
+        this ICardLookup lookup, string name, CancellationToken ct, bool storedOnly = false)
     {
         var local = await lookup.GetLocalByNameAsync(name, ct);
-        var (card, failed) = local is null ? await lookup.LookUpNameAsync(name, ct) : (local, false);
+        var (card, failed) = local is null ? await lookup.LookUpNameAsync(name, storedOnly, ct) : (local, false);
         if (card is null or { IsNonCard: true })
             return (null, null, failed);
 
@@ -85,10 +88,10 @@ public static class CardLookupExtensions
         // spelling such as Waste-Land cannot choose between them, even on a live hit.
         if (local is not null
             || (!lookup.NamesSeveralCards(name) && CardQuery.MatchesWholeNameOrFace(card.Name, name)))
-            return (card, null, false);
+            return (card, null, failed);
 
         // Never offer a card with a printed blank to someone who did not type one.
-        return (null, card.Name.Contains('_') && !name.Contains('_') ? null : card.Name, false);
+        return (null, card.Name.Contains('_') && !name.Contains('_') ? null : card.Name, failed);
     }
 
     /// <summary>For callers that cannot ask the player to confirm a guess.</summary>
@@ -284,18 +287,19 @@ public sealed class ScryfallService : ICardLookup, IDisposable
 
 
     public async Task<CardDefinition?> GetByNameAsync(string name, CancellationToken ct = default) =>
-        (await LookUpNameAsync(name, ct)).Card;
+        (await LookUpNameAsync(name, false, ct)).Card;
 
-    public async Task<(CardDefinition? Card, bool Failed)> LookUpNameAsync(string name, CancellationToken ct = default)
+    public async Task<(CardDefinition? Card, bool Failed)> LookUpNameAsync(string name, bool storedOnly, CancellationToken ct)
     {
         if (TryGetFresh(_byName, name, out var mem))
             return (mem, false);
 
         var encoded = Uri.EscapeDataString(name);
-        MakeRoomForName();
+        if (!storedOnly)
+            MakeRoomForName();
         var path = NamePath(name);
         var hadFile = File.Exists(path);
-        var (def, transient) = await LoadCardAsync(path, $"cards/named?fuzzy={encoded}", null, null, ct);
+        var (def, transient) = await LoadCardAsync(path, $"cards/named?fuzzy={encoded}", null, null, ct, storedOnly);
         if (!hadFile && File.Exists(path))
             Interlocked.Increment(ref _nameFiles);
 
@@ -305,8 +309,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
                 _byName.Clear();
             _byName[name] = new CachedDef(def, DateTime.UtcNow);
         }
-        // An old stored copy still answers the question.
-        return (def, transient && def is null);
+        return (def, transient);
     }
 
 
@@ -349,7 +352,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     /// files the card under its oracle id, only after that upstream id parses as a Guid.
     /// </summary>
     private async Task<(CardDefinition? Card, bool Transient)> LoadCardAsync(
-        string path, string apiPath, string? expectedOracle, Guid? expectedPrinting, CancellationToken ct)
+        string path, string apiPath, string? expectedOracle, Guid? expectedPrinting, CancellationToken ct, bool storedOnly = false)
     {
         CardDefinition? def = null;
         Guid oracleId = default;
@@ -368,7 +371,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
             && data.ValueKind == JsonValueKind.Array && data.GetArrayLength() > 0
                 ? SelectCard(data[0]) : null;
 
-        var (json, transient) = await LoadOrFetchAsync(path, apiPath, expectedOracle is null ? SelectCard : FirstCard, SelectCard, ct);
+        var (json, transient) = await LoadOrFetchAsync(path, apiPath, expectedOracle is null ? SelectCard : FirstCard, SelectCard, ct, storedOnly);
         // A reversible variant never becomes the card's default: an oracle-id lookup asks for that itself.
         if (expectedOracle is null && !transient && json.HasValue && def is { } accepted
             && !CardParser.IsReversible(json.Value))
@@ -587,7 +590,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         string apiPath,
         Func<JsonElement, JsonElement?> select,
         Func<JsonElement, JsonElement?> selectDisk,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool storedOnly = false)
     {
         // A refusal is logged once per lookup, by path only: never the refused body.
         var copyRefused = false;
@@ -606,7 +610,8 @@ public sealed class ScryfallService : ICardLookup, IDisposable
                 return (disk, false);
         }
 
-        var (outcome, json) = await FetchResultAsync(apiPath, ct);
+        // Stored only is an outage without the call.
+        var (outcome, json) = storedOnly ? (FetchOutcome.Transient, null) : await FetchResultAsync(apiPath, ct);
         var answerRefused = false;
         if (outcome == FetchOutcome.Ok)
         {

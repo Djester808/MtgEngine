@@ -235,6 +235,8 @@ public sealed class DeckImportBoundsTests : IDisposable
     [InlineData("503")]
     [InlineData("time-out")]
     [InlineData("offline")]
+    [InlineData("429")]
+    [InlineData("unreadable 200")]
     public async Task A_name_that_could_not_be_checked_is_not_called_unknown(string failure)
     {
         var network = new Network
@@ -243,6 +245,8 @@ public sealed class DeckImportBoundsTests : IDisposable
             {
                 "time-out" => throw new TaskCanceledException(),
                 "offline" => throw new HttpRequestException(),
+                "429" => new(HttpStatusCode.TooManyRequests),
+                "unreadable 200" => new(HttpStatusCode.OK) { Content = new StringContent("{") },
                 _ => new(HttpStatusCode.ServiceUnavailable),
             },
         };
@@ -273,34 +277,85 @@ public sealed class DeckImportBoundsTests : IDisposable
     }
 
     [Fact]
-    public async Task One_failed_name_ends_the_live_calls_and_only_names_within_the_allowance_count_as_unchecked()
+    public async Task One_failed_name_ends_the_live_calls_and_every_later_name_counts_as_unchecked()
     {
         var network = new Network { Answer = Down };
         var importer = await ImporterAsync(network);
 
-        // A name without a letter or digit is never looked up live, and the eleventh is past the allowance.
+        // No lookup could find a name without a letter or digit, so that one is a miss.
         var result = await importer.ImportAsync(UserId, Paste([.. Junk(1), "1 !!!", .. Junk(10, "Other")]), CancellationToken.None);
 
         Assert.Equal(1, network.Calls);
         Assert.Equal(
-            ["nameUnchecked", "unmatched", .. Enumerable.Repeat("nameUnchecked", 9), "unmatched"],
+            ["nameUnchecked", "unmatched", .. Enumerable.Repeat("nameUnchecked", 10)],
             Reasons(result));
     }
 
     [Theory]
-    [InlineData(0, 60, 0)]
-    [InlineData(10, 1, 1)]
-    public async Task A_name_past_either_allowance_stays_unmatched_during_an_outage(int perImport, int perMinute, int calls)
+    [InlineData(1, 60)]
+    [InlineData(10, 1)]
+    public async Task A_name_past_either_allowance_is_unchecked_and_does_not_end_the_printing_searches(int perImport, int perMinute)
     {
         var network = new Network();
-        var importer = await ImporterAsync(network, perImport, perMinute);
-        await importer.ImportAsync(UserId, Paste(Junk(1, "First")), CancellationToken.None);
+        var importer = await ImporterAsync(network, perImport, perMinute, bare: 1);
+
+        var result = await importer.ImportAsync(UserId, Paste([.. Junk(2), "1 Bare Rock 1"]), CancellationToken.None);
+
+        Assert.Equal(["unmatched", "nameUnchecked"], Reasons(result));
+        Assert.Equal(2, network.Calls); // the first name and the rock's printings
+    }
+
+    /// <summary>A new process over the files of an import that looked these names up two days ago, now in an outage.</summary>
+    private async Task<(DeckImportService Importer, Network Network)> WithOldCopiesAsync(params string[] names)
+    {
+        await (await ImporterAsync(new Network { Answer = Found }))
+            .ImportAsync(UserId, Paste(names.Select(n => $"1 {n}")), CancellationToken.None);
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(_dir, "cache"), "*", SearchOption.AllDirectories))
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-2));
+        var network = new Network { Answer = Down };
+        return (await ImporterAsync(network), network);
+    }
+
+    [Theory]
+    [InlineData("1 Not A Card", "1 Brand New")]
+    [InlineData("1 Brand New", "1 Not A Card")]
+    public async Task A_stored_card_is_added_during_an_outage_wherever_its_line_stands(string first, string second)
+    {
+        var (importer, network) = await WithOldCopiesAsync("Brand New");
+
+        var result = await importer.ImportAsync(UserId, Paste([first, second]), CancellationToken.None);
+
+        Assert.Equal(ImportCatalog.Oracle(9), Assert.Single(result.Deck.Cards).OracleId);
+        Assert.Equal(["1x Not A Card"], result.UnresolvedCards);
+        Assert.Equal(["nameUnchecked"], Reasons(result));
+        Assert.Equal(1, network.Calls);
+    }
+
+    [Fact]
+    public async Task Old_stored_answers_for_two_typing_errors_keep_their_suggestions_after_one_call()
+    {
+        var (importer, network) = await WithOldCopiesAsync("Brand Nwe", "Brnad New");
+
+        var result = await importer.ImportAsync(UserId, Paste(["1 Brand Nwe", "1 Brnad New"]), CancellationToken.None);
+
+        Assert.Equal(
+            [new DeckImportIssue(1, "1 Brand Nwe", "unmatched", "Brand New"), new DeckImportIssue(2, "1 Brnad New", "unmatched", "Brand New")],
+            result.Issues);
+        Assert.Equal(1, network.Calls);
+    }
+
+    [Fact]
+    public async Task A_miss_remembered_from_an_earlier_import_stays_a_miss_after_a_failure()
+    {
+        var network = new Network();
+        var importer = await ImporterAsync(network);
+        await importer.ImportAsync(UserId, Paste(["1 Not A Card"]), CancellationToken.None);
 
         network.Answer = Down;
-        var result = await importer.ImportAsync(UserId, Paste(Junk(2)), CancellationToken.None);
+        var result = await importer.ImportAsync(UserId, Paste(["1 Other", "1 Not A Card"]), CancellationToken.None);
 
-        Assert.Equal(["unmatched", "unmatched"], Reasons(result));
-        Assert.Equal(calls, network.Calls);
+        Assert.Equal(["nameUnchecked", "unmatched"], Reasons(result));
+        Assert.Equal(2, network.Calls);
     }
 
     [Fact]
@@ -344,22 +399,6 @@ public sealed class DeckImportBoundsTests : IDisposable
 
         Assert.Equal(ImportCatalog.Oracle(9), Assert.Single(next.Deck.Cards).OracleId);
         Assert.Empty(next.Issues);
-    }
-
-    [Fact]
-    public async Task An_old_stored_copy_still_adds_the_card_during_an_outage()
-    {
-        var network = new Network { Answer = Found };
-        await (await ImporterAsync(network)).ImportAsync(UserId, Paste(["1 Brand New"]), CancellationToken.None);
-        foreach (var file in Directory.EnumerateFiles(Path.Combine(_dir, "cache"), "*", SearchOption.AllDirectories))
-            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-2));
-
-        // A new process: only the files are left.
-        network.Answer = Down;
-        var result = await (await ImporterAsync(network)).ImportAsync(UserId, Paste(["1 Brand New"]), CancellationToken.None);
-
-        Assert.Equal(ImportCatalog.Oracle(9), Assert.Single(result.Deck.Cards).OracleId);
-        Assert.Empty(result.Issues);
     }
 
     [Fact]
