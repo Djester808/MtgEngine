@@ -1032,7 +1032,8 @@ card with no MTGO printing. What MTGO does with a 0 row is unknown: nobody has t
 Printing text and CSV also retain printings and finishes. Arena and MTGO omit Maybeboard.
 MTGO writes commanders as sideboard cards with no distinguishing flag. They return on Sideboard.
 A positive CatID selects a printing by its MTGO id, which can be another printing than the deck's.
-An id only a digital printing has gives the usual printing with a `printingFallback` report. Zero
+An id of one of the card's digital printings gives the usual paper printing and reports nothing:
+no printing list offers a digital one, and a `.dek` has no finish to lose (#1273). Zero
 carries no printing information.
 MTGO combines finishes. The deck importer does not rebuild categories from CSV.
 
@@ -1096,7 +1097,7 @@ listed in `unresolvedCards`. No copies of the suggestion are added (#1120).
 |---|---|
 | `printingUnavailable` | Added without a printing: the line names one (set, number, Scryfall id or MTGO id) and printings could not be checked. A line that names only the card is added the same way and reports nothing. |
 | `finishUnchecked` | Skipped: printings could not be checked, and the catalogue card lacks the line's finish. |
-| `printingFallback` | The search succeeded but the requested printing was absent. Try the default printing for the name. |
+| `printingFallback` | The search succeeded but the requested printing was absent (a CatID of the card's own digital printing is not reported). Try the default printing for the name. |
 | `extraCommander` | Added without commander designation. |
 | `companion` | Skipped until decks have a companion slot. |
 | `quantity` | Skipped an invalid count or more than 99 copies. |

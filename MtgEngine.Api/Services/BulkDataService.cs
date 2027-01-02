@@ -49,6 +49,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public Dictionary<string, PrintingDto[]> _printingsByOracleId = new(32_000);
         // oracle_id → the MTGO catalog id of its first paper printing that has one, else of its newest digital one
         public Dictionary<string, int> _mtgoIdByOracleId = [];
+        // (oracle_id, MTGO catalog id) of every digital printing on MTGO
+        public HashSet<(string OracleId, int MtgoId)> _digitalMtgoIds = [];
         // scryfall_id → printed name, for reversible printings: preserve their aliases
         public Dictionary<string, string> _reversibleNames = [];
         // oracle_id → cheapest positive USD price across playable printings
@@ -271,6 +273,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     public int? GetLocalMtgoId(string oracleId) =>
         Volatile.Read(ref _catalog)._mtgoIdByOracleId.TryGetValue(CardId.Normalize(oracleId), out var id) ? id : null;
+
+    public bool IsDigitalMtgoId(string oracleId, int mtgoId) =>
+        Volatile.Read(ref _catalog)._digitalMtgoIds.Contains((CardId.Normalize(oracleId), mtgoId));
 
     public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default)
     {
@@ -2156,6 +2161,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 mtgoIds[oracleId] = id;
         }
         catalog._mtgoIdByOracleId = mtgoIds;
+        catalog._digitalMtgoIds = digitalOnMtgo.SelectMany(kv => kv.Value, (kv, p) => (kv.Key, p.DomainPrices.MtgoId!.Value)).ToHashSet();
         // Reset the price window within each set, as UsualPrinting.InSet does.
         // Only sets with variants need sorting. Keep references to the original DTOs.
         catalog._byOracleAndSet = catalog._printingsByOracleId.ToDictionary(
