@@ -130,6 +130,8 @@ public sealed class OwnCardsReadTests : IDisposable
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.DeletedAt, DateTime.UtcNow));
 
         Assert.Null(await _service.GetCollectionAsync(_binder.Id, Owner));
+        // Most other reads query the rows directly and rely on the cards' own filter.
+        Assert.Empty(await _db.CollectionCards.Where(c => c.CollectionId == _binder.Id).ToListAsync());
         Assert.Empty(await _service.GetUserDecksAsync(Owner));
         Assert.Equal(DeckTallies.Empty, (await TalliesAsync())[_deck.Id]);
         await Assert.ThrowsAsync<ResourceNotFoundException>(() => _service.GetDeckLegalityAsync(_deck.Id, Owner, default));
