@@ -1,0 +1,6 @@
+# How to do an issue that has no brief of its own
+1. Read the issue(s) with your GitHub tool (`Djester808/MtgEngine`), every comment too, and the code they name on the branch you start from. An audit on 2027-01-02 found them still open. If a part is already done, prove it with file and line and do only the rest.
+2. Write the plan first and post it on the issue: what changes in which file, answers and texts an API caller sees, what stays the same, the tests and why each is red today, what is left out. At most 40 lines. End with "_Written by an AI agent (Claude)._". A question only the owner can answer (money, a provider, an exception to a written rule, a product choice the issue leaves open): leave that part out, name it in the plan, and build the rest.
+3. Build it as the smallest change that meets every acceptance criterion. Two issues in one job go in one pull request with one commit each. No new package, no new migration unless the issue needs one. Other sessions work at the same time: stay in your files, and merge origin/master in before the push.
+4. Tests, checks and hand-over as `README.md` says. In the pull request write "Claude built it" in place of the Codex line.
+5. Push once, when everything is green: every push starts runs that others wait for. Propose no cloud environment and ask for no approval: if something is blocked, report it and stop.
