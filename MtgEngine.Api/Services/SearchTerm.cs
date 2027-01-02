@@ -1,11 +1,11 @@
 namespace MtgEngine.Api.Services;
 
 /// <summary>
-/// The two spellings of a search text to look for in a column lowered by SQLite. Its
-/// <c>lower()</c> only knows ASCII, so a stored capital such as "É" stays a capital. One spelling
-/// has the other letters in lower case and one has them in upper case.
+/// The spellings of a search text to look for in a column lowered by SQLite. Its <c>lower()</c>
+/// only knows ASCII, so a stored capital such as "É" stays a capital. The other letters are in
+/// lower case, in upper case, and as typed, so a text typed as it is stored is always found.
 /// </summary>
-internal sealed record SearchTerm(string Lower, string Upper)
+internal sealed record SearchTerm(string Lower, string Upper, string Typed)
 {
     /// <summary>Null when <paramref name="text"/> is blank: nothing to search for.</summary>
     public static SearchTerm? From(string? text)
@@ -16,6 +16,10 @@ internal sealed record SearchTerm(string Lower, string Upper)
         var trimmed = text.Trim();
         return new(
             trimmed.ToLowerInvariant(),
-            string.Concat(trimmed.ToUpperInvariant().Select(c => char.IsAscii(c) ? char.ToLowerInvariant(c) : c)));
+            LowerAscii(trimmed.ToUpperInvariant()),
+            LowerAscii(trimmed));
     }
+
+    private static string LowerAscii(string text) =>
+        string.Concat(text.Select(c => char.IsAscii(c) ? char.ToLowerInvariant(c) : c));
 }

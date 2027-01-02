@@ -33,7 +33,7 @@ public sealed record ForumPostPageDto
     public ForumPostSummaryDto[] Items { get; init; } = [];
 }
 
-/// <summary>A page of community members. <c>Total</c> counts every match this reader may see.</summary>
+/// <summary>A page of community members. <c>Total</c> counts every match this reader can page to.</summary>
 public sealed record PlayerPageDto
 {
     public int Total { get; init; }

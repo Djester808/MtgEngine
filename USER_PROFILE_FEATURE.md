@@ -70,14 +70,17 @@ outside `/api/users`, where the next segment is always a username.
 - `page` is pulled into 1–20,000 and `pageSize` into 1–50, and the answer says what was served.
   A longer `q`, an unknown `sort`, or too many, too long or blank `formats` is a 400.
 - `q` is plain text, matched in SQL as a substring. `%`, `_` and regex characters mean
-  themselves. ASCII letters match in any case. Other letters match when they are all capitals
-  or all small in the stored text, because SQLite's `lower()` only knows ASCII.
+  themselves. ASCII letters match in any case. Other letters match as typed, or when they are
+  all capitals or all small in the stored text, because SQLite's `lower()` only knows ASCII.
 - Order is total, so a post or player does not repeat across pages: posts end on the newest
   and then the post id, players on the username.
 - Forum search applies the visibility of the forum list, before counting and paging.
   `sort=comments` ranks by the comments this reader can see.
 - The player search leaves out members the signed-in reader blocked. Its counts are the
   directory's public counts, so a member with `HideProfileDecks` shows and ranks with 0 decks.
+- Signed out, the player search ends after the first 200 players of an answer: `total` is at
+  most 200 and a later page is empty. Usernames are also sign-in names, so the whole directory
+  is for members. 200 is also the most `GET /api/users` gives.
 - There is no colour filter: a deck's colours come from the card catalogue, not the database.
 
 ### Owner — `ProfileController`, `[Authorize]`

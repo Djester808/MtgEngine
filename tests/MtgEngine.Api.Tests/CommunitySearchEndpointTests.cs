@@ -217,22 +217,44 @@ public sealed class CommunitySearchEndpointTests : IDisposable
     // ---- Players -----------------------------------------------------------
 
     [Fact]
-    public async Task Player_pages_reach_every_member_past_the_old_limit_of_200()
+    public async Task Player_pages_reach_every_member_past_200_for_a_signed_in_reader()
     {
+        var reader = await _api.AddUserAsync("aaa_reader");
         string[] names = [.. Enumerable.Range(0, 205).Select(i => $"member{i:D3}")];
         await SaveAsync([.. names.Select(n => Member(n))]);
+        var token = await SignInAsync(reader);
 
         var seen = new List<string?>();
         foreach (var page in Enumerable.Range(1, 5))
         {
             // 500 is asked for and 50 is served.
-            var body = await ReadAsync($"/api/players?pageSize=500&page={page}");
-            Assert.Equal((205, page, 50), (body.GetProperty("total").GetInt32(), body.GetProperty("page").GetInt32(), body.GetProperty("pageSize").GetInt32()));
+            var body = await ReadAsync($"/api/players?pageSize=500&page={page}", token);
+            Assert.Equal((206, page, 50), (body.GetProperty("total").GetInt32(), body.GetProperty("page").GetInt32(), body.GetProperty("pageSize").GetInt32()));
             seen.AddRange(Names(body, "username"));
         }
 
-        Assert.Equal(names, seen);
-        Assert.Equal(20, (await ReadAsync("/api/players")).GetProperty("items").GetArrayLength());
+        Assert.Equal(["aaa_reader", .. names], seen);
+        Assert.Equal(20, (await ReadAsync("/api/players", token)).GetProperty("items").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("&q=member&sort=name")]
+    public async Task Player_pages_end_after_200_members_for_a_signed_out_reader(string search)
+    {
+        string[] names = [.. Enumerable.Range(0, 205).Select(i => $"member{i:D3}")];
+        await SaveAsync([.. names.Select(n => Member(n))]);
+
+        // Page 7 holds places 181 to 210, so the bound falls inside it.
+        var seen = new List<string?>();
+        foreach (var page in Enumerable.Range(1, 8))
+        {
+            var body = await ReadAsync($"/api/players?pageSize=30&page={page}{search}");
+            Assert.Equal((200, page), (body.GetProperty("total").GetInt32(), body.GetProperty("page").GetInt32()));
+            seen.AddRange(Names(body, "username"));
+        }
+
+        Assert.Equal(names.Take(200), seen);
     }
 
     [Fact]
@@ -289,6 +311,8 @@ public sealed class CommunitySearchEndpointTests : IDisposable
     [InlineData("(a+)+$", "(a+)+$ combo", "aaaa")]
     [InlineData("élan", "ÉLAN Vital", "Elan")]
     [InlineData("ÆTHER", "æther Storm", "Aether")]
+    [InlineData("Эльфы", "Эльфы", "Гоблины")]
+    [InlineData("Éowyn and Lúthien", "Éowyn and Lúthien", "Eowyn and Luthien")]
     public async Task Search_text_is_plain_text_in_any_case(string q, string match, string other)
     {
         var author = Member("author", displayName: match);

@@ -67,11 +67,11 @@ public sealed class ForumService : IForumService
         var posts = _context.ForumPosts.AsNoTracking().VisibleTo(_context, viewerId);
 
         // Contains is a plain substring test in SQL, so % and _ are ordinary characters.
-        if (SearchTerm.From(query.Q) is var (lower, upper))
+        if (SearchTerm.From(query.Q) is var (lower, upper, typed))
             posts = posts.Where(p =>
                 p.AuthorUsername.ToLower().Contains(lower)
                 || _context.Collections.Any(c => c.Id == p.DeckId
-                    && (c.Name.ToLower().Contains(lower) || c.Name.ToLower().Contains(upper))));
+                    && (c.Name.ToLower().Contains(lower) || c.Name.ToLower().Contains(upper) || c.Name.ToLower().Contains(typed))));
 
         if (query.Formats is { Length: > 0 })
         {
