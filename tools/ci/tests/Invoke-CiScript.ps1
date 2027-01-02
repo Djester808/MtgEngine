@@ -4,14 +4,14 @@
     tools/ci the way a workflow step does.
 #>
 
-function Invoke-CiScript([string] $Name, [hashtable] $Parameters) {
+function Invoke-CiScript([string] $Name, [hashtable] $Parameters, [string] $Folder = "$PSScriptRoot/..") {
     # Returns what a workflow step shows: the exit code, the log and the job summary.
     $summaryFile = Join-Path $TestDrive "summary-$([guid]::NewGuid()).md"
     $previousSummary = $env:GITHUB_STEP_SUMMARY
     $env:GITHUB_STEP_SUMMARY = $summaryFile
     Set-Variable -Name LASTEXITCODE -Scope Global -Value 0
     try {
-        $log = & "$PSScriptRoot/../$Name" @Parameters *>&1
+        $log = & "$Folder/$Name" @Parameters *>&1
         $exitCode = $LASTEXITCODE
     }
     catch {

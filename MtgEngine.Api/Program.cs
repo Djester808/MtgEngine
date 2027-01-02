@@ -156,6 +156,7 @@ builder.Services.AddScryfallImageOptions();
 
 // Game execution is absent while the foundation models are rebuilt.
 
+builder.Services.AddSingleton<AiCacheFlights>();
 builder.Services.AddScoped<IAiCacheService, AiCacheService>();
 
 // Reads each commander's text once and returns its requirements as structured data, so no

@@ -65,6 +65,10 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 $report = ($json -join "`n") | ConvertFrom-Json
+if ($null -eq $report) {
+    Write-Output '::error::dotnet list package printed no report.'
+    exit 1
+}
 
 $problems = @(
     foreach ($problem in Get-ReportArray $report 'problems') {
