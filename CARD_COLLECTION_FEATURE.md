@@ -1140,7 +1140,8 @@ A failure or cancellation before commit leaves no deck.
 The live-API cache keyed by name holds at most `ScryfallCache:MaxNameEntries` (default 5,000)
 names in memory and as many files in `card-cache/by-name`; when either is full it is emptied
 before the next name is kept. The folder is listed once at start and then counted as lookups
-write to it, so a cache miss lists the folder only when it is full and is being emptied. Names are free text, so before this every distinct junk name
+write to it, so a cache miss lists the folder only when it is full and is being emptied. A file
+that cannot be deleted stays and is counted, and does not stop the others from going. Names are free text, so before this every distinct junk name
 stayed in memory for the life of the process. Tests: `DeckImportBoundsTests`,
 `ScryfallNameCacheTests`.
 
