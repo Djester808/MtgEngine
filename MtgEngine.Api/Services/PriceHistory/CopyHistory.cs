@@ -159,6 +159,7 @@ internal static class CopyHistory
     /// it then took the old row away and added its copies, so there is nothing left to move.
     /// </summary>
     private static bool IsMerge(List<CollectionCardEvent> ordered, int index, (string? Printing, string Board) old) =>
+        // mutation-gate equivalent `index > 2`: a removal as the first event takes more than was held, and the replay stops there
         index >= 2 && ordered[index - 2].EventType == CollectionCardEventType.Removed
         && Place(ordered[index - 2]) == old && Place(ordered[index - 1]) == Place(ordered[index]);
 

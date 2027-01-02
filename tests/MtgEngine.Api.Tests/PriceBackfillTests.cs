@@ -433,7 +433,7 @@ public sealed class PriceBackfillTests : IDisposable
         ServeFlat(1.25m);
         var binder = _bench.AddCollection(First.AddDays(-30));
         _bench.Change(binder, First.AddDays(-20), Printing, regular: 1);
-        await _bench.EditPrintingAsync(binder, First.AddDays(10), from: Printing, to: Other);
+        await _bench.EditPrintingAsync(binder, First, from: Printing, to: Other);
 
         await _bench.RunAsync();
 
