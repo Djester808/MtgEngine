@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using MtgEngine.Api.RateLimiting;
 
@@ -143,6 +144,71 @@ public sealed class RateLimitingTests
         await api.AddUserAsync("Jace");
         var seat = await http.SendAsync(ApiFactory.Post("/api/auth/seat-token", new { username = "jace", password = ApiFactory.Password }));
         Assert.Equal(HttpStatusCode.OK, seat.StatusCode);
+    }
+
+    private static HttpRequestMessage SeatSignIn(string username, string password, string peer)
+    {
+        var request = ApiFactory.Post("/api/auth/seat-token", new { username, password });
+        request.Headers.Add("X-Test-Peer", peer);
+        return request;
+    }
+
+    [Fact]
+    public async Task One_name_past_its_seat_limit_is_refused_from_every_address_even_with_the_right_password()
+    {
+        using var limited = Limited("SeatUsername", 2);
+        using var api = limited.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IStartupFilter, PeerFromHeader>()));
+        using var http = api.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), HandleCookies = false });
+        await limited.AddUserAsync("Jace");
+        await limited.AddUserAsync("Nissa");
+
+        // The name is counted as the password check reads it: trimmed, in any case.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await http.SendAsync(SeatSignIn("jace", "wrong-password", "203.0.113.1"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await http.SendAsync(SeatSignIn(" JACE ", "wrong-password", "203.0.113.2"))).StatusCode);
+
+        await AssertTooManyRequestsAsync(await http.SendAsync(SeatSignIn("Jace", ApiFactory.Password, "203.0.113.3")));
+        Assert.Equal(0, await limited.WithDbAsync(db => db.LifeSeatTokens.CountAsync()));
+
+        // Another player at the same table, and the same player's own login, are untouched.
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(SeatSignIn("nissa", ApiFactory.Password, "203.0.113.3"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(ApiFactory.Post("/api/auth/login", new { username = "jace", password = ApiFactory.Password }))).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_name_with_no_account_is_limited_like_one_that_has()
+    {
+        using var api = Limited("SeatUsername", 1);
+        using var http = api.Client();
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await http.SendAsync(BadSeatSignIn())).StatusCode);
+
+        await AssertTooManyRequestsAsync(await http.SendAsync(BadSeatSignIn()));
+    }
+
+    [Fact]
+    public async Task A_seat_sign_in_refused_as_invalid_does_not_use_up_the_names_budget()
+    {
+        using var api = Limited("SeatUsername", 1);
+        using var http = api.Client();
+        await api.AddUserAsync("Jace");
+
+        var invalid = await http.SendAsync(ApiFactory.Post("/api/auth/seat-token", new { username = "jace", password = "" }));
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        var seat = await http.SendAsync(ApiFactory.Post("/api/auth/seat-token", new { username = "jace", password = ApiFactory.Password }));
+        Assert.Equal(HttpStatusCode.OK, seat.StatusCode);
+    }
+
+    [Fact]
+    public async Task With_the_shipped_limits_the_11th_seat_sign_in_for_one_name_in_a_minute_is_rejected()
+    {
+        using var api = new ApiFactory();
+        using var http = api.Client();
+
+        for (var attempt = 0; attempt < 10; attempt++)
+            Assert.Equal(HttpStatusCode.Unauthorized, (await http.SendAsync(BadSeatSignIn())).StatusCode);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await http.SendAsync(BadSeatSignIn())).StatusCode);
     }
 
     [Fact]
@@ -402,6 +468,7 @@ public sealed class RateLimitingTests
     [Theory]
     [InlineData("RateLimiting:Import:PermitLimit", "0")]
     [InlineData("RateLimiting:Auth:Window", "00:00:00")]
+    [InlineData("RateLimiting:SeatUsername:PermitLimit", "0")]
     [InlineData("RateLimiting:Ai:TokensPerWindow", "0")]
     [InlineData("RateLimiting:CollectionQuery:TokensPerWindow", "0")]
     public void A_limit_of_zero_stops_startup(string key, string value)

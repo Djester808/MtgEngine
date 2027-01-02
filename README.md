@@ -93,6 +93,7 @@ whose `detail` reads "Too many requests. Try again in N seconds."
 | global | client IP | 300 / min | every request |
 | `auth` | client IP | 10 / min | `/api/auth/*` except seat sign-in; `/api/account/*` changes |
 | `seat-auth` | client IP | 30 / min | `POST /api/auth/seat-token`, `/seat-token/revoke`, `POST /api/matches` |
+| seat name (`SeatUsername`) | name typed, any address | 10 / min | `POST /api/auth/seat-token`, on top of `seat-auth` |
 | `public-read` | client IP | 120 / min | anonymous reads: `/api/explore/*`, `/api/commanders/*` (not suggestions), forum list, search and post, `/api/rules/*`, `/api/users/*`, `/api/players`, public collection summary |
 | `csp-report` | client IP | 60 / min | `POST /api/csp-reports` |
 | `ai` | user | 20 burst, +10 / min | every action that can reach the Anthropic API, including the two AI apply routes |
