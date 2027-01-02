@@ -119,11 +119,12 @@ public sealed class AiBuildPlanTests
         public int Writes { get; private set; }
         public CollectionCardDto[] Existing { get; init; } = [];
         public string? Secondary { get; init; }
+        public string? Color { get; init; }
         public List<string> WrittenOracleIds { get; } = [];
         public Dictionary<string, string?> WrittenPrintings { get; } = [];
 
         public override Task<DeckDetailDto?> GetDeckAsync(Guid deckId, string userId, CancellationToken ct = default) =>
-            Task.FromResult<DeckDetailDto?>(new DeckDetailDto { Id = deckId, Name = "Deck", Cards = Existing, CommanderOracleId = CommanderOracleId, SecondaryCommanderOracleId = Secondary });
+            Task.FromResult<DeckDetailDto?>(new DeckDetailDto { Id = deckId, Name = "Deck", Cards = Existing, CommanderOracleId = CommanderOracleId, SecondaryCommanderOracleId = Secondary, CommanderColor = Color });
 
         public override Task<(CollectionCardDto Card, bool Created)> AddCardToCollectionAsync(
             Guid collectionId, string userId, AddCardToCollectionRequest request, CancellationToken ct = default)
@@ -378,6 +379,53 @@ public sealed class AiBuildPlanTests
         Assert.Equal(1, result.CardsSkipped);
         Assert.Contains(green.OracleId, deck.WrittenOracleIds);
         Assert.DoesNotContain(red.OracleId, deck.WrittenOracleIds);
+    }
+
+    [Theory] // #240: the commander's own text decides, with the colour chosen for the deck.
+    [InlineData("R", true)]
+    [InlineData("W", false)]
+    [InlineData(null, false)]
+    public async Task A_build_takes_the_off_colour_cards_the_commanders_text_allows(string? color, bool takesRedSpell)
+    {
+        var bolt = new CardDefinition
+        {
+            OracleId = "oracle-bolt",
+            Name = "Lightning Bolt",
+            ColorIdentity = [ManaColor.Red],
+            CardTypes = CardType.Instant,
+            Legalities = new Dictionary<string, string> { ["commander"] = "legal" },
+        };
+        const string rule = "A deck with this commander can have instant and sorcery cards of one additional color not in this commander's color identity and any basic land cards.";
+        var commander = new CardDefinition
+        {
+            OracleId = CommanderOracleId,
+            Name = "Test Commander",
+            OracleText = "Rulebreaker — " + rule,
+            ColorIdentity = [ManaColor.Green],
+            CardTypes = CardType.Creature,
+            Supertypes = ["Legendary"],
+            Legalities = new Dictionary<string, string> { ["commander"] = "legal" },
+        };
+        var cards = new Cards { Known = [bolt, Card("Mountain Friend", ManaColor.Red), Card("Forest Friend", ManaColor.Green)], Primary = commander };
+        var model = new ScriptedModel("Lightning Bolt", "Mountain Friend", "Forest Friend");
+        var deck = new ReadOnlyDeck { Color = color };
+        var sut = new AiBuildService(cards, deck, new NoEdhrec(), model, TestModels.Options, new Doctrine(), new NoAnalysis(),
+            NullLogger<AiBuildService>.Instance);
+
+        var plan = await sut.PlanDeckAsync(DeckId, UserId, Request());
+
+        string[] expected = takesRedSpell ? ["Lightning Bolt", "Forest Friend"] : ["Forest Friend"];
+        Assert.Equal(expected, plan.Cards.Select(c => c.Name));
+        var chosen = color switch { "R" => " The chosen color is Red.", "W" => " The chosen color is White.", _ => "" };
+        Assert.Contains($"Green (the commander changes this rule: \"{rule}\"{chosen})", AiFakes.PromptOf(model.LastBuild!), StringComparison.Ordinal);
+
+        await sut.ApplyPlanAsync(DeckId, UserId, new AiApplyPlanRequest
+        {
+            CommanderOracleId = CommanderOracleId,
+            Bracket = 3,
+            Cards = [new PlannedCardDto { OracleId = bolt.OracleId, Name = bolt.Name, Board = "main" }],
+        });
+        Assert.Equal(takesRedSpell, deck.WrittenOracleIds.Contains(bolt.OracleId));
     }
 
     [Fact]

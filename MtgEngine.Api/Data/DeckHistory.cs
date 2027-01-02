@@ -55,7 +55,8 @@ internal sealed class DeckHistory : IDisposable
     public void Dispose() => _current.Value = _parent;
 
     internal sealed record State(string Name, string? Format, string? CommanderOracleId, string? SecondaryCommanderOracleId,
-        string? Notes, string? Description, string? CoverUri, List<string> Tags, DeckCategory[] Categories, Snapshot[] Rows);
+        string? Notes, string? Description, string? CoverUri, List<string> Tags, DeckCategory[] Categories, Snapshot[] Rows,
+        string? CommanderColor = null);
 
     // Read the stored rows even for a tracked edit: the tracker already has the new counts.
     // Undo can capture a hidden deck. Restore has already checked ownership under the lock.
@@ -80,6 +81,7 @@ internal sealed class DeckHistory : IDisposable
                 Format = d.Format,
                 CommanderOracleId = d.CommanderOracleId,
                 SecondaryCommanderOracleId = d.SecondaryCommanderOracleId,
+                CommanderColor = d.CommanderColor,
                 Notes = d.Notes,
                 Description = d.Description,
                 CoverUri = d.CoverUri,
@@ -109,7 +111,8 @@ internal sealed class DeckHistory : IDisposable
                 deck.CoverUri,
                 deck.Tags,
                 contents.Categories,
-                rows));
+                rows,
+                deck.CommanderColor));
         }
         return buffer.ToArray();
     }

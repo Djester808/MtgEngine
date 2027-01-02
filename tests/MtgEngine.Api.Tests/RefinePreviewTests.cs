@@ -40,11 +40,11 @@ public sealed class RefinePreviewTests
         Legalities = new Dictionary<string, string> { ["commander"] = "legal" },
     };
 
-    private static CardDefinition Commander() => new()
+    private static CardDefinition Commander(string text = "Does a thing.") => new()
     {
         OracleId = CommanderOracleId,
         Name = "Test Commander",
-        OracleText = "Does a thing.",
+        OracleText = text,
         ColorIdentity = [ManaColor.Green],
         CardTypes = CardType.Creature,
         Supertypes = ["Legendary"],
@@ -54,9 +54,10 @@ public sealed class RefinePreviewTests
     private sealed class Cards : StubScryfallService
     {
         public required IReadOnlyList<CardDefinition> Known { get; init; }
+        public CardDefinition Leader { get; init; } = Commander();
 
         public override Task<CardDefinition?> GetByOracleIdAsync(string oracleId) =>
-            Task.FromResult(Known.Concat([Commander()]).FirstOrDefault(c => c.OracleId == oracleId));
+            Task.FromResult(Known.Concat([Leader]).FirstOrDefault(c => c.OracleId == oracleId));
 
         public override Task<CardDefinition?> GetByScryfallIdAsync(string scryfallId) =>
             GetByOracleIdAsync(scryfallId["print-".Length..]);
@@ -195,6 +196,26 @@ public sealed class RefinePreviewTests
         var deck = new CountingDeck();
         var model = new OneSwap();
         return (Service(deck, model), deck, model);
+    }
+
+    [Theory] // #240
+    [InlineData("A deck with this commander can have creature cards with mana value 2 or greater of any color identity and any basic land cards.", true)]
+    [InlineData("A deck with this commander can have creature cards with mana value 3 or greater of any color identity and any basic land cards.", false)]
+    public async Task A_swap_brings_in_the_off_colour_card_the_commanders_text_allows(string rule, bool allowed)
+    {
+        var cards = new Cards
+        {
+            Known = [Card("Weak Card"), Card("Strong Card", ManaColor.Red)],
+            Leader = Commander("Rulebreaker — " + rule),
+        };
+        var model = new OneSwap();
+        var sut = new AiBuildService(cards, new CountingDeck(), new NoEdhrec(), model, TestModels.Options, new Doctrine(),
+            new NoAnalysis(), NullLogger<AiBuildService>.Instance);
+
+        var result = await sut.RefineDeckAsync(DeckId, UserId, new AiRefineRequest { Preview = true });
+
+        Assert.Equal(allowed ? ["Strong Card"] : [], result.Swaps.Select(s => s.In));
+        Assert.Contains($"Green (the commander changes this rule: \"{rule}\")", AiFakes.PromptOf(model.Last!), StringComparison.Ordinal);
     }
 
     [Fact]

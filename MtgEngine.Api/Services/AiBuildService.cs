@@ -378,8 +378,8 @@ public sealed class AiBuildService : IAiBuildService
         // LLM call, then failed every insert and reported a 200 with zero cards added.
         var existingDeck = await _collection.GetDeckAsync(deckId, userId, ct)
             ?? throw new ResourceNotFoundException($"Deck not found: {deckId}");
-        var cmdColors = await CommanderColorsAsync(cmdDef, existingDeck, ct);
-        var colorNames = FormatColors(cmdColors);
+        var (cmdColors, exceptions) = await CommanderColorsAsync(cmdDef, existingDeck, ct);
+        var colorNames = FormatColors(cmdColors) + exceptions.Describe();
         var existingCards = existingDeck.Cards;
 
         var addedOracleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -407,12 +407,12 @@ public sealed class AiBuildService : IAiBuildService
 
         // Fetch cards from recent sets to feed the LLM as candidates
         var recentSetCodes = await _scryfall.GetRecentSetCodesAsync(maxSets: RecentSetCount, ct: ct);
-        var recentCardNames = await _scryfall.GetRecentCardNamesAsync(recentSetCodes, cmdColors, ct: ct);
+        var recentCardNames = await _scryfall.GetRecentCardNamesAsync(recentSetCodes, cmdColors, exceptions: exceptions, ct: ct);
 
         // Commander-specific candidate pool, hard-filtered before the model ever sees it.
         // Constraining selection to legal cards beats instructing the model to respect
         // the constraint -- a prompt-only attempt at that measured strictly worse.
-        var pool = await BuildCandidatePoolAsync(cmdDef, cmdColors, request.Bracket, PriceCeiling(request.PriceRange), request.Brief, ct);
+        var pool = await BuildCandidatePoolAsync(cmdDef, cmdColors, exceptions, request.Bracket, PriceCeiling(request.PriceRange), request.Brief, ct);
 
         var llmResult = await CallAnthropicAsync(
             cmdDef.Name,
@@ -435,14 +435,14 @@ public sealed class AiBuildService : IAiBuildService
         var mainCandidates = llmResult.Main.Concat(llmResult.Substitutes).ToArray();
 
         var main = await SelectCards(
-            mainCandidates, "main", cmdColors, addedOracleIds, mainSlotsLeft, request.Bracket, PriceCeiling(request.PriceRange), ct);
+            mainCandidates, "main", cmdColors, exceptions, addedOracleIds, mainSlotsLeft, request.Bracket, PriceCeiling(request.PriceRange), ct);
 
         var side = request.IncludeSideboard
-            ? await SelectCards(llmResult.Side, "side", cmdColors, addedOracleIds, 10, request.Bracket, PriceCeiling(request.PriceRange), ct)
+            ? await SelectCards(llmResult.Side, "side", cmdColors, exceptions, addedOracleIds, 10, request.Bracket, PriceCeiling(request.PriceRange), ct)
             : Selection.Empty;
 
         var maybe = request.IncludeMaybeboard
-            ? await SelectCards(llmResult.Maybe, "maybe", cmdColors, addedOracleIds, 10, request.Bracket, PriceCeiling(request.PriceRange), ct)
+            ? await SelectCards(llmResult.Maybe, "maybe", cmdColors, exceptions, addedOracleIds, 10, request.Bracket, PriceCeiling(request.PriceRange), ct)
             : Selection.Empty;
 
         var byReason = new Dictionary<string, int>();
@@ -556,7 +556,7 @@ public sealed class AiBuildService : IAiBuildService
         var deck = await _collection.GetDeckAsync(deckId, userId, ct)
             ?? throw new ResourceNotFoundException($"Deck not found: {deckId}");
 
-        var cmdColors = await CommanderColorsAsync(cmdDef, deck, ct);
+        var (cmdColors, exceptions) = await CommanderColorsAsync(cmdDef, deck, ct);
         var addedOracleIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             { cmdDef.OracleId };
 
@@ -592,6 +592,7 @@ public sealed class AiBuildService : IAiBuildService
                 candidates,
                 board,
                 cmdColors,
+                exceptions,
                 addedOracleIds,
                 ceiling,
                 request.Bracket,
@@ -1068,7 +1069,7 @@ public sealed class AiBuildService : IAiBuildService
         var cmdDef = await _scryfall.GetByOracleIdAsync(deck.CommanderOracleId, ct)
             ?? throw new ResourceNotFoundException($"Commander not found: {deck.CommanderOracleId}");
 
-        var cmdColors = await CommanderColorsAsync(cmdDef, deck, ct);
+        var (cmdColors, exceptions) = await CommanderColorsAsync(cmdDef, deck, ct);
 
         // What the deck currently measures.
         //
@@ -1105,10 +1106,10 @@ public sealed class AiBuildService : IAiBuildService
         if (swappable.Length == 0)
             return new AiRefineResultDto { DeckSizeBefore = sizeBefore, DeckSizeAfter = sizeBefore };
 
-        var pool = await BuildCandidatePoolAsync(cmdDef, cmdColors, request.Bracket, PriceCeiling(request.PriceRange), ct: ct);
+        var pool = await BuildCandidatePoolAsync(cmdDef, cmdColors, exceptions, request.Bracket, PriceCeiling(request.PriceRange), ct: ct);
 
         var proposed = await CallRefineAsync(
-            cmdDef.Name, cmdDef.OracleText ?? string.Empty, FormatColors(cmdColors),
+            cmdDef.Name, cmdDef.OracleText ?? string.Empty, FormatColors(cmdColors) + exceptions.Describe(),
             swappable.Select(c => c.CardDetails!.Name).ToArray(),
             request, pool, deckFacts, ct);
 
@@ -1145,7 +1146,7 @@ public sealed class AiBuildService : IAiBuildService
         Guid deckId, string userId, DeckDetailDto deck, CardDefinition cmdDef,
         ProposedSwap[] proposed, int bracket, bool preview, decimal? maxUsd, CancellationToken ct)
     {
-        var cmdColors = await CommanderColorsAsync(cmdDef, deck, ct);
+        var (cmdColors, exceptions) = await CommanderColorsAsync(cmdDef, deck, ct);
 
         using var action = new DeckHistory(DeckChange.Swaps);
         var swappable = deck.Cards
@@ -1188,7 +1189,7 @@ public sealed class AiBuildService : IAiBuildService
             { Reject(Rejection.UnknownCard); continue; }
 
             // Shared ladder with AddCards — color identity, commander legality, bracket.
-            if (CardGrounding.ValidateForCommanderDeck(inDef, cmdColors, bracket) is string rejection)
+            if (CardGrounding.ValidateForCommanderDeck(inDef, cmdColors, bracket, exceptions) is string rejection)
             { Reject(rejection); continue; }
 
             var printings = await _scryfall.TryGetPrintingsAsync(inDef.OracleId, ct);
@@ -1379,7 +1380,7 @@ public sealed class AiBuildService : IAiBuildService
     }
 
     private async Task<CandidatePool> BuildCandidatePoolAsync(
-        CardDefinition commander, HashSet<ManaColor> cmdColors, int bracket, decimal? maxUsd,
+        CardDefinition commander, IReadOnlySet<ManaColor> cmdColors, CommanderExceptions exceptions, int bracket, decimal? maxUsd,
         string? brief = null, CancellationToken ct = default)
     {
         // Timed because it is the one stage of a build invisible from outside: the stream's
@@ -1387,7 +1388,7 @@ public sealed class AiBuildService : IAiBuildService
         // before the first frame is this, and it scans the whole legal pool.
         var poolWatch = System.Diagnostics.Stopwatch.StartNew();
         var commanderName = commander.Name;
-        var legalByRole = await _scryfall.GetLegalCardsByRoleAsync(cmdColors, bracket, maxUsd, ct);
+        var legalByRole = await _scryfall.GetLegalCardsByRoleAsync(cmdColors, bracket, maxUsd, exceptions, ct);
         var legal = legalByRole.SelectMany(kv => kv.Value).ToArray();
         if (legal.Length == 0)
             return CandidatePool.Empty;
@@ -1546,12 +1547,12 @@ public sealed class AiBuildService : IAiBuildService
     /// </remarks>
     private Task<Selection> SelectCards(
         string[] names, string board,
-        HashSet<ManaColor> cmdColors, HashSet<string> addedOracleIds, int maxCards, int bracket, decimal? maxUsd, CancellationToken ct) =>
-        SelectCards(names.Select(name => (name, (PlannedCard?)null)), board, cmdColors, addedOracleIds, maxCards, bracket, maxUsd, ct);
+        IReadOnlySet<ManaColor> cmdColors, CommanderExceptions exceptions, HashSet<string> addedOracleIds, int maxCards, int bracket, decimal? maxUsd, CancellationToken ct) =>
+        SelectCards(names.Select(name => (name, (PlannedCard?)null)), board, cmdColors, exceptions, addedOracleIds, maxCards, bracket, maxUsd, ct);
 
     private async Task<Selection> SelectCards(
         IEnumerable<(string Name, PlannedCard? Resolved)> candidates, string board,
-        HashSet<ManaColor> cmdColors, HashSet<string> addedOracleIds, int maxCards, int bracket, decimal? maxUsd, CancellationToken ct)
+        IReadOnlySet<ManaColor> cmdColors, CommanderExceptions exceptions, HashSet<string> addedOracleIds, int maxCards, int bracket, decimal? maxUsd, CancellationToken ct)
     {
         var picked = new List<PlannedCard>();
         int skipped = 0;
@@ -1576,7 +1577,7 @@ public sealed class AiBuildService : IAiBuildService
                 { Reject(Rejection.UnknownCard); continue; }
 
                 // Shared ladder with RefineDeckAsync — color identity, legality, bracket.
-                if (CardGrounding.ValidateForCommanderDeck(def, cmdColors, bracket) is string rejection)
+                if (CardGrounding.ValidateForCommanderDeck(def, cmdColors, bracket, exceptions) is string rejection)
                 {
                     if (rejection == Rejection.ColorIdentity && _logger.IsEnabled(LogLevel.Debug))
                     {
@@ -2046,20 +2047,22 @@ public sealed class AiBuildService : IAiBuildService
     private static bool IsCommander(string oracleId, DeckDetailDto deck) =>
         string.Equals(oracleId, deck.CommanderOracleId, StringComparison.OrdinalIgnoreCase)
         || string.Equals(oracleId, deck.SecondaryCommanderOracleId, StringComparison.OrdinalIgnoreCase);
-    private async Task<HashSet<ManaColor>> CommanderColorsAsync(CardDefinition primary, DeckDetailDto deck, CancellationToken ct)
+    private async Task<(IReadOnlySet<ManaColor> Colors, CommanderExceptions Exceptions)> CommanderColorsAsync(
+        CardDefinition primary, DeckDetailDto deck, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var colors = primary.ColorIdentity.ToHashSet();
+        var commanders = new List<CardDefinition> { primary };
         if (!string.IsNullOrEmpty(deck.SecondaryCommanderOracleId))
         {
             var secondary = await _scryfall.GetByOracleIdAsync(deck.SecondaryCommanderOracleId, ct)
                 ?? throw new ResourceNotFoundException("Secondary commander not found.");
-            colors.UnionWith(secondary.ColorIdentity);
+            commanders.Add(secondary);
         }
-        return colors;
+        return (commanders.SelectMany(card => card.ColorIdentity).ToHashSet(),
+            CommanderExceptions.For(commanders, deck.CommanderColor));
     }
 
-    private static string FormatColors(HashSet<ManaColor> colors)
+    private static string FormatColors(IReadOnlySet<ManaColor> colors)
     {
         if (colors.Count == 0)
             return "Colorless";

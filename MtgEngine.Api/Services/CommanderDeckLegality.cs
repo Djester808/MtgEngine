@@ -13,20 +13,23 @@ public static class CommanderDeckLegality
     /// <summary>CR 903.5a.</summary>
     public const int DeckSize = 100;
 
+    /// <summary>What the designated commanders allow in this deck.</summary>
+    internal sealed record CommanderCheck(CommanderExceptions Exceptions, Func<CardDefinition, ManaColor[]>? OutsideIdentity);
+
     /// <summary>Check the designation once and return the colour check for cards in Main.</summary>
-    internal static Func<CardDefinition, ManaColor[]>? CheckCommanders(
-        IReadOnlyList<DeckLegalityEntry> main, string? commanderOracleId, string? partnerOracleId,
+    internal static CommanderCheck CheckCommanders(
+        IReadOnlyList<DeckLegalityEntry> main, string? commanderOracleId, string? partnerOracleId, string? chosenColor,
         List<DeckLegalityIssue> issues, bool brawl)
     {
         var commanders = Commanders(main, commanderOracleId, partnerOracleId, issues, brawl);
+        var exceptions = CommanderExceptions.For(commanders, chosenColor);
         // CR 702.124c: two commanders share one, combined colour identity. With no commander the
-        // identity is undefined (CR 903.4f), so nothing can be outside it.
-        if (commanders.Count == 0)
-            return null;
-        var identity = commanders.SelectMany(card => card.ColorIdentity)
-            .Where(color => color != ManaColor.Colorless).ToHashSet();
-        var basic = brawl && identity.Count == 0 ? PreferredBasicType(main) : null;
-        return card => OutsideIdentity(card, identity, basic);
+        // identity is undefined (CR 903.4f), so nothing can be outside it. Nor is it judged when the
+        // commander changes it (CR 101.1, 113.6n) in words the server does not understand.
+        if (commanders.Count == 0 || !exceptions.AllRead)
+            return new(exceptions, null);
+        var basic = brawl && exceptions.Identity.Count == 0 ? PreferredBasicType(main) : null;
+        return new(exceptions, card => exceptions.StillOutside(card, OutsideIdentity(card, exceptions.Identity, basic)));
     }
 
     // CR 903.12e: count basic land types across printings and names, breaking ties in WUBRG order.
@@ -76,7 +79,7 @@ public static class CommanderDeckLegality
     /// The colours outside the identity: CR 903.5c (colour identity) and 903.5d (a land's basic
     /// land types), each colour once, in WUBRG order.
     /// </summary>
-    private static ManaColor[] OutsideIdentity(CardDefinition card, HashSet<ManaColor> identity, ManaColor? basic)
+    private static ManaColor[] OutsideIdentity(CardDefinition card, IReadOnlySet<ManaColor> identity, ManaColor? basic)
     {
         var landColors = card.IsLand
             ? card.Subtypes.Select(BasicLandColor).OfType<ManaColor>()

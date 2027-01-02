@@ -118,6 +118,19 @@ internal static class CardFactSheet
         var outside = card.ColorIdentity.Where(c => !req.Colours.Contains(c)).ToArray();
         if (outside.Length > 0)
         {
+            if (req.Exceptions is { } exceptions)
+            {
+                var asCard = AsCard(card);
+                var still = exceptions.StillOutside(asCard, outside);
+                if (still.Length == 0 || exceptions.WaitsForColor(asCard, still))
+                {
+                    facts.Add($"colour identity {string.Join("", card.ColorIdentity)} is outside " +
+                              $"the commander's {string.Join("", req.Colours)}, but the commander's own text allows it" +
+                              (still.Length == 0 ? "" : " when it has the one colour chosen for the deck"));
+                    return;
+                }
+            }
+
             // Should never reach a scoring prompt; the pool filters on identity. Stated
             // rather than dropped so a filtering bug is visible instead of silent.
             facts.Add($"colour identity {string.Join("", card.ColorIdentity)} is OUTSIDE " +
@@ -135,6 +148,18 @@ internal static class CardFactSheet
                 : $"land whose identity covers {string.Join("/", covered)} of the commander's colours");
         }
     }
+
+    private static CardDefinition AsCard(FactCard card) => new()
+    {
+        OracleId = card.OracleId,
+        Name = card.Name,
+        Cmc = card.Cmc,
+        OracleText = card.OracleText ?? string.Empty,
+        CardTypes = card.CardTypes,
+        Subtypes = [.. card.Subtypes],
+        Supertypes = card.TypeLine.StartsWith("Basic ", StringComparison.Ordinal) ? ["Basic"] : [],
+        ColorIdentity = card.ColorIdentity,
+    };
 
     private static void AddTribeFacts(FactCard card, CommanderRequirements req, List<string> facts)
     {

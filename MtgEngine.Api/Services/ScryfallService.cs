@@ -152,7 +152,7 @@ public interface IScryfallService : ICardLookup
     /// Keep only cards first printed in these sets. Commander products are mostly
     /// reprints, so without this a "new cards" list fills up with decades-old staples.
     /// </param>
-    Task<string[]> GetRecentCardNamesAsync(IReadOnlySet<string> setCodes, IReadOnlySet<ManaColor> commanderColors, IReadOnlySet<string>? allowedRarities = null, bool debutOnly = false, CancellationToken ct = default);
+    Task<string[]> GetRecentCardNamesAsync(IReadOnlySet<string> setCodes, IReadOnlySet<ManaColor> commanderColors, IReadOnlySet<string>? allowedRarities = null, bool debutOnly = false, CommanderExceptions? exceptions = null, CancellationToken ct = default);
 
     /// <summary>
     /// The full legal card pool for a commander, filtered by a free-text query, for the
@@ -180,7 +180,8 @@ public interface IScryfallService : ICardLookup
     /// is given, so a cap it cannot see is a cap it cannot keep.
     /// </param>
     Task<IReadOnlyDictionary<CardRole, string[]>> GetLegalCardsByRoleAsync(
-        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd = null, CancellationToken ct = default);
+        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd = null,
+        CommanderExceptions? exceptions = null, CancellationToken ct = default);
 
     /// <summary>
     /// Cards that can legally head a Commander deck, optionally filtered by name.

@@ -644,7 +644,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     }
 
     public async Task<IReadOnlyDictionary<CardRole, string[]>> GetLegalCardsByRoleAsync(
-        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd = null, CancellationToken ct = default)
+        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd = null,
+        CommanderExceptions? exceptions = null, CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
@@ -656,8 +657,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 d.Legalities.TryGetValue("commander", out var leg) && leg == "legal"
                 && !d.CardTypes.HasFlag(Domain.Enums.CardType.Token)
                 && !d.Supertypes.Contains("Basic")
-                && (commanderColors.Count == 0
-                    || d.ColorIdentity.All(c => c == ManaColor.Colorless || commanderColors.Contains(c)))
+                && (commanderColors.Count == 0 || CardGrounding.FitsIdentity(d, commanderColors, exceptions))
                 && !(d.GameChanger && bracket < 4)
                 && WithinBudget(catalog, d, maxUsd))
             .ToArray();
@@ -867,6 +867,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             pool = catalog._byOracleId.Values;
         }
 
+        // The browse list and the suggestions know no deck, so a colour its owner chose is not known here.
+        var exceptions = commander is null ? null : CommanderExceptions.For([commander]);
         pool = pool.Where(d =>
             CommanderRules.IsLegalInCommander(d)
             // The commander is already in the deck; offering it back is noise, and it
@@ -879,8 +881,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             && (types == Domain.Enums.CardType.None || (d.CardTypes & types) != Domain.Enums.CardType.None)
             && (cmcMin is null || d.Cmc >= cmcMin)
             && (cmcMax is null || d.Cmc <= cmcMax)
-            && (commanderColors.Count == 0
-                || d.ColorIdentity.All(c => c == ManaColor.Colorless || commanderColors.Contains(c))));
+            && (commanderColors.Count == 0 || CardGrounding.FitsIdentity(d, commanderColors, exceptions)));
 
         // Every term must match somewhere on the card. Typing "destroy target creature"
         // should narrow, not return ten thousand cards containing any of those words;
@@ -1037,6 +1038,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         IReadOnlySet<ManaColor> commanderColors,
         IReadOnlySet<string>? allowedRarities = null,
         bool debutOnly = false,
+        CommanderExceptions? exceptions = null,
         CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
@@ -1074,8 +1076,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 if (def.CardTypes.HasFlag(Domain.Enums.CardType.Token))
                     continue;
                 // Color identity check
-                if (commanderColors.Count > 0 &&
-                    !def.ColorIdentity.All(c => c == ManaColor.Colorless || commanderColors.Contains(c)))
+                if (commanderColors.Count > 0 && !CardGrounding.FitsIdentity(def, commanderColors, exceptions))
                     continue;
                 names.Add(def.Name);
             }

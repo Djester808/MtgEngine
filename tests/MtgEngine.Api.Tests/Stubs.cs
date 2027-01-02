@@ -103,7 +103,7 @@ public abstract class StubScryfallService : IScryfallService
         Honour(() => GetRecentSetsAsync(monthsBack, maxSets), ct);
 
     Task<string[]> IScryfallService.GetRecentCardNamesAsync(IReadOnlySet<string> setCodes, IReadOnlySet<ManaColor> commanderColors,
-        IReadOnlySet<string>? allowedRarities, bool debutOnly, CancellationToken ct) =>
+        IReadOnlySet<string>? allowedRarities, bool debutOnly, CommanderExceptions? exceptions, CancellationToken ct) =>
         Honour(() => GetRecentCardNamesAsync(setCodes, commanderColors, allowedRarities, debutOnly), ct);
 
     Task<(CardDefinition[] Cards, int Total)> IScryfallService.GetCandidatePoolAsync(IReadOnlySet<ManaColor> commanderColors,
@@ -112,7 +112,7 @@ public abstract class StubScryfallService : IScryfallService
         Honour(() => GetCandidatePoolAsync(commanderColors, commander, query, setCodes, gameChangersOnly, types, cmcMin, cmcMax, limit, offset), ct);
 
     Task<IReadOnlyDictionary<CardRole, string[]>> IScryfallService.GetLegalCardsByRoleAsync(
-        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd, CancellationToken ct) =>
+        IReadOnlySet<ManaColor> commanderColors, int bracket, decimal? maxUsd, CommanderExceptions? exceptions, CancellationToken ct) =>
         Honour(() => GetLegalCardsByRoleAsync(commanderColors, bracket, maxUsd), ct);
 
     Task<CardDefinition[]> IScryfallService.SearchCommandersAsync(string? nameQuery, int limit, string? setCode, CancellationToken ct) =>

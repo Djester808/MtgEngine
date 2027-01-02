@@ -1404,6 +1404,7 @@ public sealed class CollectionService : ICollectionService
             Format = deck.Format,
             CommanderOracleId = deck.CommanderOracleId,
             SecondaryCommanderOracleId = deck.SecondaryCommanderOracleId,
+            CommanderColor = deck.CommanderColor,
             Tags = [.. deck.Tags],
             Notes = deck.Notes,
             IsPublished = isPublished,
@@ -1440,7 +1441,7 @@ public sealed class CollectionService : ICollectionService
     /// <summary>
     /// One rule for every screen that sets a format: a deck has commanders only in Commander
     /// (CR 903.3) and in its Brawl option (CR 903.12c), which keeps the Commander rules for partners
-    /// (CR 903.12a, 702.124a). Any other format, or none, clears both.
+    /// (CR 903.12a, 702.124a). Any other format, or none, clears both and the chosen colour.
     /// </summary>
     private static void KeepCommandersOnlyWhereTheFormatHasThem(Collection deck)
     {
@@ -1448,6 +1449,7 @@ public sealed class CollectionService : ICollectionService
             return;
         deck.CommanderOracleId = null;
         deck.SecondaryCommanderOracleId = null;
+        deck.CommanderColor = null;
     }
 
     public async Task<DeckDetailDto> CreateDeckAsync(string userId, CreateDeckRequest request, CancellationToken ct = default)
@@ -1471,6 +1473,7 @@ public sealed class CollectionService : ICollectionService
             Format = deck.Format,
             CommanderOracleId = deck.CommanderOracleId,
             SecondaryCommanderOracleId = deck.SecondaryCommanderOracleId,
+            CommanderColor = deck.CommanderColor,
             CreatedAt = deck.CreatedAt,
             UpdatedAt = deck.UpdatedAt,
             Cards = [],
@@ -1486,6 +1489,7 @@ public sealed class CollectionService : ICollectionService
             Format = request.Format,
             CommanderOracleId = CardId.Normalize(request.CommanderOracleId),
             SecondaryCommanderOracleId = CardId.Normalize(request.SecondaryCommanderOracleId),
+            CommanderColor = request.CommanderColor,
         };
         KeepCommandersOnlyWhereTheFormatHasThem(deck);
         return deck;
@@ -1580,6 +1584,8 @@ public sealed class CollectionService : ICollectionService
             deck.CommanderOracleId = CardId.Normalize(request.CommanderOracleId);
         if (request.HasSecondaryCommanderOracleId)
             deck.SecondaryCommanderOracleId = CardId.Normalize(request.SecondaryCommanderOracleId);
+        if (request.HasCommanderColor)
+            deck.CommanderColor = request.CommanderColor;
         // Only a format change applies the rule: a rename or tag edit never touches the
         // commanders a deck already stores.
         if (request.HasFormat)
@@ -1594,7 +1600,7 @@ public sealed class CollectionService : ICollectionService
         if (request.HasNotes)
             deck.Notes = request.Notes;
         if (!request.HasFolderId || request.HasName || request.HasCoverUri || request.HasFormat ||
-            request.HasCommanderOracleId || request.HasSecondaryCommanderOracleId || request.HasTags || request.HasNotes)
+            request.HasCommanderOracleId || request.HasSecondaryCommanderOracleId || request.HasCommanderColor || request.HasTags || request.HasNotes)
             deck.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync(ct);
         if (tx is not null)
