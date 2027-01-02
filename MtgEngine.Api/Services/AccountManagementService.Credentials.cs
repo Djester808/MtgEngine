@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
@@ -10,27 +11,66 @@ public sealed partial class AccountManagementService
 {
     private static readonly TimeSpan CodeCooldown = TimeSpan.FromMinutes(1);
 
-    /// <summary>Sends a fresh code unless one went out within <see cref="CodeCooldown"/>; true when it sent.</summary>
+    /// <summary>One send at a time per account and purpose, so two presses cannot both mail a code.</summary>
+    private static readonly ConcurrentDictionary<(Guid User, string Purpose), SemaphoreSlim> CodeLocks = new();
+
+    /// <summary>
+    /// Sends a fresh code unless one went out within <see cref="CodeCooldown"/>; true when it sent.
+    /// A code is stored only once its mail went out: a failed send starts no wait and leaves an
+    /// older code valid.
+    /// </summary>
+    /// <exception cref="MailDeliveryException">The mail could not be sent; nothing was stored.</exception>
     private async Task<bool> IssueCodeAsync(User user, string purpose, CancellationToken ct)
     {
-        var recent = await db.AccountCodes.AnyAsync(c => c.UserId == user.Id && c.Purpose == purpose && c.CreatedAt > Now - CodeCooldown, ct).ConfigureAwait(false);
-        if (recent)
+        var gate = CodeLocks.GetOrAdd((user.Id, purpose), _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var recent = await db.AccountCodes.AnyAsync(c => c.UserId == user.Id && c.Purpose == purpose && c.CreatedAt > Now - CodeCooldown, ct).ConfigureAwait(false);
+            if (recent)
+                return false;
+            var address = user.Email;
+            var code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
+            // From here on a caller who goes away stops nothing: the mail may be out already, and
+            // it has to be counted. The sender has its own time limit.
+            await email.SendAsync(address, purpose == "verify" ? "Verify your Compleat email" : "Reset your Compleat password",
+                $"Your Compleat code is {code}. It expires in 10 minutes. If you did not request this, ignore this message.", CancellationToken.None).ConfigureAwait(false);
+            return await StoreCodeAsync(user.Id, address, purpose, code).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>Makes a mailed code the only valid one; false when the address changed while the mail was sent.</summary>
+    private async Task<bool> StoreCodeAsync(Guid id, string address, string purpose, string code)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(CancellationToken.None).ConfigureAwait(false);
+        // A code mailed to the old address must never confirm the new one.
+        if (!await db.Users.AnyAsync(u => u.Id == id && u.Email == address, CancellationToken.None).ConfigureAwait(false))
             return false;
-        var code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
-        await db.AccountCodes.Where(c => c.UserId == user.Id && c.Purpose == purpose && c.UsedAt == null)
-            .ExecuteUpdateAsync(c => c.SetProperty(x => x.UsedAt, Now), ct).ConfigureAwait(false);
+        await db.AccountCodes.Where(c => c.UserId == id && c.Purpose == purpose && c.UsedAt == null)
+            .ExecuteUpdateAsync(c => c.SetProperty(x => x.UsedAt, Now), CancellationToken.None).ConfigureAwait(false);
         db.AccountCodes.Add(new AccountCode
         {
-            UserId = user.Id,
+            UserId = id,
             Purpose = purpose,
-            Hash = Hash($"{user.Id}:{purpose}:{code}"),
+            Hash = Hash($"{id}:{purpose}:{code}"),
             CreatedAt = Now,
             ExpiresAt = Now.AddMinutes(10),
         });
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        await email.SendAsync(user.Email, purpose == "verify" ? "Verify your Compleat email" : "Reset your Compleat password",
-            $"Your Compleat code is {code}. It expires in 10 minutes. If you did not request this, ignore this message.", ct).ConfigureAwait(false);
+        await db.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
+        await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
         return true;
+    }
+
+    /// <summary>
+    /// Sends a code for something that already happened or must not tell who has an account. A mail
+    /// that fails is not the caller's error then: the sender logged it, and the next request tries again.
+    /// </summary>
+    private async Task TryIssueCodeAsync(User user, string purpose, CancellationToken ct)
+    {
+        try
+        { await IssueCodeAsync(user, purpose, ct).ConfigureAwait(false); }
+        catch (MailDeliveryException) { }
     }
 
     private async Task<bool> RedeemCodeAsync(Guid id, string purpose, string code, CancellationToken ct)
@@ -77,7 +117,7 @@ public sealed partial class AccountManagementService
         var normalized = NormalizeEmail(address);
         var user = await db.Users.FirstOrDefaultAsync(u => u.Email == normalized, ct).ConfigureAwait(false);
         if (user is not null)
-            await IssueCodeAsync(user, "reset", ct).ConfigureAwait(false);
+            await TryIssueCodeAsync(user, "reset", ct).ConfigureAwait(false);
     }
 
     /// <summary>Resets the password and reports whether the browser holds this account's cookie.</summary>
@@ -129,7 +169,7 @@ public sealed partial class AccountManagementService
         await db.AccountCodes.Where(c => c.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await RevokeAllAsync(id, ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
-        await IssueCodeAsync(user, "verify", ct).ConfigureAwait(false);
+        await TryIssueCodeAsync(user, "verify", ct).ConfigureAwait(false);
     }
 
     public async Task DeleteAsync(Guid id, string password, CancellationToken ct)

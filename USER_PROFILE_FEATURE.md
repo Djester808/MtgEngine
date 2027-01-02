@@ -348,6 +348,15 @@ address. A new code marks every earlier unused one spent. `GET /api/account` car
 `emailVerified`, read from `User.EmailVerifiedAt` on the server; the client never asserts it.
 `MyProfileDto` deliberately does not repeat it: one account read is the single source.
 
+A code counts as sent only when its mail went out (#1264). It is stored after the mail server
+accepted the mail, so a failed send starts no cooldown and leaves an older code valid; the next
+press tries at once. Requests for one account and purpose take turns. The send does not stop when
+the browser goes away, and gives up after `Email:Smtp:TimeoutSeconds` (10 by default). If the
+address changed meanwhile, the code is dropped. A failed resend answers 502, "We could not send the
+email. Please try again." Registration and an email change succeed without their mail, and recovery
+keeps its identical 204. The log names the kind of error, never the address, the code or the mail
+server's own words.
+
 The client keeps that status in `EmailVerificationService`, loaded whenever a session exists.
 Three places read it: the shell's `app-email-verification-banner` (signed in, unverified,
 not on `/account/security`, until dismissed for the session), the Settings "Account &

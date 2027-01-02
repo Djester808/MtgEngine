@@ -30,7 +30,7 @@ public sealed partial class AccountManagementService(
         try
         { await db.SaveChangesAsync(ct).ConfigureAwait(false); }
         catch (DbUpdateException) { throw new InvalidResourceStateException("Username or email is already taken."); }
-        await IssueCodeAsync(user, "verify", ct).ConfigureAwait(false);
+        await TryIssueCodeAsync(user, "verify", ct).ConfigureAwait(false);
         return await StartAsync(user, device, ct).ConfigureAwait(false);
     }
 

@@ -76,6 +76,9 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
             Community.CommunityDataException =>
                 (StatusCodes.Status502BadGateway, "Community data unavailable", "EDHREC could not be read. Please retry."),
 
+            MailDeliveryException =>
+                (StatusCodes.Status502BadGateway, "Email not sent", "We could not send the email. Please try again."),
+
             AccountAuthenticationException e =>
                 (StatusCodes.Status401Unauthorized, "Sign in required", e.Message),
 
