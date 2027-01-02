@@ -26,7 +26,7 @@ internal static class DeckTallies
         if (ids.Length == 0)
             return [];
 
-        var decks = await db.Collections.AsNoTracking().AsSingleQuery()
+        var decks = await db.Collections.AsNoTracking().AsSingleQuery().WithOwnCards()
             .Where(d => d.IsDeck && ids.Contains(d.Id))
             .Select(d => new
             {

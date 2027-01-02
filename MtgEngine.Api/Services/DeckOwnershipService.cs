@@ -83,7 +83,7 @@ public sealed class DeckOwnershipService(MtgEngineDbContext db, ICardLookup card
 
     private async Task<List<Row>> ReadDeckAsync(string userId, Guid deckId, CancellationToken ct)
     {
-        var deck = await db.Collections.AsNoTracking().AsSingleQuery()
+        var deck = await db.Collections.AsNoTracking().AsSingleQuery().WithOwnCards()
             .Where(d => d.Id == deckId && d.UserId == userId && d.IsDeck)
             .Select(d => new
             {

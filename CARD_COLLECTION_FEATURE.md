@@ -178,6 +178,10 @@ timestamps, and other users' comments.
 - Code that must see hidden rows (Undo, the purge, account deletion, the username rename
   of forum authors, the commander seeder) uses `IgnoreQueryFilters()`. Deleting an account
   removes its hidden collections too.
+- A read that loads `Collection.Cards` through the collection calls `WithOwnCards()` (#1301). It
+  drops only the cards' filter, which the collection's own filter already covers. With both, SQLite
+  builds the card rows of every user's live collections before it picks one. Such a read adds
+  `OrderBy(card => card.Id)` when its answer follows row order. Tests: `OwnCardsReadTests`.
 - The same forum filters also drop a post or comment a moderator hid (`HiddenAt`, MtgEngine#139;
   see "Reporting, hiding and blocking" in `USER_PROFILE_FEATURE.md`), and a hidden post takes
   its comments with it.

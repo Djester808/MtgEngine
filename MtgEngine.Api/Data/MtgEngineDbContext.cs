@@ -144,7 +144,7 @@ public sealed class MtgEngineDbContext : DbContext
         // IgnoreQueryFilters. A post or comment a moderator hid (HiddenAt, MtgEngine#139) drops
         // out the same way, and a hidden post takes its comments with it.
         modelBuilder.Entity<Collection>().HasQueryFilter(c => c.DeletedAt == null);
-        modelBuilder.Entity<CollectionCard>().HasQueryFilter(c => c.Collection.DeletedAt == null);
+        modelBuilder.Entity<CollectionCard>().HasQueryFilter(OwnCards.LiveFilter, c => c.Collection.DeletedAt == null);
         modelBuilder.Entity<ForumPost>().HasQueryFilter(p => p.HiddenAt == null && Collections.Any(c => c.Id == p.DeckId));
         modelBuilder.Entity<ForumComment>().HasQueryFilter(c => c.HiddenAt == null && ForumPosts.Any(p => p.Id == c.ForumPostId));
         modelBuilder.Entity<CollectionValueSnapshot>().HasQueryFilter(s => Collections.Any(c => c.Id == s.CollectionId));
