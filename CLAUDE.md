@@ -272,7 +272,9 @@ the base because deny-by-default returned the same 401).
     leave a false survivor or a false `NoCoverage`. For a full-suite check, extract the
     `mutation-report` artifact into `.mutation-gate` at the same revision with Windows line endings
     and run the survivor command from the merge log. This manual check does not change CI's verdict.
-    Each shard must report every planned file, even those with no mutants. The merge scores
+    Each shard must report every planned file, even those with no mutants. A complete report
+    counts even when Stryker then exits with an error: the job log warns and the score decides.
+    Without one, or with a changed mutant left untested, the shard fails. The merge scores
     completed reports together. A kill or mutant timeout counts as detected. If Stryker filters
     a mutant that starts on a changed line and extends beyond the hunk, the summary lists its
     span and counts it as known but not run. It stays out of the score.

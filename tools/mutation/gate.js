@@ -394,7 +394,19 @@ function scoped(report, files, alive) {
   return { files: result };
 }
 
-/** Start Stryker once. Keep a complete report even if the process times out during shutdown. */
+/** A run that did not end cleanly must not hide a changed mutant it never got to. */
+function assertAllTested(report) {
+  const mutants = Object.values(report.files).flatMap((file) => file.mutants);
+  const untested = mutants.filter((m) => m.status === 'Pending').length;
+  if (untested) throw new Error(`Stryker stopped with ${untested} changed mutant(s) untested.`);
+}
+
+/**
+ * Start Stryker once, then read its report whatever the exit code says (MtgEngine#330). It writes
+ * the JSON once, after the last mutant, so a report that parses, lists every planned file and
+ * leaves no changed mutant untested is a finished run, and the score decides. Without such a
+ * report the shard is not measured and fails.
+ */
 function runShard(files, changed, id) {
   const [project] = Object.keys(byProject(files));
   const part = { base: changed.base, files, runner: 'ok' };
@@ -420,10 +432,19 @@ function runShard(files, changed, id) {
     // spawnSync has waited for exit or killed the child. The fresh output folder
     // may already hold the final JSON. A truncated write must still fail.
     if (run.error?.code === 'ETIMEDOUT') part.runner = 'timeout';
-    else if (run.status !== 0) return part;
-    if (fs.existsSync(reportOf(output))) {
-      part.report = scoped(readJson(reportOf(output)), files);
-      part.runner = 'ok';
+    const clean = run.status === 0;
+    const exit = `Stryker ended with ${run.error?.code ?? run.status ?? run.signal}`;
+    if (!fs.existsSync(reportOf(output))) {
+      console.error(`${exit} and wrote no report.`);
+      return part;
+    }
+    const report = scoped(readJson(reportOf(output)), files);
+    if (!clean) assertAllTested(report);
+    part.report = report;
+    part.runner = 'ok';
+    if (!clean) {
+      const note = `${label}: ${exit} after it wrote a complete report. The score comes from it.`;
+      console.log(process.env.GITHUB_ACTIONS ? `::warning title=Stryker did not end cleanly::${note}` : note);
     }
   } catch (error) {
     console.error(error);
