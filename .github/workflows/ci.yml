@@ -27,8 +27,9 @@ jobs:
     # check out LF and fail the format gate. Windows matches the dev environment.
     runs-on: windows-latest
 
-    # Each gate is its own step with its own log. The runtime floor, the package
-    # check and restore run even when an earlier gate fails (`!cancelled()`).
+    # Each gate is its own step with its own log. The runtime floor, the script
+    # tests and lint, the package check and restore run even when an earlier gate
+    # fails (`!cancelled()`).
     # Format and build need a successful restore, and test needs the build, so a
     # failed restore hides those gates until it is fixed.
     steps:
@@ -42,6 +43,16 @@ jobs:
 
       - name: .NET runtime floor
         run: ./tools/ci/assert-dotnet-runtime.ps1 -Minimum $env:MIN_DOTNET_RUNTIME
+
+      # The scripts in tools/ci decide whether a pull request passes, so they have
+      # tests and a linter of their own.
+      - name: CI script tests (Pester)
+        if: ${{ !cancelled() }}
+        run: ./tools/ci/tests/run-tests.ps1
+
+      - name: CI script lint (PSScriptAnalyzer)
+        if: ${{ !cancelled() }}
+        run: ./tools/ci/lint-scripts.ps1
 
       # The mutation gate's own scripts (tools/mutation, run by mutation.yml).
       - name: Mutation gate tool tests
