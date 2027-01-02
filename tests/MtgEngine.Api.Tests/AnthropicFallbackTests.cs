@@ -175,7 +175,7 @@ public sealed class AnthropicFallbackTests : IDisposable
         Task<CommanderRequirements> Analyse() => host.WithDbAsync(db =>
         {
             var analysis = new CommanderAnalysis(
-                new AiCacheService(db, NullLogger<AiCacheService>.Instance),
+                new AiCacheService(db, NullLogger<AiCacheService>.Instance, new AiCacheFlights()),
                 Client(),
                 TestModels.Options,
                 NullLogger<CommanderAnalysis>.Instance);

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,8 +15,10 @@ public interface IAiCacheService
     /// and caches the result. A cache write failure never fails the request.
     /// </summary>
     /// <remarks>
-    /// <paramref name="ct"/> cancels the cache read and write; the factory closes over its
-    /// own token. A request cancelled before its write stores nothing.
+    /// <paramref name="ct"/> cancels the reads, wait and write. The factory must use the same
+    /// token: cancelled by any other, it would pass its cancellation to every waiting caller.
+    /// A request cancelled before its write stores nothing. Concurrent misses share the same
+    /// answer object, which callers must treat as read-only.
     /// </remarks>
     Task<T> GetOrCreateAsync<T>(
         string kind,
@@ -39,6 +42,7 @@ public sealed class AiCacheService : IAiCacheService
 {
     private readonly MtgEngineDbContext _db;
     private readonly ILogger<AiCacheService> _logger;
+    private readonly AiCacheFlights _flights;
     private readonly TimeProvider _clock;
 
     /// <summary>Entries older than this are treated as misses and refreshed.</summary>
@@ -48,10 +52,15 @@ public sealed class AiCacheService : IAiCacheService
     /// </remarks>
     private static readonly TimeSpan DefaultTtl = TimeSpan.FromDays(14);
 
-    public AiCacheService(MtgEngineDbContext db, ILogger<AiCacheService> logger, TimeProvider? clock = null)
+    public AiCacheService(
+        MtgEngineDbContext db,
+        ILogger<AiCacheService> logger,
+        AiCacheFlights flights,
+        TimeProvider? clock = null)
     {
         _db = db;
         _logger = logger;
+        _flights = flights;
         _clock = clock ?? TimeProvider.System;
     }
 
@@ -65,33 +74,69 @@ public sealed class AiCacheService : IAiCacheService
     {
         var key = ComputeKey(keyParts);
         var fullTtl = ttl ?? DefaultTtl;
-        var cutoff = _clock.GetUtcNow().UtcDateTime - fullTtl;
+        var query = _db.AiResponseCache.Where(c =>
+            c.Kind == kind && c.CacheKey == key && c.ModelVersion == modelVersion);
 
-        var hit = await _db.AiResponseCache.FirstOrDefaultAsync(c =>
-            c.Kind == kind && c.CacheKey == key && c.ModelVersion == modelVersion, ct);
+        // Tracking an expired row here would hide a refresh committed before the second read.
+        var initial = await query.AsNoTracking().FirstOrDefaultAsync(ct);
+        if (TryRead<T>(initial, fullTtl, out var cached, logUnreadable: false))
+            return cached;
 
-        if (hit is not null && hit.CreatedAt >= cutoff)
+        return await _flights.RunAsync(kind, modelVersion, key, RefreshAsync, ct);
+
+        async Task<T> RefreshAsync()
         {
-            try
-            {
-                var cached = JsonSerializer.Deserialize<T>(hit.PayloadJson, AnthropicResponse.JsonOptions);
-                if (cached is not null)
-                {
-                    _logger.LogDebug("AI cache hit: {Kind} {Key}", kind, key[..8]);
-                    return cached;
-                }
-            }
-            catch (JsonException ex)
-            {
-                // Payload shape changed since it was written -- fall through and refresh.
-                _logger.LogWarning(ex, "Discarding unreadable AI cache entry {Kind} {Key}", kind, key[..8]);
-            }
-        }
+            // Another flight may have finished between our miss and joining this one.
+            var hit = await query.FirstOrDefaultAsync(ct);
+            if (TryRead<T>(hit, fullTtl, out var winner, logUnreadable: true))
+                return winner;
 
-        var fresh = await factory();
-        if (fresh is IConditionalCacheEntry { Cacheable: false })
+            // The factory is the paid step: a caller that has just left must not start it.
+            ct.ThrowIfCancellationRequested();
+            var fresh = await factory();
+            if (fresh is not IConditionalCacheEntry { Cacheable: false })
+                await StoreAsync(hit, kind, modelVersion, key, fullTtl, fresh, ct);
             return fresh;
+        }
+    }
 
+    private bool TryRead<T>(
+        AiResponseCache? hit,
+        TimeSpan ttl,
+        [NotNullWhen(true)] out T? cached,
+        bool logUnreadable)
+    {
+        cached = default;
+        if (hit is null || hit.CreatedAt < _clock.GetUtcNow().UtcDateTime - ttl)
+            return false;
+
+        try
+        {
+            cached = JsonSerializer.Deserialize<T>(hit.PayloadJson, AnthropicResponse.JsonOptions);
+            if (cached is null)
+                return false;
+            _logger.LogDebug("AI cache hit: {Kind} {Key}", hit.Kind, hit.CacheKey[..8]);
+            return true;
+        }
+        catch (JsonException ex)
+        {
+            // Payload shape changed since it was written -- fall through and refresh.
+            // Only the owner discards the row. Waiters may all have read the same bad payload.
+            if (logUnreadable)
+                _logger.LogWarning(ex, "Discarding unreadable AI cache entry {Kind} {Key}", hit.Kind, hit.CacheKey[..8]);
+            return false;
+        }
+    }
+
+    private async Task StoreAsync<T>(
+        AiResponseCache? hit,
+        string kind,
+        string modelVersion,
+        string key,
+        TimeSpan fullTtl,
+        T fresh,
+        CancellationToken ct)
+    {
         AiResponseCache? pending = hit;
         try
         {
@@ -130,8 +175,6 @@ public sealed class AiCacheService : IAiCacheService
             // Caching is an optimisation; never fail the caller because we could not store.
             _logger.LogWarning(ex, "Failed to cache AI response for {Kind}", kind);
         }
-
-        return fresh;
     }
 
     /// <summary>

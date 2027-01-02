@@ -75,7 +75,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     public async Task Commander_analysis_stores_requirements_under_the_commander_reqs_cache_kind()
     {
         using var db = Db();
-        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance, new AiCacheFlights());
         var sut = new CommanderAnalysis(cache, new Recorder(), TestModels.Options, NullLogger<CommanderAnalysis>.Instance);
 
         await sut.AnalyseAsync(Card("cmd", "Flying."), CancellationToken.None);
@@ -166,7 +166,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     {
         var client = AnthropicStopReasonTests.Answer(Reply(text, stop));
         using var db = Db();
-        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance, new AiCacheFlights());
         var options = TestModels.Options;
         Task Call() => pass switch
         {
@@ -218,7 +218,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
             ? AnthropicStopReasonTests.OverloadedAfter(judge ? grounded : null)
             : AnthropicStopReasonTests.Answer(judge ? grounded : failure, failure);
         using var db = Db();
-        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance, new AiCacheFlights());
         var request = new DeckSuggestionsRequest { CommanderOracleId = "cmd" };
         // This action takes the suggestions service directly. It never edits a collection.
         var controller = new DecksController(new NoCollections(), changes: null!);
@@ -247,7 +247,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     public async Task Missing_analysis_still_scores_but_neither_scores_nor_suggestions_are_cached()
     {
         using var db = Db();
-        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance, new AiCacheFlights());
         var options = TestModels.Options;
         var analysis = new CommanderAnalysis(
             cache,
@@ -310,7 +310,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     public async Task Deck_score_without_analysis_is_visible_but_only_a_successful_retry_writes_scores()
     {
         using var db = Db();
-        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance);
+        var cache = new AiCacheService(db, NullLogger<AiCacheService>.Instance, new AiCacheFlights());
         var options = TestModels.Options;
         var analysis = new CommanderAnalysis(
             cache,
