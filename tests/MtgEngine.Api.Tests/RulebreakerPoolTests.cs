@@ -18,7 +18,7 @@ namespace MtgEngine.Api.Tests;
 public sealed class RulebreakerPoolTests : IDisposable
 {
     private const string Seluma = "Rulebreaker — A deck with this commander can have Angel cards of any color identity and any basic land cards.";
-    private const string Tolabow = "Rulebreaker — A deck with this commander can have instant and sorcery cards of one additional color not in this commander's color identity and any basic land cards.";
+    private const string Tolabow = "Rulebreaker — If Tolabow, Loch Rascal is your commander, the color identity of instant and sorcery cards in your deck can include one color of your choice not in your commander's color identity, and your deck can have any basic land cards.";
 
     private readonly string _dir = Directory.CreateTempSubdirectory("rulebreaker-").FullName;
     private readonly ApiFactory _api;
@@ -53,6 +53,7 @@ public sealed class RulebreakerPoolTests : IDisposable
             Row("Off Bird", "Creature — Bird", "B"),
             Row("Off Spell", "Instant", "B"),
             Row("Own Bird", "Creature — Bird", "W"),
+            Row("Colourless Relic", "Artifact", ""),
         ];
         await File.WriteAllLinesAsync(Path.Combine(_dir, "oracle_cards.json"), cards.Select(c => JsonSerializer.Serialize(c)));
         await File.WriteAllLinesAsync(Path.Combine(_dir, "default_cards.json"), cards.Select((c, i) =>
@@ -63,12 +64,12 @@ public sealed class RulebreakerPoolTests : IDisposable
     }
 
     [Theory]
-    [InlineData(Seluma, null, "Off Angel,Own Bird")]
-    [InlineData(Tolabow, "B", "Off Spell,Own Bird")]
-    [InlineData(Tolabow, "R", "Own Bird")]
-    [InlineData(Tolabow, null, "Own Bird")]
-    [InlineData("Flying", "B", "Own Bird")]
-    [InlineData("Rulebreaker — A deck with this commander can have Angel cards of any color identity. Your opponents choose which.", null, "Own Bird")] // Half read allows nothing.
+    [InlineData(Seluma, null, "Colourless Relic,Off Angel,Own Bird")]
+    [InlineData(Tolabow, "B", "Colourless Relic,Off Spell,Own Bird")]
+    [InlineData(Tolabow, "R", "Colourless Relic,Own Bird")]
+    [InlineData(Tolabow, null, "Colourless Relic,Own Bird")]
+    [InlineData("Flying", "B", "Colourless Relic,Own Bird")]
+    [InlineData("Rulebreaker — A deck with this commander can have Angel cards of any color identity. Your opponents choose which.", null, "Colourless Relic,Own Bird")] // Half read allows nothing.
     public async Task The_build_pools_hold_what_the_deck_may_play(string text, string? color, string expected)
     {
         var catalog = await CatalogAsync();
@@ -83,9 +84,42 @@ public sealed class RulebreakerPoolTests : IDisposable
         Assert.Equal(expected.Split(','), recent.Order(StringComparer.Ordinal));
     }
 
+    /// <summary>No colours is an identity too: only what its text allows joins the colourless cards.</summary>
+    [Fact]
+    public async Task A_colourless_leader_gets_no_cards_of_other_colours()
+    {
+        var catalog = await CatalogAsync();
+        var leader = Card("Leader", "Legendary Artifact Creature — Construct", "", Seluma);
+        var none = new HashSet<ManaColor>();
+        var exceptions = CommanderExceptions.For([leader]);
+
+        var legal = await catalog.GetLegalCardsByRoleAsync(none, 3, exceptions: exceptions);
+        var recent = await catalog.GetRecentCardNamesAsync(new HashSet<string> { "new" }, none, exceptions: exceptions);
+        var (browse, _) = await catalog.GetCandidatePoolAsync(none, leader);
+        var (all, _) = await catalog.GetCandidatePoolAsync(none);
+
+        string[] expected = ["Colourless Relic", "Off Angel"];
+        Assert.Equal(expected, legal.SelectMany(role => role.Value).Order(StringComparer.Ordinal));
+        Assert.Equal(expected, recent.Order(StringComparer.Ordinal));
+        Assert.Equal(expected, browse.Select(c => c.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(5, all.Length); // No commander, no filter.
+        Assert.Equal(5, (await catalog.GetLegalCardsByRoleAsync(none, 3)).Sum(role => role.Value.Length));
+        Assert.Equal(5, (await catalog.GetRecentCardNamesAsync(new HashSet<string> { "new" }, none)).Length);
+    }
+
+    /// <summary>
+    /// "Is every creature type" counts outside the game only when the card says so (CR 604.3). The
+    /// texts are real. Maskwood Nexus is colourless, so a black identity stands in to see the answer.
+    /// </summary>
     [Theory]
-    [InlineData(Seluma, "Off Angel,Own Bird")]
-    [InlineData(Tolabow, "Own Bird")] // No deck is known here, so no chosen colour either.
+    [InlineData("Mistform Ultimus", "Legendary Creature — Illusion", "U", "Mistform Ultimus is every creature type (even if this card isn't on the battlefield).", true)]
+    [InlineData("Maskwood Nexus", "Artifact", "B", "Creatures you control are every creature type. The same is true for creature spells you control and creature cards you own that aren't on the battlefield.\n{3}, {T}: Create a 2/2 blue Shapeshifter creature token with changeling. (It is every creature type.)", false)]
+    public void Only_a_card_that_is_every_creature_type_itself_counts_as_an_angel(string name, string type, string identity, string text, bool angel) =>
+        Assert.Equal(angel, CommanderExceptions.For([Card("Leader", "Legendary Creature — Angel", "W", Seluma)]).Allows(Card(name, type, identity, text)));
+
+    [Theory]
+    [InlineData(Seluma, "Colourless Relic,Off Angel,Own Bird")]
+    [InlineData(Tolabow, "Colourless Relic,Own Bird")] // No deck is known here, so no chosen colour either.
     public async Task The_browse_pool_reads_the_commanders_own_text(string text, string expected)
     {
         var catalog = await CatalogAsync();

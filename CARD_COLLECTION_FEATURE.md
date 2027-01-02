@@ -970,7 +970,7 @@ skips loading Maybe and skips card resolution entirely for an unsupported format
 ##### Commanders that change the rules (#240)
 
 A card's text comes before the rules (CR 101.1), and a deck-building ability works outside the game
-(CR 113.6n). `CommanderExceptions` reads the "A deck with this commander ..." sentences from the front
+(CR 113.6n). `CommanderExceptions` reads the "A deck with this commander ..." and "Rulebreaker — ..." sentences from the front
 face of each commander. No card is named in the code. It understands these, alone or joined by "and":
 
 | Sentence | Effect |
@@ -978,7 +978,7 @@ face of each commander. No card is named in the code. It understands these, alon
 | `has no maximum deck size` | `maxCards` is null. `minCards` stays 100, or 60 in Brawl. |
 | `can have <kinds> cards [with mana value N or greater] of any color identity` | Those cards are never off colour. |
 | `can have any basic land cards`, `can have any land cards` | The same for basic lands, or for all lands. |
-| `can have <kinds> cards of one additional color not in this commander's color identity`, and the later wording `the color identity of <kinds> cards in your deck can include one color ...` | The same for one colour outside the identity, chosen with `commanderColor`. |
+| `If <name> is your commander, the color identity of <kinds> cards in your deck can include one color of your choice not in your commander's color identity, and your deck can have any basic land cards` | The same for cards with one colour outside the identity, chosen with `commanderColor`, and for basic lands. |
 
 A kind is card types and subtypes that must all be on the front face: "artifact creature",
 "Equipment". A changeling has every creature type (CR 702.73a), read from CR 205.3m, and no other
@@ -991,12 +991,14 @@ subtype. Singleton, the card pool and bans do not change (CR 113.6n).
 | `text` | The sentences as printed, without the ability word and reminder text. |
 | `isRead` | False when any part was not understood. `DeckSize` and `ColorIdentity` are then missing from `checked`, `minCards` and `maxCards` are null and `isComplete` is false. |
 | `choosesColor` | The owner has to choose one colour. |
-| `colorMissing` | No colour was chosen, or only one the commanders already have. A card that one choice could let in is then not reported, and `isComplete` is false while the deck holds one. A card with two colours outside the identity is reported at once. |
+| `colorMissing` | No colour was chosen, or only one the commanders already have. A card that one choice could let in is then not reported. While the deck holds one, `ColorIdentity` is missing from `checked` and `isComplete` is false. A card with two colours outside the identity is reported at once. |
 
 The AI build and refine, their card pools, the suggestions, browse and the scorer's facts ask the same
 class. They know a chosen colour only where they know the deck: suggestions and browse do not, so
-they leave out the cards that need it. A sentence that was not read allows nothing there. Synergy
-scores saved before this change keep their old answer until they are scored again. Tests:
+they leave out the cards that need it. A sentence that was not read allows nothing there. A known
+colourless commander gets only colourless cards and what its text allows; the pools are unfiltered
+only when no commander is known. Synergy scores saved before this change keep their old answer until
+they are scored again, and saved suggestions for up to 14 days. Tests:
 `RulebreakerDeckTests`, `RulebreakerPoolTests`.
 
 `checked` lists every rule applied, including those passed, in enum order with deck codes

@@ -395,7 +395,7 @@ public sealed class AiBuildPlanTests
             CardTypes = CardType.Instant,
             Legalities = new Dictionary<string, string> { ["commander"] = "legal" },
         };
-        const string rule = "A deck with this commander can have instant and sorcery cards of one additional color not in this commander's color identity and any basic land cards.";
+        const string rule = "If Tolabow, Loch Rascal is your commander, the color identity of instant and sorcery cards in your deck can include one color of your choice not in your commander's color identity, and your deck can have any basic land cards.";
         var commander = new CardDefinition
         {
             OracleId = CommanderOracleId,

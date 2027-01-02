@@ -104,6 +104,7 @@ public sealed record DeckLegalityDto(
 /// <param name="ChoosesColor">The owner picks one colour for the deck: <c>commanderColor</c> on create and update.</param>
 /// <param name="ColorMissing">
 /// A colour is asked for, and the deck has none or one the commanders already have. Cards that need
-/// the choice are then not reported, and the verdict is not complete while the deck holds one.
+/// the choice are then not reported. While the deck holds one, colour identity is absent from
+/// <see cref="DeckLegalityDto.Checked"/> and the verdict is not complete.
 /// </param>
 public sealed record CommanderRuleDto(string Text, bool IsRead, bool ChoosesColor, bool ColorMissing);

@@ -6,7 +6,7 @@ using MtgEngine.Domain.Models;
 namespace MtgEngine.Api.Services;
 
 /// <summary>
-/// What one commander's "A deck with this commander ..." sentence changes in deck construction
+/// What one commander's "A deck with this commander ..." or Rulebreaker sentence changes in deck construction
 /// (CR 101.1, 113.6n), read from the front face. No card is named here, so a new card with a known
 /// wording works by itself. A sentence that is not understood word for word is reported as unread.
 /// </summary>
@@ -129,17 +129,17 @@ internal sealed partial class DeckBuildingText
     [GeneratedRegex(@"^A deck with this commander has no maximum deck size$", RegexOptions.CultureInvariant)]
     private static partial Regex NoMaximum();
 
-    [GeneratedRegex(@"^(?:A deck with this commander|Your deck) can (?:also )?(?:have|include|contain) ", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^A deck with this commander can have ", RegexOptions.CultureInvariant)]
     private static partial Regex CanHave();
 
-    [GeneratedRegex(@"(?:^|,? and (?:(?:your deck |it )?can (?:also )?(?:have|include|contain) )?)any (?<basic>basic )?land cards$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:^| and |, and your deck can have )any (?<basic>basic )?land cards$", RegexOptions.CultureInvariant)]
     private static partial Regex Lands();
 
     [GeneratedRegex(@"^(?<kinds>.+?) cards(?: with mana value (?<mana>\d{1,3}) or greater)? of any color identity$", RegexOptions.CultureInvariant)]
     private static partial Regex AnyIdentity();
 
-    // Tolabow as printed, then as updated: one colour for the whole deck, outside the commander's own.
-    [GeneratedRegex(@"^(?:(?<kinds>.+?) cards of one additional color not in this commander['’]s color identity|(?:[^,]*\bcommander, )?[Tt]he color identity of (?<kinds>.+?) cards in your deck can include one (?:additional )?color\b(?:(?! and ).)*)$", RegexOptions.CultureInvariant)]
+    // One colour for the whole deck, outside the commander's own. The card's name can hold a comma.
+    [GeneratedRegex(@"^(?:If .+? is your commander, )?the color identity of (?<kinds>.+?) cards in your deck can include one color of your choice not in your commander['’]s color identity$", RegexOptions.CultureInvariant)]
     private static partial Regex ChosenColor();
 
     [GeneratedRegex(@"^(?:[\w ]+, )*Changeling\b|is every creature type \(even if this card isn['’]t on the battlefield\)", RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

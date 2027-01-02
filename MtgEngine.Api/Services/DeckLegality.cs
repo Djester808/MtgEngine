@@ -100,9 +100,11 @@ internal sealed partial record DeckLegality(string Key, int? MinCards, int? MaxC
 
         var judged = (UsesCommanders ? main : main.Concat(side)).ToList();
         var (cards, waiting) = CheckCards(judged, commanders);
+        // A rule that is not settled is not one the deck was checked for.
+        var unsettled = !rulesRead ? ChangedByCommanders : waiting ? [nameof(CardLegalityIssue.ColorIdentity)] : [];
         var unread = judged.Where(entry => entry.Card is null).Sum(entry => entry.Copies);
         return new DeckLegalityDto(issues.Count == 0 && cards.Length == 0, cardCount, [.. issues], cards,
-            minCards, maxCards, sideCount, SideboardLimit, rulesRead ? CheckedRules() : [.. CheckedRules().Except(ChangedByCommanders)],
+            minCards, maxCards, sideCount, SideboardLimit, [.. CheckedRules().Except(unsettled)],
             JudgesConstruction && unread == 0 && rulesRead && !waiting, unread)
         {
             CommanderRules = [.. (exceptions?.Rules ?? []).Select(rule =>

@@ -15,9 +15,8 @@ namespace MtgEngine.Api.Tests;
 
 /// <summary>
 /// Commanders whose own text changes deck construction (#240; CR 101.1, 113.6n), through the deck
-/// endpoints. Card rows are catalogue JSON reduced to what the rule reads. The commanders'
-/// sentences are the printed ones. Their colour identities stand in for the card data where the
-/// case only needs one colour that the tested cards do not have.
+/// endpoints. Card rows are catalogue JSON reduced to what the rule reads, with the eight
+/// commanders' rule sentences, types and colours as in the card data.
 /// </summary>
 [Trait("Scope", "Deck")]
 public sealed class RulebreakerDeckTests : IDisposable
@@ -27,21 +26,15 @@ public sealed class RulebreakerDeckTests : IDisposable
     private const string Whtz = "Whtz, the Bibliophile";
 
     private const string MaularText = "Rulebreaker — A deck with this commander can have creature cards with mana value 7 or greater of any color identity and any basic land cards.\nWhenever a creature you control with mana value 7 or greater attacks, double its power and toughness until end of turn.";
-    private const string TolabowPrinted = "Rulebreaker — A deck with this commander can have instant and sorcery cards of one additional color not in this commander's color identity and any basic land cards.\nWhenever you cast an instant or sorcery spell, create a 1/1 blue and red Otter creature token with prowess.";
-
-    // The sentence after the card's day-zero update, put together from secondary sources: the
-    // official page was out of reach. Not a verified quotation.
-    private const string TolabowUpdated = "Rulebreaker — The color identity of instant and sorcery cards in your deck can include one color of your choice that isn't in your commander's color identity. Your deck can have any basic land cards.";
+    private const string TolabowText = "Rulebreaker — If Tolabow, Loch Rascal is your commander, the color identity of instant and sorcery cards in your deck can include one color of your choice not in your commander's color identity, and your deck can have any basic land cards.";
 
     private static readonly (string Name, string Type, double Cmc, string Identity, string Text)[] Catalogue =
     [
         (Whtz, "Legendary Creature — Homunculus", 3, "WU", "Rulebreaker — A deck with this commander has no maximum deck size."),
-        (Maular, "Legendary Creature — Beast", 7, "G", MaularText),
-        ("Grizzlegom, Hurloon Hero", "Legendary Creature — Minotaur Warrior", 7, "R", "Rulebreaker — A deck with this commander can have any land cards."),
-        (Tolabow, "Legendary Creature — Otter", 4, "U", TolabowPrinted),
-        ("Tolabow as updated", "Legendary Creature — Otter", 4, "U", TolabowUpdated),
-        ("Tolabow as reworded", "Legendary Creature — Otter", 4, "U", "Rulebreaker — If this card is your commander, the color identity of instant and sorcery cards in your deck can include one additional color, and your deck can have any basic land cards."),
-        ("Valko Indorian", "Legendary Creature — Human Wizard", 4, "W", "Rulebreaker — A deck with this commander can have Phyrexian cards of any color identity and any basic land cards.\nPhyrexian creatures you control have menace and lifelink."),
+        (Maular, "Legendary Creature — Dinosaur Mutant", 7, "G", MaularText),
+        ("Grizzlegom, Hurloon Hero", "Legendary Creature — Minotaur Warrior", 7, "RG", "Rulebreaker — A deck with this commander can have any land cards."),
+        (Tolabow, "Legendary Creature — Otter", 4, "U", TolabowText),
+        ("Valko Indorian", "Legendary Creature — Human Wizard", 4, "B", "Rulebreaker — A deck with this commander can have Phyrexian cards of any color identity and any basic land cards.\nPhyrexian creatures you control have menace and lifelink."),
         ("The Everforger", "Legendary Artifact Creature — Construct", 6, "", "Rulebreaker — A deck with this commander can have artifact creature and Equipment cards of any color identity and any basic land cards.\nWhenever you cast an artifact creature or Equipment spell, you may copy that spell. Do this only once each turn. (The copy becomes a token.)"),
         ("The Unluckiest Planeswalker", "Legendary Planeswalker", 3, "R", "Rulebreaker — A deck with this commander can have Aura cards of any color identity and any basic land cards.\nThe Unluckiest Planeswalker can be your commander."),
         ("Seluma, Light of Aysen", "Legendary Creature — Angel Warrior", 5, "W", "Rulebreaker — A deck with this commander can have Angel cards of any color identity and any basic land cards.\nFlying"),
@@ -68,7 +61,6 @@ public sealed class RulebreakerDeckTests : IDisposable
         ("Harmonize", "Sorcery", 4, "G", "Draw three cards."),
         ("Llanowar Elves", "Creature — Elf Druid", 1, "G", "{T}: Add {G}."),
         ("Taurean Mauler", "Creature — Shapeshifter", 3, "R", "Changeling (This card is every creature type.)\nWhenever an opponent casts a spell, you may put a +1/+1 counter on Taurean Mauler."),
-        ("Maskwood Nexus", "Artifact", 4, "", "Creatures you control are every creature type. The same is true for creature spells you control and creature cards you own that aren't on the battlefield.\n{3}, {T}: Create a 2/2 blue Shapeshifter creature token with changeling. (It is every creature type.)"),
         ("Crib Swap", "Kindred Instant — Shapeshifter", 3, "W", "Changeling (This card is every creature type.)\nExile target creature."),
         ("Steam Vents", "Land — Island Mountain", 0, "UR", "({T}: Add {U} or {R}.)"),
         ("Taiga", "Land — Mountain Forest", 0, "RG", "({T}: Add {R} or {G}.)"),
@@ -203,7 +195,7 @@ public sealed class RulebreakerDeckTests : IDisposable
     [Theory]
     [InlineData(Maular, "Avacyn, Angel of Hope|Elesh Norn, Grand Cenobite|Plains")]
     [InlineData("Grizzlegom, Hurloon Hero", "Steam Vents|Plains|Forest")]
-    [InlineData("Valko Indorian", "Phyrexian Obliterator|Taurean Mauler|Forest")]
+    [InlineData("Valko Indorian", "Elesh Norn, Grand Cenobite|Taurean Mauler|Forest")]
     [InlineData("The Everforger", "Baleful Strix|Embercleave|Forest")]
     [InlineData("The Unluckiest Planeswalker", "Rancor|Forest")]
     [InlineData("Seluma, Light of Aysen", "Maelstrom Archangel|Taurean Mauler|Forest")]
@@ -214,7 +206,7 @@ public sealed class RulebreakerDeckTests : IDisposable
 
     [Theory]
     [InlineData(Maular, "Sun Titan|Storm Herd", "Storm Herd: ColorIdentity[W]", "Sun Titan: ColorIdentity[W]")]
-    [InlineData("Grizzlegom, Hurloon Hero", "Giant Growth", "Giant Growth: ColorIdentity[G]")]
+    [InlineData("Grizzlegom, Hurloon Hero", "Storm Herd", "Storm Herd: ColorIdentity[W]")]
     [InlineData("Valko Indorian", "Lightning Bolt|Taiga", "Lightning Bolt: ColorIdentity[R]", "Taiga: ColorIdentity[RG]")]
     [InlineData("The Everforger", "Bolas's Citadel|Serra Ascendant", "Bolas's Citadel: ColorIdentity[B]", "Serra Ascendant: ColorIdentity[W]")]
     [InlineData("The Unluckiest Planeswalker", "Sylvan Library|Crib Swap", "Crib Swap: ColorIdentity[W]", "Sylvan Library: ColorIdentity[G]")]
@@ -279,7 +271,7 @@ public sealed class RulebreakerDeckTests : IDisposable
     {
         var rule = Rule(await JudgeAsync(commander, ""));
 
-        var printed = commander == Maular ? MaularText : TolabowPrinted;
+        var printed = commander == Maular ? MaularText : TolabowText;
         Assert.Equal(printed.Split('\n')[0]["Rulebreaker — ".Length..], rule.GetProperty("text").GetString());
         Assert.True(rule.GetProperty("isRead").GetBoolean());
         Assert.Equal(choosesColor, rule.GetProperty("choosesColor").GetBoolean());
@@ -311,8 +303,6 @@ public sealed class RulebreakerDeckTests : IDisposable
 
     [Theory]
     [InlineData(Tolabow)]
-    [InlineData("Tolabow as updated")]
-    [InlineData("Tolabow as reworded")]
     public async Task The_chosen_colour_lets_in_spells_of_that_colour_only(string commander)
     {
         AssertLegal(await JudgeAsync(commander, "Giant Growth|Harmonize|Memory's Journey|Plains", color: "G"));
@@ -333,11 +323,15 @@ public sealed class RulebreakerDeckTests : IDisposable
         var legality = await JudgeAsync(Tolabow, "Giant Growth|Wild Hunger|Llanowar Elves", color: color);
 
         Assert.Equal(["Llanowar Elves: ColorIdentity[G]", "Wild Hunger: ColorIdentity[RG]"], Cards(legality));
+        Assert.DoesNotContain("ColorIdentity", Checked(legality));
+        Assert.Contains("DeckSize", Checked(legality));
         Assert.False(legality.GetProperty("isComplete").GetBoolean());
         Assert.True(Rule(legality).GetProperty("colorMissing").GetBoolean());
 
         // Nothing waits for the choice, so the verdict is whole.
-        AssertLegal(await JudgeAsync(Tolabow, "Plains", color: color));
+        var settled = await JudgeAsync(Tolabow, "Plains", color: color);
+        AssertLegal(settled);
+        Assert.Contains("ColorIdentity", Checked(settled));
     }
 
     [Fact]
