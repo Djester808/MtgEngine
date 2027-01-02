@@ -82,8 +82,12 @@ are *identified* (`ISeatTokenService.IdentifyAsync`: our signature, a seat token
 present, token version unchanged — spent or withdrawn is fine) rather than read as live proofs.
 The stored game comes back only when that filer recorded it **and** the request is the same game:
 starting life, and every seat's number, name, result, loss reason, final life and account. A
-different filer or a different game is a **409**, so a new game is never silently dropped. The
-two concurrent-filing branches end in the same check.
+different filer or a different game is a **409**, so a new game is never silently dropped.
+
+Two requests filing at once end in the same check, wherever the second one lands: after the first
+spent the sign-ins but before this one read them, before this one spends them, or on the unique
+game id. The same game gets the stored one back instead of "sign in again"; a different game that
+lost its sign-ins is a 400 naming the seat, or a 409 if it had already read them.
 
 ### Where the client keeps them
 
@@ -150,7 +154,7 @@ Migrations: `20260822154101_LifeCounterMatches`, `20261213182758_LifeSeatTokens`
 |---|---|
 | `POST /api/matches` | `[AllowAnonymous]`. `RecordMatchRequest`: 2–8 seats, at most one winner, a seat token per signed-in seat, and `clientMatchId`. Returns the usernames actually credited, so the client can say who was banked and who stayed a guest. Rate-limited under `seat-auth`. |
 | `GET /api/matches/me` | `[Authorize]` (access token only). `PlayerRecordDto` — played/wins/losses over **all** rows, plus the last `RecentMatches` (20) games. |
-| `POST /api/auth/seat-token` | `SeatTokenRequest` (username or email, password) → `SeatTokenResponse` `{ token, username, expiresAt, record }`. Rate-limited under `seat-auth`, not `auth`. Sets no cookie, opens no session. The record comes with it because the seat token cannot read it. |
+| `POST /api/auth/seat-token` | `SeatTokenRequest` (username or email, password) → `SeatTokenResponse` `{ token, username, expiresAt, record }`. Rate-limited under `seat-auth`, not `auth`, and per name. Sets no cookie, opens no session. The record comes with it because the seat token cannot read it. |
 | `POST /api/auth/seat-token/revoke` | `{ token }` → 204, always. Holding the token is the authority to withdraw it. Rate-limited under `seat-auth`. |
 
 The caller need not be seated — one person holding the phone for the table is the normal
@@ -162,6 +166,16 @@ Seat sign-in shares the password check with login (`AccountManagementService
 credential check to get right. It does **not** share login's `auth` rate limit: seat sign-in,
 sign-out and filing count against `seat-auth` (per IP, see README "Rate limits"), so a full table
 cannot lock the owner out of login.
+
+A seat sign-in is also counted per **name typed**, across every address (`RateLimiting:SeatUsername`,
+10 a minute), which bounds guessing one player's password from many addresses. Right and wrong
+passwords both count, and so does a name with no account, so the 429 reveals nothing. Two
+consequences: a username and the same account's email have a budget each, and a stranger can hold a
+name's seat sign-in shut for up to a minute at a time. That player can still sit as a guest, and
+their login to the app is not affected.
+
+The seat endpoints are in `SeatTokensController`, apart from `AuthController`, so app login does not
+depend on the life counter. Their paths are unchanged.
 
 ## Client
 
