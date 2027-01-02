@@ -2,21 +2,19 @@
 /**
  * The launch ledger and the manifest registry.
  *
- * CARD_ENGINE_PLAN.md § "Orchestration" — every launch is recorded so a lost notification
- * does not become a duplicate launch, and after a rate-limit reset the ledger is read before
+ * Every launch is recorded so a lost notification does not become a duplicate launch, and after a rate-limit reset the ledger is read before
  * anything is launched. Append-only on purpose: the history of a killed-and-relaunched agent
  * is the thing you need at 2am, not its current row.
  *
- * CARD_ENGINE_PLAN.md § "Enforcement" — the plan says the coordinator writes
- * `<worktree>/.agent/manifest.json` before launch. It cannot: an agent launched with
- * worktree isolation gets a fresh linked worktree whose path and branch nothing knows in
+ * The coordinator cannot write `<worktree>/.agent/manifest.json` before launch: an agent
+ * launched with worktree isolation gets a fresh linked worktree whose path and branch nothing knows in
  * advance, so there is no directory to write into until the agent is already running. That
  * left a hole — a linked worktree with no manifest looked exactly like the coordinator's own
  * checkout to `agent-guard.js`, and everything was allowed. So the manifest is *registered*
  * by the coordinator ahead of the launch and *claimed* by the agent once it knows where it
  * is:
  *
- *   node tools/ledger.js register E4 builder CombatTests 120 "MtgEngine.Rules/Combat/**" ...
+ *   node tools/ledger.js register E4 builder CombatTests 120 "MtgEngine.Api/Combat/**" ...
  *      -> .agents/manifests/E4.json in the MAIN checkout (the coordinator's)
  *   node tools/ledger.js claim E4          (run by the agent, inside its own worktree)
  *      -> <cwd>/.agent/manifest.json, stamped launchedAt/claimedIn, call counter zeroed
