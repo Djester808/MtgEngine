@@ -210,7 +210,7 @@ builder.Services.AddHostedService<CommanderSeedWorker>();
 // ---- Auth ------------------------------------------------
 builder.Services.AddScoped<TokenService>();
 // Read once here so a bad LifeCounter:SeatTokenLifetime stops startup, rather than turning
-// every login (AuthController builds the seat service) into a 503 later.
+// every seat sign-in into a 503 later.
 _ = SeatTokenService.ReadLifetime(builder.Configuration);
 builder.Services.AddScoped<ISeatTokenService, SeatTokenService>();
 builder.Services.AddScoped<AccountManagementService>();
@@ -239,6 +239,8 @@ builder.Services.AddOptions<DeletedCollectionOptions>()
     .ValidateOnStart();
 builder.Services.AddScoped<DeletedCollectionPurge>();
 builder.Services.AddHostedService<DeletedCollectionPurgeWorker>();
+// Mail settings no mail can go out with stop startup, rather than failing every send.
+_ = AccountEmailSender.ReadSettings(builder.Configuration);
 builder.Services.AddScoped<IAccountEmailSender, AccountEmailSender>();
 builder.Services.AddSingleton(TimeProvider.System);
 

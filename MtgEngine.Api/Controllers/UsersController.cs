@@ -34,6 +34,14 @@ public sealed class UsersController : ControllerBase
         [FromQuery] int limit = 100, CancellationToken ct = default) =>
         Ok(await _profiles.GetPlayersAsync(limit, ct));
 
+    /// <summary>Searches and pages the community directory.</summary>
+    /// <remarks>Outside <c>api/users</c>, where every next segment is a username.</remarks>
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [HttpGet("/api/players")]
+    public async Task<ActionResult<PlayerPageDto>> SearchPlayers(
+        [FromQuery] PlayerSearchQuery query, CancellationToken ct) =>
+        Ok(await _profiles.SearchPlayersAsync(query, ViewerId, ct));
+
     /// <summary>Public profile: who they are, their stats, decks and recent comments.</summary>
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("{username}")]

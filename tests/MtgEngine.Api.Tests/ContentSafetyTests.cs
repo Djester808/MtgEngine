@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
@@ -994,7 +995,7 @@ public sealed class ContentSafetyTests : IDisposable
     private Task DeleteAliceAsync()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Jwt:Secret"] = new('k', 64) }).Build();
-        var accounts = new AccountManagementService(_db, new TokenService(config, new TestHostEnvironment()), new NoMail(), _clock);
+        var accounts = new AccountManagementService(_db, new TokenService(config, new TestHostEnvironment()), new NoMail(), _clock, NullLogger<AccountManagementService>.Instance);
         return accounts.DeleteAsync(_alice.Id, "ValidPassword!123", default);
     }
 

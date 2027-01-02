@@ -10,6 +10,9 @@ public interface IProfileService
 {
     Task<PlayerSummaryDto[]> GetPlayersAsync(int limit, CancellationToken ct = default);
 
+    /// <summary>A page of the members that match, without those the viewer blocked. Signed out, only the members the old list can show are searched.</summary>
+    Task<PlayerPageDto> SearchPlayersAsync(PlayerSearchQuery query, string? viewerId = null, CancellationToken ct = default);
+
     Task<UserProfileDto> GetPublicProfileAsync(string username, string? viewerId = null, CancellationToken ct = default);
 
     Task<UserCommentPageDto> GetCommentHistoryAsync(
@@ -88,30 +91,89 @@ public sealed class ProfileService : IProfileService
         var take = Math.Clamp(limit, 1, MaxPlayerLimit);
 
         // Rank and cap in SQL before materializing the directory.
+        return await ToPlayersAsync(Rank(Players(_db.Users), PlayerSort.Decks).Take(take), ct);
+    }
+
+    public async Task<PlayerPageDto> SearchPlayersAsync(
+        PlayerSearchQuery query, string? viewerId = null, CancellationToken ct = default)
+    {
+        var window = new PageWindow(query.Page, query.PageSize);
+        IQueryable<User> users = _db.Users;
+
+        if (viewerId is not null)
+        {
+            var blocked = ContentVisibility.BlockedAuthorIds(_db, viewerId);
+            users = users.Where(u => !blocked.Contains(u.Id.ToString().ToLower()));
+        }
+
+        var players = Players(users);
+
+        // Usernames are sign-in names, so a signed-out caller reaches only the members that
+        // GetPlayersAsync gives at its limit. Cut before the search and the sort, or other words
+        // and orders would bring up the rest.
+        if (viewerId is null)
+            players = Rank(players, PlayerSort.Decks).Take(MaxPlayerLimit);
+
+        // Only what the directory shows is searched: an email must not be found by guessing at it.
+        if (SearchTerm.From(query.Q) is var (lower, upper, typed))
+            players = players.Where(u =>
+                u.Username.ToLower().Contains(lower)
+                || u.DisplayName!.ToLower().Contains(lower) || u.DisplayName!.ToLower().Contains(upper) || u.DisplayName!.ToLower().Contains(typed)
+                || u.Tagline!.ToLower().Contains(lower) || u.Tagline!.ToLower().Contains(upper) || u.Tagline!.ToLower().Contains(typed));
+
+        return new PlayerPageDto
+        {
+            Total = await players.CountAsync(ct),
+            Page = window.Page,
+            PageSize = window.Size,
+            Items = await ToPlayersAsync(Rank(players, query.Sort).Skip(window.Offset).Take(window.Size), ct),
+        };
+    }
+
+    // Properties, not constructor parameters: EF can only sort on a column it set by name.
+    private sealed record PlayerRow
+    {
+        public required string Username { get; init; }
+        public string? DisplayName { get; init; }
+        public string? Tagline { get; init; }
+        public DateTime CreatedAt { get; init; }
+        public DateTime? AvatarUpdatedAt { get; init; }
+        public int DeckCount { get; init; }
+        public int CommentCount { get; init; }
+    }
+
+    /// <summary>The directory's public columns. The counts are the same for every reader.</summary>
+    private IQueryable<PlayerRow> Players(IQueryable<User> users)
+    {
         var publicComments = _db.ForumComments.AllowedByDeckAuthor(_db);
-        var users = await _db.Users.AsNoTracking()
-            .Select(u => new
+        return users.AsNoTracking()
+            .Select(u => new PlayerRow
             {
-                u.Username,
-                u.DisplayName,
-                u.Tagline,
-                u.CreatedAt,
-                u.AvatarUpdatedAt,
+                Username = u.Username,
+                DisplayName = u.DisplayName,
+                Tagline = u.Tagline,
+                CreatedAt = u.CreatedAt,
+                AvatarUpdatedAt = u.AvatarUpdatedAt,
                 DeckCount = u.HideProfileDecks ? 0 : _db.ForumPosts.Count(p => p.AuthorId == u.Id.ToString().ToLower()),
                 CommentCount = publicComments.Count(c => c.AuthorId == u.Id.ToString().ToLower()),
-            })
-            .OrderByDescending(u => u.DeckCount)
-            .ThenByDescending(u => u.CommentCount)
-            .ThenBy(u => u.Username)
-            .Take(take)
-            .ToListAsync(ct);
-        return [.. users.Select(u => new PlayerSummaryDto
+            });
+    }
+
+    private static IQueryable<PlayerRow> Rank(IQueryable<PlayerRow> players, PlayerSort sort) => sort switch
+    {
+        PlayerSort.Comments => players.OrderByDescending(u => u.CommentCount).ThenByDescending(u => u.DeckCount).ThenBy(u => u.Username),
+        PlayerSort.Name => players.OrderBy(u => u.Username),
+        _ => players.OrderByDescending(u => u.DeckCount).ThenByDescending(u => u.CommentCount).ThenBy(u => u.Username),
+    };
+
+    private static async Task<PlayerSummaryDto[]> ToPlayersAsync(IQueryable<PlayerRow> players, CancellationToken ct) =>
+        [.. (await players.ToListAsync(ct)).Select(u => new PlayerSummaryDto
         {
             Username = u.Username, DisplayName = u.DisplayName, Tagline = u.Tagline,
             AvatarUrl = AvatarUrl(u.Username, u.AvatarUpdatedAt), JoinedAt = u.CreatedAt,
             DeckCount = u.DeckCount, CommentCount = u.CommentCount,
         })];
-    }
+
     public async Task<UserProfileDto> GetPublicProfileAsync(string username, string? viewerId = null, CancellationToken ct = default)
     {
         var user = await FindUserAsync(username, ct);
