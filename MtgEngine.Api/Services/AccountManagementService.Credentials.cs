@@ -80,7 +80,8 @@ public sealed partial class AccountManagementService
             await IssueCodeAsync(user, "reset", ct).ConfigureAwait(false);
     }
 
-    public async Task ResetAsync(ResetAccountPasswordRequest request, CancellationToken ct)
+    /// <summary>Resets the password and reports whether the browser holds this account's cookie.</summary>
+    public async Task<bool> ResetAsync(ResetAccountPasswordRequest request, string? refresh, CancellationToken ct)
     {
         var normalized = NormalizeEmail(request.Email);
         var user = await db.Users.FirstOrDefaultAsync(u => u.Email == normalized, ct).ConfigureAwait(false);
@@ -88,14 +89,19 @@ public sealed partial class AccountManagementService
             throw new InvalidRequestException("That code is incorrect or expired. Request a new code.");
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         var valid = await RedeemCodeAsync(user.Id, "reset", request.Code, ct).ConfigureAwait(false);
+        // mutation-gate equivalent `true`: a valid code assigns it again, an invalid one throws before the return.
+        var clearCookie = false;
         if (valid)
         {
+            var cookie = await FindSessionAsync(refresh, ct).ConfigureAwait(false);
+            clearCookie = cookie?.UserId == user.Id;
             user.PasswordHash = PasswordHasher.Hash(request.NewPassword);
             await RevokeAllAsync(user.Id, ct).ConfigureAwait(false);
         }
         await tx.CommitAsync(ct).ConfigureAwait(false);
         if (!valid)
             throw new InvalidRequestException("That code is incorrect or expired. Request a new code.");
+        return clearCookie;
     }
 
     public async Task ChangePasswordAsync(Guid id, ChangeAccountPasswordRequest request, CancellationToken ct)

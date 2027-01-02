@@ -1,11 +1,9 @@
 #!/usr/bin/env node
 /**
- * The idle sweep, read-only: one line per launched agent, with the action the plan's table
- * says to take. It prints actions; it never performs them — killing an agent and its test
+ * The idle sweep, read-only: one line per launched agent, with the action the table
+ * below says to take. It prints actions; it never performs them — killing an agent and its test
  * hosts is the coordinator's call, and a script that kills on a stale clock would kill an
  * agent mid-merge.
- *
- * CARD_ENGINE_PLAN.md § "Idle agents":
  *
  *   heartbeat under 10 min                          nothing
  *   10-20 min and no ready/<id>                     message the agent: report or stop
