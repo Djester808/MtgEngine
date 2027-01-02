@@ -109,6 +109,24 @@ public sealed class AccountMailFailureTests : IDisposable
         Assert.Equal(new EmailVerificationResend(true, 60), await second);
     }
 
+    [Fact]
+    public async Task A_press_does_not_wait_long_behind_a_send_that_hangs()
+    {
+        var id = await RegisterAsync();
+        _clock.Advance(TimeSpan.FromMinutes(2));
+        var goOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mail.BeforeDelivery = () => goOn.Task;
+        var hanging = Request().ResendAsync(id, default);
+
+        await Assert.ThrowsAsync<MailDeliveryException>(() => Request().ResendAsync(id, default).WaitAsync(TimeSpan.FromSeconds(8)));
+
+        // Giving up must not open the lock for a third press: one mail is still on its way.
+        await Assert.ThrowsAsync<MailDeliveryException>(() => Request().ResendAsync(id, default).WaitAsync(TimeSpan.FromSeconds(8)));
+        Assert.Equal(2, _mail.Attempts); // the registration and the hanging one
+        goOn.SetResult();
+        Assert.True((await hanging).Sent);
+    }
+
     /// <summary>The second press starts while the first one's mail is still on its way.</summary>
     private async Task<(Task<EmailVerificationResend> First, Task<EmailVerificationResend> Second)> PressTwiceAsync(Guid id, bool firstFails)
     {

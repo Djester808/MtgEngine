@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Mail;
 using System.Net.Sockets;
@@ -13,6 +15,9 @@ public interface IAccountEmailSender
 
 public sealed class AccountEmailSender(IConfiguration config, IHostEnvironment environment, ILogger<AccountEmailSender> logger) : IAccountEmailSender
 {
+    private const string TimeoutSetting = "Email:Smtp:TimeoutSeconds";
+    private const string FromSetting = "Email:From";
+
     public async Task SendAsync(string address, string subject, string body, CancellationToken ct)
     {
         var host = config["Email:Smtp:Host"];
@@ -23,27 +28,41 @@ public sealed class AccountEmailSender(IConfiguration config, IHostEnvironment e
             logger.LogInformation("Development email to {Address}: {Subject}\n{Body}", address, subject, body);
             return;
         }
-        // SmtpClient.Timeout does not apply to an async send, so the limit is a token.
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromSeconds(config.GetValue("Email:Smtp:TimeoutSeconds", 10)));
+        var (from, limit) = ReadSettings(config);
+        var started = Stopwatch.GetTimestamp();
         try
         {
-            await DeliverAsync(host, address, subject, body, limit.Token).ConfigureAwait(false);
+            await DeliverAsync(host, limit, from, address, subject, body, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested && ex is SmtpException or IOException or SocketException
-            or AuthenticationException or FormatException or OperationCanceledException)
+        catch (Exception ex) when (ex is SmtpException or IOException or SocketException or AuthenticationException or FormatException)
         {
-            var failure = new MailDeliveryException(Cause(ex));
+            // SmtpClient reports its time limit as a plain failure. Its timer may run a little early.
+            var timedOut = Stopwatch.GetElapsedTime(started) > limit - TimeSpan.FromMilliseconds(100);
+            var failure = new MailDeliveryException(timedOut ? "timed out" : Cause(ex));
             logger.LogError("{Failure}", failure.Message);
             throw failure;
         }
     }
 
-    private async Task DeliverAsync(string host, string address, string subject, string body, CancellationToken ct)
+    /// <summary>The sender address and the time limit; read at start too, so bad ones stop startup.</summary>
+    /// <exception cref="ConfigurationException">No mail can go out with these settings.</exception>
+    internal static (MailAddress From, TimeSpan Limit) ReadSettings(IConfiguration config)
     {
-        using var message = new MailMessage(config["Email:From"] ?? "no-reply@compleat.local", address, subject, body);
+        if (!MailAddress.TryCreate(config[FromSetting] ?? "no-reply@compleat.local", out var from))
+            throw new ConfigurationException($"{FromSetting} must be an email address.");
+        if (!int.TryParse(config[TimeoutSetting] ?? "10", CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 60)
+            throw new ConfigurationException($"{TimeoutSetting} must be a whole number from 1 to 60.");
+        return (from, TimeSpan.FromSeconds(seconds));
+    }
+
+    private async Task DeliverAsync(string host, TimeSpan limit, MailAddress from, string address, string subject, string body, CancellationToken ct)
+    {
+        using var message = new MailMessage(from, new MailAddress(address)) { Subject = subject, Body = body };
         using var smtp = new SmtpClient(host, config.GetValue("Email:Smtp:Port", 587))
         {
+            // Ends an async send too. A token would not: SmtpClient ignores it while it connects and
+            // while it waits for the server's last answer.
+            Timeout = (int)limit.TotalMilliseconds,
             EnableSsl = config.GetValue("Email:Smtp:UseStartTls", true),
             Credentials = new NetworkCredential(config["Email:Smtp:User"], config["Email:Smtp:Password"]),
         };

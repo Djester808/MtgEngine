@@ -237,6 +237,8 @@ builder.Services.AddOptions<DeletedCollectionOptions>()
     .ValidateOnStart();
 builder.Services.AddScoped<DeletedCollectionPurge>();
 builder.Services.AddHostedService<DeletedCollectionPurgeWorker>();
+// Mail settings no mail can go out with stop startup, rather than failing every send.
+_ = AccountEmailSender.ReadSettings(builder.Configuration);
 builder.Services.AddScoped<IAccountEmailSender, AccountEmailSender>();
 builder.Services.AddSingleton(TimeProvider.System);
 

@@ -11,6 +11,9 @@ public sealed partial class AccountManagementService
 {
     private static readonly TimeSpan CodeCooldown = TimeSpan.FromMinutes(1);
 
+    /// <summary>How long a request waits for its turn behind another send.</summary>
+    private static readonly TimeSpan TurnWait = TimeSpan.FromSeconds(3);
+
     /// <summary>One send at a time per account and purpose, so two presses cannot both mail a code.</summary>
     private static readonly ConcurrentDictionary<(Guid User, string Purpose), SemaphoreSlim> CodeLocks = new();
 
@@ -19,11 +22,12 @@ public sealed partial class AccountManagementService
     /// A code is stored only once its mail went out: a failed send starts no wait and leaves an
     /// older code valid.
     /// </summary>
-    /// <exception cref="MailDeliveryException">The mail could not be sent; nothing was stored.</exception>
+    /// <exception cref="MailDeliveryException">The mail could not be sent, or another send took too long; nothing was stored.</exception>
     private async Task<bool> IssueCodeAsync(User user, string purpose, CancellationToken ct)
     {
         var gate = CodeLocks.GetOrAdd((user.Id, purpose), _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct).ConfigureAwait(false);
+        if (!await gate.WaitAsync(TurnWait, ct).ConfigureAwait(false))
+            throw new MailDeliveryException("another send is still running");
         try
         {
             var recent = await db.AccountCodes.AnyAsync(c => c.UserId == user.Id && c.Purpose == purpose && c.CreatedAt > Now - CodeCooldown, ct).ConfigureAwait(false);

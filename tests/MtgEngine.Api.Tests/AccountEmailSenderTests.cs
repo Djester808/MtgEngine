@@ -52,17 +52,45 @@ public sealed class AccountEmailSenderTests : IDisposable
         Assert.Equal((LogLevel.Error, failure.Message, null), (entry.Level, entry.Message, entry.Exception));
     }
 
-    [Fact]
-    public async Task A_server_that_never_answers_is_given_up_after_the_time_limit()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_server_that_stops_answering_is_given_up_after_the_time_limit(bool takesTheMail)
     {
-        _server.Answer = MailServer.Mode.Silent;
+        _server.Answer = takesTheMail ? MailServer.Mode.TakesAndStaysSilent : MailServer.Mode.Silent;
         var watch = Stopwatch.StartNew();
 
         var failure = await Assert.ThrowsAsync<MailDeliveryException>(() =>
             Sender(_server.Port, timeout: "1").SendAsync(Address, "Subject", "Body", default).WaitAsync(TimeSpan.FromSeconds(20)));
 
         Assert.InRange(watch.Elapsed.TotalSeconds, 0.9, 8); // below the 10 s that apply without the setting
-        Assert.Contains("CanceledException", failure.Message, StringComparison.Ordinal);
+        Assert.Equal("Account email was not sent: timed out.", failure.Message);
+        Assert.Equal(takesTheMail, _server.Refusal.Contains("Body", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Email:Smtp:TimeoutSeconds", "-1")]
+    [InlineData("Email:Smtp:TimeoutSeconds", "0")]
+    [InlineData("Email:Smtp:TimeoutSeconds", "61")]
+    [InlineData("Email:From", "")]
+    [InlineData("Email:From", "no address")]
+    public void Mail_settings_no_mail_can_go_out_with_stop_startup(string key, string value)
+    {
+        using var api = new ApiFactory((key, value));
+
+        var refused = Assert.Throws<ConfigurationException>(() => api.CreateClient());
+
+        Assert.Contains(key, refused.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("60")]
+    public void The_shortest_and_the_longest_time_limit_are_accepted(string seconds)
+    {
+        using var api = new ApiFactory(("Email:Smtp:TimeoutSeconds", seconds), ("Email:From", "cards@example.test"));
+
+        using var http = api.CreateClient();
     }
 
     [Fact]
@@ -129,7 +157,7 @@ public sealed class AccountEmailSenderTests : IDisposable
 
     private sealed class MailServer : IDisposable
     {
-        public enum Mode { Accept, Refuse, Silent }
+        public enum Mode { Accept, Refuse, Silent, TakesAndStaysSilent }
 
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();
@@ -183,6 +211,8 @@ public sealed class AccountEmailSenderTests : IDisposable
                     while (await reader.ReadLineAsync(_stop.Token) is { } text && text != ".")
                         mail.Append(text).Append(' ');
                     Refusal = $"554 refused: {mail}";
+                    if (Answer == Mode.TakesAndStaysSilent)
+                        await Task.Delay(Timeout.Infinite, _stop.Token);
                     await writer.WriteLineAsync(Answer == Mode.Refuse ? Refusal : "250 ok");
                 }
             }
