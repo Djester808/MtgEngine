@@ -104,7 +104,7 @@ GET /api/collections/550e8400-e29b-41d4-a716-446655440000
         "toughness": null,
         "startingLoyalty": null,
         "keywords": [],
-        "imageUriNormal": "https://cards.scryfall.io/...",
+        "imageUriNormal": "https://cards.scryfall.io/grid/front/...",
         "colorIdentity": ["R"],
         "artist": "Christopher Rush",
         "setCode": "LEA"
@@ -731,7 +731,7 @@ edits. The deck id breaks ties. Existing accounts start with all decks unfiled a
 | `folderId` | Folder id or null. Also returned on deck detail. |
 | `updatedAt` | Last deck change in UTC. Reordering, deleting a folder and a PUT with only `folderId` preserve this time. |
 | `commanderName`, `secondaryCommanderName` | Name for the corresponding oracle id, null if absent or unresolved. |
-| `coverUri` | The saved cover chosen by the owner, or null. |
+| `coverUri` | The saved cover chosen by the owner, or null. See "Picture addresses" below. |
 | `autoCoverUri` | Display-only fallback (#1099). Null when a cover was chosen or no eligible picture is available. Never copy it into `coverUri` on save. |
 | `priceUsd` | USD subtotal of priced Main copies, including seeded commanders. Null if there are no priced copies. An absent or unavailable pin uses the default printing. Each finish uses its own price on the selected printing. |
 | `unpricedCount` | Main copies still missing a price after printing selection. A positive count means the subtotal is incomplete. |
@@ -1559,6 +1559,23 @@ its rows are added without a printing. An explicit set
 limits the choice to that set. Latest-set browse and suggestions use the newest matching set
 and prefer its normal variant. A chosen printing supplies its own images, art crop, artist,
 flavour text, rarity, collector number, finishes and prices. Missing fields stay absent.
+
+**Picture addresses (#1290).** Scryfall replaced its JPEG sizes with WebP and may stop serving the old
+files after 2027-01-01. Our field names stay and hold the new pictures:
+
+| Field | New key, read first | Old key | Size |
+|---|---|---|---|
+| `imageUriSmall` | `thumb` | `small` | 146 x 204 |
+| `imageUriNormal`, `imageUriNormalBack` | `grid` | `normal` | 488 x 680 |
+| `imageUriLarge` | `display` | `large` | 672 x 936 |
+| `imageUriArtCrop` | `art` | `art_crop` | 626 x 457 |
+
+`CardPictures` reads them for every parser, from the card or from its faces. `ScryfallPictures.Current`
+is the only place that turns an old `cards.scryfall.io` address into the new one. It keeps the host, face,
+card id and `?number`, makes `border_crop` into `crop` and a PNG (which may not be linked) into `display`,
+and leaves every other address alone. It runs on old keys in a card file, on `coverUri` when a row is
+read or a cover is set, and on a cached AI answer when it is read. The database is not rewritten: a row
+saved with an old address keeps it until its cover is next set. `PictureAddressTests` covers the routes.
 
 **Lookups and rows without a pin do not move.** A card looked up by name or oracle id is still
 the oracle file's record, and one that file names by a digital printing is still its newest
@@ -2719,7 +2736,7 @@ caps this issue added, beside the ones above and the AI caps of #74:
 | Add and update card | quantities | `quantity + quantityFoil + quantityEtched` at least 1 (`IValidatableObject`). An update that leaves out `quantityEtched` keeps the row's etched count, so the service makes that check against the counts the update leaves: a notes save on an etched-only row is a 200, and zeroing a row's last copy is still a 400 (#234) |
 | Update card | `notes` | at most 4000 characters |
 | Create/update collection, create deck | `name` | required and not blank |
-| Create/update collection or deck | `coverUri` | null, or an HTTPS URL on `Scryfall:ImageHost` (default `cards.scryfall.io`) without user info or an explicit port, with no quote, bracket, backslash or whitespace (`[HttpUrl]`), because it is rendered into `background-image: url(...)`. An update may send the stored cover back unchanged, whatever its host (saved before this rule; the client sends it with every rename). A changed cover must pass. An empty or invalid `Scryfall:ImageHost` stops the start. |
+| Create/update collection or deck | `coverUri` | null, or an HTTPS URL on `Scryfall:ImageHost` (default `cards.scryfall.io`) without user info or an explicit port, with no quote, bracket, backslash or whitespace (`[HttpUrl]`), because it is rendered into `background-image: url(...)`. An update may send the stored cover back unchanged, whatever its host (saved before this rule; the client sends it with every rename). A changed cover must pass. An old Scryfall address and its WebP form count as the same cover (#1290). An empty or invalid `Scryfall:ImageHost` stops the start. |
 | Update deck | `tags` | each at most 200 characters (the service keeps the first 60; the client's tag box has no cap) |
 | Card metadata | `tags` | each at most 64 characters |
 | `POST /api/collections/{id}/rows` | body | at most 100 card ids, each a Guid |

@@ -71,6 +71,8 @@ public sealed class GuessedCardNameTests : IDisposable
         public string[] Pool { get; set; } = ["Sol Rung", "Mind-Stone"];
         public Func<Task>? OnPool { get; set; }
         public bool Down { get; set; }
+        /// <summary>When set, EDHREC has no leader page and Scryfall's search names these.</summary>
+        public object[]? Leaders { get; set; }
         public bool FailPrintings { get; set; }
         public string[] FailFor { get; set; } = [Oracle(4), Oracle(6)];
         public List<string> Names { get; } = [];
@@ -108,6 +110,8 @@ public sealed class GuessedCardNameTests : IDisposable
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { data = new[] { printing } }) };
             object? data = path switch
             {
+                "/pages/commanders.json" when Leaders is not null => null,
+                "/cards/search?q=is:commander+game:paper&order=edhrec&dir=asc&unique=cards" when Leaders is not null => new { data = Leaders },
                 "/pages/commanders.json" => Page(["Krenko Mob Boos", "Krenko Mob Boss"]),
                 "/pages/commanders/krenko-mob-boss.json" => Page(Pool),
                 prefix + "Krenko Mob Boos" => Card(2, "Krenko, Tin Street Kingpin", Legend),
@@ -370,6 +374,33 @@ public sealed class GuessedCardNameTests : IDisposable
         Assert.Equal(
             ["Plains", "Island", "Swamp", "Mountain", "Krenko Mob Boos", "Krenko Mob Boss", "Sol Rung", "Mind-Stone"],
             _site.Names);
+    }
+
+    [Theory]
+    [InlineData("art", false, "leader-art")]
+    [InlineData("art", true, "leader-art")]
+    [InlineData("crop", false, "leader-grid")]
+    public async Task A_seeded_deck_takes_the_leaders_webp_art_or_else_the_whole_card(string artKey, bool perFace, string cover)
+    {
+        var filler = Enumerable.Range(10, 40).ToArray();
+        _site.Pool = [.. filler.Select(n => $"Rock {n}")];
+        await LoadAsync([Card(9, "Forest", "Basic Land — Forest"), .. filler.Select(n => Card(n, $"Rock {n}"))]);
+        var pictures = new Dictionary<string, string> { ["grid"] = "leader-grid", [artKey] = "leader-art" };
+        _site.Leaders =
+        [
+            new Dictionary<string, object>
+            {
+                ["oracle_id"] = Oracle(1),
+                ["name"] = "Krenko, Mob Boss",
+                ["color_identity"] = new[] { "R" },
+                [perFace ? "card_faces" : "image_uris"] = perFace ? new[] { new { image_uris = pictures } } : pictures,
+            },
+        ];
+
+        // Scryfall's list is asked only when EDHREC names fewer than half of the leaders wanted.
+        await Get<ICommanderSeeder>().SeedAsync(2, 1, CancellationToken.None);
+
+        Assert.Equal(cover, (await Get<MtgEngineDbContext>().Collections.SingleAsync()).CoverUri);
     }
 
     [Fact]

@@ -54,30 +54,9 @@ public static class ScryfallPrintingMapper
                 face1 = faces[1];
         }
 
-        // Images: top-level image_uris, else the front face's.
-        string? imgSmall = null, imgNormal = null, imgLarge = null, imgArtCrop = null, imgNormalBack = null;
-        var hasTopImages = card.TryGetProperty("image_uris", out var topImgs);
-        JsonElement? imgSource = hasTopImages
-            ? topImgs
-            : face0 is not null && face0.Value.TryGetProperty("image_uris", out var faceImgs)
-                ? faceImgs
-                : null;
-        if (imgSource is not null)
-        {
-            imgSmall = GetStr(imgSource, "small");
-            imgNormal = GetStr(imgSource, "normal");
-            imgLarge = GetStr(imgSource, "large");
-            imgArtCrop = GetStr(imgSource, "art_crop");
-        }
-        if (!hasTopImages
-            && face1 is not null
-            && face1.Value.TryGetProperty("image_uris", out var backImgs)
-            && backImgs.TryGetProperty("normal", out var backNormal))
-        {
-            imgNormalBack = backNormal.GetString();
-        }
+        var pictures = CardPictures.Read(card);
 
-        if (imgNormal is null)
+        if (pictures.Normal is null)
             return null;
 
         var artist = GetStr(card, "artist") ?? GetStr(face0, "artist");
@@ -120,11 +99,11 @@ public static class ScryfallPrintingMapper
             SetCode = GetStr(card, "set") ?? "",
             SetName = GetStr(card, "set_name") ?? "",
             CollectorNumber = GetStr(card, "collector_number"),
-            ImageUriSmall = imgSmall,
-            ImageUriNormal = imgNormal,
-            ImageUriLarge = imgLarge,
-            ImageUriNormalBack = imgNormalBack,
-            ImageUriArtCrop = imgArtCrop,
+            ImageUriSmall = pictures.Small,
+            ImageUriNormal = pictures.Normal,
+            ImageUriLarge = pictures.Large,
+            ImageUriNormalBack = pictures.NormalBack,
+            ImageUriArtCrop = pictures.ArtCrop,
             Artist = artist,
             OracleText = oracleText,
             FlavorText = flavorText,
@@ -134,7 +113,7 @@ public static class ScryfallPrintingMapper
             Finishes = (finishes ?? PrintingFinishReader.Silent).Read(card),
         };
 
-        return new ParsedPrinting(dto, imgArtCrop, prices);
+        return new ParsedPrinting(dto, pictures.ArtCrop, prices);
     }
 
     private static string? GetStr(JsonElement? el, string prop)

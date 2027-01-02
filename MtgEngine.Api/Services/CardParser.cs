@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using MtgEngine.Api.Dtos;
+using MtgEngine.Api.Mapping;
 using MtgEngine.Domain.Enums;
 using MtgEngine.Domain.Models;
 using MtgEngine.Domain.ValueObjects;
@@ -122,40 +123,7 @@ internal static class CardParser
             if (characteristics.TryGetProperty("loyalty", out var lo) && int.TryParse(lo.GetString(), out var l))
                 loyalty = l;
 
-            string? imgNormal = null, imgLarge = null, imgSmall = null, imgArtCrop = null, imgNormalBack = null;
-            if (json.TryGetProperty("image_uris", out var imgs))
-            {
-                if (imgs.TryGetProperty("normal", out var n))
-                    imgNormal = n.GetString();
-                if (imgs.TryGetProperty("large", out var lg))
-                    imgLarge = lg.GetString();
-                if (imgs.TryGetProperty("small", out var s))
-                    imgSmall = s.GetString();
-                if (imgs.TryGetProperty("art_crop", out var a))
-                    imgArtCrop = a.GetString();
-            }
-            else if (json.TryGetProperty("card_faces", out var faces) && faces.GetArrayLength() > 0)
-            {
-                // DFC: images live on individual faces
-                var face0 = faces[0];
-                if (face0.TryGetProperty("image_uris", out var fi))
-                {
-                    if (fi.TryGetProperty("normal", out var n))
-                        imgNormal = n.GetString();
-                    if (fi.TryGetProperty("large", out var lg))
-                        imgLarge = lg.GetString();
-                    if (fi.TryGetProperty("small", out var s))
-                        imgSmall = s.GetString();
-                    if (fi.TryGetProperty("art_crop", out var a))
-                        imgArtCrop = a.GetString();
-                }
-                if (faces.GetArrayLength() > 1)
-                {
-                    var face1 = faces[1];
-                    if (face1.TryGetProperty("image_uris", out var fi1) && fi1.TryGetProperty("normal", out var nb))
-                        imgNormalBack = nb.GetString();
-                }
-            }
+            var pictures = CardPictures.Read(json);
 
             var flavorText = json.TryGetProperty("flavor_text", out var ft) ? ft.GetString() : null;
             var artist = json.TryGetProperty("artist", out var ar) ? ar.GetString() : null;
@@ -220,11 +188,11 @@ internal static class CardParser
                 Keywords = keywords,
                 ColorIdentity = colorId,
                 Colors = colors,
-                ImageUriNormal = imgNormal,
-                ImageUriLarge = imgLarge,
-                ImageUriNormalBack = imgNormalBack,
-                ImageUriSmall = imgSmall,
-                ImageUriArtCrop = imgArtCrop,
+                ImageUriNormal = pictures.Normal,
+                ImageUriLarge = pictures.Large,
+                ImageUriNormalBack = pictures.NormalBack,
+                ImageUriSmall = pictures.Small,
+                ImageUriArtCrop = pictures.ArtCrop,
                 FlavorText = flavorText,
                 Artist = artist,
                 EdhrecRank = json.TryGetProperty("edhrec_rank", out var rank) && rank.ValueKind == JsonValueKind.Number && rank.TryGetInt32(out var rankValue) ? rankValue : null,

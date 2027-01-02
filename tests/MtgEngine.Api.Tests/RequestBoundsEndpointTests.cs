@@ -162,7 +162,9 @@ public sealed class RequestBoundsEndpointTests : IDisposable
         var created = await SendAsync("POST", path, Body(Cover));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var first = await created.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(Cover, first.GetProperty("coverUri").GetString());
+        Assert.Equal(
+            "https://cards.scryfall.io/art/front/0/0/00037840-6089-42ec-8c5c-281f9f474504.webp?1562",
+            first.GetProperty("coverUri").GetString());
         var item = $"{path}/{first.GetProperty("id").GetGuid()}";
 
         foreach (var invalid in new[] { "https://example.test/a.jpg", "http://cards.scryfall.io/a.jpg" })
@@ -183,7 +185,9 @@ public sealed class RequestBoundsEndpointTests : IDisposable
 
         var updated = await SendAsync("PUT", item, Body(normal));
         Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
-        Assert.Equal(normal, (await updated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("coverUri").GetString());
+        Assert.Equal(
+            "https://cards.scryfall.io/grid/back/0/0/00037840-6089-42ec-8c5c-281f9f474504.webp?1562",
+            (await updated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("coverUri").GetString());
     }
 
     [Theory]

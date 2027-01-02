@@ -112,7 +112,7 @@ public sealed class AiCacheService : IAiCacheService
 
         try
         {
-            cached = JsonSerializer.Deserialize<T>(hit.PayloadJson, AnthropicResponse.JsonOptions);
+            cached = JsonSerializer.Deserialize<T>(ScryfallPictures.Current(hit.PayloadJson), AnthropicResponse.JsonOptions);
             if (cached is null)
                 return false;
             _logger.LogDebug("AI cache hit: {Kind} {Key}", hit.Kind, hit.CacheKey[..8]);

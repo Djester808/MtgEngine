@@ -227,6 +227,8 @@ public sealed class MtgEngineDbContext : DbContext
             entity.Property(e => e.Description).HasMaxLength(1000);
             entity.Property(e => e.IsDeck).IsRequired().HasDefaultValue(false);
             entity.Property(e => e.Kind).IsRequired().HasMaxLength(16).HasDefaultValue(CollectionKinds.Collection);
+            // A cover saved before Scryfall's WebP pictures is renewed on every read, in projections too.
+            entity.Property(e => e.CoverUri).HasConversion(v => v, v => ScryfallPictures.Current(v!));
             entity.Property(e => e.Tags)
                 .HasColumnType("TEXT")
                 .HasConversion(
