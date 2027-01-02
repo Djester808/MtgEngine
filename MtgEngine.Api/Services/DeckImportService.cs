@@ -62,6 +62,7 @@ public sealed class DeckImportService(
             throw new InvalidRequestException("The list has no card lines.");
         if (list.Lines.Where(l => l.Error is null).Sum(l => l.Cells!.Quantity) > MaxCopies)
             throw new InvalidRequestException("A deck import is limited to 1,000 cards.");
+        await cards.RequireReadyAsync(ct);
 
         var deckFormat = format ?? list.DetectedFormat;
         var issues = new List<DeckImportIssue>();
@@ -69,8 +70,8 @@ public sealed class DeckImportService(
         var commanders = new List<string>(2);
         var adds = new List<PreparedCardAdd>();
         var display = new Dictionary<(string Oracle, string? Printing), CardDefinition?>();
-        var names = new Dictionary<string, (CardDefinition? Card, string? Suggestion)>(StringComparer.OrdinalIgnoreCase);
-        // One live search per card per import, even when it fails: null is a failed search.
+        var names = new Dictionary<string, (CardDefinition? Card, string? Suggestion, bool Failed)>(StringComparer.OrdinalIgnoreCase);
+        // Also remembers that a live call failed.
         var editions = new ImportFile.PrintingSearch(cards);
         var remaining = liveLookups.PerImport;
         foreach (var line in list.Lines)
@@ -80,7 +81,7 @@ public sealed class DeckImportService(
             void Skip(string reason, string? suggestion = null)
             {
                 Report(reason, suggestion);
-                unresolved.Add(reason == "unmatched" && line.Cells is { } c
+                unresolved.Add(reason is "unmatched" or "nameUnchecked" && line.Cells is { } c
                     ? DeckHistory.Label($"{c.Quantity}x {c.Name}")! : line.Text);
             }
 
@@ -114,19 +115,27 @@ public sealed class DeckImportService(
                 {
                     card = await cards.GetLocalByNameAsync(cells.Name, ct);
                     ct.ThrowIfCancellationRequested();
-                    string? suggestion = null;
-                    if (card is null && CardQuery.HasLetterOrDigit(cells.Name) && remaining > 0 && liveLookups.TryTake())
+                    match = (card, null, false);
+                    if (card is null && CardQuery.HasLetterOrDigit(cells.Name))
                     {
-                        remaining--;
-                        (card, suggestion) = await cards.ResolveNameAsync(cells.Name, ct);
+                        if (!editions.Failed && remaining > 0 && liveLookups.TryTake())
+                        {
+                            remaining--;
+                            match = await cards.ResolveNameAsync(cells.Name, ct);
+                            editions.Failed = match.Failed;
+                        }
+                        else
+                        {
+                            // Past an allowance this is no failed call, so printings are still searched.
+                            match = await cards.ResolveNameAsync(cells.Name, ct, storedOnly: true);
+                        }
                     }
-                    match = (card, suggestion);
                     names.Add(cells.Name, match);
                 }
                 card = match.Card;
                 if (card is null)
                 {
-                    Skip("unmatched", match.Suggestion);
+                    Skip(match is { Failed: true, Suggestion: null } ? "nameUnchecked" : "unmatched", match.Suggestion);
                     continue;
                 }
 

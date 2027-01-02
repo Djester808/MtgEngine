@@ -150,7 +150,7 @@ public sealed class ImportNameEndpointTests : IDisposable
                 new Issue(2, "1 Lightning Blot", "unmatched", "Lightning Blow"),
                 new Issue(3, "4 ???", "unmatched"),
                 new Issue(4, "2 lightning blot", "unmatched", "Lightning Blow"),
-                new Issue(6, "1 Unknown", "unmatched"),
+                new Issue(6, "1 Unknown", "nameUnchecked"),
             ],
             result.Issues);
         // The same cached answer is still useful for an explicit search.

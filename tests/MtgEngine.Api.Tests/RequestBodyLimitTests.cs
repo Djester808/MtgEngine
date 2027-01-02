@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using MtgEngine.Api.Controllers;
+using MtgEngine.Api.Services;
 using static MtgEngine.Api.Tests.AiRequestLimitsEndpointTests;
 
 namespace MtgEngine.Api.Tests;
@@ -34,13 +35,16 @@ namespace MtgEngine.Api.Tests;
 /// </remarks>
 public sealed class RequestBodyLimitTests : IDisposable
 {
-    private readonly ApiFactory _api = new(
-        ("Kestrel:Endpoints:Https:Url", "http://127.0.0.1:0"),
-        ("Kestrel:Endpoints:Http:Url", "http://127.0.0.1:0"));
+    private readonly string _dir = Directory.CreateTempSubdirectory("body-limit-").FullName;
+    private readonly ApiFactory _api;
     private readonly HttpClient _http;
 
     public RequestBodyLimitTests()
     {
+        _api = new(
+            ("BulkData:Directory", _dir),
+            ("Kestrel:Endpoints:Https:Url", "http://127.0.0.1:0"),
+            ("Kestrel:Endpoints:Http:Url", "http://127.0.0.1:0"));
         _api.UseKestrel();
         _api.StartServer();
         _http = new HttpClient(new SocketsHttpHandler { Expect100ContinueTimeout = TimeSpan.FromSeconds(30), AllowAutoRedirect = false })
@@ -55,6 +59,15 @@ public sealed class RequestBodyLimitTests : IDisposable
     {
         _http.Dispose();
         _api.Dispose();
+        Directory.Delete(_dir, recursive: true);
+    }
+
+    // An import answers 503 until the catalogue holds a card (#1233).
+    private async Task LoadOneCardAsync()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "oracle_cards.json"),
+            $$"""{"oracle_id":"{{ImportCatalog.Oracle(1)}}","name":"Sol Ring","type_line":"Artifact"}""");
+        await _api.Services.GetRequiredService<BulkDataService>().RebuildIndexesAsync();
     }
 
     private sealed record TokenBody(string Token);
@@ -174,6 +187,7 @@ public sealed class RequestBodyLimitTests : IDisposable
     [Fact]
     public async Task An_import_preview_reads_a_2_MB_file_and_anything_larger_is_a_413()
     {
+        await LoadOneCardAsync();
         var token = await TokenAsync();
         var created = await PostAsync(token, "/api/collections", Encoding.UTF8.GetBytes("""{"name":"Import"}"""));
         var collection = Guid.Parse(JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!);
@@ -197,6 +211,7 @@ public sealed class RequestBodyLimitTests : IDisposable
     [Fact]
     public async Task Deck_upload_has_the_same_file_and_multipart_limits_as_preview()
     {
+        await LoadOneCardAsync();
         var token = await TokenAsync();
         var exact = await PreviewImportAsync(token, null, 2_097_152);
         Assert.Equal(HttpStatusCode.OK, exact.StatusCode);

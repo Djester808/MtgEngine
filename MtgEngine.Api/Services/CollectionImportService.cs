@@ -81,6 +81,7 @@ public sealed class CollectionImportService(
             lines = [.. records.Skip(1).Select(record => ImportFile.ReadRow(format, record, false))];
         }
         ImportFile.CheckRows(lines.Count);
+        await cards.RequireReadyAsync(ct).ConfigureAwait(false);
 
         var rows = new List<CollectionImportRowDto>(lines.Count);
         // A name the catalogue lacks costs a scan of every name (the front-face match), so each
