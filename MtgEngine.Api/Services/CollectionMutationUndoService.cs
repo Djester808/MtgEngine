@@ -160,7 +160,11 @@ public sealed class CollectionMutationUndoService(MtgEngineDbContext db, TimePro
                 var etchedChange = restored.QuantityEtched - row.QuantityEtched;
                 var normal = restored.Quantity - row.Quantity;
                 var foil = restored.QuantityFoil - row.QuantityFoil;
+                var undone = row.ScryfallId;
                 db.Entry(row).CurrentValues.SetValues(restored);
+                // As in the edit it undoes: the copies change printing first, then their count changes.
+                if (undone != row.ScryfallId)
+                    history.RecordFinishes(collections[row.CollectionId], row, CollectionCardEventType.PrintingChanged, 0, 0, row.Quantity - normal, row.QuantityFoil - foil, quantityEtchedAfter: row.QuantityEtched - etchedChange, previousScryfallId: undone);
                 if (normal != 0 || foil != 0 || etchedChange != 0)
                     history.RecordFinishes(collections[row.CollectionId], row, CollectionCardEventType.QuantityChanged, normal, foil, restored.Quantity, restored.QuantityFoil, quantityEtchedDelta: etchedChange, quantityEtchedAfter: row.QuantityEtched);
             }

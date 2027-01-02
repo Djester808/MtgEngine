@@ -688,11 +688,17 @@ public sealed class CollectionService : ICollectionService
         if (!whole)
             ApplyMetadata(card);
 
+        var recounted = !moving && target == card && (qtyDelta != 0 || foilDelta != 0 || etchedDelta != 0);
         if (rePinned)
+        {
+            // The new count is the next event, so this one holds the copies that changed printing.
+            var (normal, foil, etchedCopies) = recounted ? (qtyDelta, foilDelta, etchedDelta) : default;
             _history.RecordFinishes(
                 collection, target, CollectionCardEventType.PrintingChanged,
-                0, 0, target.Quantity, target.QuantityFoil, quantityEtchedAfter: target.QuantityEtched);
-        if (!moving && target == card && (qtyDelta != 0 || foilDelta != 0 || etchedDelta != 0))
+                0, 0, target.Quantity - normal, target.QuantityFoil - foil, quantityEtchedAfter: target.QuantityEtched - etchedCopies,
+                previousScryfallId: selection.Item2);
+        }
+        if (recounted)
             _history.RecordFinishes(
                 collection, card, CollectionCardEventType.QuantityChanged,
                 qtyDelta, foilDelta, card.Quantity, card.QuantityFoil, quantityEtchedDelta: etchedDelta, quantityEtchedAfter: card.QuantityEtched);

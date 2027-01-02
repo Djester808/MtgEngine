@@ -449,6 +449,10 @@ namespace MtgEngine.Api.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("PreviousScryfallId")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
                     b.Property<decimal?>("PriceUsd")
                         .HasColumnType("TEXT");
 

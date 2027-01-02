@@ -34,9 +34,11 @@ public interface ICardHistoryService
         string? setCode = null,
         decimal? priceUsd = null);
 
+    /// <param name="previousScryfallId">The printing the row had before a re-pin; <paramref name="card"/> has the new one.</param>
     void RecordFinishes(Collection collection, CollectionCard card, CollectionCardEventType eventType,
         int quantityDelta, int quantityFoilDelta, int quantityAfter, int quantityFoilAfter,
-        Collection? counterpart = null, string? setCode = null, decimal? priceUsd = null, int quantityEtchedDelta = 0, int quantityEtchedAfter = 0) =>
+        Collection? counterpart = null, string? setCode = null, decimal? priceUsd = null, int quantityEtchedDelta = 0, int quantityEtchedAfter = 0,
+        string? previousScryfallId = null) =>
         Record(collection, card, eventType, quantityDelta, quantityFoilDelta, quantityAfter, quantityFoilAfter, counterpart, setCode, priceUsd);
 
     /// <summary>Everything that has happened to one card for one user, newest first.</summary>
@@ -65,13 +67,14 @@ public sealed class CardHistoryService : ICardHistoryService
 
     public void Record(Collection collection, CollectionCard card, CollectionCardEventType eventType,
         int quantityDelta, int quantityFoilDelta, int quantityAfter, int quantityFoilAfter,
-        Collection? counterpart = null, string? setCode = null, decimal? priceUsd = null) => Stage(collection, card, eventType, quantityDelta, quantityFoilDelta, quantityAfter, quantityFoilAfter, counterpart, setCode, priceUsd, 0, 0);
+        Collection? counterpart = null, string? setCode = null, decimal? priceUsd = null) => Stage(collection, card, eventType, quantityDelta, quantityFoilDelta, quantityAfter, quantityFoilAfter, counterpart, setCode, priceUsd, 0, 0, null);
     public void RecordFinishes(Collection collection, CollectionCard card, CollectionCardEventType eventType,
         int quantityDelta, int quantityFoilDelta, int quantityAfter, int quantityFoilAfter,
-        Collection? counterpart = null, string? setCode = null, decimal? priceUsd = null, int quantityEtchedDelta = 0, int quantityEtchedAfter = 0) => Stage(collection, card, eventType, quantityDelta, quantityFoilDelta, quantityAfter, quantityFoilAfter, counterpart, setCode, priceUsd, quantityEtchedDelta, quantityEtchedAfter);
+        Collection? counterpart = null, string? setCode = null, decimal? priceUsd = null, int quantityEtchedDelta = 0, int quantityEtchedAfter = 0,
+        string? previousScryfallId = null) => Stage(collection, card, eventType, quantityDelta, quantityFoilDelta, quantityAfter, quantityFoilAfter, counterpart, setCode, priceUsd, quantityEtchedDelta, quantityEtchedAfter, previousScryfallId);
     private void Stage(Collection collection, CollectionCard card, CollectionCardEventType eventType,
         int quantityDelta, int quantityFoilDelta, int quantityAfter, int quantityFoilAfter,
-        Collection? counterpart, string? setCode, decimal? priceUsd, int quantityEtchedDelta, int quantityEtchedAfter)
+        Collection? counterpart, string? setCode, decimal? priceUsd, int quantityEtchedDelta, int quantityEtchedAfter, string? previousScryfallId)
     {
         _db.CollectionCardEvents.Add(new CollectionCardEvent
         {
@@ -83,6 +86,7 @@ public sealed class CardHistoryService : ICardHistoryService
             IsDeck = collection.IsDeck,
             OracleId = card.OracleId,
             ScryfallId = card.ScryfallId,
+            PreviousScryfallId = previousScryfallId,
             SetCode = setCode,
             Board = card.Board,
             EventType = eventType,
@@ -132,7 +136,8 @@ public sealed class CardHistoryService : ICardHistoryService
                 e.PriceUsd,
                 e.CreatedAt,
                 e.QuantityEtchedDelta,
-                e.QuantityEtchedAfter))
+                e.QuantityEtchedAfter,
+                e.PreviousScryfallId))
             .ToArrayAsync(ct);
     }
 }

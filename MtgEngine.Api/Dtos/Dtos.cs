@@ -128,6 +128,7 @@ public sealed record PricePointDto(
 /// <c>EventType</c> serializes as its name ("Added", "MovedIn") via the global
 /// <c>JsonStringEnumConverter</c>, so the client never binds to an ordinal.
 /// </summary>
+/// <param name="PreviousScryfallId">The printing a <c>PrintingChanged</c> row had before; null when that was not recorded.</param>
 public sealed record CardHistoryEntryDto(
     Guid Id,
     CollectionCardEventType EventType,
@@ -146,7 +147,8 @@ public sealed record CardHistoryEntryDto(
     decimal? PriceUsd,
     DateTime CreatedAt,
     int QuantityEtchedDelta = 0,
-    int QuantityEtchedAfter = 0);
+    int QuantityEtchedAfter = 0,
+    string? PreviousScryfallId = null);
 
 public sealed record CollectionDto
 {

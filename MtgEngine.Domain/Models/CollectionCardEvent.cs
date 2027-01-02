@@ -60,6 +60,12 @@ public sealed class CollectionCardEvent
     /// <summary>The printing involved, when the row pinned one.</summary>
     public string? ScryfallId { get; set; }
 
+    /// <summary>
+    /// The printing the row had before a <see cref="CollectionCardEventType.PrintingChanged"/>. Null on
+    /// every other event, on a re-pin recorded before #772, and when the row pinned no printing.
+    /// </summary>
+    public string? PreviousScryfallId { get; set; }
+
     /// <summary>Set code at the time, so a re-pin later cannot rewrite history.</summary>
     public string? SetCode { get; set; }
 

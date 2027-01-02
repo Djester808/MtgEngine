@@ -40,8 +40,11 @@ public sealed class PriceGaps(MtgEngineDbContext db, ICardLookup cards)
             .Select(c => new { c.OracleId, c.ScryfallId }).Distinct().ToListAsync(ct).ConfigureAwait(false);
         var past = await db.CollectionCardEvents.AsNoTracking().Where(e => e.CreatedAt >= since)
             .Select(e => new { e.OracleId, e.ScryfallId }).Distinct().ToListAsync(ct).ConfigureAwait(false);
+        // The event that brought a re-pinned copy in can be older than the window.
+        var replaced = await db.CollectionCardEvents.AsNoTracking().Where(e => e.CreatedAt >= since)
+            .Select(e => e.PreviousScryfallId).Distinct().ToListAsync(ct).ConfigureAwait(false);
 
-        var owned = rows.Concat(past).Select(c => c.ScryfallId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var owned = rows.Concat(past).Select(c => c.ScryfallId).Concat(replaced).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var oracleId in rows.Concat(past).Where(c => c.ScryfallId is null).Select(c => c.OracleId).Distinct())
         {
             var printings = await cards.TryGetPrintingsAsync(oracleId, ct).ConfigureAwait(false) ?? [];
