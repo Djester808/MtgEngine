@@ -15,11 +15,18 @@ namespace MtgEngine.Api.Tests;
 public sealed class AnthropicFallbackTests : IDisposable
 {
     private const string Model = "fake-cmdr-analysis";
-    private const string Answered = "Anthropic probe was refused by fake-cmdr-analysis; fake-next answered.";
-    private const string Block = """{"type":"fallback","from":{"model":"fake-cmdr-analysis"},"to":{"model":"fake-next"}}""";
-    private const string Iterations = """
-        [{"type":"message","model":"fake-cmdr-analysis"},{"type":"fallback_message","model":"fake-next"}]
+    private const string Refused = "cache_read=11 cache_write=12 uncached_input=535 output=3";
+    private const string NothingRefused = "cache_read=0 cache_write=0 uncached_input=0 output=0";
+    private const string Block = """
+        {"type":"fallback","from":{"model":"fake-cmdr-analysis"},"to":{"model":"fake-next"},"trigger":{"type":"refusal","category":"cyber"}}
         """;
+    private const string Iterations = """
+        [{"type":"message","model":"fake-cmdr-analysis","input_tokens":535,"output_tokens":3,"cache_read_input_tokens":11,"cache_creation_input_tokens":12},{"type":"fallback_message","model":"fake-next","input_tokens":412,"output_tokens":264,"cache_read_input_tokens":21,"cache_creation_input_tokens":22}]
+        """;
+
+    private static string Ran(string tokens, string category = "(none)", string model = "fake-next", string operation = "probe") =>
+        $"Anthropic {operation} asked fake-cmdr-analysis; fallback model {model} ran instead. "
+        + $"Refused attempts (category {category}): {tokens}";
 
     private readonly Socket _socket = new();
     private readonly LogCapture _log = new();
@@ -52,7 +59,7 @@ public sealed class AnthropicFallbackTests : IDisposable
     private static Task<string> Send(AnthropicClient client, bool stream, string model = Model) =>
         stream ? client.StreamTextAsync(Request(model), CancellationToken.None) : client.SendAsync(Request(model));
 
-    private sealed record Sent(Dictionary<string, string[]> Headers, JsonElement Body)
+    private sealed record Sent(HttpMethod Method, Uri? Url, Dictionary<string, string[]> Headers, JsonElement Body)
     {
         public void AssertFallback(bool enabled)
         {
@@ -83,7 +90,7 @@ public sealed class AnthropicFallbackTests : IDisposable
         {
             var headers = request.Headers.ToDictionary(h => h.Key, h => h.Value.ToArray(), StringComparer.OrdinalIgnoreCase);
             var body = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(ct));
-            Requests.Add(new Sent(headers, body));
+            Requests.Add(new Sent(request.Method, request.RequestUri, headers, body));
             var reply = Replies.Dequeue();
             var mediaType = reply.StartsWith("data:", StringComparison.Ordinal) ? "text/event-stream" : "application/json";
             return new HttpResponseMessage(HttpStatusCode.OK)
@@ -109,6 +116,8 @@ public sealed class AnthropicFallbackTests : IDisposable
             _socket.Replies.Enqueue(stream ? AnthropicStopReasonTests.StreamAnswer("ok") : Plain);
             Assert.Equal("ok", AnthropicResponse.ExtractText(await Send(sender, stream, model)));
             var sent = _socket.Requests[^1];
+            Assert.Equal(HttpMethod.Post, sent.Method);
+            Assert.Equal("https://anthropic.invalid/v1/messages", sent.Url?.AbsoluteUri);
             Assert.Equal(model, sent.Body.GetProperty("model").GetString());
             Assert.Equal("test-key", Assert.Single(sent.Headers["x-api-key"]));
             sent.AssertFallback(enabled);
@@ -178,7 +187,7 @@ public sealed class AnthropicFallbackTests : IDisposable
         Assert.Equal(ModelCacheVersion.For("commander-reqs-v3", Model), row.ModelVersion);
         Assert.Equal(["Flying"], (await Analyse()).NamedKeywords);
         Assert.Single(_socket.Requests).AssertFallback(true);
-        Assert.Equal("Anthropic commander analysis was refused by fake-cmdr-analysis; fake-next answered.", Assert.Single(Warnings));
+        Assert.Equal(Ran(Refused, "cyber", operation: "commander analysis"), Assert.Single(Warnings));
     }
 
     private static string StreamEnd(string iterations, string stop = "end_turn") => $$$"""
@@ -217,7 +226,7 @@ public sealed class AnthropicFallbackTests : IDisposable
 
         Assert.Equal("first second", AnthropicResponse.ExtractText(answer));
         Assert.Equal(["first ", "second"], seen);
-        Assert.Equal(Answered, Assert.Single(Warnings));
+        Assert.Equal(Ran(Refused, "cyber"), Assert.Single(Warnings));
         Assert.Single(_socket.Requests);
     }
 
@@ -255,7 +264,7 @@ public sealed class AnthropicFallbackTests : IDisposable
         var failure = await Assert.ThrowsAsync<AiUpstreamException>(() => Send(Client(), stream));
 
         Assert.Equal("max_tokens", failure.UpstreamBody);
-        Assert.Equal(Answered, Warnings.First());
+        Assert.Equal(Ran(Refused), Warnings.First());
         Assert.Equal(2, Warnings.Count());
     }
 
@@ -272,15 +281,15 @@ public sealed class AnthropicFallbackTests : IDisposable
     }
 
     [Theory]
-    [InlineData("""[{"type":"fallback_message","model":"fake-next"}]""", Answered)]
-    [InlineData("""[{"type":"fallback_message","model":"echo-test-key"}]""", "Anthropic probe was refused by fake-cmdr-analysis; [redacted] answered.")]
+    [InlineData("""[{"type":"fallback_message","model":"fake-next"}]""", "fake-next")]
+    [InlineData("""[{"type":"fallback_message","model":"echo-test-key"}]""", "[redacted]")]
     [InlineData("null", null)]
     [InlineData("3", null)]
     [InlineData("[]", null)]
     [InlineData("""[{"type":"fallback_message"}]""", null)]
     [InlineData("""[null,3,{},{"type":2,"model":"other"},{"type":"message","model":"other"}]""", null)]
     [InlineData("""[{"type":"fallback_message","model":3},{"type":"fallback_message","model":" "}]""", null)]
-    public async Task Without_a_block_only_a_named_fallback_iteration_warns(string iterations, string? warning)
+    public async Task Without_a_block_only_a_named_fallback_iteration_warns(string iterations, string? model)
     {
         _socket.Replies.Enqueue($$$"""
             {"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"iterations":{{{iterations}}}}}
@@ -295,10 +304,103 @@ public sealed class AnthropicFallbackTests : IDisposable
             Assert.Equal("ok", AnthropicResponse.ExtractText(await Send(client, stream)));
             _socket.Requests[^1].AssertFallback(true);
             var current = Warnings.Skip(before);
-            if (warning is null)
+            if (model is null)
                 Assert.Empty(current);
             else
-                Assert.Equal(warning, Assert.Single(current));
+                Assert.Equal(Ran(NothingRefused, model: model), Assert.Single(current));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_null_usage_does_not_cost_a_good_answer(bool stream)
+    {
+        _socket.Replies.Enqueue(stream
+            ? """
+                data: {"type":"message_start","message":{"usage":null}}
+
+                data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}
+
+                data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":null}
+
+                data: {"type":"message_stop"}
+
+                """
+            : """{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":null}""");
+
+        Assert.Equal("ok", AnthropicResponse.ExtractText(await Send(Client(), stream)));
+        Assert.Empty(Warnings);
+    }
+
+    [Fact]
+    public async Task A_body_that_is_not_an_object_reaches_the_caller()
+    {
+        _socket.Replies.Enqueue("[]");
+
+        Assert.Equal("[]", await Client().SendAsync(Request()));
+        Assert.Empty(Warnings);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_warning_adds_up_every_refused_attempt_and_skips_counts_it_cannot_read(bool stream)
+    {
+        const string iterations = """
+            [{"type":"message","input_tokens":2147483647,"output_tokens":5,"cache_read_input_tokens":"x"},
+             {"type":"message","input_tokens":2147483647,"output_tokens":6,"cache_creation_input_tokens":99999999999},
+             {"type":"fallback_message","model":"fake-next","output_tokens":9}]
+            """;
+        _socket.Replies.Enqueue(stream
+            ? StreamEnd(iterations.ReplaceLineEndings(""))
+            : $$$"""{"content":null,"stop_reason":"end_turn","usage":{"iterations":{{{iterations}}}}}""");
+
+        await Send(Client(), stream);
+
+        Assert.Equal(Ran("cache_read=0 cache_write=0 uncached_input=4294967294 output=11"), Assert.Single(Warnings));
+    }
+
+    [Theory]
+    [InlineData(false, "bio", "bio")]
+    [InlineData(true, "bio", "bio")]
+    [InlineData(false, "echo-test-key", "[redacted]")]
+    [InlineData(true, "echo-test-key", "[redacted]")]
+    public async Task The_warning_names_the_first_refusal_category(bool stream, string category, string logged)
+    {
+        string[] blocks =
+        [
+            "null",
+            """{"type":"fallback"}""",
+            """{"type":"fallback","trigger":null}""",
+            """{"type":"fallback","trigger":{"category":null}}""",
+            $$$"""{"type":"fallback","trigger":{"category":"{{{category}}}"}}""",
+            Block,
+        ];
+        _socket.Replies.Enqueue(stream
+            ? string.Concat(blocks.Select(block => $$$"""data: {"type":"content_block_start","content_block":{{{block}}}}""" + "\n\n"))
+                + StreamEnd(Iterations)
+            : $$$"""{"content":[{{{string.Join(',', blocks)}}}],"stop_reason":"end_turn","usage":{"iterations":{{{Iterations}}}}}""");
+
+        await Send(Client(), stream);
+
+        Assert.Equal(Ran(Refused, logged), Assert.Single(Warnings));
+    }
+
+    [Fact]
+    public async Task A_stream_reports_the_latest_fallback_usage_it_received()
+    {
+        const string early = """[{"type":"message","output_tokens":1},{"type":"fallback_message","model":"fake-early"}]""";
+        static string Update(string usage) =>
+            $$$"""data: {"type":"message_delta","delta":{},"usage":{{{usage}}}}""" + "\n\n";
+        _socket.Replies.Enqueue(
+            Update($$$"""{"iterations":{{{early}}}}""")
+            + Update($$$"""{"iterations":{{{Iterations}}}}""")
+            + Update("""{"output_tokens":9}""")
+            + AnthropicStopReasonTests.StreamAnswer("ok"));
+
+        await Send(Client(), stream: true);
+
+        Assert.Equal(Ran(Refused), Assert.Single(Warnings));
     }
 }

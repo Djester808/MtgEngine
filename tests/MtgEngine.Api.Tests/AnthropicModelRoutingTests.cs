@@ -162,7 +162,7 @@ public sealed class AnthropicModelRoutingTests : IDisposable
     [InlineData("single", "max_tokens", """{"score":70,"reason":"Draws."}""")]
     [InlineData("batch", "refusal", """{"scores":[{"name":"card","score":70,"reason":"Draws."}]}""")]
     [InlineData("batch", "max_tokens", """{"scores":[{"name":"card","score":70,"reason":"Draws."}]}""")]
-    public async Task An_unreadable_required_answer_fails_before_any_cache_write(string pass, string stop, string text)
+    public async Task An_unusable_required_answer_fails_before_any_cache_write(string pass, string stop, string text)
     {
         var client = AnthropicStopReasonTests.Answer(Reply(text, stop));
         using var db = Db();

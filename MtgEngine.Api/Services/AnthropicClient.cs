@@ -282,7 +282,13 @@ public sealed class AnthropicClient : IAnthropicClient
             var reason = root.TryGetProperty("stop_reason", out var sr) && sr.ValueKind == JsonValueKind.String
                 ? sr.GetString()
                 : null;
-            LogFallback(request, ReadFallbackModel(root), reason);
+            string? category = null;
+            if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var block in content.EnumerateArray())
+                    category ??= TriggerCategory(block);
+            }
+            WarnOfFallback(request, ReadFallback(root), category, reason);
             CheckStopReason(request, reason, StopDetails(root));
         }
         catch (JsonException)
@@ -291,34 +297,62 @@ public sealed class AnthropicClient : IAnthropicClient
         }
     }
 
+    /// <summary>The fallback model that ran, and the tokens of the attempts that were refused.</summary>
+    private sealed record FallbackRun(string Model, long CacheRead, long CacheWrite, long Input, long Output);
+
     // A repeat request can go straight to the second model without a fallback content block.
-    private static string? ReadFallbackModel(JsonElement holder)
+    // Top-level usage covers only the model that answered; a refused attempt is counted nowhere else.
+    private static FallbackRun? ReadFallback(JsonElement holder)
     {
         if (!holder.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object
             || !usage.TryGetProperty("iterations", out var iterations) || iterations.ValueKind != JsonValueKind.Array)
             return null;
 
+        string? fallback = null;
+        long cacheRead = 0, cacheWrite = 0, input = 0, output = 0;
         foreach (var entry in iterations.EnumerateArray())
         {
-            if (entry.ValueKind == JsonValueKind.Object
-                && entry.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
-                && type.ValueEquals("fallback_message")
-                && entry.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String
-                && model.GetString() is { } name && !string.IsNullOrWhiteSpace(name))
-                return name;
+            if (entry.ValueKind != JsonValueKind.Object)
+                continue;
+            if (entry.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
+                && type.ValueEquals("fallback_message"))
+            {
+                if (entry.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String
+                    && model.GetString() is { } name && !string.IsNullOrWhiteSpace(name))
+                    fallback = name;
+                continue;
+            }
+            cacheRead += ReadCount(entry, "cache_read_input_tokens");
+            cacheWrite += ReadCount(entry, "cache_creation_input_tokens");
+            input += ReadCount(entry, "input_tokens");
+            output += ReadCount(entry, "output_tokens");
         }
-        return null;
+        return fallback is null ? null : new FallbackRun(fallback, cacheRead, cacheWrite, input, output);
     }
 
-    // A refusal by every model has its own warning, so it is never reported as answered.
-    private void LogFallback(AnthropicRequest request, string? model, string? stopReason)
+    /// <summary>Why a model handed over, from the <c>trigger</c> only a fallback block carries.</summary>
+    private static string? TriggerCategory(JsonElement block) =>
+        block.ValueKind == JsonValueKind.Object
+        && block.TryGetProperty("trigger", out var trigger) && trigger.ValueKind == JsonValueKind.Object
+            ? RefusalCategory(trigger) : null;
+
+    // A refusal by every model has its own warning. Zero refused tokens without a category means the
+    // provider went straight to the fallback model. The name must not start with Log: the mutation
+    // gate ignores those calls.
+    private void WarnOfFallback(AnthropicRequest request, FallbackRun? run, string? category, string? stopReason)
     {
-        if (model is not null && stopReason != "refusal")
+        if (run is not null && stopReason != "refusal")
             _logger.LogWarning(
-                "Anthropic {Operation} was refused by {Model}; {Fallback} answered.",
+                "Anthropic {Operation} asked {Model}; fallback model {Fallback} ran instead. Refused attempts "
+                + "(category {Category}): cache_read={Hit} cache_write={Write} uncached_input={In} output={Out}",
                 request.Operation,
                 request.Model,
-                AiExceptionHandler.SafeField(model, _apiKey));
+                AiExceptionHandler.SafeField(run.Model, _apiKey),
+                AiExceptionHandler.SafeField(category ?? "(none)", _apiKey),
+                run.CacheRead,
+                run.CacheWrite,
+                run.Input,
+                run.Output);
     }
 
     /// <summary>The provider's stop details, if present.</summary>
@@ -479,7 +513,8 @@ public sealed class AnthropicClient : IAnthropicClient
         string? stopReason = null;
         bool messageStopped = false;
         JsonElement? stopDetails = null;
-        string? fallbackModel = null;
+        FallbackRun? fallback = null;
+        string? fallbackCategory = null;
         var usage = new Dictionary<string, int>();
         using var stream = await ReadWithIdleTimeoutAsync(resp.Content.ReadAsStreamAsync, ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -527,10 +562,13 @@ public sealed class AnthropicClient : IAnthropicClient
                 if (frameType == "message_start" && root.TryGetProperty("message", out var message))
                     ReadUsage(message);
 
+                if (frameType == "content_block_start" && root.TryGetProperty("content_block", out var block))
+                    fallbackCategory ??= TriggerCategory(block);
+
                 if (frameType == "message_delta")
                 {
                     ReadUsage(root);
-                    fallbackModel ??= ReadFallbackModel(root);
+                    fallback = ReadFallback(root) ?? fallback;
                     if (root.TryGetProperty("delta", out var md)
                         && md.TryGetProperty("stop_reason", out var sr)
                         && sr.ValueKind == JsonValueKind.String)
@@ -600,7 +638,7 @@ public sealed class AnthropicClient : IAnthropicClient
         if (usage.Count > 0)
             LogCacheUsage(request.Operation, name => usage.GetValueOrDefault(name));
 
-        LogFallback(request, fallbackModel, stopReason);
+        WarnOfFallback(request, fallback, fallbackCategory, stopReason);
         CheckStopReason(request, stopReason, stopDetails, outputTokens, full.Length, thinkingChars);
         _logger.LogInformation(
             "Anthropic {Operation} stream complete in {Elapsed}ms: stop={Stop}, {Output} "
@@ -672,16 +710,16 @@ public sealed class AnthropicClient : IAnthropicClient
                 || !doc.RootElement.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
                 return;
 
-            int Read(string name) =>
-                usage.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : 0;
-
-            LogCacheUsage(operation, Read);
+            LogCacheUsage(operation, name => ReadCount(usage, name));
         }
         catch (JsonException)
         {
             // Usage reporting must never break a call whose content parsed fine.
         }
     }
+
+    private static int ReadCount(JsonElement usage, string name) =>
+        usage.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : 0;
 
     private void LogCacheUsage(string operation, Func<string, int> read) =>
         _logger.LogInformation(

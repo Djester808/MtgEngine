@@ -2742,7 +2742,7 @@ The cost of a scan grows with the frame's pixels and with every retry.
   model is told the sniffed type, so the request carries no `mediaType` (an old client's is
   ignored).
 - **Retries.** `CardVisionService.MaxRetries` is 1, so a scan makes at most two requests, but on
-  refusal Anthropic can run a second model once within that request and bill for both models.
+  refusal Anthropic can run a second model once within each request and bill for both models.
   `AnthropicResilience` reads `AnthropicRequest.MaxRetries` per request. Every other caller
   keeps the pipeline's three retries. Only transient answers (429, 529, 5xx, a timeout, a
   dropped connection) are retried; any other 4xx is one call and a 502.

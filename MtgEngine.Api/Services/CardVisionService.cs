@@ -57,7 +57,7 @@ public sealed class CardVisionService
 
     /// <summary>
     /// One retry for a transient failure limits a scan to two requests, but on refusal
-    /// Anthropic can run a second model once within that request and bill for both models.
+    /// Anthropic can run a second model once within each request and bill for both models.
     /// </summary>
     /// <remarks>
     /// Below the pipeline's default of three on purpose. A player is holding a card up to the
