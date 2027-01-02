@@ -327,6 +327,4 @@ app.UseRateLimiter();
 
 app.MapControllers();
 
-// Play. Authorised by the hub itself; the seat comes from the token, never from a message.
-
 app.Run();

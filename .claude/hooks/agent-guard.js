@@ -3,8 +3,7 @@
  * PreToolUse gate: keep a launched agent inside its scope, its build discipline and its
  * time box.
  *
- * CARD_ENGINE_PLAN.md § "Enforcement" — an instruction the assistant is asked to follow is
- * not a control. The briefs tell a builder it owns a list of files, builds scoped, wraps
+ * An instruction the assistant is asked to follow is not a control. The briefs tell a builder it owns a list of files, builds scoped, wraps
  * every build in `timeout`, never runs `sed -i` on C# and never touches `git stash`. This
  * hook is what makes those statements true; the brief repeats them so an agent knows why it
  * was stopped, not so that it stops.
@@ -12,7 +11,7 @@
  * It reads `<cwd>/.agent/manifest.json`, written by the coordinator before launch:
  *
  *   { "id": "E4", "role": "builder",
- *     "owns": ["MtgEngine.Rules/Combat/**", "tests/MtgEngine.Rules.Tests/CombatTests*.cs"],
+ *     "owns": ["MtgEngine.Api/Combat/**", "tests/MtgEngine.Api.Tests/CombatTests*.cs"],
  *     "anchor": "CombatTests", "maxToolCalls": 120, "launchedAt": "2026-09-07T14:00:00Z" }
  *
  * The coordinator cannot write that file before launch when the agent gets its own worktree:
