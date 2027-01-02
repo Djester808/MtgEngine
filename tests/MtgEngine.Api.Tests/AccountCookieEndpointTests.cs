@@ -177,9 +177,22 @@ public sealed class AccountCookieEndpointTests : IDisposable
         Assert.Null(ApiFactory.RefreshCookie(logout));
     }
 
+    [Fact]
+    public async Task A_bearer_that_is_not_valid_yet_ends_nothing()
+    {
+        var ann = await RegisterAsync("ann");
+        var early = ExpiredToken(ann, startsInMinutes: 15);
+
+        var logout = await _bare.SendAsync(ApiFactory.Post("/api/auth/logout", new { }, early));
+
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        Assert.Null(ApiFactory.RefreshCookie(logout));
+        await AssertRefreshAsync("ann", new { });
+    }
+
     // Keep the login's real account and family claims. Only the clock and the specified
     // validation input differ. ApiFactory signs with 64 'k' characters.
-    private static string ExpiredToken(SignIn signIn, char key = 'k', string audience = TokenService.AccessAudience, string? issuer = null)
+    private static string ExpiredToken(SignIn signIn, char key = 'k', string audience = TokenService.AccessAudience, string? issuer = null, int startsInMinutes = -30)
     {
         var handler = new JwtSecurityTokenHandler();
         var claims = handler.ReadJwtToken(signIn.Token).Claims.Where(c => c.Type is "nameid" or "session" or "ver" or "unique_name");
@@ -188,8 +201,8 @@ public sealed class AccountCookieEndpointTests : IDisposable
             issuer: issuer,
             audience: audience,
             claims: claims,
-            notBefore: now.AddMinutes(-30),
-            expires: now.AddMinutes(-15),
+            notBefore: now.AddMinutes(startsInMinutes),
+            expires: now.AddMinutes(startsInMinutes + 15),
             signingCredentials: new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(new string(key, 64))), SecurityAlgorithms.HmacSha256)));
     }
 
