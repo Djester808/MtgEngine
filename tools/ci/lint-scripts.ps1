@@ -59,20 +59,9 @@ $problems = 0
 foreach ($file in $files) {
     Write-Output "Linting $($file.FullName)"
 
-    # Everything above Information fails. A script that does not parse is reported with
-    # its own severity, ParseError, which a filter on Warning and Error would hide.
-    $findings = @(
-        # -Path reads brackets in a file name as a wildcard and then finds no file.
-        Invoke-ScriptAnalyzer -Path ([WildcardPattern]::Escape($file.FullName)) -Settings "$PSScriptRoot/PSScriptAnalyzerSettings.psd1" |
-            Where-Object { "$($_.Severity)" -ne 'Information' }
-    )
-    foreach ($finding in $findings) {
-        Write-Output "$($file.FullName):$($finding.Line) $($finding.Severity) $($finding.RuleName): $($finding.Message)"
-        $problems++
-    }
-
     # The analyzer hides what a SuppressMessage attribute covers, so read the attributes.
     $syntax = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref] $null, [ref] $null)
+    $unjustified = 0
     $suppressions = $syntax.FindAll({
             $args[0] -is [Management.Automation.Language.AttributeAst] -and
             $args[0].TypeName.Name -match '(^|\.)SuppressMessage(Attribute)?$'
@@ -89,8 +78,25 @@ foreach ($file in $files) {
         }
         else {
             Write-Output "$place suppresses a rule without a Justification."
-            $problems++
+            $unjustified++
         }
+    }
+    if ($unjustified -gt 0) {
+        # The analyzer stops with an error of its own on a reason that is not text.
+        $problems += $unjustified
+        continue
+    }
+
+    # Everything above Information fails. A script that does not parse is reported with
+    # its own severity, ParseError, which a filter on Warning and Error would hide.
+    $findings = @(
+        # -Path reads brackets in a file name as a wildcard and then finds no file.
+        Invoke-ScriptAnalyzer -Path ([WildcardPattern]::Escape($file.FullName)) -Settings "$PSScriptRoot/PSScriptAnalyzerSettings.psd1" |
+            Where-Object { "$($_.Severity)" -ne 'Information' }
+    )
+    foreach ($finding in $findings) {
+        Write-Output "$($file.FullName):$($finding.Line) $($finding.Severity) $($finding.RuleName): $($finding.Message)"
+        $problems++
     }
 }
 
