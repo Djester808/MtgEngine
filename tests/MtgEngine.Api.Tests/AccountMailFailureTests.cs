@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
@@ -20,6 +21,7 @@ public sealed class AccountMailFailureTests : IDisposable
     private readonly List<MtgEngineDbContext> _contexts = [];
     private readonly Mailbox _mail = new();
     private readonly ManualClock _clock = new();
+    private readonly LogCapture _log = new();
     private readonly TokenService _tokens;
 
     public AccountMailFailureTests()
@@ -36,7 +38,7 @@ public sealed class AccountMailFailureTests : IDisposable
         return db;
     }
 
-    private AccountManagementService Request() => new(Db(), _tokens, _mail, _clock);
+    private AccountManagementService Request() => new(Db(), _tokens, _mail, _clock, _log.For<AccountManagementService>());
 
     private async Task<Guid> RegisterAsync()
     {
@@ -126,6 +128,22 @@ public sealed class AccountMailFailureTests : IDisposable
         Assert.Equal(2, _mail.Attempts); // the registration and the hanging one
         goOn.SetResult();
         Assert.True((await hanging).Sent);
+    }
+
+    [Fact]
+    public async Task A_recovery_that_gives_up_its_turn_is_silent_to_the_caller_and_logged_without_the_address()
+    {
+        var id = await RegisterAsync();
+        var goOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mail.BeforeDelivery = () => goOn.Task;
+        var hanging = Request().ForgotAsync(Address, default);
+
+        await Request().ForgotAsync(Address, default).WaitAsync(TimeSpan.FromSeconds(8));
+
+        var entry = Assert.Single(_log.Entries);
+        Assert.Equal((LogLevel.Warning, $"Account email was not sent: another send is still running. Account {id}, reset.", null), (entry.Level, entry.Message, entry.Exception));
+        goOn.SetResult();
+        await hanging;
     }
 
     /// <summary>The second press starts while the first one's mail is still on its way.</summary>

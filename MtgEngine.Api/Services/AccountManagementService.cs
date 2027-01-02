@@ -10,7 +10,8 @@ namespace MtgEngine.Api.Services;
 
 /// <summary>Ports Compleat's account lifecycle onto the existing users and SQLite database.</summary>
 public sealed partial class AccountManagementService(
-    MtgEngineDbContext db, TokenService tokens, IAccountEmailSender email, TimeProvider clock)
+    MtgEngineDbContext db, TokenService tokens, IAccountEmailSender email, TimeProvider clock,
+    ILogger<AccountManagementService> logger)
 {
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));

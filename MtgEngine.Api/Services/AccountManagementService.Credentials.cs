@@ -27,7 +27,11 @@ public sealed partial class AccountManagementService
     {
         var gate = CodeLocks.GetOrAdd((user.Id, purpose), _ => new SemaphoreSlim(1, 1));
         if (!await gate.WaitAsync(TurnWait, ct).ConfigureAwait(false))
-            throw new MailDeliveryException("another send is still running");
+        {
+            var failure = new MailDeliveryException("another send is still running");
+            logger.LogWarning("{Failure} Account {UserId}, {Purpose}.", failure.Message, user.Id, purpose);
+            throw failure;
+        }
         try
         {
             var recent = await db.AccountCodes.AnyAsync(c => c.UserId == user.Id && c.Purpose == purpose && c.CreatedAt > Now - CodeCooldown, ct).ConfigureAwait(false);
@@ -68,7 +72,7 @@ public sealed partial class AccountManagementService
 
     /// <summary>
     /// Sends a code for something that already happened or must not tell who has an account. A mail
-    /// that fails is not the caller's error then: the sender logged it, and the next request tries again.
+    /// that fails is not the caller's error then: it is logged already, and the next request tries again.
     /// </summary>
     private async Task TryIssueCodeAsync(User user, string purpose, CancellationToken ct)
     {
