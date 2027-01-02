@@ -1019,13 +1019,21 @@ no Commander line.
 | `text` | `<name>.txt` | `N Name` under `Commander`, `Deck`, `Sideboard`, `Maybeboard` headers, a blank line between sections | `Commander` section | The headers `DeckListParser` reads and DECK-01 (#128) names |
 | `arena` | `<name>-arena.txt` | `About` / `Name <deck name>`, then `Commander`, `Deck` (always written), `Sideboard`; `N Name`, front face only for a multi-face card | `Commander` section | Wizards, [MTG Arena announcements, 19 Feb 2024](https://magic.wizards.com/en/news/mtg-arena/mtg-arena-announcements-february-19-2024) (About/Name, Deck); [Arena companion article](https://mtgarena-support.wizards.com/hc/en-us/articles/360042359531-MTG-Arena-Mechanic-Spotlight-Companion) (sideboard); real Arena exports name DFCs, adventures and split cards by their front face (`Fable of the Mirror-Breaker (NEO) 141`, `Bonecrusher Giant (ELD) 115`, `Discovery (GRN) 223`) |
 | `moxfield` | `<name>-moxfield.txt` | `N Name (SET) number`, one line per finish, `*F*` foil, `*E*` etched; an unpinned row by name only; the same section headers as `text` | `Commander` section | Printing text (`N Name (SET) number`, e.g. ManaBox's import guide) with the `*F*`/`*E*` finish markers deck importers document |
-| `mtgo` | `<name>.dek` | MTGO's XML: `<Deck>` with `NetDeckID`/`PreconstructedDeckID` 0 and one `<Cards CatID Quantity Sideboard Name />` per row, CRLF; a split card (and a Room) as `Refuse/Cooperate`, a double-faced, adventure or flip card by its front face; the catalog keeps no layout, so a one-image card whose first half is a permanent other than a Room counts as adventure or flip | `Sideboard="true"` | Real MTGO `.dek` files (CatID, Quantity, Sideboard, Name; `Refuse/Cooperate`, `Dead/Gone`, `Murderous Rider`, `Nezumi Shortfang`, `Kessig Prowler` in magefree/mage `testdeck.dek`); no real export with a Room was found, so its spelling follows the split rule; CatID is Scryfall's `mtgo_id`, "also known as the Catalog ID", 0 when the printing has none; MTGO keeps a Commander deck's commander in the sideboard |
+| `mtgo` | `<name>.dek` | MTGO's XML: `<Deck>` with `NetDeckID`/`PreconstructedDeckID` 0 and one `<Cards CatID Quantity Sideboard Name />` per row, CRLF; named from Scryfall's `layout` (#262; `CardDefinition.Layout`, a reversible printing's from its face): `split` as `Refuse/Cooperate`, except a Room, which keeps its spaces (`Unholy Annex // Ritual Chamber`); every other layout (`transform`, `modal_dfc`, `adventure`, `flip`, …) by its front face | `Sideboard="true"` | Real MTGO `.dek` files (CatID, Quantity, Sideboard, Name; `Refuse/Cooperate`, `Dead/Gone`, `Murderous Rider`, `Nezumi Shortfang`, `Kessig Prowler`, `Riverglide Pathway` in magefree/mage `testdeck.dek`); a Room has the layout `split`, and its spelling comes from MTGO's published deck lists (`Unholy Annex // Ritual Chamber` beside `Wear/Tear`), not from a saved `.dek`; no source was found for `prepare`, which follows the front-face rule; CatID is Scryfall's `mtgo_id`, "also known as the Catalog ID"; see "MTGO CatID" below; MTGO keeps a Commander deck's commander in the sideboard |
 | `csv` | `<name>.csv` | `quantity,name,board,setCode,collectorNumber,finish,scryfallId,oracleId,categories`, one row per row and finish, board `commander`/`main`/`side`/`maybe`, set and number blank when unpinned. Category names are separated by ` \| ` with the main one first, blank for none. | `board` = `commander` | RFC 4180. Every field goes through `CsvCell`, the same quoting and formula guard (`=`, `+`, `-`, `@`, and a leading `'` so the guard reverses) as the collection export |
+
+**MTGO CatID (#272).** A row takes the `mtgo_id` of its own printing. Most paper-only printings have
+none, so the row then takes the id of another printing of the same oracle card, from the local
+`default_cards.json`: the first paper printing in the usual order (`UsualPrinting.Order`) that has
+one, else the newest digital printing that has one (`ICardLookup.GetLocalMtgoId`). 0 is left for a
+card with no MTGO printing. What MTGO does with a 0 row is unknown: nobody has tried the import.
 
 **Re-import.** All five exports can be uploaded. Text and Arena preserve names and counts.
 Printing text and CSV also retain printings and finishes. Arena and MTGO omit Maybeboard.
 MTGO writes commanders as sideboard cards with no distinguishing flag. They return on Sideboard.
-A positive CatID selects a printing by its MTGO id. Zero carries no printing information.
+A positive CatID selects a printing by its MTGO id, which can be another printing than the deck's.
+An id only a digital printing has gives the usual printing with a `printingFallback` report. Zero
+carries no printing information.
 MTGO combines finishes. The deck importer does not rebuild categories from CSV.
 
 #### Deck import — POST /api/decks/import and /api/decks/import/file (#28, #128)
@@ -1193,8 +1201,12 @@ applies to the whole quantity. The match's `owned` still shows all three counts 
 
 On an ambiguous row the candidates are only printings that have the row's finish, filtered
 before the 12-candidate cap. A finish that was not given is the first of `nonfoil`, `foil`,
-`etched` that any of those printings has. A named finish none of them has makes the row
-`invalid` with the reason above. An unmatched row keeps `nonfoil`. As on add, null `Finishes`
+`etched` that any of those printings has. A finish none of them has makes the row `invalid`,
+and the reason says what was looked for: `No matching printing comes in etched.`,
+`No printing in that set has this collector number, and none in that set comes in etched.` or
+`No printing in that set, and no other printing comes in etched.` A row that names no set gets
+`No printing has this collector number, and none comes in etched.` A card with no listed
+printings stays `ambiguous` with no candidates. An unmatched row keeps `nonfoil`. As on add, null `Finishes`
 is not checked (such a candidate is kept, and the default stays `nonfoil`). An empty list
 allows no finish. The Scryfall reader supplies `["nonfoil"]` when the source lists no known
 finish.
@@ -2499,8 +2511,9 @@ card's color identity with the picked W/U/B/R/G colors.
 
 C adds colorless cards independently. M restricts colored results to two or more
 colors. M alone finds all multicolor cards. With no pips there is no color filter.
-The Filters panel says "Showing 5 of 5 cards" from `pageData.matchingCopies` and
-`valuation.copies`, the same copies the header counts, foils and etched included.
+The Filters panel's header says "5 cards", or "3 of 5 cards" while a filter is active, from
+`pageData.matchingCopies` and `valuation.copies`, the same copies the collection header counts,
+foils and etched included.
 
 Send `colorMode` beside `colors` in the collection query body or alongside the existing
 `q=c:bg` on GET /api/cards/search and GET /api/cards/sets. An omitted mode preserves

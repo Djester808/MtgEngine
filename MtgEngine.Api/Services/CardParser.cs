@@ -166,6 +166,10 @@ internal static class CardParser
                 Name = name,
                 // A reversible token says so only on its faces.
                 IsNonCard = BulkDataService.IsNonCard(reversible ? characteristics : json),
+                // "reversible_card" is the printing's; its faces name the card's own layout. Interned:
+                // a handful of values repeated over every card.
+                Layout = (reversible ? characteristics : json).TryGetProperty("layout", out var layout)
+                    && layout.GetString() is { } layoutName ? string.Intern(layoutName) : null,
                 ManaCost = mc,
                 ManaCostRaw = mcRaw,
                 Cmc = cmc,
@@ -254,6 +258,7 @@ internal static class CardParser
             ScryfallId = scryfallId,
             Name = oracle.Name,
             IsNonCard = oracle.IsNonCard,
+            Layout = oracle.Layout,
             ManaCost = oracle.ManaCost,
             ManaCostRaw = oracle.ManaCostRaw,
             Cmc = oracle.Cmc,
