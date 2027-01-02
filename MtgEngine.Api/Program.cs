@@ -318,6 +318,7 @@ builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("database", timeout: healthTimeout)
     .AddCheck<CardsHealthCheck>("cards", failureStatus: HealthStatus.Degraded, timeout: healthTimeout)
     .AddCheck<RulesHealthCheck>("rules", timeout: healthTimeout);
+builder.Services.RememberReadiness();
 
 // ---- Build -----------------------------------------------
 
@@ -326,7 +327,12 @@ var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
+    var databaseFile = DataLocations.DatabaseFile(connectionString);
+    var isNew = !File.Exists(databaseFile);
     await db.Database.MigrateAsync();
+    // Right on a first start. On any other the setting names the wrong place, and nothing else shows it.
+    if (isNew && File.Exists(databaseFile))
+        app.Logger.LogWarning("No database at {Database}, a new empty one was created", databaseFile);
 }
 app.Logger.LogInformation(
     "Data: database {Database}, bulk files {BulkData}, card cache {CardCache}, price files {PriceHistory}",
@@ -366,6 +372,7 @@ app.UseRateLimiter();
 app.MapControllers();
 
 // For whatever watches the server: no sign-in and no limit, which would read as an outage.
+// RememberedHealth keeps repeated calls cheap instead.
 app.MapHealthChecks("/health/live", new() { Predicate = _ => false, ResponseWriter = HealthAnswer.WriteAsync })
     .AllowAnonymous().DisableRateLimiting();
 app.MapHealthChecks("/health/ready", new() { ResponseWriter = HealthAnswer.WriteAsync })

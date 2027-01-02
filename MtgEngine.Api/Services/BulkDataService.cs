@@ -1393,10 +1393,12 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     /// <summary>
     /// When the card data was last seen to be what Scryfall publishes, whether or not there was
-    /// anything to download. Kept beside the files, so a restart knows it; null when never.
+    /// anything to download. Kept beside the files, so a restart knows it; null when never, and when
+    /// it lies in the future: a clock that was wrong then would make old cards look fresh.
     /// </summary>
     public DateTimeOffset? LastSuccessfulRefresh =>
-        Interlocked.Read(ref _lastRefresh) is var ticks and not 0 ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
+        Interlocked.Read(ref _lastRefresh) is var ticks and not 0 && ticks <= _clock.GetUtcNow().UtcTicks
+            ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
 
     // ---- Internal --------------------------------------------------------
 

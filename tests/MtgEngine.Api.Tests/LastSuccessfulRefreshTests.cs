@@ -154,6 +154,20 @@ public sealed class LastSuccessfulRefreshTests : IDisposable
     }
 
     [Fact]
+    public async Task A_refresh_in_the_future_is_not_yet()
+    {
+        var now = _clock.GetUtcNow();
+        File.WriteAllText(Marker, now.AddTicks(1).ToString("O"));
+        using var service = Start();
+        Assert.Null(service.LastSuccessfulRefresh);
+
+        // A refresh at this very moment counts.
+        await service.RefreshAsync();
+
+        Assert.Equal(now, service.LastSuccessfulRefresh);
+    }
+
+    [Fact]
     public async Task A_record_in_use_by_another_program_stops_neither_the_start_nor_the_refresh()
     {
         await RefreshedAsync();

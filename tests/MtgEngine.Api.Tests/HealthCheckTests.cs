@@ -2,7 +2,6 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Health;
 using MtgEngine.Api.Services;
@@ -95,7 +94,7 @@ public sealed class HealthCheckTests : IDisposable
     {
         using var services = DamagedRules();
 
-        var result = await new RulesHealthCheck(services, NullLogger<RulesHealthCheck>.Instance).CheckHealthAsync(new HealthCheckContext());
+        var result = await new RulesHealthCheck(services).CheckHealthAsync(new HealthCheckContext());
 
         Assert.Equal(HealthStatus.Unhealthy, result.Status);
         Assert.Equal("The rules could not be read.", result.Description);

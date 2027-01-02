@@ -1472,7 +1472,7 @@ A plan holds only what applying it accepts, so both read the local catalogue.
   Scryfall is checked again after 1, 2, 4, 8, 16 and then every 30 minutes. The same files are not
   parsed twice.
 - `last-refresh` beside the files holds when both were last seen to be what Scryfall publishes and
-  were read whole (#62). `/health/ready` reports it as `lastRefreshedAt`. A refresh that failed or
+  were read whole (#62). `/health/ready` reports it as `lastRefreshedAt`. One in the future counts as never. A refresh that failed or
   refused a download leaves it as it was, even though the old cards still work.
 - A catalogue with no cards is never ready. Once the first load has ended, live lookups stop
   waiting for it and go to Scryfall; catalogue-only features still answer 503.

@@ -103,6 +103,28 @@ public sealed class DataDirectoryStartupTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_new_empty_database_is_a_warning_with_its_full_path_and_an_old_one_is_not(bool relative)
+    {
+        var file = Path.Combine(_root, "own.db");
+        var source = relative ? Path.GetRelativePath(Environment.CurrentDirectory, file) : file;
+        var setting = ("ConnectionStrings:Default", $"Data Source={source};Pooling=False;Default Timeout=37");
+
+        using (var first = new Host(setting, ("Data:Directory", _data)))
+        {
+            first.CreateClient();
+            var warning = Assert.Single(first.Logs.Entries, e => e.Message.Contains("new empty one", StringComparison.Ordinal));
+            Assert.Equal(LogLevel.Warning, warning.Level);
+            Assert.Equal($"No database at {file}, a new empty one was created", warning.Message);
+        }
+
+        using var second = new Host(setting, ("Data:Directory", _data));
+        second.CreateClient();
+        Assert.DoesNotContain(second.Logs.Entries, e => e.Message.Contains("new empty one", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("Data:Directory", "data", "Data:Directory must be a full path, such as /data.")]
     [InlineData("ConnectionStrings:Default", "Data Source=:memory:", "ConnectionStrings:Default must name a database file, not an in-memory database.")]
     public void A_wrong_setting_stops_the_start(string key, string value, string sentence)

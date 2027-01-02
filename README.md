@@ -104,7 +104,12 @@ So a folder or database is the setting of its own first, then `Data__Directory`,
 the four full paths at every start.
 
 To move existing data, stop the API and move `mtgengine.db` together with its `-wal` and `-shm`
-files and the three folders. Otherwise the API starts with a new, empty database.
+files and the three folders. Otherwise the API starts with a new, empty database, and logs the
+warning `No database at <path>, a new empty one was created`. On a first start that is right.
+
+To update, stop the API, pull, build and start, in that order. A running API reads
+`appsettings.json` again when it changes, so a pull under it can close its ports; and a program that
+was not built again may not accept the new settings.
 
 `dotnet run` takes the ports from the launch profile, so name others after `--`:
 
@@ -122,6 +127,17 @@ AllowedHosts=api.example.com
 Cors__AllowedOrigins__0=https://app.example.com
 ReverseProxy__KnownProxies__0=10.0.0.5
 ```
+
+The proxy itself must set both headers and drop what the client sent: `X-Forwarded-For` to the
+address it got the request from, `X-Forwarded-Proto` to the scheme the client used. In nginx:
+
+```
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+With two proxies in a row (`ReverseProxy__ForwardLimit=2`, both listed) only the outer one does this.
+The inner one adds the outer one's address to `X-Forwarded-For` and passes `X-Forwarded-Proto` on.
 
 List only proxies you run. Whoever is listed can claim any client address, and so a new rate limit
 with every request. `ASPNETCORE_FORWARDEDHEADERS_ENABLED` believes every sender and stops the start.
@@ -171,6 +187,10 @@ limit, and neither calls another site.
 `healthy` and `degraded` are 200, `unhealthy` is 503. Degraded means the app works with less: the card
 data is loading, incomplete or more than two days old. Read `status` to hear of it, and do not take
 the server away for it. `lastRefreshedAt` is the last time (UTC) the card data was known to be current.
+
+The answer of `/health/ready` is kept for five seconds, so any number of calls costs one run of the
+checks. That is instead of a limit, whose 429 a monitor would read as an outage. A check is logged
+when what it says changes, not at every call.
 
 Plain http is redirected to https here like everywhere else, and a host name that `AllowedHosts` does
 not list gets a 400.
