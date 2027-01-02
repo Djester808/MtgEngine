@@ -723,6 +723,22 @@ public sealed class CatalogSnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task TheSetListKeepsOnlySetsWithACardOfTheAskedManaValue()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
+            {"id":"1","oracle_id":"cheap","set":"abc","set_name":"Dawn","image_uris":{"normal":"https://img.invalid/1"}}
+            {"id":"2","oracle_id":"dear","set":"def","set_name":"Dusk","image_uris":{"normal":"https://img.invalid/1"}}
+            """);
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"cheap","name":"Alpha Spark","type_line":"Instant","cmc":1}
+            {"oracle_id":"dear","name":"Alpha Storm","type_line":"Instant","cmc":5}
+            """);
+
+        Assert.Equal(["ABC", "DEF"], (await _catalog.GetSetsAsync("alpha")).Select(s => s.Code).Order());
+        Assert.Equal("DEF", Assert.Single(await _catalog.GetSetsAsync("alpha cmc>=5")).Code);
+    }
+
+    [Fact]
     public async Task PlainSearchAndSetListReadNoClock()
     {
         await LoadRegexCardsAsync("Angel", "Elf", "Wolf");

@@ -340,6 +340,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             // Text before exclusions, as search reads them: a pattern has one time budget, and the
             // picker must not spend it on cards the name already drops. The scan is lazy, so
             // matchesText always belongs to the card the loop below holds.
+            // mutation-gate equivalent `true`: every card sets it before the loop reads it.
             var matchesText = false;
             var matchingCards = catalog._byOracleId.Values
                 .Where(d =>
