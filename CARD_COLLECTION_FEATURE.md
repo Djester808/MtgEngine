@@ -1033,7 +1033,9 @@ Printing text and CSV also retain printings and finishes. Arena and MTGO omit Ma
 MTGO writes commanders as sideboard cards with no distinguishing flag. They return on Sideboard.
 A positive CatID selects a printing by its MTGO id, which can be another printing than the deck's.
 An id of one of the card's digital printings gives the usual paper printing and reports nothing:
-no printing list offers a digital one, and a `.dek` has no finish to lose (#1273). Zero
+no printing list offers a digital one (#1273). If the deck had a picked printing, that printing is
+lost on export and import through a `.dek`, and the person is not told, because the file cannot show
+which printing the deck had. Zero
 carries no printing information.
 MTGO combines finishes. The deck importer does not rebuild categories from CSV.
 
