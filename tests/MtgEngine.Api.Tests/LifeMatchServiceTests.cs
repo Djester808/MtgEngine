@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Services;
@@ -56,7 +57,7 @@ public sealed class LifeMatchServiceTests : IDisposable
 
         _tokens = new TokenService(config, new TestHostEnvironment());
         _seats = new SeatTokenService(_db, _tokens, _clock, config);
-        _accounts = new AccountManagementService(_db, _tokens, new NoMail(), _clock);
+        _accounts = new AccountManagementService(_db, _tokens, new NoMail(), _clock, NullLogger<AccountManagementService>.Instance);
         _sut = new LifeMatchService(_db, _seats, _accounts, _clock);
     }
 
@@ -790,7 +791,7 @@ public sealed class LifeMatchServiceTests : IDisposable
         return new LifeMatchService(
             db,
             new SeatTokenService(db, _tokens, _clock, _config),
-            new AccountManagementService(db, _tokens, new NoMail(), _clock),
+            new AccountManagementService(db, _tokens, new NoMail(), _clock, NullLogger<AccountManagementService>.Instance),
             _clock);
     }
 

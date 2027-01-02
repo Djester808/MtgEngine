@@ -339,7 +339,7 @@ updating that document too.
 
 Existing users and PBKDF2 password hashes are preserved. Auth login/register still return token and username. New sessions use 15-minute access tokens (a Development run may lengthen them with the env var `Jwt__AccessTokenMinutes`, clamped to 1..480, for long capture runs; every other environment ignores it, and sign-out or a credential change still revokes a long token on its next request) and 30-day rotating HttpOnly, Secure, SameSite=Strict refresh cookies. Refresh replay revokes its device family. The API checks account version and session revocation on each authenticated request, including life-counter seat attribution. An access token without a session claim, as minted before this, is refused; sign in again.
 
-Account routes under /api/account provide email verification/resend, password/email changes, device listing/revocation, sign-out-everywhere and password-confirmed deletion. Recovery is /api/auth/password/forgot and /password/reset. Six-digit codes expire after 10 minutes, allow five attempts and are rate-limited; unknown recovery addresses get the same response. Email SMTP configuration is Email:Smtp:Host/Port/User/Password/UseStartTls and Email:From. Development without SMTP logs messages; production requires delivery configuration.
+Account routes under /api/account provide email verification/resend, password/email changes, device listing/revocation, sign-out-everywhere and password-confirmed deletion. Recovery is /api/auth/password/forgot and /password/reset. Six-digit codes expire after 10 minutes, allow five attempts and are rate-limited; unknown recovery addresses get the same response. Email SMTP configuration is Email:Smtp:Host/Port/User/Password/UseStartTls/TimeoutSeconds and Email:From. A TimeoutSeconds outside 1 to 60 or an Email:From that is no address stops startup. Development without SMTP logs messages; production requires delivery configuration.
 
 ### Sharing a browser across accounts (#1209)
 
@@ -379,6 +379,21 @@ nothing about any other address; anonymous recovery keeps its identical response
 address. A new code marks every earlier unused one spent. `GET /api/account` carries
 `emailVerified`, read from `User.EmailVerifiedAt` on the server; the client never asserts it.
 `MyProfileDto` deliberately does not repeat it: one account read is the single source.
+
+A code counts as sent only when its mail went out (#1264). It is stored after the mail server
+accepted the mail, so a failed send starts no cooldown and leaves an older code valid; the next
+press tries at once. Requests for one account and purpose take turns. The send does not stop when
+the browser goes away. `Email:Smtp:TimeoutSeconds` (1 to 60, 10 by default) limits it from
+connecting to the mail server's last answer. A request that waits three seconds for its turn gives up
+as a failed send. If the address changed meanwhile, the code is dropped. A mail that the server
+delivers after the limit still counts as failed: its code does not work, and only the limit of ten
+requests a minute per IP address holds back the next press.
+
+A failed resend answers 502, "We could not send the email. Please try again." Registration and an
+email change succeed when their mail fails, and recovery keeps its identical 204. The log names the
+kind of error, never the address, the code or the mail server's own words. Missing mail settings are
+not a failed mail: registration and an email change then answer 503 after they took effect, and
+recovery answers 503 for known addresses only (#1234).
 
 Publishing or republishing a deck and adding or editing a forum comment require a verified
 email address, including for moderators (#32). Anyone can still read the forum. Signed-in
