@@ -4,12 +4,14 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
 using MtgEngine.Api;
 using MtgEngine.Api.Controllers;
 using MtgEngine.Api.Data;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.Errors;
+using MtgEngine.Api.Health;
 using MtgEngine.Api.RateLimiting;
 using MtgEngine.Api.Security;
 using MtgEngine.Api.Services;
@@ -21,6 +23,12 @@ var builder = WebApplication.CreateBuilder(args);
 // unless an action raises it with [RequestSizeLimit]. The host binds only Kestrel:Endpoints by
 // itself, so without this the 30 MB default applied.
 builder.WebHost.ConfigureKestrel(o => builder.Configuration.GetSection("Kestrel:Limits").Bind(o.Limits));
+if (ListenAddresses.Defaults(builder.Configuration) is { } addresses)
+    builder.WebHost.UseUrls(addresses);
+
+// Where the files go is settled before anything opens one; a bad setting stops startup (#60).
+DataLocations.PrepareDirectory(builder.Configuration);
+var connectionString = DataLocations.ConnectionString(builder.Configuration);
 
 // ---- Services --------------------------------------------
 
@@ -90,7 +98,7 @@ builder.Services.AddPriceBackfill(builder.Configuration);
 
 // ---- Database --------------------------------------------
 builder.Services.AddDbContext<MtgEngineDbContext>(options =>
-    options.UseSqlite("Data Source=mtgengine.db"));
+    options.UseSqlite(connectionString));
 
 builder.Services.AddScoped<ICollectionService, CollectionService>();
 builder.Services.AddScoped<DeckLibraryService>();
@@ -141,8 +149,10 @@ builder.Services.AddSingleton<ICommanderDoctrine, CommanderDoctrine>();
 // Singleton for the same reason, and because parsing the Comprehensive Rules is real work
 // (~3,200 rules and 740 glossary entries) that has exactly one correct answer per release.
 // Doing it in the constructor also means a malformed rules file fails at startup rather
-// than serving a knowledge base that is quietly missing half the document.
+// than serving a knowledge base that is quietly missing half the document: RulesStartup asks
+// for it then.
 builder.Services.AddSingleton<IComprehensiveRules, ComprehensiveRules>();
+builder.Services.AddHostedService<RulesStartup>();
 
 // The one path to the Messages API. Owns the auth header, the API version, the
 // error-to-exception mapping and the prompt-cache logging, so the services above it
@@ -288,15 +298,28 @@ builder.Services.AddAuthorization(o =>
 builder.Services.AddApiRateLimiting(builder.Configuration);
 
 // ---- CORS ------------------------------------------------
+// Both settings are read before the host is built, so a bad one stops startup (#61).
+var corsOrigins = CorsOrigins.Read(builder.Configuration, builder.Environment.IsDevelopment());
+var trustedProxies = TrustedProxies.Read(builder.Configuration);
 builder.Services.AddCors(opts =>
 {
-    opts.AddPolicy("AngularDev", policy =>
+    opts.AddPolicy(CorsOrigins.Policy, policy =>
         policy
-            .WithOrigins("http://localhost:4200")
+            .WithOrigins(corsOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod()
             .AllowCredentials());
 });
+
+// ---- Health ----------------------------------------------
+// What /health/ready asks (#62). Without cards the app works with less, so that check is never worse
+// than degraded, not even when it fails itself.
+var healthTimeout = TimeSpan.FromSeconds(5);
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseHealthCheck>("database", timeout: healthTimeout)
+    .AddCheck<CardsHealthCheck>("cards", failureStatus: HealthStatus.Degraded, timeout: healthTimeout)
+    .AddCheck<RulesHealthCheck>("rules", timeout: healthTimeout);
+builder.Services.RememberReadiness();
 
 // ---- Build -----------------------------------------------
 
@@ -305,10 +328,26 @@ var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<MtgEngineDbContext>();
+    var databaseFile = DataLocations.DatabaseFile(connectionString);
+    var isNew = !File.Exists(databaseFile);
     await db.Database.MigrateAsync();
+    // Right on a first start. On any other the setting names the wrong place, and nothing else shows it.
+    if (isNew && File.Exists(databaseFile))
+        app.Logger.LogWarning("No database at {Database}, a new empty one was created", databaseFile);
 }
+app.Logger.LogInformation(
+    "Data: database {Database}, bulk files {BulkData}, card cache {CardCache}, price files {PriceHistory}",
+    DataLocations.DatabaseFile(connectionString),
+    Path.GetFullPath(DataLocations.BulkData(app.Configuration)),
+    Path.GetFullPath(DataLocations.CardCache(app.Configuration)),
+    Path.GetFullPath(DataLocations.PriceHistory(app.Configuration)));
 
-// Outermost, so every response carries the headers, the exception handler's included.
+// First of all, so everything after it sees the client's address and scheme. Never without a
+// configured proxy: the middleware would then believe every sender.
+if (trustedProxies is not null)
+    app.UseForwardedHeaders(trustedProxies);
+
+// Ahead of the rest, so every response carries the headers, the exception handler's included.
 app.UseSecurityHeaders(swaggerExempt: app.Environment.IsDevelopment());
 
 // Must precede the endpoints it protects.
@@ -322,13 +361,22 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+if (!app.Environment.IsDevelopment())
+    app.UseHsts();
 app.UseHttpsRedirection();
-app.UseCors("AngularDev");
+app.UseCors(CorsOrigins.Policy);
 app.UseAuthentication();
 app.UseAuthorization();
 // After authentication so the per-user partitions see the caller's claims.
 app.UseRateLimiter();
 
 app.MapControllers();
+
+// For whatever watches the server: no sign-in and no limit, which would read as an outage.
+// RememberedHealth keeps repeated calls cheap instead.
+app.MapHealthChecks("/health/live", new() { Predicate = _ => false, ResponseWriter = HealthAnswer.WriteAsync })
+    .AllowAnonymous().DisableRateLimiting();
+app.MapHealthChecks("/health/ready", new() { ResponseWriter = HealthAnswer.WriteAsync })
+    .AllowAnonymous().DisableRateLimiting();
 
 app.Run();

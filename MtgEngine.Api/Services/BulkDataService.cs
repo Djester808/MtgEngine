@@ -49,6 +49,8 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         public Dictionary<string, PrintingDto[]> _printingsByOracleId = new(32_000);
         // oracle_id → the MTGO catalog id of its first paper printing that has one, else of its newest digital one
         public Dictionary<string, int> _mtgoIdByOracleId = [];
+        // (oracle_id, MTGO catalog id) of every digital printing on MTGO
+        public HashSet<(string OracleId, int MtgoId)> _digitalMtgoIds = [];
         // scryfall_id → printed name, for reversible printings: preserve their aliases
         public Dictionary<string, string> _reversibleNames = [];
         // oracle_id → cheapest positive USD price across playable printings
@@ -97,6 +99,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     private const string OracleFile = "oracle_cards.json";
     private const string DefaultFile = "default_cards.json";
+    private const string LastRefreshFile = "last-refresh";
 
     /// <summary>
     /// Downloads over a file already in place, by file name, with their version. Each waits in its
@@ -126,6 +129,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     private readonly TaskCompletionSource _firstLoad =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>UTC ticks of the last successful refresh, or zero.</summary>
+    private long _lastRefresh;
+
     private record PrintingEntry(string OracleId, PrintingDto Printing);
 
     public BulkDataService(
@@ -140,9 +146,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         _downloadClient = httpClientFactory.CreateClient("ScryfallBulk");
         _logger = logger;
         _clock = clock ?? TimeProvider.System;
-        _bulkDir = config["BulkData:Directory"]
-                          ?? Path.Combine(AppContext.BaseDirectory, "bulk-data");
+        _bulkDir = DataLocations.BulkData(config);
         Directory.CreateDirectory(_bulkDir);
+        _lastRefresh = ReadLastRefresh();
     }
 
     // ---- IScryfallService ------------------------------------------------
@@ -272,6 +278,9 @@ public sealed class BulkDataService : IScryfallService, IDisposable
     public int? GetLocalMtgoId(string oracleId) =>
         Volatile.Read(ref _catalog)._mtgoIdByOracleId.TryGetValue(CardId.Normalize(oracleId), out var id) ? id : null;
 
+    public bool IsDigitalMtgoId(string oracleId, int mtgoId) =>
+        Volatile.Read(ref _catalog)._digitalMtgoIds.Contains((CardId.Normalize(oracleId), mtgoId));
+
     public async Task<PrintingDto[]> GetPrintingsAsync(string oracleId, CancellationToken ct = default)
     {
         oracleId = CardId.Normalize(oracleId);
@@ -302,7 +311,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         return (catalog._setNames.GetValueOrDefault(code), catalog._setReleaseDates.TryGetValue(code, out var date) ? date : null);
     }
 
-    public async Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, CancellationToken ct = default)
+    public async Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, bool matchCase = false, bool matchWord = false, bool useRegex = false, CancellationToken ct = default)
     {
         await WaitReadyAsync(ct);
         var catalog = Volatile.Read(ref _catalog);
@@ -312,29 +321,24 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
         if (!string.IsNullOrWhiteSpace(filterQuery))
         {
-            var q = PrepareQuery(filterQuery.Trim());
-            var nameFilter = ParseName(q);
+            var q = PrepareQuery(filterQuery.Trim(), useRegex);
+            var nameFilter = ParseName(q, useRegex);
             var oracleFilter = ParseOracleText(q);
             var either = EitherText(q);
             var formats = ParseFormats(q);
-            var (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode, sets: true);
+            var search = useRegex ? new RegexSearch(_clock, ct) : null;
+            var (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode, sets: true, matchCase, matchWord, search);
             // A rarity count promises what a search of the set keeps, so text is read as search reads it:
             // by subtype too, which a set list without counts leaves out.
             if (rarity.Active)
             {
                 matchingCounts = new(StringComparer.OrdinalIgnoreCase);
-                (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode);
+                (types, exclusions, rarity) = ReadTypesAndExclusions(catalog, q, colorMode, sets: false, matchCase, matchWord, search);
             }
-            var subtype = rarity.Active ? ResolveSubtype(catalog, nameFilter) : null;
+            var nameRegex = nameFilter is null ? null : search?.CompileForCardSearch(nameFilter, matchCase);
+            var subtype = rarity.Active && !useRegex && !matchWord ? ResolveSubtype(catalog, nameFilter) : null;
             var (cmcOp, cmcVal) = ParseCmc(q);
             var (colorFilter, multicolor, colorless, colorSet) = ParseColors(q);
-
-            var matchingCards = catalog._byOracleId.Values
-                .Where(d => MatchesFormats(d, formats))
-                .WhereTypes(types)
-                .Without(exclusions)
-                .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
-                .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
 
             // A bare word is far more likely to name the set than a card inside it.
             // Matching only card text meant "hobbit" listed the Lord of the Rings sets
@@ -346,15 +350,30 @@ public sealed class BulkDataService : IScryfallService, IDisposable
             var relevantSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (!requirePrinting)
                 relevantSets.UnionWith(namedSets);
+
+            // Text before exclusions, as search reads them: a pattern has one time budget, and the
+            // picker must not spend it on cards the name already drops. The scan is lazy, so
+            // matchesText always belongs to the card the loop below holds.
+            // mutation-gate equivalent `true`: every card sets it before the loop reads it.
+            var matchesText = false;
+            var matchingCards = catalog._byOracleId.Values
+                .Where(d =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!MatchesFormats(d, formats))
+                        return false;
+                    matchesText = MatchesText(
+                        nameFilter is null ? null : NameHit(d, nameFilter, subtype, matchCase, matchWord, useRegex, nameRegex),
+                        oracleFilter is null ? null : MatchesOracleText(d, oracleFilter, matchCase),
+                        either);
+                    return matchesText || requirePrinting && namedSets.Count != 0;
+                })
+                .WhereTypes(types)
+                .Without(exclusions)
+                .Where(d => cmcOp is null || MatchesCmc(d, cmcOp, cmcVal))
+                .Where(d => !colorFilter || MatchesColor(d, multicolor, colorless, colorSet, colorMode));
             foreach (var card in matchingCards)
             {
-                ct.ThrowIfCancellationRequested();
-                var matchesText = MatchesText(
-                    nameFilter is null ? null : NameHit(card, nameFilter, subtype, matchCase: false, matchWord: false, useRegex: false, compiled: null),
-                    oracleFilter is null ? null : MatchesOracleText(card, oracleFilter, matchCase: false),
-                    either);
-                if (!matchesText && (!requirePrinting || namedSets.Count == 0))
-                    continue;
                 if (!catalog._byOracleAndSet.TryGetValue(card.OracleId, out var bySet))
                     continue;
                 // Each picker entry answers the search for that set alone.
@@ -1329,6 +1348,54 @@ public sealed class BulkDataService : IScryfallService, IDisposable
         // finish. A load that ran to its end is not repeated over the same files.
         if (changed || _pending.Count > 0 || (NeedsRetry && BulkFilesSeen() != _loadedFiles))
             await RebuildIndexesAsync();
+
+        if (await IsUpToDateAsync(meta, ct))
+            RecordRefresh();
+    }
+
+    /// <summary>
+    /// True when Scryfall named both files, both in place hold that version or a newer one, and the
+    /// last load read them whole (which <see cref="NeedsRetry"/> answers for <see cref="IsComplete"/> too).
+    /// </summary>
+    private async Task<bool> IsUpToDateAsync(BulkMeta? meta, CancellationToken ct)
+    {
+        return meta is { OracleCards: { } cards, DefaultCards: { } printings }
+            && await HoldsAsync(OracleFile, cards) && await HoldsAsync(DefaultFile, printings)
+            && !NeedsRetry;
+
+        async Task<bool> HoldsAsync(string file, BulkEntry entry)
+        {
+            var path = Path.Combine(_bulkDir, file);
+            return File.Exists(path) && await IsVersionCurrentAsync(path + ".meta", entry.UpdatedAt, ct);
+        }
+    }
+
+    private void RecordRefresh()
+    {
+        var now = _clock.GetUtcNow();
+        Interlocked.Exchange(ref _lastRefresh, now.UtcTicks);
+        try
+        {
+            File.WriteAllText(Path.Combine(_bulkDir, LastRefreshFile), now.ToString("O", CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not record when the card data was refreshed");
+        }
+    }
+
+    private long ReadLastRefresh()
+    {
+        try
+        {
+            return DateTimeOffset.TryParseExact(ReadMarker(Path.Combine(_bulkDir, LastRefreshFile)), "O",
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var at) ? at.UtcTicks : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not read when the card data was last refreshed");
+            return 0;
+        }
     }
 
     private string BulkFilesSeen() => string.Join('|', new[] { OracleFile, DefaultFile }
@@ -1340,6 +1407,18 @@ public sealed class BulkDataService : IScryfallService, IDisposable
 
     /// <summary>True when the loaded catalogue holds both cards and printings.</summary>
     public bool IsComplete => _complete;
+
+    /// <summary>True once the first load has ended, whatever it managed to read.</summary>
+    public bool FirstLoadEnded => _firstLoad.Task.IsCompleted;
+
+    /// <summary>
+    /// When the card data was last seen to be what Scryfall publishes, whether or not there was
+    /// anything to download. Kept beside the files, so a restart knows it; null when never, and when
+    /// it lies in the future: a clock that was wrong then would make old cards look fresh.
+    /// </summary>
+    public DateTimeOffset? LastSuccessfulRefresh =>
+        Interlocked.Read(ref _lastRefresh) is var ticks and not 0 && ticks <= _clock.GetUtcNow().UtcTicks
+            ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
 
     // ---- Internal --------------------------------------------------------
 
@@ -2155,6 +2234,7 @@ public sealed class BulkDataService : IScryfallService, IDisposable
                 mtgoIds[oracleId] = id;
         }
         catalog._mtgoIdByOracleId = mtgoIds;
+        catalog._digitalMtgoIds = digitalOnMtgo.SelectMany(kv => kv.Value, (kv, p) => (kv.Key, p.DomainPrices.MtgoId!.Value)).ToHashSet();
         // Reset the price window within each set, as UsualPrinting.InSet does.
         // Only sets with variants need sorting. Keep references to the original DTOs.
         catalog._byOracleAndSet = catalog._printingsByOracleId.ToDictionary(

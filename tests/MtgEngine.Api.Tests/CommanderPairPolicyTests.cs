@@ -41,14 +41,33 @@ public sealed class CommanderPairPolicyTests
     public void The_same_card_cannot_be_both_commanders() =>
         Assert.False(CommanderPairPolicy.CanPair(Card("A", "Partner"), Card("A", "Partner")));
 
-    private static CardDefinition Card(string name, string text, CardType type = CardType.Creature, string[]? subtypes = null) => new()
+    [Fact]
+    public void A_banned_commander_cannot_pair_in_either_order_and_is_never_offered()
     {
-        Name = name,
-        OracleId = name,
-        OracleText = text,
-        CardTypes = type,
-        Subtypes = subtypes ?? [],
-        Supertypes = ["Legendary"],
-        Legalities = new Dictionary<string, string> { ["commander"] = "legal" },
-    };
+        var leader = Card("Leader", "Partner");
+        var banned = Card("Banned", "Partner", status: "banned");
+        var legal = Card("Legal", "Partner");
+        var index = new CommanderPairPolicy.PartnerIndex([leader, banned, legal]);
+
+        Assert.False(CommanderPairPolicy.CanPair(leader, banned));
+        Assert.False(CommanderPairPolicy.CanPair(banned, leader));
+        Assert.Same(legal, Assert.Single(index.Matches(leader, brawl: false)));
+        Assert.Empty(index.Matches(banned, brawl: false));
+    }
+
+    private static CardDefinition Card(
+        string name,
+        string text,
+        CardType type = CardType.Creature,
+        string[]? subtypes = null,
+        string status = "legal") => new()
+        {
+            Name = name,
+            OracleId = name,
+            OracleText = text,
+            CardTypes = type,
+            Subtypes = subtypes ?? [],
+            Supertypes = ["Legendary"],
+            Legalities = new Dictionary<string, string> { ["commander"] = status },
+        };
 }

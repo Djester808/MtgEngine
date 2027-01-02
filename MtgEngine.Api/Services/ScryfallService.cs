@@ -43,6 +43,9 @@ public interface ICardLookup
     /// </summary>
     int? GetLocalMtgoId(string oracleId) => null;
 
+    /// <summary>Whether an MTGO catalog id is that of a digital printing of this card, which no printing list offers (#1273).</summary>
+    bool IsDigitalMtgoId(string oracleId, int mtgoId) => false;
+
     Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
     /// <summary>Whether the letters and digits of a name fit two or more catalogue cards.</summary>
     bool NamesSeveralCards(string name) => false;
@@ -146,7 +149,7 @@ public static class CardLookupExtensions
 public interface IScryfallService : ICardLookup
 {
     Task<CardDefinition[]> SearchAsync(string query, int limit = 20, int offset = 0, string sortBy = "name", string sortDir = "asc", bool matchCase = false, bool matchWord = false, bool useRegex = false, string? colorMode = null, bool literalName = false, CancellationToken ct = default);
-    Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, CancellationToken ct = default);
+    Task<SetSummaryDto[]> GetSetsAsync(string? filterQuery = null, string? colorMode = null, bool matchCase = false, bool matchWord = false, bool useRegex = false, CancellationToken ct = default);
     Task<IReadOnlySet<string>> GetRecentSetCodesAsync(int monthsBack = 6, int? maxSets = null, CancellationToken ct = default);
 
     /// <summary>
@@ -258,8 +261,7 @@ public sealed class ScryfallService : ICardLookup, IDisposable
         _http = httpClientFactory.CreateClient("ScryfallApi");
         _logger = logger;
         _finishes = new PrintingFinishReader(logger);
-        _cacheDir = config["ScryfallCache:Directory"]
-                     ?? Path.Combine(AppContext.BaseDirectory, "card-cache");
+        _cacheDir = DataLocations.CardCache(config);
         _maxNameEntries = config.GetValue("ScryfallCache:MaxNameEntries", 5_000);
         if (_maxNameEntries <= 0)
             throw new ConfigurationException("ScryfallCache:MaxNameEntries must be above zero.");

@@ -33,6 +33,9 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
     // Freeze only mutation offers. Authentication and other services keep their normal clocks.
     public ManualClock UndoClock { get; } = new();
 
+    /// <summary>The one background service to leave running, when the claim is about it.</summary>
+    public Type? KeptWorker { get; init; }
+
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private readonly (string Key, string Value)[] _settings;
 
@@ -52,7 +55,8 @@ internal sealed class ApiFactory : WebApplicationFactory<Program>
             builder.UseSetting(key, value);
         builder.ConfigureTestServices(services =>
         {
-            services.RemoveAll<IHostedService>();
+            foreach (var worker in services.Where(s => s.ServiceType == typeof(IHostedService) && s.ImplementationType != KeptWorker).ToArray())
+                services.Remove(worker);
             services.Replace(ServiceDescriptor.Scoped(sp =>
                 ActivatorUtilities.CreateInstance<CollectionMutationUndoService>(sp, UndoClock)));
             services.RemoveAll<DbContextOptions<MtgEngineDbContext>>();

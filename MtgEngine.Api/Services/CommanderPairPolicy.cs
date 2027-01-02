@@ -5,10 +5,16 @@ namespace MtgEngine.Api.Services;
 /// <summary>Compatibility of the two designated commanders under CR 702.124.</summary>
 public static class CommanderPairPolicy
 {
+    /// <summary>Requires a compatible pair in the Commander pool. Brawl checks its pool separately.</summary>
     public static bool CanPair(CardDefinition first, CardDefinition second, bool brawl = false) =>
+        (brawl || CommanderRules.IsLegalInCommander(first) && CommanderRules.IsLegalInCommander(second))
+        && AbilitiesMatch(first, second, brawl);
+
+    /// <summary>Judge both roles and their abilities independently of either card's pool status.</summary>
+    internal static bool AbilitiesMatch(CardDefinition first, CardDefinition second, bool brawl) =>
         first.OracleId != second.OracleId
-        && CommanderRules.IsCommanderEligible(first, brawl, paired: true)
-        && CommanderRules.IsCommanderEligible(second, brawl, paired: true)
+        && CommanderRules.CanBeDesignated(first, brawl, paired: true)
+        && CommanderRules.CanBeDesignated(second, brawl, paired: true)
         && Roles(first).Any(role => Roles(second).Contains(role.Reverse()));
 
     // The same reciprocal keys drive designation and the catalogue index. CR 702.124f–j:

@@ -94,6 +94,20 @@ public sealed class SecurityHeadersTests : IDisposable
         Assert.Equal("default-src 'none'; frame-ancestors 'none'", Single(response, "Content-Security-Policy"));
     }
 
+    [Theory]
+    [InlineData("Production", "https://api.example.test", "max-age=2592000")]
+    [InlineData("Development", "https://api.example.test", null)]
+    [InlineData("Production", "http://api.example.test", null)]
+    public async Task Https_is_remembered_for_30_days_outside_development(string environment, string origin, string? expected)
+    {
+        using var api = _api.WithWebHostBuilder(b => b.UseEnvironment(environment));
+        using var http = api.CreateClient(new() { BaseAddress = new Uri(origin), AllowAutoRedirect = false });
+
+        var response = await http.SendAsync(ApiFactory.Get("/api/rules/meta"));
+
+        Assert.Equal(expected, Single(response, "Strict-Transport-Security"));
+    }
+
     // ---- Report sink -----------------------------------------
 
     private static HttpRequestMessage Report(string json, string mediaType = "application/csp-report") =>

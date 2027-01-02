@@ -325,7 +325,7 @@ public sealed class RateLimitingTests
 
     // The test server has no peer address, so this gives each request the one its header names,
     // ahead of the rate limiter.
-    private sealed class PeerFromHeader : IStartupFilter
+    internal sealed class PeerFromHeader : IStartupFilter
     {
         public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
         {

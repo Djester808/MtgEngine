@@ -146,11 +146,18 @@ public sealed class CardsController : ControllerBase
     }
 
     [HttpGet("sets")]
-    public async Task<ActionResult<SetSummaryDto[]>> GetSets([FromQuery] string? q = null,
-        [FromQuery, AllowedValues(null, "includes", "only", "exactly")] string? colorMode = null, CancellationToken ct = default)
+    [ProducesResponseType<SetSummaryDto[]>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<SetSummaryDto[]>> GetSets(
+        [FromQuery] string? q = null,
+        [FromQuery, AllowedValues(null, "includes", "only", "exactly")] string? colorMode = null,
+        [FromQuery] bool matchCase = false,
+        [FromQuery] bool matchWord = false,
+        [FromQuery] bool useRegex = false,
+        CancellationToken ct = default)
     {
         ValidateQuery(q);
-        var sets = await _scryfall.GetSetsAsync(q, colorMode, ct);
+        var sets = await _scryfall.GetSetsAsync(q, colorMode, matchCase, matchWord, useRegex, ct);
         return Ok(sets);
     }
 
