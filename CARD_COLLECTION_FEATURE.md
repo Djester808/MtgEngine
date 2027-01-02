@@ -1475,7 +1475,8 @@ A plan holds only what applying it accepts, so both read the local catalogue.
   download is still taken.
 - A record or refused download held by another program does not stop the refresh. A refused `.tmp`
   that cannot be deleted stays until the next download overwrites it. An unreadable version record
-  means one more download for each start of the API.
+  means one more download for each start of the API. A `.tmp` that is held when a download needs it
+  gets the quick checks below, and does not use up the extra fetch of a cut download (#1247).
 - A download that is cut or damaged never replaces the file already on disk. The same
   `updated_at` is fetched once more for either fault (kept in `<file>.refetched` and, for a
   refused download, `<file>.refused`, so across a restart too), then a newer version is waited
