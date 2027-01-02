@@ -20,7 +20,6 @@ public sealed class AccountController(AccountManagementService accounts) : Contr
     public async Task<IActionResult> Username(ChangeUsernameRequest request, CancellationToken ct)
     {
         await accounts.ChangeUsernameAsync(Me, request, ct);
-        AuthController.ClearRefresh(Response);
         return NoContent();
     }
     [HttpGet("deck-privacy")]
@@ -42,7 +41,6 @@ public sealed class AccountController(AccountManagementService accounts) : Contr
     public async Task<IActionResult> SignOutAll(CancellationToken ct)
     {
         await accounts.RevokeAllAsync(Me, ct).ConfigureAwait(false);
-        AuthController.ClearRefresh(Response);
         return NoContent();
     }
     [HttpPost("verify-email"), EnableRateLimiting(RateLimitPolicies.Auth)]
@@ -57,21 +55,18 @@ public sealed class AccountController(AccountManagementService accounts) : Contr
     public async Task<IActionResult> Password(ChangeAccountPasswordRequest request, CancellationToken ct)
     {
         await accounts.ChangePasswordAsync(Me, request, ct).ConfigureAwait(false);
-        AuthController.ClearRefresh(Response);
         return NoContent();
     }
     [HttpPut("email"), EnableRateLimiting(RateLimitPolicies.Auth)]
     public async Task<IActionResult> Email(ChangeAccountEmailRequest request, CancellationToken ct)
     {
         await accounts.ChangeEmailAsync(Me, request, ct).ConfigureAwait(false);
-        AuthController.ClearRefresh(Response);
         return NoContent();
     }
     [HttpDelete, EnableRateLimiting(RateLimitPolicies.Auth)]
     public async Task<IActionResult> Delete([FromBody] DeleteAccountRequest request, CancellationToken ct)
     {
         await accounts.DeleteAsync(Me, request.Password, ct).ConfigureAwait(false);
-        AuthController.ClearRefresh(Response);
         return NoContent();
     }
 }
