@@ -499,7 +499,8 @@ Writer inventory on origin/master, under `MtgEngine.Api/Services`. Method names 
 | UndoableCollectionChanges.cs, CollectionMutationUndoService.cs | Add, Update, Remove, DeckBulk, Move, MoveMany, Merge, DeleteDeck and DeleteCollection wrap the writers above via Record. TryUndo restores rows, visibility and commanders. |
 | DeckCategoryService.cs | Save (create or rename), Order, Delete and Assign. Delete and Assign write row choices directly in SQL. |
 | StorageLocationService.cs | Delete clears locations across decks, including hidden decks, in SQL. |
-| DeckImportService.cs, Community/ExploreDeckCopyService.cs | Import and Copy create a deck and add its cards. Import sets both commanders on creation when supplied. |
+| DeckImportService.cs, PublishedDeckCopyService.cs | CreateDeckWithCards writes one Import or Copy entry counting all copies. Both commanders are set on creation when supplied. |
+| Community/ExploreDeckCopyService.cs | Copy creates a deck and adds its cards. |
 | DeckLibraryService.cs, CommanderDeckSeeder.cs | Duplicate copies rows and categories. Seed calls CreateDeck and saves several decks together. |
 | AiBuildService.cs | BuildDeckCore and ApplyPlanCore call EnsureCommanderCards, EnsureCommanderCard and WritePlan. RefineDeckCore and ApplySwapsCore use ApplyProposedSwaps and ReplaceCardCopies. |
 
@@ -771,6 +772,7 @@ clears the cache. Prices are calculated on every read. These fields are private 
 | POST `/api/decks` or PUT `/api/decks/{deckId}` | Optional `folderId` assigns a folder. Null unfiles. Omission keeps the current folder on PUT. Changing folders clears the deck's old rank. |
 | PUT `/api/decks/order` | `{ folderId, seen, deckIds }` saves the complete order of one folder. Omit `folderId` or use null for unfiled decks. Returns 204. |
 | POST `/api/decks/{deckId}/duplicate` | No body. Returns `{ id, name, folderId }` with 201 and a Location for the new deck. |
+| POST `/api/forum/{postId}/copy` | Signed in. Send `{ copyId }` (1 KiB body limit). Returns `{ id, name, folderId }` with 201, a null `folderId` and a Location for the new deck, or 200 with the copy's current name and folder on retry. |
 
 Names are trimmed, 1–60 UTF-16 units, unique per owner ignoring case (invariant uppercase).
 The limit is 100 folders per account. The 409 details are `A folder already has that name.`
@@ -794,8 +796,27 @@ The new deck and rows have fresh ids. The copy starts unpublished, with its own 
 events and no discussion. A failed insert rolls back the entire transaction and returns
 409 `The deck could not be copied.`
 
+Any signed-in reader, including the author, can copy a visible post. Generate a nonzero
+GUID once per press and reuse it for retries. The account, post and copy id identify one
+deck, even on concurrent requests or after unpublishing. A new id makes another copy.
+A soft-deleted copy returns 409. A missing or invisible post returns 404 for a new copy.
+A deck with more than 1,000 rows returns 409. While the card data loads, a new copy waits up
+to 30 seconds, then returns 503 `Card data is still loading. Try again in a minute.` and
+stores nothing, because a price at add is never filled in later. The whole copy succeeds or rolls back together.
+
+The unfiled, unpublished deck gets the same name suffix, format, commanders (where the
+format has commanders), a cover
+allowed by the configured image host and ordered categories (including empty ones)
+with fresh ids. It keeps cards, printings, boards, all three finish counts and ordered
+category choices. Empty rows are skipped. Language starts at `en`. Boards outside
+`main`, `side` and `maybe` map to main. Matching rows merge counts and keep the first ten distinct categories
+in source row id order. Prices at add come from the local catalogue now (unknown
+printings stay unpriced). No post text, description, notes, tags, condition, purchase
+price or currency, original prices, finish metadata, dates or storage locations carry over.
+
 Tests in `DeckLibraryTests` cover the HTTP and OpenAPI contracts and rollback.
-`DeckLibraryLockTests` covers concurrent folder creation and moves during deletion.
+`PublishedDeckCopyTests` covers forum copies. `DeckLibraryLockTests` covers simultaneous
+copy requests, concurrent folder creation and moves during deletion.
 `DeckListTests` covers local prices, query count and legality reuse and invalidation.
 `DeckOwnershipEndpointTests` compares the two price totals for a Main-only deck with an unavailable pin.
 

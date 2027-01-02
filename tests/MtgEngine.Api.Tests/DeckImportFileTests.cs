@@ -350,7 +350,7 @@ public sealed class DeckImportFileTests : IDisposable
         _db.ChangeTracker.Clear();
         Guid batch;
         using (new DeckHistory(DeckChange.Import))
-            batch = await service.CreateDeckWithCardsAsync("owner", new("Same"), adds, default);
+            batch = await service.CreateDeckWithCardsAsync("owner", new("Same"), adds, null, default);
         _db.ChangeTracker.Clear();
 
         Assert.Equal(await StoredAsync(single), await StoredAsync(batch));

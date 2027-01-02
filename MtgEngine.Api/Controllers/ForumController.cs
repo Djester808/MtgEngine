@@ -1,6 +1,8 @@
+using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.RateLimiting;
 using MtgEngine.Api.Dtos;
 using MtgEngine.Api.RateLimiting;
@@ -71,6 +73,25 @@ public sealed class ForumController : ControllerBase
         if (!success)
             return NotFound();
         return NoContent();
+    }
+
+    [Authorize]
+    [EnableRateLimiting(RateLimitPolicies.ForumWrite)]
+    [HttpPost("{postId:guid}/copy")]
+    [RequestSizeLimit(1024)]
+    [ProducesResponseType(typeof(DuplicateDeckDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(DuplicateDeckDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status413PayloadTooLarge)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<DuplicateDeckDto>> Copy(Guid postId,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow), Required(ErrorMessage = "Send a copy id.")] CopyDeckRequest request,
+        [FromServices] PublishedDeckCopyService copies, CancellationToken ct)
+    {
+        var (deck, created) = await copies.CopyAsync(UserId, postId, request.CopyId!.Value, ct);
+        return created ? CreatedAtAction(nameof(DecksController.GetDeck), "Decks", new { deckId = deck.Id }, deck) : Ok(deck);
     }
 
     [Authorize]
