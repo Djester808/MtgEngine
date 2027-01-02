@@ -99,7 +99,7 @@ public sealed class EmailVerificationEndpointTests : IDisposable
         _api.Dispose();
     }
 
-    private sealed class Mailbox : IAccountEmailSender
+    internal sealed class Mailbox : IAccountEmailSender
     {
         private readonly List<string> _addresses = [];
         public IReadOnlyList<string> Addresses => _addresses;

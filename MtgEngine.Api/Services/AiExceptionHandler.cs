@@ -43,6 +43,8 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
         // Which seat to send back through the sign-in; the client reads it, not the wording.
         if (exception is SeatSignInException seat)
             problem.Extensions["seat"] = seat.Seat;
+        if (exception is EmailNotVerifiedException)
+            problem.Extensions["emailVerificationRequired"] = true;
         // Every import line to fix or leave out; the client reads these, not the sentence.
         if (exception is RefusedImportLinesException refused)
         {
@@ -81,6 +83,9 @@ public sealed class AiExceptionHandler(ILogger<AiExceptionHandler> logger, IProb
 
             AccountAuthenticationException e =>
                 (StatusCodes.Status401Unauthorized, "Sign in required", e.Message),
+
+            EmailNotVerifiedException e =>
+                (StatusCodes.Status403Forbidden, "Email not verified", e.Message),
 
             ResourceNotFoundException e =>
                 (StatusCodes.Status404NotFound, NotFoundProblem.Title, e.Message),

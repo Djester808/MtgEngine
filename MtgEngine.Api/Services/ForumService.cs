@@ -206,8 +206,19 @@ public sealed class ForumService : IForumService
         };
     }
 
+    // Check the current address before looking up any content. Verification and address
+    // changes take effect immediately, including for edits to older comments.
+    private async Task EnsureEmailVerifiedAsync(string userId, CancellationToken ct)
+    {
+        if (!Guid.TryParse(userId, out var id) ||
+            !await _context.Users.AnyAsync(u => u.Id == id && u.EmailVerifiedAt != null, ct))
+            throw new EmailNotVerifiedException();
+    }
+
     public async Task<ForumPostSummaryDto> PublishDeckAsync(string userId, string username, PublishDeckRequest request, CancellationToken ct = default)
     {
+        await EnsureEmailVerifiedAsync(userId, ct);
+
         if (!await _context.Collections.AnyAsync(c => c.Id == request.DeckId && c.UserId == userId && c.IsDeck, ct))
             throw new ResourceNotFoundException("Deck not found");
 
@@ -260,6 +271,8 @@ public sealed class ForumService : IForumService
 
     public async Task<ForumCommentDto> AddCommentAsync(Guid postId, string userId, string username, CreateCommentRequest request, CancellationToken ct = default)
     {
+        await EnsureEmailVerifiedAsync(userId, ct);
+
         var postAuthorId = await _context.ForumPosts
             .Where(p => p.Id == postId)
             .Select(p => p.AuthorId)
@@ -301,6 +314,8 @@ public sealed class ForumService : IForumService
 
     public async Task<ForumCommentDto?> UpdateCommentAsync(Guid postId, Guid commentId, string userId, UpdateCommentRequest request, CancellationToken ct = default)
     {
+        await EnsureEmailVerifiedAsync(userId, ct);
+
         var comment = await _context.ForumComments
             .FirstOrDefaultAsync(c => c.Id == commentId && c.ForumPostId == postId && c.AuthorId == userId, ct);
 
