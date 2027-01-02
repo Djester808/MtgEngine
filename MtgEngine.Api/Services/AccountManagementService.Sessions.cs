@@ -29,14 +29,24 @@ public sealed partial class AccountManagementService
     private AccountSignIn Response(User user, AccountSession session, string refresh) =>
         new(new AuthTokenResponse(tokens.Generate(user, session.FamilyId), user.Username), refresh, session.ExpiresAt);
 
-    public async Task<AccountSignIn> RefreshAsync(string refresh, CancellationToken ct)
+    // Include spent rows: they still identify the owner for logout/reset and detect replay on refresh.
+    private async Task<AccountSession?> FindSessionAsync(string? refresh, CancellationToken ct)
     {
-        if (refresh.Length < 64 || refresh.Length > 128)
-            throw new AccountAuthenticationException("Sign in again to continue.");
+        if (refresh is not { Length: >= 64 and <= 128 })
+            return null;
         var hash = Hash(refresh);
-        var session = await db.AccountSessions.AsNoTracking().FirstOrDefaultAsync(s => s.RefreshHash == hash, ct).ConfigureAwait(false);
+        return await db.AccountSessions.AsNoTracking().FirstOrDefaultAsync(s => s.RefreshHash == hash, ct).ConfigureAwait(false);
+    }
+
+    public async Task<AccountSignIn> RefreshAsync(string? refresh, Guid? expectedAccountId, CancellationToken ct)
+    {
+        var session = await FindSessionAsync(refresh, ct).ConfigureAwait(false);
         if (session is null || session.ExpiresAt <= Now)
             throw new AccountAuthenticationException("Sign in again to continue.");
+        // Before the replay check: a tab of another account that sends a cookie just renewed
+        // elsewhere must not end that account's sign-in.
+        if (expectedAccountId.HasValue && expectedAccountId.Value != session.UserId)
+            throw new InvalidResourceStateException("Another account is signed in in this browser.");
         if (session.RevokedAt.HasValue)
         {
             await RevokeAsync(session.UserId, session.FamilyId, ct).ConfigureAwait(false);
@@ -70,19 +80,24 @@ public sealed partial class AccountManagementService
         .Where(s => s.UserId == id && s.FamilyId == family && s.RevokedAt == null)
         .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, Now), ct);
 
-    public async Task SignOutAsync(string refresh, Guid? userId, Guid? family, CancellationToken ct)
+    /// <summary>Ends the tab's sign-in. Returns true when the browser should delete its cookie.</summary>
+    public async Task<bool> SignOutAsync(string? refresh, string? bearer, CancellationToken ct)
     {
-        if (refresh.Length is >= 64 and <= 128)
+        var token = await tokens.ReadForLogoutAsync(bearer).ConfigureAwait(false);
+        var cookie = await FindSessionAsync(refresh, ct).ConfigureAwait(false);
+        if (token is { } tab)
         {
-            var hash = Hash(refresh);
-            var session = await db.AccountSessions.AsNoTracking().FirstOrDefaultAsync(s => s.RefreshHash == hash, ct).ConfigureAwait(false);
-            if (session is not null)
-                await RevokeAsync(session.UserId, session.FamilyId, ct).ConfigureAwait(false);
+            await RevokeAsync(tab.UserId, tab.FamilyId, ct).ConfigureAwait(false);
+            if (cookie is null || cookie.UserId != tab.UserId)
+                return false;
+            if (cookie.FamilyId == tab.FamilyId)
+                return true;
         }
-        if (userId.HasValue && family.HasValue)
-            await RevokeAsync(userId.Value, family.Value, ct).ConfigureAwait(false);
-        else if (userId.HasValue)
-            await RevokeAllAsync(userId.Value, ct).ConfigureAwait(false);
+
+        // With no readable bearer the cookie alone still signs out an older client.
+        if (cookie is not null)
+            await RevokeAsync(cookie.UserId, cookie.FamilyId, ct).ConfigureAwait(false);
+        return refresh is not null;
     }
 
     public async Task RevokeAllAsync(Guid id, CancellationToken ct)

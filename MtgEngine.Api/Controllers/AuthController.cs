@@ -1,4 +1,4 @@
-using System.Security.Claims;
+using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -47,17 +47,20 @@ public sealed class AuthController(AccountManagementService accounts, ILifeMatch
     [AllowAnonymous, HttpPost("refresh")]
     public async Task<ActionResult<AuthTokenResponse>> Refresh(RefreshSessionRequest request, CancellationToken ct)
     {
-        var result = await accounts.RefreshAsync(Request.Cookies[CookieName] ?? "", ct).ConfigureAwait(false);
+        var cookie = Request.Cookies[CookieName];
+        // A refused cookie is left alone: this answer can arrive after another account has signed
+        // in, and a deletion would take that account's new cookie. A dead one only fails again.
+        var result = await accounts.RefreshAsync(cookie, request.ExpectedAccountId, ct).ConfigureAwait(false);
         SetRefresh(Response, result, request.RememberMe);
         return Ok(result.Response);
     }
     [AllowAnonymous, HttpPost("logout")]
     public async Task<IActionResult> Logout(CancellationToken ct)
     {
-        Guid? id = Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var user) ? user : null;
-        Guid? family = Guid.TryParse(User.FindFirstValue("session"), out var session) ? session : null;
-        await accounts.SignOutAsync(Request.Cookies[CookieName] ?? "", id, family, ct).ConfigureAwait(false);
-        ClearRefresh(Response);
+        var bearer = AuthenticationHeaderValue.TryParse(Request.Headers.Authorization, out var header)
+            && header.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ? header.Parameter : null;
+        if (await accounts.SignOutAsync(Request.Cookies[CookieName], bearer, ct).ConfigureAwait(false))
+            ClearRefresh(Response);
         return NoContent();
     }
     [AllowAnonymous, HttpPost("password/forgot")]
@@ -69,13 +72,13 @@ public sealed class AuthController(AccountManagementService accounts, ILifeMatch
     [AllowAnonymous, HttpPost("password/reset")]
     public async Task<IActionResult> Reset(ResetAccountPasswordRequest request, CancellationToken ct)
     {
-        await accounts.ResetAsync(request, ct).ConfigureAwait(false);
-        ClearRefresh(Response);
+        if (await accounts.ResetAsync(request, Request.Cookies[CookieName], ct).ConfigureAwait(false))
+            ClearRefresh(Response);
         return NoContent();
     }
     private string Device() => Request.Headers.UserAgent.ToString();
     private static void SetRefresh(HttpResponse response, AccountSignIn result, bool rememberMe = true) => response.Cookies.Append(CookieName, result.RefreshToken,
         new CookieOptions { HttpOnly = true, Secure = true, SameSite = SameSiteMode.Strict, Path = "/api/auth", Expires = rememberMe ? result.RefreshExpiresAt : null });
-    public static void ClearRefresh(HttpResponse response) => response.Cookies.Delete(CookieName,
+    private static void ClearRefresh(HttpResponse response) => response.Cookies.Delete(CookieName,
         new CookieOptions { HttpOnly = true, Secure = true, SameSite = SameSiteMode.Strict, Path = "/api/auth" });
 }
