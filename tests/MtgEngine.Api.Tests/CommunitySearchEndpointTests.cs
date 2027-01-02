@@ -237,10 +237,8 @@ public sealed class CommunitySearchEndpointTests : IDisposable
         Assert.Equal(20, (await ReadAsync("/api/players", token)).GetProperty("items").GetArrayLength());
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("&q=member&sort=name")]
-    public async Task Player_pages_end_after_200_members_for_a_signed_out_reader(string search)
+    [Fact]
+    public async Task Player_pages_end_after_200_members_for_a_signed_out_reader()
     {
         string[] names = [.. Enumerable.Range(0, 205).Select(i => $"member{i:D3}")];
         await SaveAsync([.. names.Select(n => Member(n))]);
@@ -249,12 +247,45 @@ public sealed class CommunitySearchEndpointTests : IDisposable
         var seen = new List<string?>();
         foreach (var page in Enumerable.Range(1, 8))
         {
-            var body = await ReadAsync($"/api/players?pageSize=30&page={page}{search}");
+            var body = await ReadAsync($"/api/players?pageSize=30&page={page}");
             Assert.Equal((200, page), (body.GetProperty("total").GetInt32(), body.GetProperty("page").GetInt32()));
             seen.AddRange(Names(body, "username"));
         }
 
         Assert.Equal(names.Take(200), seen);
+    }
+
+    [Fact]
+    public async Task A_signed_out_search_finds_only_the_200_members_the_old_list_shows()
+    {
+        var reader = await _api.AddUserAsync("zzz_reader");
+        await SaveAsync([.. Enumerable.Range(0, 200).Select(i => Member($"member{i:D3}")), Member("outsider")]);
+        var token = await SignInAsync(reader);
+
+        await AssertFindsAsync("/api/players?q=outsider", []);
+        await AssertFindsAsync("/api/players?q=member199", ["member199"]);
+        await AssertFindsAsync("/api/players?q=outsider", ["outsider"], token);
+    }
+
+    [Theory]
+    [InlineData("name", "aaa_outsider")]
+    [InlineData("comments", "zzz_talker")]
+    public async Task A_signed_out_sort_orders_the_same_200_members(string sort, string outsider)
+    {
+        // Ranked by decks first, so everybody with a deck comes before the two without one.
+        var reader = await _api.AddUserAsync("zzz_reader");
+        User[] publishers = [.. Enumerable.Range(0, 200).Select(i => Member($"member{i:D3}"))];
+        var talker = Member("zzz_talker");
+        await SaveAsync([.. publishers, talker, Member("aaa_outsider")]);
+        var published = publishers.Select((u, i) => Publication(u, $"Deck {i}", 0)).ToArray();
+        await SaveAsync([.. published.Select(p => p.Item1), .. published.Select(p => p.Item2)]);
+        await SaveAsync(Comment(published[0].Item2, talker));
+        var token = await SignInAsync(reader);
+
+        var signedOut = await ReadAsync($"/api/players?sort={sort}&pageSize=1");
+        Assert.Equal(200, signedOut.GetProperty("total").GetInt32());
+        Assert.Equal("member000", Assert.Single(Names(signedOut, "username")));
+        Assert.Equal(outsider, Assert.Single(Names(await ReadAsync($"/api/players?sort={sort}&pageSize=1", token), "username")));
     }
 
     [Fact]

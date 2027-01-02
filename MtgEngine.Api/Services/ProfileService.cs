@@ -10,7 +10,7 @@ public interface IProfileService
 {
     Task<PlayerSummaryDto[]> GetPlayersAsync(int limit, CancellationToken ct = default);
 
-    /// <summary>A page of the members that match, without those the viewer blocked. Signed out, it ends at <see cref="ProfileService.MaxPlayerLimit"/>.</summary>
+    /// <summary>A page of the members that match, without those the viewer blocked. Signed out, only the members the old list can show are searched.</summary>
     Task<PlayerPageDto> SearchPlayersAsync(PlayerSearchQuery query, string? viewerId = null, CancellationToken ct = default);
 
     Task<UserProfileDto> GetPublicProfileAsync(string username, string? viewerId = null, CancellationToken ct = default);
@@ -106,24 +106,27 @@ public sealed class ProfileService : IProfileService
             users = users.Where(u => !blocked.Contains(u.Id.ToString().ToLower()));
         }
 
+        var players = Players(users);
+
+        // Usernames are sign-in names, so a signed-out caller reaches only the members that
+        // GetPlayersAsync gives at its limit. Cut before the search and the sort, or other words
+        // and orders would bring up the rest.
+        if (viewerId is null)
+            players = Rank(players, PlayerSort.Decks).Take(MaxPlayerLimit);
+
         // Only what the directory shows is searched: an email must not be found by guessing at it.
         if (SearchTerm.From(query.Q) is var (lower, upper, typed))
-            users = users.Where(u =>
+            players = players.Where(u =>
                 u.Username.ToLower().Contains(lower)
                 || u.DisplayName!.ToLower().Contains(lower) || u.DisplayName!.ToLower().Contains(upper) || u.DisplayName!.ToLower().Contains(typed)
                 || u.Tagline!.ToLower().Contains(lower) || u.Tagline!.ToLower().Contains(upper) || u.Tagline!.ToLower().Contains(typed));
 
-        // Usernames are sign-in names, so a signed-out caller reaches no more of them than the
-        // old list gives: the total and the pages both end there.
-        var reachable = viewerId is null ? MaxPlayerLimit : int.MaxValue;
-        var take = Math.Clamp(reachable - window.Offset, 0, window.Size);
-
         return new PlayerPageDto
         {
-            Total = Math.Min(await users.CountAsync(ct), reachable),
+            Total = await players.CountAsync(ct),
             Page = window.Page,
             PageSize = window.Size,
-            Items = await ToPlayersAsync(Rank(Players(users), query.Sort).Skip(window.Offset).Take(take), ct),
+            Items = await ToPlayersAsync(Rank(players, query.Sort).Skip(window.Offset).Take(window.Size), ct),
         };
     }
 

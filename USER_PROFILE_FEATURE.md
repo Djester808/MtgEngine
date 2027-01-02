@@ -78,9 +78,10 @@ outside `/api/users`, where the next segment is always a username.
   `sort=comments` ranks by the comments this reader can see.
 - The player search leaves out members the signed-in reader blocked. Its counts are the
   directory's public counts, so a member with `HideProfileDecks` shows and ranks with 0 decks.
-- Signed out, the player search ends after the first 200 players of an answer: `total` is at
-  most 200 and a later page is empty. Usernames are also sign-in names, so the whole directory
-  is for members. 200 is also the most `GET /api/users` gives.
+- Signed out, the player search covers only the 200 players that `GET /api/users?limit=200`
+  shows: the first 200 by decks, then comments, then username. Text, sort, pages and `total`
+  all work inside that set, so no other search brings up a player outside it. Usernames are
+  also sign-in names, so the whole directory is for members.
 - There is no colour filter: a deck's colours come from the card catalogue, not the database.
 
 ### Owner — `ProfileController`, `[Authorize]`
