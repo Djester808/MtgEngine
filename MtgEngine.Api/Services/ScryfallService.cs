@@ -231,8 +231,10 @@ public sealed class ScryfallService : ICardLookup, IDisposable
     /// <summary>
     /// Files in the by-name folder: counted once at start, then kept by each lookup that adds
     /// one, and set to what is left after each trim. A count may run high (a file another
-    /// process removed), which only empties the folder early; it never lets the folder grow
-    /// past the bound through this service, except by files that cannot be deleted.
+    /// process removed), which only empties the folder early. It may run low by a few: when a
+    /// lookup refreshes a stored file older than <see cref="CacheTtl"/> while another lookup's
+    /// trim deletes that file, the file is saved again but not counted. The next trim corrects
+    /// it, and the cost until then is a few small files past the bound.
     /// </summary>
     private int _nameFiles;
 
