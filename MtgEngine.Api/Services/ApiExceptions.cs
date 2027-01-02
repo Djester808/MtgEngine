@@ -43,6 +43,9 @@ public sealed class AiUpstreamException : Exception
 /// </summary>
 public sealed class AiTimeoutException(string message, Exception inner) : TimeoutException(message, inner);
 
+/// <summary>Publishing a deck or writing a comment requires a verified address. Maps to 403.</summary>
+public sealed class EmailNotVerifiedException() : Exception("Verify your email before you post. You can do it in Account & security.");
+
 /// <summary>A requested resource does not exist, or is not visible to this user. Maps to 404.</summary>
 public sealed class ResourceNotFoundException(string message) : Exception(message);
 

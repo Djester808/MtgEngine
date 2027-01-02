@@ -288,6 +288,9 @@ namespace MtgEngine.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CommanderOracleId")
+                        .HasFilter("\"CommanderOracleId\" IS NOT NULL");
+
                     b.HasIndex("DeletedAt");
 
                     b.HasIndex("FolderId");
