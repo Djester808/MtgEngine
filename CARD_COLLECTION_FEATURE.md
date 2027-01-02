@@ -772,7 +772,7 @@ clears the cache. Prices are calculated on every read. These fields are private 
 | POST `/api/decks` or PUT `/api/decks/{deckId}` | Optional `folderId` assigns a folder. Null unfiles. Omission keeps the current folder on PUT. Changing folders clears the deck's old rank. |
 | PUT `/api/decks/order` | `{ folderId, seen, deckIds }` saves the complete order of one folder. Omit `folderId` or use null for unfiled decks. Returns 204. |
 | POST `/api/decks/{deckId}/duplicate` | No body. Returns `{ id, name, folderId }` with 201 and a Location for the new deck. |
-| POST `/api/forum/{postId}/copy` | Signed in. Send `{ copyId }` (1 KiB body limit). Returns `{ id, name, folderId: null }` with 201 and a Location for the new deck, or 200 on retry. |
+| POST `/api/forum/{postId}/copy` | Signed in. Send `{ copyId }` (1 KiB body limit). Returns `{ id, name, folderId }` with 201, a null `folderId` and a Location for the new deck, or 200 with the copy's current name and folder on retry. |
 
 Names are trimmed, 1–60 UTF-16 units, unique per owner ignoring case (invariant uppercase).
 The limit is 100 folders per account. The 409 details are `A folder already has that name.`
@@ -800,9 +800,12 @@ Any signed-in reader, including the author, can copy a visible post. Generate a 
 GUID once per press and reuse it for retries. The account, post and copy id identify one
 deck, even on concurrent requests or after unpublishing. A new id makes another copy.
 A soft-deleted copy returns 409. A missing or invisible post returns 404 for a new copy.
-A deck with more than 1,000 rows returns 409. The whole copy succeeds or rolls back together.
+A deck with more than 1,000 rows returns 409. While the card data loads, a new copy waits up
+to 30 seconds, then returns 503 `Card data is still loading. Try again in a minute.` and
+stores nothing, because a price at add is never filled in later. The whole copy succeeds or rolls back together.
 
-The unfiled, unpublished deck gets the same name suffix, format, commanders, a cover
+The unfiled, unpublished deck gets the same name suffix, format, commanders (where the
+format has commanders), a cover
 allowed by the configured image host and ordered categories (including empty ones)
 with fresh ids. It keeps cards, printings, boards, all three finish counts and ordered
 category choices. Empty rows are skipped. Language starts at `en`. Boards outside

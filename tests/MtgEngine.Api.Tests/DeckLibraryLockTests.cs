@@ -34,6 +34,8 @@ public sealed class DeckLibraryLockTests : IDisposable
             services.RemoveAll<DbContextOptions<MtgEngineDbContext>>();
             services.RemoveAll<IDbContextOptionsConfiguration<MtgEngineDbContext>>();
             services.AddDbContext<MtgEngineDbContext>(o => o.UseSqlite($"Data Source={_file};Pooling=False").AddInterceptors(_overlap));
+            // The host's own catalogue never loads, and a deck copy waits for it.
+            services.AddSingleton<ICardLookup, LoadedCatalogue>();
         }));
         _http = _host.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), HandleCookies = false });
     }
@@ -46,6 +48,8 @@ public sealed class DeckLibraryLockTests : IDisposable
         foreach (var path in new[] { _file, _file + "-wal", _file + "-shm" })
             File.Delete(path);
     }
+
+    private sealed class LoadedCatalogue : StubScryfallService;
 
     private async Task LoginAsync()
     {

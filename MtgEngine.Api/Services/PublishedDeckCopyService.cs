@@ -21,10 +21,10 @@ public sealed class PublishedDeckCopyService(
         async Task<DuplicateDeckDto?> ExistingAsync()
         {
             var existing = await db.Collections.IgnoreQueryFilters().Where(d => d.Id == id && d.UserId == userId)
-                .Select(d => new { d.Name, d.DeletedAt }).SingleOrDefaultAsync(ct);
+                .Select(d => new { d.Name, d.FolderId, d.DeletedAt }).SingleOrDefaultAsync(ct);
             if (existing?.DeletedAt is not null)
                 throw new InvalidResourceStateException("This copy was deleted. Copy the deck again.");
-            return existing is null ? null : new(id, existing.Name, null);
+            return existing is null ? null : new(id, existing.Name, existing.FolderId);
         }
 
         // The author may have unpublished the post since the first successful request.
@@ -42,6 +42,10 @@ public sealed class PublishedDeckCopyService(
             source = await DeckCategoryService.ReadWithCardsAsync(db, db.Collections.Where(d => d.Id == post.DeckId && d.IsDeck), ct)
                 ?? throw new ResourceNotFoundException(missing);
         }
+
+        // The local lookups below do not wait for the catalogue: without this, a copy made while
+        // it loads would be stored without prices for good.
+        await cards.RequireReadyAsync(ct);
 
         var create = new CreateDeckRequest(
             DeckLibraryService.CopyName(source.Name),
@@ -73,7 +77,6 @@ public sealed class PublishedDeckCopyService(
             adds.Add(new(add, row.ScryfallId is null ? null : card, card, [.. row.CategoryIds.Select(old => categories[old].Id)]));
         }
 
-        ct.ThrowIfCancellationRequested();
         using var action = new DeckHistory(DeckChange.Copy);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // SQLite serializes writers. A racing retry can now see the first commit.

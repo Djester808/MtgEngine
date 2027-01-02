@@ -1533,7 +1533,7 @@ public sealed class CollectionService : ICollectionService
             row!.Quantity += add.Quantity;
             row.QuantityFoil += add.QuantityFoil;
             row.QuantityEtched += add.QuantityEtched ?? 0;
-            if (copy is not null && categoryIds is { Length: > 0 })
+            if (categoryIds is not null)
                 row.CategoryIds = [.. row.CategoryIds.Union(categoryIds).Take(DeckCategory.MaxPerCard)];
             CollectionFinishData.Initialize(row, add.Quantity, add.QuantityFoil, add.QuantityEtched ?? 0, display, now, keepAll: true);
             _history.RecordFinishes(deck, row,

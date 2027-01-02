@@ -34,6 +34,10 @@ public sealed class PublishedDeckCopyTests : IDisposable
     private sealed class Catalogue : StubScryfallService, ICardLookup
     {
         public List<string> Reads { get; } = [];
+        public bool Ready { get; set; } = true;
+        public Action? OnRead { get; set; }
+
+        public Task<bool> WaitReadyAsync(CancellationToken ct) => Task.FromResult(Ready);
 
         public Task<CardDefinition?> GetLocalByScryfallIdAsync(string scryfallId, CancellationToken ct = default) =>
             Lookup(scryfallId, scryfallId == Pin ? new CardPrices { Usd = 2, UsdFoil = 3, UsdEtched = 4 } : null);
@@ -44,6 +48,7 @@ public sealed class PublishedDeckCopyTests : IDisposable
         private Task<CardDefinition?> Lookup(string id, CardPrices? prices)
         {
             Reads.Add(id);
+            OnRead?.Invoke();
             return Task.FromResult(prices is null ? null : new CardDefinition { OracleId = Oracle, Prices = prices });
         }
     }
@@ -209,6 +214,43 @@ public sealed class PublishedDeckCopyTests : IDisposable
         Assert.Equal(4m, known.PriceUsdEtchedAtAdd);
         Assert.Null(Assert.Single(rows, r => r.ScryfallId == unknown).PriceUsdAtAdd);
         Assert.Equal(5m, Assert.Single(rows, r => r.ScryfallId == null).PriceUsdAtAdd);
+    }
+
+    [Fact]
+    public async Task A_copy_while_the_card_data_loads_is_refused_and_stores_no_deck()
+    {
+        var reader = await LoginAsync();
+        _db.Add(new CollectionCard(_deck.Id, Oracle, Pin));
+        await _db.SaveChangesAsync();
+        _catalogue.Ready = false;
+        await Error(await Copy(), HttpStatusCode.ServiceUnavailable, "Card data is still loading. Try again in a minute.");
+        Assert.False(await _db.Collections.IgnoreQueryFilters().AnyAsync(d => d.UserId == reader));
+    }
+
+    [Fact]
+    public async Task A_reader_who_leaves_during_a_catalogue_read_stops_the_copy_there()
+    {
+        _db.AddRange(new CollectionCard(_deck.Id, Oracle), new CollectionCard(_deck.Id, Oracle, Pin));
+        await _db.SaveChangesAsync();
+        using var gone = new CancellationTokenSource();
+        _catalogue.OnRead = gone.Cancel;
+        var copies = _scope.ServiceProvider.GetRequiredService<PublishedDeckCopyService>();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => copies.CopyAsync("reader", _post.Id, _copyId, gone.Token));
+        Assert.Single(_catalogue.Reads);
+        Assert.Equal(_deck.Id, (await _db.Collections.IgnoreQueryFilters().SingleAsync()).Id);
+    }
+
+    [Fact]
+    public async Task A_retry_answers_with_the_folder_the_reader_moved_the_copy_to()
+    {
+        var reader = await LoginAsync();
+        var first = await CreateAsync();
+        var folder = _db.Add(new DeckFolder { UserId = reader, Name = "Mine", NameKey = "MINE" }).Entity.Id;
+        await _db.SaveChangesAsync();
+        (await _http.PutAsJsonAsync($"/api/decks/{first.Id}", new { folderId = folder })).EnsureSuccessStatusCode();
+        using var again = await Copy();
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Equal(first with { FolderId = folder }, await again.Content.ReadFromJsonAsync<DuplicateDeckDto>());
     }
 
     [Fact]
