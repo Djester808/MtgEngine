@@ -189,7 +189,6 @@ public sealed class CommunitySearchEndpointTests : IDisposable
 
         await AssertFindsAsync("/api/forum/search?q=elves&formats=Commander&formats=modern", ["Elves A", "Elves B"]);
         await AssertFindsAsync("/api/forum/search?formats=MODERN", ["Elves B", "Goblins"]);
-        await AssertFindsAsync("/api/forum/search?formats=", []);
     }
 
     [Fact]
@@ -325,6 +324,8 @@ public sealed class CommunitySearchEndpointTests : IDisposable
     [InlineData("/api/forum/search?sort=oldest", "Sort")]
     [InlineData("/api/players?sort=email", "Sort")]
     [InlineData("/api/forum/search?formats=a&formats=b&formats=c&formats=d&formats=e&formats=f&formats=g&formats=h&formats=i&formats=j&formats=k", "Formats")]
+    [InlineData("/api/forum/search?formats=12345678901234567890123456789012345678901", "Formats")]
+    [InlineData("/api/forum/search?formats=", "Formats")]
     public async Task Too_much_text_or_an_unknown_choice_is_a_400_that_names_the_field(string path, string field)
     {
         if (path.EndsWith("q=", StringComparison.Ordinal))

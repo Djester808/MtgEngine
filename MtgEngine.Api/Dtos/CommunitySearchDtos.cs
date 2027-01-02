@@ -12,7 +12,7 @@ public enum PlayerSort { Decks, Comments, Name }
 /// <param name="Formats">Only decks of these formats, in any case. None means every format.</param>
 public sealed record ForumSearchQuery(
     [StringLength(100)] string? Q,
-    [MaxLength(10)] string[]? Formats,
+    [MaxLength(10), EachStringLength(40)] string[]? Formats,
     ForumSort Sort = ForumSort.Newest,
     int Page = 1,
     int PageSize = PageWindow.DefaultSize);

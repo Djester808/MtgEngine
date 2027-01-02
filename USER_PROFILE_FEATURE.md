@@ -64,11 +64,11 @@ outside `/api/users`, where the next segment is always a username.
 |---|---|---|
 | `q`, up to 100 characters | deck name, author username | username, display name, tagline; never the email |
 | `sort` | `newest` (default), `comments`, `cards` (main board) | `decks` (default), `comments`, `name` |
-| `formats`, repeated, up to 10 | decks of any of these formats | not available |
+| `formats`, repeated, up to 10 of 40 characters | decks of any of these formats | not available |
 | `page`, `pageSize` | default 1 and 20 | default 1 and 20 |
 
 - `page` is pulled into 1–20,000 and `pageSize` into 1–50, and the answer says what was served.
-  A longer `q`, an unknown `sort` or too many formats is a 400.
+  A longer `q`, an unknown `sort`, or too many, too long or blank `formats` is a 400.
 - `q` is plain text, matched in SQL as a substring. `%`, `_` and regex characters mean
   themselves. ASCII letters match in any case. Other letters match when they are all capitals
   or all small in the stored text, because SQLite's `lower()` only knows ASCII.

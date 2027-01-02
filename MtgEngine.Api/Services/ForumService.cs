@@ -75,7 +75,7 @@ public sealed class ForumService : IForumService
 
         if (query.Formats is { Length: > 0 })
         {
-            string[] formats = [.. query.Formats.Select(f => f?.ToLowerInvariant() ?? "")];
+            string[] formats = [.. query.Formats.Select(f => f.ToLowerInvariant())];
             posts = posts.Where(p => _context.Collections.Any(c => c.Id == p.DeckId
                 && c.Format != null && formats.Contains(c.Format.ToLower())));
         }
