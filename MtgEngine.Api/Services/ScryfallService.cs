@@ -43,6 +43,9 @@ public interface ICardLookup
     /// </summary>
     int? GetLocalMtgoId(string oracleId) => null;
 
+    /// <summary>Whether an MTGO catalog id is that of a digital printing of this card, which no printing list offers (#1273).</summary>
+    bool IsDigitalMtgoId(string oracleId, int mtgoId) => false;
+
     Task<CardDefinition?> GetLocalByNameAsync(string name, CancellationToken ct = default) => Task.FromResult<CardDefinition?>(null);
     /// <summary>Whether the letters and digits of a name fit two or more catalogue cards.</summary>
     bool NamesSeveralCards(string name) => false;
