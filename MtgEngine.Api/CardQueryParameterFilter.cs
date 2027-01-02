@@ -20,6 +20,11 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
         "including an unclosed quote in an excluded type group and an excluded type with no letter or digit. " +
         "An apostrophe between letters belongs to a word that ends at its colon.";
 
+    private const string PatternHelp =
+        " With useRegex=true, quotes inside name patterns stay literal. " +
+        "Invalid or slow name patterns (including exclusions) return 400 with ProblemDetails detail " +
+        "\"This pattern is not valid. Check its brackets and symbols.\" or \"This pattern is too slow. Try a simpler one.\"";
+
     public void Apply(OpenApiParameter parameter, ParameterFilterContext context)
     {
         if (context.ParameterInfo?.Member is { } member && member.DeclaringType == typeof(CommandersController)
@@ -57,12 +62,10 @@ internal sealed class CardQueryParameterFilter : IParameterFilter
             parameter.Schema.MaxLength = CardsController.MaxQueryLength;
 
         if (action.DeclaringType == typeof(CardsController) && action.Name == nameof(CardsController.GetSets))
-            parameter.Description = "Filter sets by card or set name, o:, t:, r:, c: and cmc comparisons. " + FormatHelp;
+            parameter.Description = "Filter sets by card or set name, o:, t:, r:, c: and cmc comparisons. " +
+                "Set names and codes always match literal text ignoring case. " + FormatHelp + PatternHelp;
         else if (action.DeclaringType == typeof(CardsController) && action.Name == nameof(CardsController.Search))
-            parameter.Description = "Search by name, name:\"...\", o:, t:, s:, r:, c: and cmc comparisons. " + FormatHelp +
-                " With useRegex=true, quotes inside name patterns stay literal. " +
-                "Invalid or slow name patterns (including exclusions) return 400 with ProblemDetails detail " +
-                "\"This pattern is not valid. Check its brackets and symbols.\" or \"This pattern is too slow. Try a simpler one.\"";
+            parameter.Description = "Search by name, name:\"...\", o:, t:, s:, r:, c: and cmc comparisons. " + FormatHelp + PatternHelp;
         else if (action.DeclaringType == typeof(ExploreController) && action.Name == nameof(ExploreController.Search))
             parameter.Description = "For kind=card, use catalogue search syntax. " + FormatHelp;
     }

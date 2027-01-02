@@ -15,7 +15,10 @@ public enum DeckLegalityIssue
     /// <summary>The card cannot lead this format's deck (CR 903.3, 903.3a, 903.12c).</summary>
     IneligibleCommander,
 
-    /// <summary>CR 702.124: two commanders need matching partner abilities.</summary>
+    /// <summary>
+    /// CR 702.124 requires distinct commanders eligible for their roles with matching partner abilities.
+    /// Pool violations are reported separately on each card.
+    /// </summary>
     IncompatiblePair,
 
     /// <summary>Side exceeds the constructed limit of fifteen copies (CR 100.4a).</summary>

@@ -43,6 +43,7 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
     public async Task<UndoOffer<MergeCollectionsResultDto>> MergeAsync(
         Guid targetId, string owner, MergeCollectionsRequest request, CancellationToken ct)
     {
+        CollectionFinishData.RefuseFinish(request.Finish);
         var change = await undo.RunWholeCollectionAsync(owner, request.SourceCollectionId, targetId,
             () => collections.MergeCollectionsAsync(targetId, owner, request, ct), ct);
         return new(change, [targetId, request.SourceCollectionId], "merge");
@@ -107,6 +108,7 @@ public sealed class UndoableCollectionChanges(ICollectionService collections, Co
     public async Task<UndoOffer<MoveCardResultDto>> MoveAsync(
         Guid collectionId, Guid cardId, string owner, MoveCardRequest request, CancellationToken ct)
     {
+        CollectionFinishData.RefuseFinish(request.Finish);
         Guid[] ids = [collectionId, request.TargetCollectionId];
         var oracles = await undo.OraclesAsync(collectionId, owner, [cardId], ct);
         await undo.IsDeckAsync(request.TargetCollectionId, owner, ct);

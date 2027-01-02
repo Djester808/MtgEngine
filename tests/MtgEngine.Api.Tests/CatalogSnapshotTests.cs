@@ -467,6 +467,8 @@ public sealed class CatalogSnapshotTests : IDisposable
 
         Assert.Equal(["ABC", "DEF"], (await _catalog.GetSetsAsync("jotun")).Select(s => s.Code).Order());
         Assert.Equal("ABC", Assert.Single(await _catalog.GetSetsAsync("jotun o:flying")).Code);
+        Assert.Equal(["ABC", "GHI"], (await _catalog.GetSetsAsync("o:Flying", matchCase: true)).Select(s => s.Code).Order());
+        Assert.Empty(await _catalog.GetSetsAsync("o:flying", matchCase: true));
         Assert.Empty(await _catalog.GetSetsAsync("name:\"\""));
         Assert.Equal(["ABC", "GHI"], (await _catalog.GetSetsAsync("(name:\"\" or o:\"flying\")")).Select(s => s.Code).Order());
     }
@@ -600,7 +602,9 @@ public sealed class CatalogSnapshotTests : IDisposable
     [InlineData("-name:\"(abc\"")]
     [InlineData("name:\"^A\" -name:\"[abc\"")]
     [InlineData("(name:\"(abc\" or o:\"(abc\")")]
-    public async Task InvalidNamePatternsRefuseTheWholeSearchWithoutEchoingThePattern(string query)
+    [InlineData("[", "sets")]
+    [InlineData("-name:\"[abc\"", "sets")]
+    public async Task InvalidNamePatternsRefuseTheWholeSearchWithoutEchoingThePattern(string query, string route = "search")
     {
         await LoadSearchCardsAsync("""
             {"oracle_id":"one","name":"Alpha","type_line":"Instant","oracle_text":"(abc"}
@@ -608,7 +612,7 @@ public sealed class CatalogSnapshotTests : IDisposable
         using var api = new ApiFactory(("BulkData:Directory", _dir));
         using var client = RegexClient(api);
         var token = await SignInAsync(api, client);
-        var url = $"/api/cards/search?q={Uri.EscapeDataString(query)}&useRegex=true";
+        var url = $"/api/cards/{route}?q={Uri.EscapeDataString(query)}&useRegex=true";
         using var response = await client.SendAsync(ApiFactory.Get(url, token));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
@@ -630,15 +634,17 @@ public sealed class CatalogSnapshotTests : IDisposable
         Assert.Equal(6, _clock.Reads);
     }
 
-    [Fact]
-    public async Task NameAndExclusionShareTwoSecondsAndAnIdenticalRetryStartsFresh()
+    [Theory]
+    [InlineData("search", 20)]
+    [InlineData("sets", 2)]
+    public async Task NameAndExclusionShareTwoSecondsAndAnIdenticalRetryStartsFresh(string route, int expectedRows)
     {
         await LoadRegexCardsAsync([.. Enumerable.Range(0, 20).Select(i => $"Alpha {i}")]);
         using var api = new ApiFactory(("BulkData:Directory", _dir));
         using var client = RegexClient(api);
         var token = await SignInAsync(api, client);
         var query = Uri.EscapeDataString("^Al -name:\"^Z\"");
-        var url = $"/api/cards/search?q={query}&useRegex=true";
+        var url = $"/api/cards/{route}?q={query}&useRegex=true";
         _clock.Timestamp = read => read * 50L;
         using var refusal = await client.SendAsync(ApiFactory.Get(url, token));
         await AssertSlowAsync(refusal);
@@ -649,7 +655,21 @@ public sealed class CatalogSnapshotTests : IDisposable
         using var retry = await client.SendAsync(ApiFactory.Get(url, token));
         retry.EnsureSuccessStatusCode();
         var rows = await retry.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(20, rows.GetArrayLength());
+        Assert.Equal(expectedRows, rows.GetArrayLength());
+    }
+
+    [Fact]
+    public async Task TheSetPickerSpendsNoMoreOfThePatternBudgetThanSearch()
+    {
+        await LoadRegexCardsAsync([.. Enumerable.Range(0, 20).Select(i => $"Alpha {i}")]);
+        _clock.Timestamp = read => read * 50L;
+        const string query = "^Alpha 1$ -name:\"^Z\"";
+
+        // Twenty names and one exclusion fit in two seconds. Twenty exclusions more would not.
+        Assert.Equal("Alpha 1", Assert.Single(await _catalog.SearchAsync(query, useRegex: true)).Name);
+        var searchReads = _clock.Reads;
+        Assert.Equal("DEF", Assert.Single(await _catalog.GetSetsAsync(query, useRegex: true)).Code);
+        Assert.Equal(searchReads, _clock.Reads - searchReads);
     }
 
     [Fact]
@@ -661,6 +681,61 @@ public sealed class CatalogSnapshotTests : IDisposable
         using var client = RegexClient(api);
         var token = await SignInAsync(api, client);
         Assert.Equal(["aa", "aaaa"], await SearchNamesAsync(client, token, "^a", "&useRegex=true"));
+    }
+
+    [Fact]
+    public async Task SetPickerAppliesTheThreeSearchSwitchesToCardsOverHttp()
+    {
+        await LoadRegexCardsAsync("Bloom", "bloom", "Blooming");
+        using var api = new ApiFactory(("BulkData:Directory", _dir));
+        using var client = RegexClient(api);
+        var token = await SignInAsync(api, client);
+
+        async Task<string[]> Codes(string query, string modes)
+        {
+            var url = $"/api/cards/sets?q={Uri.EscapeDataString(query)}&{modes}";
+            using var response = await client.SendAsync(ApiFactory.Get(url, token));
+            response.EnsureSuccessStatusCode();
+            var rows = await response.Content.ReadFromJsonAsync<JsonElement>();
+            return [.. rows.EnumerateArray().Select(row => row.GetProperty("code").GetString()!).Order()];
+        }
+
+        Assert.Equal(["ABC", "DEF"], await Codes("bloom", ""));
+        Assert.Equal(["DEF"], await Codes("bloom", "matchCase=true"));
+        Assert.Empty(await Codes("Bloo", "matchWord=true"));
+        Assert.Equal(["ABC", "DEF"], await Codes("-name:\"bloom\"", "matchCase=true"));
+        Assert.Equal(["DEF"], await Codes("-name:\"Bloom\"", "matchWord=true"));
+        Assert.Equal(["ABC"], await Codes("Bloom", "matchCase=true&matchWord=true"));
+        Assert.Equal(["ABC"], await Codes("^Bloom$", "useRegex=true&matchCase=true"));
+    }
+
+    [Fact]
+    public async Task SetPickerHonoursNamePatternsAndExclusionsButReadsSetNamesLiterally()
+    {
+        await LoadRegexCardsAsync("Bloom", "Blue", "Rose “Ace”");
+        Assert.Equal("ABC", Assert.Single(await _catalog.GetSetsAsync("^Bloom", useRegex: true)).Code);
+        Assert.Equal("DEF", Assert.Single(await _catalog.GetSetsAsync("-name:\"^Bl\"", useRegex: true)).Code);
+        Assert.Equal("DEF", Assert.Single(await _catalog.GetSetsAsync("“Ace”", useRegex: true)).Code);
+        Assert.Empty(await _catalog.GetSetsAsync("^Daw", useRegex: true));
+        Assert.Equal("ABC", Assert.Single(await _catalog.GetSetsAsync("AW", matchCase: true)).Code);
+        Assert.Equal("ABC", Assert.Single(await _catalog.GetSetsAsync("AW", matchWord: true)).Code);
+        Assert.Equal("ABC", Assert.Single(await _catalog.GetSetsAsync("AW", useRegex: true)).Code);
+    }
+
+    [Fact]
+    public async Task TheSetListKeepsOnlySetsWithACardOfTheAskedManaValue()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
+            {"id":"1","oracle_id":"cheap","set":"abc","set_name":"Dawn","image_uris":{"normal":"https://img.invalid/1"}}
+            {"id":"2","oracle_id":"dear","set":"def","set_name":"Dusk","image_uris":{"normal":"https://img.invalid/1"}}
+            """);
+        await LoadSearchCardsAsync("""
+            {"oracle_id":"cheap","name":"Alpha Spark","type_line":"Instant","cmc":1}
+            {"oracle_id":"dear","name":"Alpha Storm","type_line":"Instant","cmc":5}
+            """);
+
+        Assert.Equal(["ABC", "DEF"], (await _catalog.GetSetsAsync("alpha")).Select(s => s.Code).Order());
+        Assert.Equal("DEF", Assert.Single(await _catalog.GetSetsAsync("alpha cmc>=5")).Code);
     }
 
     [Fact]
@@ -868,7 +943,17 @@ public sealed class CatalogSnapshotTests : IDisposable
     [Theory]
     [InlineData("goblin r:rare", 2)]
     [InlineData("-name:\"goblin\" r:rare", 1)]
-    public async Task ARarityCountReadsSubtypesAsItsSearchDoes(string query, int expected)
+    [InlineData("Goblin r:rare", 1, true)]
+    [InlineData("Goblin r:rare", 1, false, true)]
+    [InlineData("-name:\"^Gob\" r:rare", 2, false, true)]
+    [InlineData("-name:\"Goblin\" r:rare", 2, true)]
+    [InlineData("-name:\"guide\" r:rare", 3, false, false, true)]
+    public async Task ARarityCountReadsSubtypesAsItsSearchDoes(
+        string query,
+        int expected,
+        bool matchWord = false,
+        bool useRegex = false,
+        bool matchCase = false)
     {
         await File.WriteAllTextAsync(Path.Combine(_dir, "default_cards.json"), """
             {"id":"g1","oracle_id":"g","set":"abc","rarity":"rare","image_uris":{"normal":"g"}}
@@ -880,8 +965,10 @@ public sealed class CatalogSnapshotTests : IDisposable
             {"oracle_id":"h","name":"Goblin Guide","type_line":"Creature — Goblin Scout"}
             {"oracle_id":"i","name":"Elf","type_line":"Creature — Elf"}
             """);
-        Assert.Equal(expected, Assert.Single(await _catalog.GetSetsAsync(query)).CardCount);
-        Assert.Equal(expected, (await _catalog.SearchAsync($"{query} s:abc")).Length);
+        var sets = await _catalog.GetSetsAsync(query, matchCase: matchCase, matchWord: matchWord, useRegex: useRegex);
+        var cards = await _catalog.SearchAsync($"{query} s:abc", matchCase: matchCase, matchWord: matchWord, useRegex: useRegex);
+        Assert.Equal(expected, Assert.Single(sets).CardCount);
+        Assert.Equal(expected, cards.Length);
     }
 
     [Fact]
@@ -1985,8 +2072,10 @@ public sealed class CatalogSnapshotTests : IDisposable
             Assert.Contains("“ ” „ ‟ « »", description);
             Assert.Contains("t:(goblin)", description);
             Assert.Contains("A minus is not supported here.", description);
-            if (path == "/api/cards/search")
+            if (path is "/api/cards/search" or "/api/cards/sets")
             {
+                if (path == "/api/cards/sets")
+                    Assert.Contains("Set names and codes always match literal text ignoring case.", description);
                 Assert.Contains("This pattern is not valid. Check its brackets and symbols.", description);
                 Assert.Contains("This pattern is too slow. Try a simpler one.", description);
                 var responses = paths[path].GetProperty("get").GetProperty("responses");
